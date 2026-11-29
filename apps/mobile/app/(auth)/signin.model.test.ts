@@ -237,3 +237,45 @@ describe('the terms come before home (T-0062)', () => {
     expect(gate.get().pending).toBe(true);
   });
 });
+
+describe('the profile step sits between consent and home (T-1102)', () => {
+  const pending = [{ docKey: 'terms', version: 1, title: { en: 't', he: 't' }, body: { en: 'b', he: 'b' }, hash: 'h', material: true, effectiveAt: '2026-11-01T00:00:00Z', reason: 'first' }] as MyConsents['pending'];
+  const unset = { category: null, program: null, israelConnection: null, updatedAt: null } as const;
+  async function signUp(mine: () => Promise<MyConsents>, get: () => Promise<typeof unset | { category: 'other'; program: null; israelConnection: null; updatedAt: string }>) {
+    const { api } = fakeAuthApi();
+    const router = memoryRouter('/sign-in');
+    const gate = createConsentGate();
+    const model = createSignInModel({ api, authenticator: fakeAuthenticator(), session: memorySession('test-install'), router, now, locale: 'en', legal: { mine }, gate, profile: { get } });
+    model.startSignUp();
+    model.setPhone('+972501234567');
+    await model.sendCode();
+    model.setCode('123456');
+    await model.submitCode();
+    await model.createPasskey();
+    await new Promise((r) => setTimeout(r, 0));
+    return { router, history: router.history, gate };
+  }
+
+  it('owing nothing and unset: the profile step comes before home', async () => {
+    const { router } = await signUp(async () => ({ accepted: [], pending: [] }), async () => unset);
+    expect(router.current()).toBe('/(auth)/profile?returnTo=%2F');
+  });
+
+  it('owing a consent: consent first, and its return goes to the profile step, which then returns home', async () => {
+    const { router, gate } = await signUp(async () => ({ accepted: [], pending }), async () => unset);
+    expect(gate.get().pending).toBe(true);
+    expect(router.current()).toBe('/(auth)/consent?returnTo=%2F(auth)%2Fprofile%3FreturnTo%3D%252F');
+  });
+
+  it('flag off, profile set or the check failing: straight home, the profile call never blocks sign-in', async () => {
+    for (const get of [async () => Promise.reject(Object.assign(new Error('off'), { status: 404, code: 'FEATURE_OFF' })), async () => ({ category: 'other' as const, program: null, israelConnection: null, updatedAt: 'x' }), async () => Promise.reject(new TypeError('offline'))]) {
+      const { router } = await signUp(async () => ({ accepted: [], pending: [] }), get);
+      expect(router.current()).toBe('/');
+    }
+  });
+
+  it('no redirect loop: the sign-in model routes once, and the profile step returns to a route that is not itself', async () => {
+    const { history } = await signUp(async () => ({ accepted: [], pending: [] }), async () => unset);
+    expect(history.filter((h) => h.startsWith('/(auth)/profile'))).toHaveLength(1);
+  });
+});

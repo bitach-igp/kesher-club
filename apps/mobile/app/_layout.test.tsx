@@ -106,6 +106,17 @@ describe('routing on the session', () => {
   });
 });
 
+describe('the profile step is a place to stay (T-1102)', () => {
+  it('a signed-in member stays on it, a signed-out one does not, and an owed consent still comes first', async () => {
+    const { guard } = await layoutFor('preview');
+    expect(guard(true, ['(auth)', 'profile'])).toBeUndefined();
+    expect(guard(false, ['(auth)', 'profile'])).toBe('/(auth)/sign-in');
+    expect(guard(true, ['(auth)', 'profile'], undefined, true)).toBe(`/(auth)/consent?returnTo=${encodeURIComponent('/')}`);
+    // Once consent is cleared the same screen is reachable, and sign-in itself still returns a signed-in member home.
+    expect(guard(true, ['(auth)', 'sign-in'])).toBe('/(tabs)/home');
+  });
+});
+
 describe('a consent that is owed keeps the member on the consent screen (T-0062)', () => {
   it('guard sends every route but the consent screen there, and releases the member after acceptance', async () => {
     const { guard } = await layoutFor('preview');
