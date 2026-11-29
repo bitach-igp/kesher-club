@@ -739,3 +739,16 @@ function hex(h: string): string {
   const n = parseInt(h.slice(1, 7), 16);
   return `rgb(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255})`;
 }
+
+describe('the first-time choice is a signed-in place that never outranks consent (T-1113)', () => {
+  it('a signed-in member stays on it, a signed-out one goes to sign-in, an owed consent comes first, and it is not a redirect target', async () => {
+    const { guard } = await layoutFor('preview');
+    expect(guard(true, ['intent'])).toBeUndefined();
+    expect(guard(false, ['intent'])).toBe('/(auth)/sign-in');
+    expect(guard(true, ['intent'], undefined, true)).toBe(`/(auth)/consent?returnTo=${encodeURIComponent('/intent')}`);
+    // The sign-in, consent and profile order is unchanged: signing in still lands on Home, which then decides about the choice.
+    expect(guard(true, ['(auth)', 'sign-in'])).toBe('/(tabs)/home');
+    expect(guard(true, ['(auth)', 'profile'])).toBeUndefined();
+    expect(guard(true, ['(tabs)', 'home'])).toBeUndefined();
+  });
+});

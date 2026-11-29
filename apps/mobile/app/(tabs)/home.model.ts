@@ -11,9 +11,10 @@
 import { format, fromWire, money, type Currency, type Money } from '@kesher/domain';
 import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
 import { PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
+import type { IntentGate } from '../intent.model.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
-import type { Router } from '../../src/navigation.ts';
+import { INTENT_HREF, type Router } from '../../src/navigation.ts';
 
 export type HomeMode = 'loading' | 'ready' | 'error';
 export type TxFilter = 'all' | 'load' | 'p2p' | 'card' | 'fx' | 'payout' | 'other';
@@ -81,6 +82,8 @@ export interface HomeDeps {
   appearanceHref?: string;
   nameHref?: string;
   profileHref?: string;
+  /** T-1113: a first-time member goes to the 'What do you want to do today?' choice once, after Home has loaded. Absent: never. */
+  intent?: Pick<IntentGate, 'shouldShow'>;
 }
 
 // ---- pure views -------------------------------------------------------------------------------
@@ -276,6 +279,14 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         const selected = store.get().selectedAccountId ?? rows[0]?.accountId;
         store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable });
         if (selected) await page(selected);
+        // After the balances are in (so after consent and the profile step, which come before Home); never on an error. A gate that fails answers no.
+        let intro = false;
+        try {
+          intro = deps.intent?.shouldShow() === true;
+        } catch {
+          intro = false;
+        }
+        if (intro) deps.router.replace(INTENT_HREF);
       } catch (e) {
         store.patch({ mode: 'error', error: errorIs(e, { status: 503 }) ? 'common.error.unavailable' : 'common.error.generic' });
       }
