@@ -231,6 +231,19 @@ export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(mar
       const r = await run(() => client.get('/admin/referrals', { query: cursor ? { cursor } : {} }));
       return { items: r.items.map((x) => ({ code: x.code, ambassadorPartyId: x.ambassadorPartyId, createdAt: x.createdAt, signUps: x.signUps, verified: x.verified, firstTransfer: x.firstTransfer })), ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}) };
     },
+    async listQualifications(cursor) {
+      const r = await run(() => client.get('/admin/qualifications', { query: cursor ? { cursor } : {} }));
+      return { items: r.items.map((x) => ({ partyId: x.partyId, requestedAt: x.requestedAt, category: x.category, program: x.program, israelConnection: x.israelConnection })), ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}) };
+    },
+    async decideQualification(partyId, input) {
+      const r = await run(() =>
+        client.post('/admin/qualifications/{id}/decisions', {
+          path: { id: partyId },
+          body: { status: input.status, ...(input.basis ? { basis: input.basis } : {}), ...(input.evidenceRef ? { evidenceRef: input.evidenceRef } : {}), ...(input.reasonCode ? { reasonCode: input.reasonCode as 'other' } : {}), ...(input.note ? { note: input.note } : {}) },
+        }),
+      );
+      return { status: r.status, revision: r.revision };
+    },
     async listAlerts() {
       return (await run(() => client.get('/admin/alerts'))).items.map(alert);
     },

@@ -308,6 +308,13 @@
     "turnOnTrigger": "Owner and counsel decide ambassador rules (T-1111) and the identity migration 0010 is applied on real Postgres"
   },
   {
+    "key": "phase1.qualification",
+    "defaultProd": false,
+    "owner": "Kathleen",
+    "gates": "Staff review of a recipient's qualification: a member asks for a review, compliance staff decide (verified, rejected, needs_more); gates no money (T-1107)",
+    "turnOnTrigger": "Owner decides evidence kinds and who may decide (T-1112), the evidence list in code is filled, and the identity migration 0011 is applied on real Postgres"
+  },
+  {
     "key": "ui.hebrew",
     "defaultProd": true,
     "owner": "Kathleen",

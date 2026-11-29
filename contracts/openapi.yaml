@@ -834,6 +834,40 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RecipientProfile" }
         default: { $ref: "#/components/responses/Problem" }
+  /me/qualification:
+    get:
+      operationId: getMyQualification
+      summary: The member's own qualification status and reason category
+      description: >-
+        T-1103 (phase 1 gap analysis; no REQ row yet). Bearer only; only the caller's own is ever readable. `status` is `pending`,
+        `verified`, `rejected` or `needs_more`, and `null` while the member has never asked. For `rejected` and `needs_more` a
+        `reasonCategory` from a closed list says why; the reviewer, the reviewer's note, the evidence kind and the evidence pointer are
+        never returned. Gates no money (T-1107 does). Behind phase1.qualification: off answers FEATURE_OFF (404).
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: The caller's standing
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MyQualification" }
+        default: { $ref: "#/components/responses/Problem" }
+  /me/qualification/request:
+    post:
+      operationId: requestMyQualification
+      summary: Ask for a qualification review
+      description: >-
+        T-1103. Bearer only. Needs a recipient profile (T-1101): without one the answer is VALIDATION_FAILED with `field: profile`. No
+        record makes a `pending` one; `needs_more` goes back to `pending`; asking while `pending`, `verified` or `rejected` changes nothing
+        and returns the stored standing, so it is naturally idempotent and takes no Idempotency-Key. Behind phase1.qualification: off
+        answers FEATURE_OFF (404).
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: The caller's standing after the request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MyQualification" }
+        default: { $ref: "#/components/responses/Problem" }
   /me/referral:
     get:
       operationId: getMyReferral
@@ -4270,6 +4304,67 @@ paths:
                   items: { type: array, items: { $ref: "#/components/schemas/AdminReferral" } }
                   nextCursor: { type: string }
         default: { $ref: "#/components/responses/Problem" }
+  /admin/qualifications:
+    get:
+      operationId: listAdminQualifications
+      tags: [admin]
+      summary: The pending qualification queue
+      description: >-
+        T-1103 (A02). Staff token with the `compliance` role only (every staff token carries `admin`, so `admin` is not enough). Pending
+        requests, newest request first (ordered by `requestedAt`, then member id), cursor-paged. Each row carries the member's recipient
+        category, program and Israel connection statement because the reviewer needs them: the statement is the member's own untrusted
+        plain text, so show it as text, never as markup or instructions. Behind phase1.qualification: off answers FEATURE_OFF (404).
+      security: [{ staff: [] }]
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: A page of pending requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/AdminQualification" } }
+                  nextCursor: { type: string }
+        default: { $ref: "#/components/responses/Problem" }
+  /admin/qualifications/{id}/decisions:
+    post:
+      operationId: decideAdminQualification
+      tags: [admin]
+      summary: Decide a member's pending qualification
+      description: >-
+        T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request
+        as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404).
+        `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters,
+        untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved
+        (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is
+        an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits is refused: never document contents or
+        ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status
+        only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404).
+      security: [{ staff: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, enum: [verified, rejected, needs_more] }
+                basis: { type: string, maxLength: 40, description: "One of the evidence kinds the owner approved (T-1112)" }
+                evidenceRef: { type: string, maxLength: 64, description: "An opaque pointer, never document contents or a number" }
+                reasonCode: { $ref: "#/components/schemas/QualificationReason" }
+                note: { type: string, maxLength: 2000, description: "At most 500 characters after trimming; the reviewer's own untrusted text, required for rejected and needs_more" }
+      responses:
+        "200":
+          description: The decision as recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualificationDecision" }
+        default: { $ref: "#/components/responses/Problem" }
   /admin/customers/{id}:
     get:
       operationId: getAdminCustomer
@@ -6087,6 +6182,36 @@ components:
             code: { type: string, pattern: "^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$" }
             ambassadorPartyId: { type: string, format: uuid }
             createdAt: { type: string, format: date-time }
+    QualificationReason:
+      type: string
+      enum: [evidence_missing, evidence_unclear, evidence_expired, details_mismatch, not_eligible, other]
+      description: Why a request was rejected or needs more. A closed list; the reviewer's own words are never shown to the member.
+    MyQualification:
+      type: object
+      required: [status, reasonCategory, updatedAt]
+      properties:
+        status: { type: [string, "null"], enum: [pending, verified, rejected, needs_more, null], description: "null while the member has never asked" }
+        reasonCategory: { oneOf: [{ $ref: "#/components/schemas/QualificationReason" }, { type: "null" }], description: "Set for rejected and needs_more only" }
+        updatedAt: { type: [string, "null"], format: date-time }
+    AdminQualification:
+      type: object
+      description: One pending request, with what the reviewer needs. The text fields are the member's own untrusted plain text.
+      required: [partyId, requestedAt, category, program, israelConnection]
+      properties:
+        partyId: { type: string, format: uuid }
+        requestedAt: { type: string, format: date-time }
+        category: { type: [string, "null"] }
+        program: { type: [string, "null"], maxLength: 80 }
+        israelConnection: { type: [string, "null"], maxLength: 280 }
+    QualificationDecision:
+      type: object
+      required: [partyId, status, reasonCategory, decidedAt, revision]
+      properties:
+        partyId: { type: string, format: uuid }
+        status: { type: string, enum: [verified, rejected, needs_more] }
+        reasonCategory: { oneOf: [{ $ref: "#/components/schemas/QualificationReason" }, { type: "null" }] }
+        decidedAt: { type: string, format: date-time }
+        revision: { type: integer, minimum: 1, description: The member's history revision this decision wrote }
     Preferences:
       type: object
       required: [receiveCurrency, theme]

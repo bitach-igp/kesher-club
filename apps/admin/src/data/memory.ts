@@ -83,6 +83,7 @@ const seedFlags = (): FlagState[] => (flagsRegistry as { key: string; defaultPro
 export function memoryAdminData(): AdminData {
   const customers = seedCustomers();
   const alerts = seedAlerts(customers);
+  const pendingQualifications = [{ partyId: customers[0]!.partyId, requestedAt: T0, category: 'yeshiva_student', program: 'Mir', israelConnection: 'My brother serves in the army and I study in Jerusalem.' }];
   const complaints = seedComplaints(customers);
   const bindings = seedBindings();
   const flags = seedFlags();
@@ -173,6 +174,18 @@ export function memoryAdminData(): AdminData {
       Object.assign(a, { status: decision, decidedBy: by.subject, decidedAt: now.toISOString(), note });
       log(by, `alert.${decision}`, id, now, note);
       return structuredClone(a);
+    },
+    async listQualifications() {
+      return {
+        items: pendingQualifications.map((q) => ({ ...q })),
+      };
+    },
+    async decideQualification(partyId, input, by) {
+      const i = pendingQualifications.findIndex((q) => q.partyId === partyId);
+      if (i < 0) throw new AdminDataError('NOT_FOUND', 'No qualification request for this member');
+      pendingQualifications.splice(i, 1);
+      log(by, `qualification.${input.status}`, partyId, new Date(T0));
+      return { status: input.status, revision: 2 };
     },
     async listReferrals() {
       return {
