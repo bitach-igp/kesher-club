@@ -51,6 +51,15 @@ describe('API and worker config (T-0020)', () => {
     }
   });
 
+  it('RECIPIENT_CONTEXT_THRESHOLD_*_MINOR (T-1105) are optional and, when set, a positive whole number of minor units', () => {
+    const c = loadApiConfig(env);
+    expect([c.RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR, c.RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR]).toEqual([undefined, undefined]);
+    expect(loadApiConfig({ ...env, RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR: '50000', RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR: '15000' }).RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR).toBe('50000');
+    for (const bad of ['0', '-1', '1.5', '1e3', ' 5', '05', '1234567890123456', 'abc']) {
+      expect(thrown(() => loadApiConfig({ ...env, RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR: bad })).invalid.join(' '), bad).toContain('RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR');
+    }
+  });
+
   it('the worker needs everything but the port', () => {
     const { PORT: _port, ...workerEnv } = env;
     expect(loadWorkerConfig(workerEnv).MARKET).toBe('IL');

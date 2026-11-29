@@ -4,11 +4,11 @@
 // sheet shows both amounts from the transfer itself (T-0516). T-0530: the sheet names the recipient as the API
 // resolved them ("Avi E.", or "a Kesher member"), never by id.
 import { useEffect } from 'react';
-import { Banner, Button, Card, Screen, Txt } from '../../src/components/index.ts';
+import { Banner, Button, Card, ListRow, Screen, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
 import { usePayModel } from './index.tsx';
-import { convertedTo, formatMoney, parseAmount, recipientLabel, type PayModel } from './pay.model.ts';
+import { CONTEXT_CATEGORIES, CONTEXT_CONNECTION_MAX, convertedTo, formatMoney, parseAmount, recipientLabel, type PayModel } from './pay.model.ts';
 
 export default function ConfirmScreen() {
   return <ConfirmView model={usePayModel()} />;
@@ -22,6 +22,7 @@ export function ConfirmView({ model }: { model: PayModel }) {
     model.openConfirm();
     void model.resolveRecipient();
     void model.previewSend();
+    void model.loadContext();
     return () => model.closeConfirm();
   }, [model]);
   const parsed = parseAmount(s.amountText, s.currency);
@@ -61,6 +62,30 @@ export function ConfirmView({ model }: { model: PayModel }) {
             {t('pay.confirm.theyReceived', locale)}
           </Txt>
           <Txt variant="headline">{formatMoney(received, locale)}</Txt>
+        </Card>
+      ) : null}
+      {s.context.enabled && !done && !held ? (
+        <Card testID="confirm-context">
+          <Txt variant="headline">{t('pay.context.title', locale)}</Txt>
+          <Txt variant="caption" tone="secondary">
+            {t(s.context.required ? 'pay.context.required' : 'pay.context.optional', locale)}
+          </Txt>
+          <Txt variant="caption" tone="secondary">
+            {t('pay.context.category', locale)}
+          </Txt>
+          {CONTEXT_CATEGORIES.map((c, i) => (
+            <ListRow key={c} title={t(`profile.category.${c}`, locale)} {...(s.context.category === c ? { trailing: '✓' } : {})} onPress={() => model.setContextCategory(c)} accessibilityState={{ selected: s.context.category === c }} accessibilityLabel={t(`profile.category.${c}`, locale)} testID={`context-category-${c}`} last={i === CONTEXT_CATEGORIES.length - 1} />
+          ))}
+          {s.context.problem === 'category' ? (
+            <Txt variant="caption" tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
+              {t('pay.context.problem.category', locale)}
+            </Txt>
+          ) : null}
+          {/* The sender's own words about someone else: plain text, one line, shown only as text. */}
+          <TextField label={t('pay.context.connection.label', locale)} helper={t('pay.context.connection.helper', locale)} value={s.context.israelConnection} onChangeText={model.setContextConnection} maxLength={CONTEXT_CONNECTION_MAX} {...(s.context.problem === 'israelConnection' ? { error: t('pay.context.problem.israelConnection', locale) } : {})} testID="context-connection" />
+          <Txt variant="caption" tone="secondary" testID="context-count">
+            {t('pay.context.connection.count', locale, { count: model.contextCount(), max: CONTEXT_CONNECTION_MAX })}
+          </Txt>
         </Card>
       ) : null}
       {s.note ? (

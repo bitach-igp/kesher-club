@@ -61,7 +61,7 @@ export function p2pHandlers(send: P2pSendService, stepUp: StepUpService, flags: 
       assertNotRestricted(p, 'p2p_send', req.now);
       if (!(await flags.isOn(P2P_FLAG))) throw new DomainError('FEATURE_OFF', 'Member transfers are not enabled yet');
       const key = requireIdempotencyKey(req);
-      return created(await send.send(p.partyId, req.body, key, req.now));
+      return created(await send.send(p.partyId, req.body, key, req.now, { requireContext: true }));
     }),
     previewTransfer: route(async (req) => {
       const p = requirePrincipal(req);
