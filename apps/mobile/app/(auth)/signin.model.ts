@@ -23,6 +23,8 @@ export interface SignInState {
   error?: CopyKey | undefined;
   /** Set after a recovery sign-in: 24 h restriction (REQ-AUTH-003). */
   recoveryHold: boolean;
+  /** An optional referral code (T-1110), typed or carried by a link. Sent once, with the sign-up's passkey step; never shown back as known or unknown. */
+  referralCode: string;
 }
 
 export interface SignInDeps {
@@ -40,6 +42,8 @@ export interface SignInDeps {
   gate?: ConsentGate | undefined;
   /** The profile step (T-1102): after consent and before home (and so KYC), only when the API says it is unset and the flag is on. */
   profile?: Pick<RecipientProfileApi, 'get'> | undefined;
+  /** A referral code a link carried (`sign-in?ref=`): it pre-fills the sign-up field. */
+  referralCode?: string | undefined;
 }
 
 const E164 = /^\+[1-9]\d{6,14}$/;
@@ -51,7 +55,10 @@ export const normalisePhone = (raw: string): string => {
   return digits.startsWith('+') ? `+${digits.slice(1).replace(/\+/g, '')}` : digits.replace(/\+/g, '');
 };
 
-const initial: SignInState = { mode: 'passkey', purpose: 'register', phone: '', code: '', attemptsLeft: 0, busy: false, recoveryHold: false };
+const initial: SignInState = { mode: 'passkey', purpose: 'register', phone: '', code: '', attemptsLeft: 0, busy: false, recoveryHold: false, referralCode: '' };
+
+/** What is kept of a typed or linked code: no spaces, upper case, at most 12 characters (8 plus room for a hyphen). The server decides whether it is a code. */
+export const cleanReferralCode = (raw: string | undefined): string => (raw ?? '').replace(/\s/g, '').toUpperCase().slice(0, 12);
 
 export interface SignInModel {
   store: Store<SignInState>;
@@ -61,6 +68,7 @@ export interface SignInModel {
   backToPasskey(): void;
   setPhone(phone: string): void;
   setCode(code: string): void;
+  setReferralCode(code: string): void;
   sendCode(): Promise<void>;
   resendCode(): Promise<void>;
   submitCode(): Promise<void>;
@@ -68,7 +76,8 @@ export interface SignInModel {
 }
 
 export function createSignInModel(deps: SignInDeps): SignInModel {
-  const store = createStore<SignInState>(initial);
+  const start: SignInState = { ...initial, referralCode: cleanReferralCode(deps.referralCode) };
+  const store = createStore<SignInState>(start);
   const home = deps.homeHref ?? '/';
 
   const fail = (error: CopyKey, extra: Partial<SignInState> = {}) => store.patch({ busy: false, error, ...extra });
@@ -120,7 +129,7 @@ export function createSignInModel(deps: SignInDeps): SignInModel {
     },
 
     backToPasskey() {
-      store.set({ ...initial });
+      store.set({ ...start });
     },
 
     setPhone(phone) {
@@ -129,6 +138,10 @@ export function createSignInModel(deps: SignInDeps): SignInModel {
 
     setCode(code) {
       store.patch({ code: code.replace(/\D/g, '').slice(0, 6), error: undefined });
+    },
+
+    setReferralCode(code) {
+      store.patch({ referralCode: cleanReferralCode(code) });
     },
 
     async sendCode() {
@@ -175,11 +188,12 @@ export function createSignInModel(deps: SignInDeps): SignInModel {
       store.patch({ busy: true, error: undefined });
       try {
         // A recovery verification's otp-session enrols through the recovery ceremony (REQ-AUTH-003).
-        const purpose = store.get().purpose;
-        const start = await deps.api.registerPasskey({ purpose, ...(deps.deviceName ? { deviceName: deps.deviceName } : {}) });
-        if (!start.options) return fail('verify.passkey.failed');
-        const response = await deps.authenticator.create(start.options);
-        const done = await deps.api.registerPasskey({ purpose, response });
+        const { purpose, referralCode } = store.get();
+        const first = await deps.api.registerPasskey({ purpose, ...(deps.deviceName ? { deviceName: deps.deviceName } : {}) });
+        if (!first.options) return fail('verify.passkey.failed');
+        const response = await deps.authenticator.create(first.options);
+        // A referral code rides only on a brand-new account's last step; a recovery never carries one.
+        const done = await deps.api.registerPasskey({ purpose, response, ...(purpose === 'register' && referralCode ? { referralCode } : {}) });
         if (!done.tokens) return fail('verify.passkey.failed');
         finish(done.tokens);
       } catch (e) {

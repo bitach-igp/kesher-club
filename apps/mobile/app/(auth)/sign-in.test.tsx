@@ -27,4 +27,14 @@ describe('M03 screen', () => {
     expect(screen.getByTestId('screen-recovery')).toBeTruthy();
     expect(screen.getByTestId('signin-phone')).toBeTruthy();
   });
+
+  it('shows an optional referral field on sign-up only, prefilled from a link, in both languages (T-1110)', async () => {
+    const model = createSignInModel({ api, authenticator: fakeAuthenticator(), session: memorySession('test-install'), router: memoryRouter(), now: () => new Date(), locale: 'en', referralCode: 'abcd2345' });
+    render(<SignInView model={model} />);
+    expect(screen.queryByTestId('signin-referral')).toBeNull();
+    await act(async () => model.startSignUp());
+    expect((screen.getByTestId('signin-referral') as HTMLInputElement).value).toBe('ABCD2345');
+    await act(async () => model.cantUsePasskey());
+    expect(screen.queryByTestId('signin-referral')).toBeNull();
+  });
 });

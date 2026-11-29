@@ -1104,6 +1104,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/admin/referrals": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Every referral code with its counts
+         * @description T-1110 (A01). Staff token only. Newest code first, cursor-paged. Each row is a code, the ambassador's party id (open Customer 360 for the person) and the same three counts the ambassador sees. It never lists the people who signed up. Behind growth.referral: off answers FEATURE_OFF (404).
+         */
+        readonly get: operations["listAdminReferrals"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/admin/staff-grants/{id}/approve": {
         readonly parameters: {
             readonly query?: never;
@@ -2960,6 +2980,46 @@ export interface paths {
         readonly patch: operations["updateRecipientProfile"];
         readonly trace?: never;
     };
+    readonly "/me/referral": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The member's own referral code and what it has brought in
+         * @description T-1110 (phase 1 gap analysis; no REQ row yet). Bearer only; only the caller's own. `code` is `null` until the member makes one, and a read makes nothing. The counts are all an ambassador ever sees: `signUps` (new members who signed up with the code), `verified` (how many of them hold an approved T1 identity check or higher) and `firstTransfer` (how many have a settled person-to-person send of their own). Never a referred person's name, phone, amount or id. Attribution only: nothing is paid or promised (compensation is T-1111). Behind growth.referral: off answers FEATURE_OFF (404).
+         */
+        readonly get: operations["getMyReferral"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/me/referral/code": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Get the member's referral code, making it on first use
+         * @description T-1110. Bearer only; moves no money. Any active member has ONE code: the first call makes it and every later call returns the same one, so no Idempotency-Key is needed and two simultaneous first calls end with one code. The code is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no I, O, 0, 1), random and unique; it is shown and typed case-insensitively, with an optional space or hyphen. A member who is not active answers FORBIDDEN (403). Behind growth.referral: off answers FEATURE_OFF (404).
+         */
+        readonly post: operations["createMyReferralCode"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/memberships": {
         readonly parameters: {
             readonly query?: never;
@@ -3852,6 +3912,14 @@ export interface components {
             /** @enum {string} */
             readonly market: "US" | "IL";
             readonly name: string;
+        };
+        /** @description One code for staff */
+        readonly AdminReferral: components["schemas"]["ReferralCounts"] & {
+            /** Format: uuid */
+            readonly ambassadorPartyId: string;
+            readonly code: string;
+            /** Format: date-time */
+            readonly createdAt: string;
         };
         readonly AgentConsent: {
             /** @description From the client's own metadata document; shown as text, never followed without the member's tap. */
@@ -5039,6 +5107,11 @@ export interface components {
             /** @enum {string} */
             readonly role: "staff" | "finance" | "admin";
         };
+        /** @description The caller's code (null until made) and its counts */
+        readonly MyReferral: components["schemas"]["ReferralCounts"] & {
+            /** @description 8 characters, upper case; null until the member makes one */
+            readonly code: string | null;
+        };
         readonly OAuthError: {
             /** @enum {string} */
             readonly error: "invalid_request" | "invalid_grant" | "unsupported_grant_type" | "invalid_target";
@@ -5134,6 +5207,8 @@ export interface components {
              * @enum {string}
              */
             readonly purpose: "register" | "recovery";
+            /** @description Optional (T-1110): a referral code the new member typed or a link carried, sent with the step that carries `response`. It is recorded once on a brand-new account and ignored for an existing one or a recovery. An unknown, malformed or own code, a second code, or growth.referral being off changes nothing and the answer is identical, so it never tells the caller whether the code existed. Ignored values never fail sign-up. */
+            readonly referralCode?: string;
             /** @description The authenticator's registration response; omit to receive options */
             readonly response?: Record<string, never>;
         };
@@ -5435,6 +5510,15 @@ export interface components {
         };
         readonly RecordedConsents: {
             readonly accepted: readonly components["schemas"]["ConsentRecord"][];
+        };
+        /** @description What a code has brought in. Counts only; nobody who signed up is ever named. */
+        readonly ReferralCounts: {
+            /** @description Of those */
+            readonly firstTransfer: number;
+            /** @description New members who signed up carrying the code */
+            readonly signUps: number;
+            /** @description Of those */
+            readonly verified: number;
         };
         /** @description A request link the caller made. Never carries the token after it was created. */
         readonly RequestLink: {
@@ -7605,6 +7689,33 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["PriceRule"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listAdminReferrals: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: components["parameters"]["Cursor"];
+                readonly limit?: components["parameters"]["Limit"];
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description A page of codes */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly components["schemas"]["AdminReferral"][];
+                        readonly nextCursor?: string;
+                    };
                 };
             };
             readonly default: components["responses"]["Problem"];
@@ -10494,6 +10605,48 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RecipientProfile"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getMyReferral: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The caller's code (or null) and the counts */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MyReferral"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly createMyReferralCode: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The member's code and its counts */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MyReferral"];
                 };
             };
             readonly default: components["responses"]["Problem"];

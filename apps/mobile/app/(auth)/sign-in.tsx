@@ -8,7 +8,7 @@ import { useNow } from '../../src/clock.ts';
 import { useConsentGate } from '../../src/consent.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
-import { useRouter } from '../../src/navigation.ts';
+import { useParams, useRouter } from '../../src/navigation.ts';
 import { useAuthenticator } from '../../src/passkeys.ts';
 import { useSession } from '../../src/session.ts';
 import { useTheme } from '../../src/theme.ts';
@@ -22,7 +22,8 @@ export function useSignInModel(): SignInModel {
   const now = useNow();
   const locale = useLocale();
   const gate = useConsentGate();
-  return useMemo(() => createSignInModel({ api: api.auth, legal: api.legal, profile: api.recipientProfile, gate, authenticator, session, router, now, locale }), [api, gate, authenticator, session, router, now, locale]);
+  const referralCode = useParams()['ref'];
+  return useMemo(() => createSignInModel({ api: api.auth, legal: api.legal, profile: api.recipientProfile, gate, authenticator, session, router, now, locale, referralCode }), [api, gate, authenticator, session, router, now, locale, referralCode]);
 }
 
 /** Route component: builds the model from the app contexts. */
@@ -82,6 +83,17 @@ export function SignInView({ model }: { model: SignInModel }) {
           autoComplete="tel"
           testID="signin-phone"
         />
+        {signup ? (
+          <TextField
+            label={t('signin.referral.label', locale)}
+            helper={t('signin.referral.helper', locale)}
+            value={s.referralCode}
+            onChangeText={model.setReferralCode}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            testID="signin-referral"
+          />
+        ) : null}
         <Button label={t(signup ? 'signin.switch.toRecovery' : 'signin.switch.toSignup', locale)} variant="tertiary" onPress={signup ? model.cantUsePasskey : model.startSignUp} />
       </Screen>
     );

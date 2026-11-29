@@ -227,6 +227,10 @@ export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(mar
         throw e;
       }
     },
+    async listReferrals(cursor) {
+      const r = await run(() => client.get('/admin/referrals', { query: cursor ? { cursor } : {} }));
+      return { items: r.items.map((x) => ({ code: x.code, ambassadorPartyId: x.ambassadorPartyId, createdAt: x.createdAt, signUps: x.signUps, verified: x.verified, firstTransfer: x.firstTransfer })), ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}) };
+    },
     async listAlerts() {
       return (await run(() => client.get('/admin/alerts'))).items.map(alert);
     },

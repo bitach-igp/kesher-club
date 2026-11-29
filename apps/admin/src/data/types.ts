@@ -269,6 +269,16 @@ export interface PlanVersionInput {
   reason: string;
 }
 
+/** One referral code for staff (T-1110): counts only; the people who signed up are never listed. */
+export interface ReferralRow {
+  code: string;
+  ambassadorPartyId: string;
+  createdAt: string;
+  signUps: number;
+  verified: number;
+  firstTransfer: number;
+}
+
 export interface AdminActor {
   subject: string;
   roles: readonly string[];
@@ -277,6 +287,8 @@ export interface AdminActor {
 export interface AdminData {
   searchCustomers(query: string): Promise<CustomerSummary[]>;
   getCustomer(partyId: string): Promise<CustomerRecord | undefined>;
+
+  listReferrals(cursor?: string): Promise<{ items: ReferralRow[]; nextCursor?: string | undefined }>;
 
   listAlerts(): Promise<Alert[]>;
   decideAlert(id: string, decision: 'cleared' | 'escalated' | 'in_review', by: AdminActor, note: string, now: Date): Promise<Alert>;

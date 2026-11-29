@@ -444,7 +444,7 @@ Scoped 2026-11-25 from the founder's phase 1 rollout notes; see `docs/ops/phase-
 | [T-1107](T-1107.md) | LED | The ledger carries the chain sender, organization, recipient's account, and a send to a qualifying recipient follows it | — | later · phase 1 gap analysis |
 | [T-1108](T-1108.md) | BIL | Donor receipts: a receipt port with a simulator, and a receipt record per qualifying send | — | later · phase 1 gap analysis |
 | [T-1109](T-1109.md) | PAY | Ask for money from someone who is not a member yet: a request link and a text invite | — | built, dark behind `phase1.requestLink` · PR pending |
-| [T-1110](T-1110.md) | GRO | Referral codes and attribution: a street ambassador's code credits the sign-ups that used it (no pay, no tiers) | — | later · phase 1 gap analysis |
+| [T-1110](T-1110.md) | GRO | Referral codes and attribution: a street ambassador's code credits the sign-ups that used it (no pay, no tiers) | — | built, dark behind `growth.referral` · PR pending |
 | [T-1111](T-1111.md) | GRO | Needs owner and counsel decision: ambassador compensation, tracking and the rules for a street, referral-driven model | — | needs owner decision |
 | [T-1112](T-1112.md) | ID | Needs owner decision: onboarding and KYC by category: documents, minors, Israeli ID types, IDF IDs and what Crowded will bank | — | needs owner decision |
 | [T-1113](T-1113.md) | UX | Home: a 'What do you want to do today?' choice that starts a send or a receive | — | later · phase 1 gap analysis |

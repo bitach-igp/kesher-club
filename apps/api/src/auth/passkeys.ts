@@ -22,6 +22,13 @@ export interface RegisterInput {
   response?: PasskeyRegistrationResponse;
   /** Set by RecoveryService: the ceremony re-keys an existing account. */
   recoveryFor?: string;
+  /** A referral code the new member carried (T-1110): untrusted, optional, only read for a brand-new account. */
+  referralCode?: unknown;
+}
+
+/** What sign-up needs of the referral feature: record the code once, never throw, never tell the caller anything. */
+export interface ReferralAttributor {
+  attribute(partyId: string, code: unknown, now: Date): Promise<void>;
 }
 
 export interface RegisterResult {
@@ -53,18 +60,21 @@ export class PasskeyService {
   private readonly tokens: TokenService;
   private readonly clock: Clock;
   private readonly otp: OtpService | undefined;
+  private readonly referral: ReferralAttributor | undefined;
   constructor(
     port: AuthPort,
     repo: IdentityRepository,
     tokens: TokenService,
     clock: Clock,
     otp?: OtpService,
+    referral?: ReferralAttributor,
   ) {
     this.port = port;
     this.repo = repo;
     this.tokens = tokens;
     this.clock = clock;
     this.otp = otp;
+    this.referral = referral;
   }
 
   private staleBefore(now: Date): string {
@@ -104,6 +114,7 @@ export class PasskeyService {
       if (await this.repo.findUserByPhone(phone)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'An account with this phone already exists; sign in or recover');
       partyId = randomUUID();
       await this.repo.createUser({ partyId, phone, status: 'active', roles, createdAt: now.toISOString() });
+      if (input.referralCode !== undefined) await this.referral?.attribute(partyId, input.referralCode, now);
     }
 
     const stored: StoredPasskey = { credentialId: cred.credentialId, partyId, publicKey: cred.publicKey, counter: cred.counter, deviceId: input.deviceId, deviceName: input.deviceName, createdAt: now.toISOString() };
