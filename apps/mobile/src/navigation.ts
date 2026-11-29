@@ -6,6 +6,9 @@ import type { CopyKey } from './i18n.ts';
 
 export type Href = string;
 
+/** The 'What do you want to do today?' choice (T-1113): outside the tabs, so it has no tab bar and the member leaves it with Skip to home. */
+export const INTENT_HREF = '/intent';
+
 export interface Router {
   push(href: Href): void;
   replace(href: Href): void;
