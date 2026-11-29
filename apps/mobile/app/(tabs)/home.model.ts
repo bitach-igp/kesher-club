@@ -9,7 +9,8 @@
 // member's tier still lacks: a T1 member is told about the card, never that payments are locked. T-0532: a
 // "Your name" row reads the name others see, or "Not set", and opens the screen that sets it.
 import { format, fromWire, money, type Currency, type Money } from '@kesher/domain';
-import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
+import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
+import { PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import type { Router } from '../../src/navigation.ts';
@@ -57,6 +58,8 @@ export interface HomeState {
   proposalsWaiting: number;
   /** The name others see when they pay the member (T-0532): "Avi E.", or undefined while none is set or unknown. */
   displayName?: string | undefined;
+  /** The Israel profile row (T-1102) shows only while the profile surface answers (`phase1.recipientProfile` on); FEATURE_OFF or any failure hides it. */
+  profileAvailable: boolean;
 }
 
 export interface HomeDeps {
@@ -66,6 +69,7 @@ export interface HomeDeps {
   status?: StatusApi;
   proposals?: Pick<ProposalsApi, 'list'>;
   displayName?: Pick<DisplayNameApi, 'get'>;
+  recipientProfile?: Pick<RecipientProfileApi, 'get'>;
   router: Router;
   now: () => Date;
   locale?: Locale;
@@ -76,6 +80,7 @@ export interface HomeDeps {
   receiveInHref?: string;
   appearanceHref?: string;
   nameHref?: string;
+  profileHref?: string;
 }
 
 // ---- pure views -------------------------------------------------------------------------------
@@ -215,6 +220,7 @@ export const fmt = (m: Money, locale: Locale): string => format(m, intlLocale(lo
 export interface HomeModel {
   store: Store<HomeState>;
   load(): Promise<void>;
+  goProfile(): void;
   selectAccount(id: string): Promise<void>;
   setFilter(f: TxFilter): void;
   setQuery(q: string): void;
@@ -239,7 +245,7 @@ export interface HomeModel {
 
 export function createHomeModel(deps: HomeDeps): HomeModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0 });
+  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false });
   const page = async (accountId: string, cursor?: string): Promise<void> => {
     try {
       const p = await deps.wallet.listTransactions(accountId, cursor);
@@ -264,9 +270,11 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         const waiting = deps.proposals ? await deps.proposals.list('pending').then((r) => r.items.length).catch(() => 0) : 0;
         // Likewise the name: unknown reads as not set, and the balances still show.
         const displayName = deps.displayName ? await deps.displayName.get().then((d) => d.displayName).catch(() => undefined) : undefined;
+        // Likewise the Israel profile: only a successful read (flag on) shows its Settings row.
+        const profileAvailable = deps.recipientProfile ? await deps.recipientProfile.get().then(() => true, () => false) : false;
         const rows = purseRows(accounts.items);
         const selected = store.get().selectedAccountId ?? rows[0]?.accountId;
-        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName });
+        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable });
         if (selected) await page(selected);
       } catch (e) {
         store.patch({ mode: 'error', error: errorIs(e, { status: 503 }) ? 'common.error.unavailable' : 'common.error.generic' });
@@ -341,6 +349,9 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
     },
     goName() {
       deps.router.push(deps.nameHref ?? '/settings/name');
+    },
+    goProfile() {
+      deps.router.push(deps.profileHref ?? PROFILE_SETTINGS_HREF);
     },
     goCard() {
       deps.router.push(deps.cardHref ?? '/card');

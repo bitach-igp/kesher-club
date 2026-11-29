@@ -6,7 +6,7 @@
 // never blocks sign-up. With the flag on there is no skip: a category is required to continue; program and statement are
 // optional. A failed read for any other reason is not a reason to trap the member: they can retry or continue.
 // The text is the member's own and untrusted: it is held and shown as plain text, kept on a failure, and never echoed
-// back in an error (the API names a `field`, never the text). One line only: line breaks and invisible characters are
+// back in an error (the API names a `field`, never the text). One line only: line breaks, tabs and invisible characters are
 // dropped as they are typed, because the API refuses them.
 import { errorIs, type RecipientCategory, type RecipientProfile, type RecipientProfileApi } from '../../src/api.ts';
 import { safeReturnTo } from '../../src/consent.ts';
@@ -36,6 +36,8 @@ export interface ProfileState {
   problem?: ProfileField | undefined;
   error?: CopyKey | undefined;
   notice?: CopyKey | undefined;
+  /** Onboarding: a save failed for a reason that is not the member's input (network, 5xx, no field named), so they may go on without it. */
+  canSkip: boolean;
 }
 
 export interface ProfileDeps {
@@ -57,11 +59,11 @@ export interface ProfileModel {
   count(): number;
   canContinue(): boolean;
   save(): Promise<void>;
-  /** Onboarding only, offered only when the profile could not be read: carry on without it. */
+  /** Onboarding only, offered when the profile could not be read or a save failed for a reason that is not the member's input: carry on without it. */
   continueWithout(): void;
 }
 
-const cleanText = (v: string): string => v.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '');
+const cleanText = (v: string): string => v.replace(/[\r\n\t\u2028\u2029]+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '');
 const chars = (v: string): number => [...v.normalize('NFC')].length;
 const cap = (v: string, max: number): string => {
   const out = cleanText(v);
@@ -85,7 +87,7 @@ const fieldOf = (e: unknown): ProfileField | undefined => {
 };
 
 export function createProfileModel(deps: ProfileDeps): ProfileModel {
-  const store = createStore<ProfileState>({ mode: 'loading', program: '', israelConnection: '', busy: false });
+  const store = createStore<ProfileState>({ mode: 'loading', program: '', israelConnection: '', busy: false, canSkip: false });
   const onboarding = deps.context === 'onboarding';
   const goOn = () => {
     store.patch({ mode: 'done', busy: false });
@@ -130,7 +132,7 @@ export function createProfileModel(deps: ProfileDeps): ProfileModel {
       const s = store.get();
       if (s.mode !== 'ready' || s.busy) return;
       if (s.category === undefined) return store.patch({ problem: 'category' });
-      store.patch({ busy: true, error: undefined, problem: undefined, notice: undefined });
+      store.patch({ busy: true, error: undefined, problem: undefined, notice: undefined, canSkip: false });
       try {
         const saved = await deps.profile.set({ category: s.category, program: s.program.trim() || null, israelConnection: s.israelConnection.trim() || null });
         if (onboarding) return goOn();
@@ -140,12 +142,14 @@ export function createProfileModel(deps: ProfileDeps): ProfileModel {
         // What was typed stays in the store for the retry.
         if (isFeatureOff(e)) return onboarding ? goOn() : store.patch({ busy: false, mode: 'unavailable' });
         const problem = errorIs(e, { code: 'VALIDATION_FAILED' }) ? fieldOf(e) : undefined;
-        store.patch(problem ? { busy: false, problem } : { busy: false, error: failure(e) });
+        // A refused field is the member's to fix; anything else (offline, 5xx, a 422 naming no field) must not trap sign-up.
+        store.patch(problem ? { busy: false, problem } : { busy: false, error: failure(e), canSkip: onboarding });
       }
     },
 
     continueWithout() {
-      if (onboarding && store.get().mode === 'error') goOn();
+      const s = store.get();
+      if (onboarding && (s.mode === 'error' || (s.mode === 'ready' && s.canSkip))) goOn();
     },
   };
 }

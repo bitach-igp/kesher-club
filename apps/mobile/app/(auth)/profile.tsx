@@ -52,12 +52,13 @@ export function ProfileView({ model, context }: { model: ProfileModel; context: 
     <Screen title={title} {...(context === 'onboarding' ? { subtitle: t('profile.subtitle', locale) } : {})} testID={`screen-profile-${context}`} {...(footer ? { footer } : {})}>
       {s.notice ? <Banner tone="success" body={t(s.notice, locale)} testID="profile-notice" /> : null}
       {s.error ? <Banner tone="danger" body={t(s.error, locale)} action={{ label: t('common.retry', locale), onPress: () => void model.save() }} testID="profile-error" /> : null}
+      {s.canSkip ? <Button label={t('profile.continueWithout', locale)} variant="tertiary" onPress={model.continueWithout} testID="profile-continue-without" /> : null}
       <Txt variant="caption" tone="secondary">
         {t('profile.category.label', locale)}
       </Txt>
       <Card>
         {CATEGORIES.map((c, i) => (
-          <ListRow key={c} title={t(categoryCopy(c), locale)} {...(s.category === c ? { trailing: '✓' } : {})} onPress={() => model.setCategory(c)} accessibilityLabel={t(categoryCopy(c), locale)} testID={`profile-category-${c}`} last={i === CATEGORIES.length - 1} />
+          <ListRow key={c} title={t(categoryCopy(c), locale)} {...(s.category === c ? { trailing: '✓' } : {})} onPress={() => model.setCategory(c)} accessibilityState={{ selected: s.category === c }} accessibilityLabel={t(categoryCopy(c), locale)} testID={`profile-category-${c}`} last={i === CATEGORIES.length - 1} />
         ))}
       </Card>
       {s.problem === 'category' ? (

@@ -145,6 +145,8 @@ describe('the statement', () => {
     await m.load();
     m.setIsraelConnection('a\nb‮c​d\u0007');
     expect(m.store.get().israelConnection).toBe('a bcd');
+    m.setIsraelConnection('a\tb');
+    expect(m.store.get().israelConnection).toBe('a b');
     m.setProgram('x'.repeat(100));
     expect(m.store.get().program).toHaveLength(PROGRAM_MAX);
   });
@@ -208,6 +210,51 @@ describe('failures keep what was typed', () => {
     m.setCategory('other');
     await Promise.all([m.save(), m.save()]);
     expect(sets).toHaveLength(1);
+  });
+});
+
+describe('a failed save never traps sign-up', () => {
+  it.each([
+    ['offline', new TypeError('offline'), 'profile.error.offline'],
+    ['a 5xx', problem(500, 'INTERNAL'), 'profile.error.generic'],
+    ['a 503', problem(503, 'PROVIDER_UNAVAILABLE'), 'common.error.unavailable'],
+    ['a 422 naming no field', problem(422, 'VALIDATION_FAILED'), 'profile.error.generic'],
+  ])('%s: the typed text stays, Continue without it is offered and routes on', async (_n, err, key) => {
+    const { api } = fake(UNSET, [err]);
+    const { m, router } = onboard(api, '/');
+    await m.load();
+    m.setCategory('volunteer');
+    m.setIsraelConnection('my words');
+    expect(m.store.get().canSkip).toBe(false);
+    await m.save();
+    expect(m.store.get()).toMatchObject({ mode: 'ready', error: key, canSkip: true, israelConnection: 'my words', category: 'volunteer' });
+    m.continueWithout();
+    expect(router.current()).toBe('/');
+  });
+
+  it('a refused field is the member to fix: no skip is offered for it', async () => {
+    const { api } = fake(UNSET, [problem(422, 'VALIDATION_FAILED', 'program')]);
+    const { m, router } = onboard(api, '/');
+    await m.load();
+    m.setCategory('other');
+    await m.save();
+    expect(m.store.get()).toMatchObject({ problem: 'program', canSkip: false });
+    m.continueWithout();
+    expect(router.current()).toBe('/(auth)/profile');
+  });
+
+  it('a retry that works clears the offer and saves; a fresh form offers no skip; Settings never does', async () => {
+    const { api } = fake(UNSET, [new TypeError('offline')]);
+    const { m, router } = onboard(api, '/');
+    await m.load();
+    m.setCategory('other');
+    await m.save();
+    await m.save();
+    expect(router.current()).toBe('/');
+    const st = createProfileModel({ profile: fake({ ...UNSET, category: 'other', updatedAt: 'x' }, [new TypeError('offline')]).api, router: memoryRouter('/settings/profile'), context: 'settings' });
+    await st.load();
+    await st.save();
+    expect(st.store.get()).toMatchObject({ error: 'profile.error.offline', canSkip: false });
   });
 });
 
