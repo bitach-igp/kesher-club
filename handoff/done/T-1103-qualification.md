@@ -54,3 +54,21 @@ Steps (from repo root, PowerShell on Windows unless stated):
 
 Expected: step 6 shows 11 identity migrations; steps 8, 9, 18, 26, 27, 28, 29 succeed; steps 10 to 17 fail on a check (an unknown status; pending with a reviewer; verified without an evidence pointer; a 10-digit pointer; a 5-character pointer; rejected without a reason; a history row with no note; an unknown reason category); step 19 fails on the duplicate (party_id, revision) and step 20 on revision 0; steps 21 to 25 fail with permission denied (update, delete and truncate on the history, delete and truncate on the current table); the lock race (step 30) leaves job A with `INSERT 0 1` and job B with `INSERT 0 0`, and step 31 shows `verified` with one history row (revision 1); the no-lock race (step 32) leaves job A with `INSERT 0 1` and job B with a duplicate-key error on `qualification_history_revision_idx`, and step 33 shows one row, revision 1; step 34 lists the pending members newest first; steps 35 to 37 fail (35: permission denied for the primary key `party_id`, the one column club_app cannot update; 36: the `requested_at <= updated_at` check; 37: the evidence pointer check, since `ref-123-45-6789` holds 9 digits split by hyphens); step 38 succeeds (club_app may update `requested_at`, the one a member's resubmit rewrites).
 Report back: the output of every step in a `## Result` section.
+
+## Result
+Outcome: PASS. Every expected outcome seen. Run 2026-11-30 01:07 (Asia/Jerusalem) on Zvi's PC (Docker 29.9.3, postgres:16), runner worktree at f69c9bf. Steps run exactly as listed; a leftover-container removal before step 1 and `docker rm -f kesher-pg` after step 38 were added as housekeeping. Full log: 06-ops\runs\T-1103.log on the PC.
+- 3: roles.sql applied (DO, DO, REVOKE, ALTER ROLE ×7, ALTER DEFAULT PRIVILEGES).
+- 4: `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent. 5: `No migration files to execute` for every schema.
+- 6: `11 | 0011`. 7: `read committed`.
+- 8, 9: `INSERT 0 1`.
+- 10, 11, 12, 15: `violates check constraint "qualification_check1"` (unknown status; pending with reviewer; verified without pointer; rejected without reason).
+- 13, 14: `violates check constraint "qualification_evidence_ref_check"` (10-digit and 5-character pointers).
+- 16: `violates check constraint "qualification_history_check"` (no note). 17: `violates check constraint "qualification_history_reason_code_check"`.
+- 18: `INSERT 0 1`. 19: `duplicate key value violates unique constraint "qualification_history_revision_idx"` (party ...113001, revision 2). 20: `violates check constraint "qualification_history_revision_check"`.
+- 21, 22, 23: `permission denied for table qualification_history`. 24, 25: `permission denied for table qualification`.
+- 26: `UPDATE 1`. 27: `read committed`, COMMIT. 28, 29: `INSERT 0 1`.
+- 30 (lock race): both jobs `read committed`, both took the lock; job A `INSERT 0 1`, job B `INSERT 0 0`, both COMMIT. 31: `verified | 1 | 1:verified`.
+- 32 (no lock): job A `INSERT 0 1`, COMMIT; job B `duplicate key value violates unique constraint "qualification_history_revision_idx"` Key (party ...113004, 1). 33: `1:pending`.
+- 34: one pending member listed (...113001).
+- 35: `permission denied for table qualification` (party_id update). 36: `violates check constraint "qualification_check"` (requested_at <= updated_at). 37: `violates check constraint "qualification_evidence_ref_check"` (`ref-123-45-6789`).
+- 38: `UPDATE 1`.
