@@ -174,6 +174,14 @@ export function memoryAdminData(): AdminData {
       log(by, `alert.${decision}`, id, now, note);
       return structuredClone(a);
     },
+    async listReferrals() {
+      return {
+        items: [
+          { code: 'KM7Q2XDA', ambassadorPartyId: customers[0]!.partyId, createdAt: T0, signUps: 12, verified: 7, firstTransfer: 3 },
+          { code: 'T4HNW9RB', ambassadorPartyId: customers[0]!.partyId, createdAt: '2026-09-01T09:00:00Z', signUps: 0, verified: 0, firstTransfer: 0 },
+        ],
+      };
+    },
     async listComplaints() {
       return structuredClone(complaints);
     },

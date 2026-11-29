@@ -29,6 +29,14 @@ describe('passkey binding (T-0120)', () => {
     ]);
   });
 
+  it('adds a referral code only when one is given (T-1110)', async () => {
+    const { api, bodies } = bound();
+    await api.auth.registerPasskey({ purpose: 'register', response: { id: 'r' }, referralCode: 'ABCD2345' });
+    await api.auth.registerPasskey({ purpose: 'register', response: { id: 'r' } });
+    await api.auth.registerPasskey({ purpose: 'register', response: { id: 'r' }, referralCode: '' });
+    expect(bodies.map((b) => b.body['referralCode'])).toEqual(['ABCD2345', undefined, undefined]);
+  });
+
   it('sends the install id on both sign-in steps', async () => {
     const { api, bodies } = bound();
     await api.auth.authenticatePasskey({});

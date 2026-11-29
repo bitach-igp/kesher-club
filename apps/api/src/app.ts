@@ -27,6 +27,7 @@ import { McpHttp, toolContext } from './mcp/http.ts';
 import { lookup } from 'node:dns/promises';
 import { PreferenceService, preferenceHandlers } from './me/preferences.ts';
 import { RecipientProfileService, recipientProfileHandlers } from './identity/recipient-profile.ts';
+import { ReferralService, referralHandlers } from './referral/referral.ts';
 import { RateService } from './fx/rates.ts';
 import { cardHandlers } from './cards/handlers.ts';
 import { CardService } from './cards/service.ts';
@@ -193,7 +194,7 @@ function buildServices(o: AppOptions) {
 
   const tokens = new TokenService(identity, o.signingKey, { issuer: o.issuer, audience: o.issuer, clock });
   const otp = new OtpService(authPort, identity, clock);
-  const passkeys = new PasskeyService(authPort, identity, tokens, clock, otp);
+  const passkeys = new PasskeyService(authPort, identity, tokens, clock, otp, { attribute: (partyId, code, now) => referral.attribute(partyId, code, now) });
   const stepUp = new StepUpService(authPort, identity, clock);
   const recovery = new RecoveryService(identity, otp, passkeys, tokens, notifyPort, clock);
   const ledger = new PostgresLedger(o.db);
@@ -205,6 +206,7 @@ function buildServices(o: AppOptions) {
   const approvals = new ApprovalService(o.db);
   const audit = new AuditService(o.db);
   const flags: FeatureFlags = o.flags ?? new FlagService(o.db, approvals, audit, simulatorFlipGuard(o));
+  const referral = new ReferralService({ db: o.db, identity, flags });
   const pii = o.pii ?? createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
   const socialLinks = new SocialLinks({ identity, pii, clock });
   const social = new SocialSignIn({ db: o.db, flags, port: () => o.registry.resolve<FederatedIdPPort>('federated-idp', o.market), identity, tokens, clock, events: passkeys.events });
@@ -342,7 +344,7 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
-  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, recipients, recipientInvites, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, recipients, recipientInvites, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
@@ -462,6 +464,7 @@ export function createApp(o: AppOptions): App {
     ...displayNameHandlers(s.displayNames),
     ...fundingDetailsHandlers(s.fundingDetails),
     ...recipientProfileHandlers(s.recipientProfile),
+    ...referralHandlers(s.referral),
     ...legalHandlers(new LegalService(o.db)),
     ...legalAdminHandlers(new LegalAdmin(o.db, s.approvals, s.audit)),
     ...oauthHandlers({ authorize: s.authorize, cfg: s.oauthConfig, jwks: () => s.tokens.jwks(), flags: s.flags }),

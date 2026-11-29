@@ -58,7 +58,7 @@ export function authHandlers(deps: AuthDeps): Record<string, Handler> {
     ok(await deps.otp.verify({ otpId: req.body.otpId, code: req.body.code, purpose: req.body.purpose ?? 'register' }));
 
   /** otp-session bearer for a new account; access bearer for adding a device; purpose=recovery runs recovery. */
-  const registerPasskey: Handler<{ deviceId: string; deviceName?: string; response?: PasskeyRegistrationResponse; purpose?: 'register' | 'recovery' }> = async (req) => {
+  const registerPasskey: Handler<{ deviceId: string; deviceName?: string; response?: PasskeyRegistrationResponse; purpose?: 'register' | 'recovery'; referralCode?: unknown }> = async (req) => {
     const deviceId = deviceIdOf(req.body);
     const deviceName = req.body.deviceName ?? 'This device';
     if (req.principal) {
@@ -68,7 +68,7 @@ export function authHandlers(deps: AuthDeps): Record<string, Handler> {
     if (req.body.purpose === 'recovery') {
       return ok(await deps.recovery.recover({ otpSessionToken, deviceId, deviceName, ...(req.body.response ? { response: req.body.response } : {}) }));
     }
-    return ok(await deps.passkeys.register({ otpSessionToken, deviceId, deviceName, ...(req.body.response ? { response: req.body.response } : {}) }));
+    return ok(await deps.passkeys.register({ otpSessionToken, deviceId, deviceName, ...(req.body.response ? { response: req.body.response } : {}), ...(req.body.referralCode !== undefined ? { referralCode: req.body.referralCode } : {}) }));
   };
 
   const authenticatePasskey: Handler<{ deviceId: string; response?: PasskeyAuthenticationResponse }> = async (req) =>

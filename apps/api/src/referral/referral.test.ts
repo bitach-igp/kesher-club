@@ -1,0 +1,428 @@
+// Referral codes and attribution (T-1110): a member's one code, recorded once on the new member at sign-up, counted without ever naming
+// the people it brought in. Attribution only: nothing is paid or promised. Fixture data only.
+import fs from 'node:fs';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { SIM_OTP_CODE, SimPasskeyDevice, type PasskeyRegistrationOptions } from '@kesher/ports';
+import { uuidv7 } from '@kesher/domain';
+import { SimulatorHost } from '@kesher/simulators';
+import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
+import { createApp, type App } from '../app.ts';
+import type { Database } from '../db.ts';
+import { generateSigningKey } from '../auth/tokens.ts';
+import { StaticFlags } from '../billing/capabilities.ts';
+import { dispatch } from '../server.ts';
+import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { newReferralCode, normaliseReferralCode, REFERRAL_ALPHABET, ReferralService } from './referral.ts';
+
+let db: TestDatabase;
+let app: App;
+let appOff: App;
+let staff: string;
+const T0 = new Date('2026-11-29T09:00:00Z');
+const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
+const tokens: Record<string, string> = {};
+const offTokens: Record<string, string> = {};
+let phoneSeq = 0;
+const nextPhone = () => `+9725010${String(1000 + phoneSeq++)}`;
+const WHO = ['noa', 'ben', 'cal', 'dov', 'eli', 'fay', 'gil', 'hod', 'ivy', 'jon'] as const;
+const ids: Record<string, string> = Object.fromEntries(WHO.map((w) => [w, uuidv7(T0)]));
+
+const asMember = (who: string, target: App = app) => ({ authorization: `Bearer ${(target === app ? tokens : offTokens)[who]}` });
+const call = (who: string | undefined, method: string, url: string, body?: unknown, now: Date = T0, target: App = app) =>
+  dispatch(target, { method, url: `/v1${url}`, headers: who ? asMember(who, target) : {}, rawBody: body === undefined ? '' : JSON.stringify(body), now });
+const asStaff = (url: string, token: string = staff, target: App = app) => dispatch(target, { method: 'GET', url: `/v1${url}`, headers: token ? { authorization: `Bearer ${token}` } : {}, rawBody: '', now: T0 });
+const mine = (who: string) => call(who, 'GET', '/me/referral');
+const makeCode = async (who: string, now: Date = T0) => ((await call(who, 'POST', '/me/referral/code', undefined, now)).body as { code: string }).code;
+
+/** The real sign-up over HTTP: a phone, its OTP, then the passkey ceremony, with an optional `referralCode` on the step that carries the response. */
+async function signUp(target: App, referralCode?: unknown, phone = nextPhone()) {
+  const post = (url: string, body: unknown, headers: Record<string, string> = {}) => dispatch(target, { method: 'POST', url: `/v1${url}`, headers, rawBody: JSON.stringify(body), now: T0 });
+  const { otpId } = (await post('/auth/otp', { phone })).body as { otpId: string };
+  const { otpSessionToken } = (await post('/auth/otp/verify', { otpId, code: SIM_OTP_CODE })).body as { otpSessionToken: string };
+  const authorization = `Bearer ${otpSessionToken}`;
+  const device = new SimPasskeyDevice();
+  const opts = (await post('/auth/passkeys/register', { deviceId: `dev-${phone}` }, { authorization })).body as { options: PasskeyRegistrationOptions };
+  const res = await post('/auth/passkeys/register', { deviceId: `dev-${phone}`, response: await device.register(opts.options), ...(referralCode !== undefined ? { referralCode } : {}) }, { authorization });
+  const user = await target.services.identity.findUserByPhone(phone);
+  return { res, phone, partyId: user?.partyId };
+}
+
+const rows = async (sql: string, params: unknown[] = []) => (await db.query<Record<string, unknown>>(sql, params)).rows;
+const attributions = async (referred: string | undefined) => rows('select ambassador_party_id from identity.referral_attribution where referred_party_id = $1', [referred]);
+const codeRows = async (partyId: string) => rows('select code from identity.referral_code where party_id = $1', [partyId]);
+const approveKyc = (partyId: string, tier = 'T1', status = 'approved') =>
+  db.query(`insert into identity.kyc_session (session_id, party_id, tier, market, provider, status, started_at, expires_at, updated_at) values ($1, $2, $3, 'IL', 'sim', $4, $5, $5, $5)`, [`kyc-${uuidv7(T0)}`, partyId, tier, status, T0]);
+async function transfer(from: string, state: string, kind = 'p2p', history: string[] = [state]) {
+  const id = uuidv7(T0);
+  await db.query(`insert into ops.transfer (id, idempotency_key, kind, from_party_id, to_party_id, amount_minor, currency, state, market, created_at, updated_at) values ($1, $2, $3, $4, $5, 123400, 'ILS', $6, 'IL', $7, $7)`, [id, `k-${id}`, kind, from, uuidv7(T0), state, T0]);
+  for (const to of history) await db.query('insert into ops.transfer_event (transfer_id, to_state, at) values ($1, $2, $3)', [id, to, T0]);
+}
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  const pair = await generateKeyPair('ES256');
+  const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
+  staff = await new SignJWT({ roles: ['support'] }).setProtectedHeader({ alg: 'ES256', kid: 'admin-1' }).setIssuer(STAFF_ISSUER).setAudience(STAFF_AUDIENCE).setSubject('ada').setIssuedAt(Math.floor(T0.getTime() / 1000)).setExpirationTime(Math.floor(T0.getTime() / 1000) + 300).sign(pair.privateKey);
+  const base = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T0, staffJwks: [jwk] };
+  app = createApp({ ...base, flags: new StaticFlags(undefined, { 'growth.referral': true }) });
+  appOff = createApp({ ...base, flags: new StaticFlags() });
+  for (const [k, id] of Object.entries(ids)) {
+    for (const a of [app, appOff]) await a.services.identity.createUser({ partyId: id, phone: nextPhone(), status: 'active', roles: ['member'], createdAt: T0.toISOString() });
+    tokens[k] = (await app.services.tokens.issue({ partyId: id, deviceId: `phone-${k}`, roles: ['member'] })).accessToken;
+    offTokens[k] = (await appOff.services.tokens.issue({ partyId: id, deviceId: `phone-${k}`, roles: ['member'] })).accessToken;
+  }
+}, 60_000);
+afterAll(async () => db.close());
+afterEach(() => vi.restoreAllMocks());
+
+describe('T-1110: a code is short, random and free of look-alikes', () => {
+  it('is 8 characters from the 32 symbols without I, O, 0 and 1, and every symbol turns up', () => {
+    expect(REFERRAL_ALPHABET).toHaveLength(32);
+    expect(REFERRAL_ALPHABET).not.toMatch(/[01OIl]/);
+    const seen = new Set<string>();
+    for (let i = 0; i < 4000; i++) {
+      const code = newReferralCode();
+      expect(code).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
+      for (const ch of code) seen.add(ch);
+    }
+    expect(seen.size).toBe(32);
+  });
+
+  it('reads each character from the low five bits of a random byte, so a byte of 32 or more still lands inside the alphabet', () => {
+    expect(newReferralCode(() => Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7]))).toBe('ABCDEFGH');
+    expect(newReferralCode(() => Uint8Array.from([31, 32, 33, 255, 64, 65, 128, 129]))).toBe('9AB9ABAB');
+  });
+
+  it('normalises what a person types: spaces, hyphens and case do not matter, and anything that cannot be a code is nothing', () => {
+    expect(normaliseReferralCode('abcd-efgh')).toBe('ABCDEFGH');
+    expect(normaliseReferralCode('  ab cd 2345 ')).toBe('ABCD2345');
+    for (const bad of ['ABCDEFG', 'ABCDEFGHJ', 'ABCDEFG0', 'ABCDEFGO', 'ABCDEFG1', 'ABCDEFGI', 'ABCDEFG!', '', '        ', 'A'.repeat(500), 12345678, null, undefined, {}, ['ABCDEFGH'], true]) {
+      expect(normaliseReferralCode(bad)).toBeUndefined();
+    }
+  });
+});
+
+describe('T-1110: making and reading a code', () => {
+  it('is 401 without a bearer on both member operations, and a staff token is refused', async () => {
+    expect((await call(undefined, 'GET', '/me/referral')).status).toBe(401);
+    expect((await call(undefined, 'POST', '/me/referral/code')).status).toBe(401);
+    const r = await dispatch(app, { method: 'POST', url: '/v1/me/referral/code', headers: { authorization: `Bearer ${staff}` }, rawBody: '', now: T0 });
+    expect(r.status).toBe(403);
+  });
+
+  it('reads null and zero counts before a code exists, and a read makes nothing', async () => {
+    expect((await mine('noa')).body).toEqual({ code: null, signUps: 0, verified: 0, firstTransfer: 0 });
+    expect(await codeRows(ids.noa!)).toEqual([]);
+  });
+
+  it('makes one code on the first call and returns that same code on every later call', async () => {
+    const first = await call('noa', 'POST', '/me/referral/code');
+    expect(first.status).toBe(200);
+    const code = (first.body as { code: string }).code;
+    expect(code).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
+    expect(first.body).toEqual({ code, signUps: 0, verified: 0, firstTransfer: 0 });
+    expect((await call('noa', 'POST', '/me/referral/code', undefined, at(5))).body).toMatchObject({ code });
+    expect((await mine('noa')).body).toMatchObject({ code });
+    expect(await codeRows(ids.noa!)).toEqual([{ code }]);
+  });
+
+  it('gives different members different codes, and another member never sees a code that is not theirs', async () => {
+    const [a, b] = [await makeCode('ben'), await makeCode('cal')];
+    expect(a).not.toBe(b);
+    expect((await mine('dov')).body).toMatchObject({ code: null });
+  });
+
+  it('never derives a code from the id: members whose ids tie on the leading digits still get unrelated codes', async () => {
+    const who = ['eli', 'fay', 'gil', 'hod', 'ivy', 'jon'];
+    expect(new Set(who.map((w) => ids[w]!.slice(0, 8))).size).toBe(1);
+    const codes = await Promise.all(who.map((w) => makeCode(w)));
+    expect(new Set(codes).size).toBe(codes.length);
+    who.forEach((w, i) => {
+      const leading = ids[w]!.replace(/-/g, '').toUpperCase().slice(0, 8);
+      expect(codes[i]).not.toBe(leading);
+      expect(codes.every((c) => c.slice(0, 3) === codes[0]!.slice(0, 3))).toBe(false);
+    });
+  });
+
+  it('only an active member gets a code: a restricted or closed one is FORBIDDEN and no row is made', async () => {
+    for (const status of ['restricted', 'closed', 'pending'] as const) {
+      const partyId = uuidv7(T0);
+      await app.services.identity.createUser({ partyId, phone: nextPhone(), status, roles: ['member'], createdAt: T0.toISOString() });
+      const token = (await app.services.tokens.issue({ partyId, deviceId: 'x', roles: ['member'] })).accessToken;
+      const r = await dispatch(app, { method: 'POST', url: '/v1/me/referral/code', headers: { authorization: `Bearer ${token}` }, rawBody: '', now: T0 });
+      expect([status, r.status]).toEqual([status, 403]);
+      expect(await codeRows(partyId)).toEqual([]);
+    }
+  });
+
+  it('two simultaneous first calls end with one code and one row', async () => {
+    const partyId = uuidv7(T0);
+    await app.services.identity.createUser({ partyId, phone: nextPhone(), status: 'active', roles: ['member'], createdAt: T0.toISOString() });
+    const svc = app.services.referral;
+    const got = await Promise.all([svc.getOrCreate(partyId, T0), svc.getOrCreate(partyId, T0), svc.getOrCreate(partyId, T0)]);
+    expect(new Set(got).size).toBe(1);
+    expect(await codeRows(partyId)).toEqual([{ code: got[0] }]);
+  });
+
+  it('draws again when a code collides with another member, and gives up without leaving a row when it never finds a free one', async () => {
+    const fixed = (...bytes: number[][]) => {
+      const queue = [...bytes];
+      return () => Uint8Array.from(queue.length > 1 ? queue.shift()! : queue[0]!);
+    };
+    const mk = async () => {
+      const partyId = uuidv7(T0);
+      await app.services.identity.createUser({ partyId, phone: nextPhone(), status: 'active', roles: ['member'], createdAt: T0.toISOString() });
+      return partyId;
+    };
+    const first = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags, random: fixed([2, 3, 4, 5, 6, 7, 8, 9]) });
+    const second = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags, random: fixed([2, 3, 4, 5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4, 3, 2]) });
+    const [x, y, z] = [await mk(), await mk(), await mk()];
+    const a = await first.getOrCreate(x, T0);
+    const b = await second.getOrCreate(y, T0);
+    expect([a, b]).toEqual([newReferralCode(() => Uint8Array.from([2, 3, 4, 5, 6, 7, 8, 9])), newReferralCode(() => Uint8Array.from([9, 8, 7, 6, 5, 4, 3, 2]))]);
+    const stuck = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags, random: fixed([2, 3, 4, 5, 6, 7, 8, 9]) });
+    await expect(stuck.getOrCreate(z, T0)).rejects.toThrow();
+    expect(await codeRows(z)).toEqual([]);
+  });
+});
+
+describe('T-1110: sign-up carries a code that is recorded once', () => {
+  it('credits a new member to the code carried at sign-up, typed in any case', async () => {
+    const code = await makeCode('noa');
+    const spaced = `${code.slice(0, 4).toLowerCase()}-${code.slice(4).toLowerCase()}`;
+    const a = await signUp(app, spaced);
+    expect(a.res.status).toBe(200);
+    expect(await attributions(a.partyId)).toEqual([{ ambassador_party_id: ids.noa }]);
+    const b = await signUp(app, ` ${code} `);
+    expect(await attributions(b.partyId)).toEqual([{ ambassador_party_id: ids.noa }]);
+  });
+
+  it('answers the same whether the code is known, unknown, malformed or absent, and unknown or malformed codes record nothing', async () => {
+    const code = await makeCode('noa');
+    const outcomes = [];
+    for (const carried of [code, 'ZZZZZZZZ', 'ABCDEFG0', 'x', 12345678, { code }, ['ABCDEFGH'], 'A'.repeat(300), undefined]) {
+      const s = await signUp(app, carried);
+      outcomes.push({ carried, status: s.res.status, keys: Object.keys(s.res.body as object).sort(), tokenKeys: Object.keys((s.res.body as { tokens: object }).tokens).sort(), headers: Object.keys(s.res.headers ?? {}).sort(), partyId: s.partyId });
+      expect(s.res.status).toBe(200);
+    }
+    const [known, ...others] = outcomes;
+    for (const o of others) expect({ ...o, carried: 0, partyId: 0 }).toEqual({ ...known, carried: 0, partyId: 0 });
+    expect(await attributions(known!.partyId)).toHaveLength(1);
+    for (const o of others) expect(await attributions(o.partyId)).toEqual([]);
+  });
+
+  it('ignores a code while the flag is off: sign-up works and nothing is recorded', async () => {
+    const code = await makeCode('noa');
+    const s = await signUp(appOff, code);
+    expect(s.res.status).toBe(200);
+    expect(await attributions(s.partyId)).toEqual([]);
+  });
+
+  it('never blocks sign-up when attribution itself fails', async () => {
+    const code = await makeCode('noa');
+    const failing: Database = { query: ((sql: string, params?: readonly unknown[]) => (sql.includes('referral_attribution') ? Promise.reject(new Error('boom')) : db.query(sql, params))) as Database['query'], transaction: db.transaction.bind(db) };
+    const brokenApp = createApp({ db: failing, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T0, flags: new StaticFlags(undefined, { 'growth.referral': true }) });
+    const s = await signUp(brokenApp, code);
+    expect(s.res.status).toBe(200);
+    expect(s.partyId).toBeTruthy();
+    expect(await attributions(s.partyId)).toEqual([]);
+    const broken = new ReferralService({ db: { query: () => Promise.reject(new Error('boom')), transaction: () => Promise.reject(new Error('boom')) } as Database, identity: app.services.identity, flags: new StaticFlags(undefined, { 'growth.referral': true }) });
+    await expect(broken.attribute(uuidv7(T0), code, T0)).resolves.toBeUndefined();
+    const down = new ReferralService({ db, identity: app.services.identity, flags: { isOn: () => Promise.reject(new Error('flags down')), keys: () => [] } });
+    await expect(down.attribute(uuidv7(T0), code, T0)).resolves.toBeUndefined();
+  });
+
+  it('keeps the first code when a second arrives, one after another and at the same instant', async () => {
+    const [c1, c2] = [await makeCode('ben'), await makeCode('cal')];
+    const svc = app.services.referral;
+    const sequential = uuidv7(T0);
+    await svc.attribute(sequential, c1, T0);
+    await svc.attribute(sequential, c2, at(1));
+    await svc.attribute(sequential, c1, at(2));
+    expect(await attributions(sequential)).toEqual([{ ambassador_party_id: ids.ben }]);
+    const together = uuidv7(T0);
+    await Promise.all([svc.attribute(together, c1, T0), svc.attribute(together, c2, T0)]);
+    const got = await attributions(together);
+    expect(got).toHaveLength(1);
+    expect([ids.ben, ids.cal]).toContain(got[0]!.ambassador_party_id);
+  });
+
+  it('refuses to credit a member to their own code', async () => {
+    const code = await makeCode('dov');
+    await app.services.referral.attribute(ids.dov!, code, T0);
+    expect(await attributions(ids.dov)).toEqual([]);
+  });
+
+  it('never attributes an account that already exists: signing up again with its phone is refused and the code is dropped', async () => {
+    const code = await makeCode('noa');
+    const first = await signUp(app);
+    const again = await signUp(app, code, first.phone);
+    expect(again.res.status).toBe(409);
+    expect(await attributions(first.partyId)).toEqual([]);
+  });
+
+  it('records only on the step that creates the account: options alone record nothing', async () => {
+    const code = await makeCode('noa');
+    const before = ((await rows('select count(*)::int as n from identity.referral_attribution'))[0] as { n: number }).n;
+    const phone = nextPhone();
+    const post = (url: string, body: unknown, headers: Record<string, string> = {}) => dispatch(app, { method: 'POST', url: `/v1${url}`, headers, rawBody: JSON.stringify(body), now: T0 });
+    const { otpId } = (await post('/auth/otp', { phone })).body as { otpId: string };
+    const { otpSessionToken } = (await post('/auth/otp/verify', { otpId, code: SIM_OTP_CODE })).body as { otpSessionToken: string };
+    expect((await post('/auth/passkeys/register', { deviceId: 'd', referralCode: code }, { authorization: `Bearer ${otpSessionToken}` })).status).toBe(200);
+    expect(((await rows('select count(*)::int as n from identity.referral_attribution'))[0] as { n: number }).n).toBe(before);
+  });
+});
+
+describe('T-1110: an ambassador sees counts and nothing else', () => {
+  it('counts sign-ups, those with an approved T1 or higher, and those with a settled P2P send of their own', async () => {
+    const code = await makeCode('eli');
+    const [a, b, c, d, e] = [await signUp(app, code), await signUp(app, code), await signUp(app, code), await signUp(app, code), await signUp(app, code)];
+    expect((await mine('eli')).body).toEqual({ code, signUps: 5, verified: 0, firstTransfer: 0 });
+    await approveKyc(a.partyId!, 'T1');
+    await approveKyc(b.partyId!, 'T2');
+    await approveKyc(c.partyId!, 'T1', 'pending');
+    await approveKyc(d.partyId!, 'T1', 'rejected');
+    await approveKyc(d.partyId!, 'T1', 'review');
+    await approveKyc(ids.noa!, 'T1');
+    await transfer(a.partyId!, 'settled');
+    await transfer(a.partyId!, 'settled');
+    await transfer(b.partyId!, 'reversed', 'p2p', ['submitted', 'settled', 'reversed']);
+    await transfer(c.partyId!, 'failed', 'p2p', ['submitted', 'failed']);
+    await transfer(d.partyId!, 'settled', 'load');
+    await transfer(e.partyId!, 'pending', 'p2p', ['submitted', 'pending']);
+    expect((await mine('eli')).body).toEqual({ code, signUps: 5, verified: 2, firstTransfer: 2 });
+  });
+
+  it('counts a person once however many sends they make, and a send they only received is not theirs', async () => {
+    const code = await makeCode('fay');
+    const [a, b] = [await signUp(app, code), await signUp(app, code)];
+    for (let i = 0; i < 3; i++) await transfer(a.partyId!, 'settled');
+    const stranger = uuidv7(T0);
+    await transfer(stranger, 'settled');
+    await db.query(`update ops.transfer set to_party_id = $1 where from_party_id = $2`, [b.partyId, stranger]);
+    expect((await mine('fay')).body).toEqual({ code, signUps: 2, verified: 0, firstTransfer: 1 });
+  });
+
+  it('keeps one ambassador apart from another', async () => {
+    const [c1, c2] = [await makeCode('gil'), await makeCode('hod')];
+    await signUp(app, c1);
+    await signUp(app, c1);
+    await signUp(app, c2);
+    expect((await mine('gil')).body).toMatchObject({ code: c1, signUps: 2 });
+    expect((await mine('hod')).body).toMatchObject({ code: c2, signUps: 1 });
+  });
+
+  it('answers with exactly four fields and never a name, phone, amount or id of anyone referred', async () => {
+    const code = await makeCode('ivy');
+    const s = await signUp(app, code);
+    await approveKyc(s.partyId!);
+    await transfer(s.partyId!, 'settled');
+    const r = await mine('ivy');
+    expect(Object.keys(r.body as object).sort()).toEqual(['code', 'firstTransfer', 'signUps', 'verified']);
+    const text = JSON.stringify(r.body) + JSON.stringify((await call('ivy', 'POST', '/me/referral/code')).body);
+    for (const secret of [s.partyId!, s.phone, s.phone.slice(-4), '123400', '1234']) expect(text).not.toContain(secret);
+  });
+});
+
+describe('T-1110: the code and the attribution stay out of logs, audit entries and errors', () => {
+  it('writes nothing to the console or the audit chain, and an error never echoes the code', async () => {
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error'), vi.spyOn(process.stdout, 'write'), vi.spyOn(process.stderr, 'write')];
+    const auditBefore = ((await rows('select count(*)::int as n from audit.entry'))[0] as { n: number }).n;
+    const code = await makeCode('jon');
+    await signUp(app, code);
+    await signUp(app, 'ZZZZZZZZ');
+    await mine('jon');
+    const refused = await dispatch(app, { method: 'POST', url: '/v1/me/referral/code', headers: { authorization: `Bearer ${offTokens.jon}` }, rawBody: JSON.stringify({ code }), now: T0 });
+    const bad = await asStaff(`/admin/referrals?cursor=${code}`);
+    expect(JSON.stringify(refused.body) + JSON.stringify(bad.body)).not.toContain(code);
+    const printed = spies.flatMap((s) => s.mock.calls.map((c) => String(c[0])));
+    expect(printed.filter((l) => l.includes(code) || l.includes('ZZZZZZZZ'))).toEqual([]);
+    expect(((await rows('select count(*)::int as n from audit.entry'))[0] as { n: number }).n).toBe(auditBefore);
+  });
+});
+
+describe('T-1110: behind growth.referral', () => {
+  it('answers FEATURE_OFF (404) on every operation while the flag is off, bearer first', async () => {
+    expect(await call('noa', 'GET', '/me/referral', undefined, T0, appOff)).toMatchObject({ status: 404, body: { code: 'FEATURE_OFF' } });
+    expect(await call('noa', 'POST', '/me/referral/code', undefined, T0, appOff)).toMatchObject({ status: 404, body: { code: 'FEATURE_OFF' } });
+    expect((await call(undefined, 'GET', '/me/referral', undefined, T0, appOff)).status).toBe(401);
+    expect(await asStaff('/admin/referrals', staff, appOff)).toMatchObject({ status: 404, body: { code: 'FEATURE_OFF' } });
+  });
+
+  it('is registered off in production, owned like the other non-money flags, with its turn-on trigger', async () => {
+    const flags = JSON.parse(fs.readFileSync(new URL('../../../../config/flags.json', import.meta.url), 'utf8')) as { key: string; defaultProd: boolean; owner: string; turnOnTrigger: string }[];
+    const f = flags.find((x) => x.key === 'growth.referral');
+    expect(f).toMatchObject({ defaultProd: false, owner: 'Kathleen' });
+    expect(f?.turnOnTrigger).toContain('T-1111');
+  });
+});
+
+describe('T-1110: staff see every code with its counts', () => {
+  it('is 401 without a token and 403 for a member token', async () => {
+    expect((await asStaff('/admin/referrals', '')).status).toBe(401);
+    expect(await asStaff('/admin/referrals', tokens.noa!)).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
+  });
+
+  it('lists each code with its ambassador and counts, newest first, and never the people who signed up', async () => {
+    const stored = await rows('select code, party_id from identity.referral_code');
+    const seen: { code: string; ambassadorPartyId: string; signUps: number; verified: number; firstTransfer: number; createdAt: string }[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const r = await asStaff(`/admin/referrals?limit=3${cursor ? `&cursor=${cursor}` : ''}`);
+      expect(r.status).toBe(200);
+      const body = r.body as { items: typeof seen; nextCursor?: string };
+      expect(body.items.length).toBeLessThanOrEqual(3);
+      seen.push(...body.items);
+      cursor = body.nextCursor;
+      if (!cursor) break;
+    }
+    expect(seen.map((s) => s.code).sort()).toEqual(stored.map((s) => s.code as string).sort());
+    expect(new Set(seen.map((s) => s.code)).size).toBe(seen.length);
+    const times = seen.map((s) => Date.parse(s.createdAt));
+    expect(times).toEqual([...times].sort((a, b) => b - a));
+    const eli = seen.find((s) => s.ambassadorPartyId === ids.eli);
+    expect(eli).toMatchObject({ signUps: 5, verified: 2, firstTransfer: 2 });
+    for (const item of seen) expect(Object.keys(item).sort()).toEqual(['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'signUps', 'verified']);
+    const referred = await rows('select referred_party_id from identity.referral_attribution');
+    const text = JSON.stringify(seen);
+    for (const r of referred) expect(text).not.toContain(r.referred_party_id as string);
+  });
+
+  it('refuses a cursor it did not give out and a limit outside 1 to 100', async () => {
+    expect((await asStaff('/admin/referrals?cursor=garbage')).status).toBe(422);
+    expect((await asStaff('/admin/referrals?limit=0')).status).toBe(422);
+    expect((await asStaff('/admin/referrals?limit=101')).status).toBe(422);
+    expect((await asStaff('/admin/referrals?limit=2.5')).status).toBe(422);
+  });
+});
+
+describe('T-1110: the database holds the rules', () => {
+  const as = (sql: string, params: unknown[] = []) => db.asRole('club_app', (c) => c.query(sql, params));
+
+  it('keeps attribution insert-only for the app role: no update, delete or truncate, on either table', async () => {
+    for (const sql of ["update identity.referral_attribution set ambassador_party_id = referred_party_id", 'delete from identity.referral_attribution', 'truncate identity.referral_attribution', "update identity.referral_code set code = 'AAAAAAAA'", 'delete from identity.referral_code', 'truncate identity.referral_code']) {
+      await expect(as(sql)).rejects.toThrow(/permission denied/);
+    }
+    await expect(as('select count(*) from identity.referral_attribution')).resolves.toBeTruthy();
+  });
+
+  it('refuses a second attribution for the same member even as a raw insert', async () => {
+    const referred = uuidv7(T0);
+    const ins = (amb: string) => as('insert into identity.referral_attribution (id, referred_party_id, ambassador_party_id, recorded_at) values ($1, $2, $3, now())', [uuidv7(T0), referred, amb]);
+    await ins(ids.noa!);
+    await expect(ins(ids.ben!)).rejects.toThrow(/referral_attribution_referred_idx/);
+    expect(await attributions(referred)).toEqual([{ ambassador_party_id: ids.noa }]);
+  });
+
+  it('refuses a self-attribution, a duplicate code, a second code for one member and a code of the wrong shape', async () => {
+    const p = uuidv7(T0);
+    await expect(as('insert into identity.referral_attribution (id, referred_party_id, ambassador_party_id, recorded_at) values ($1, $2, $2, now())', [uuidv7(T0), p])).rejects.toThrow(/referral_attribution_check/);
+    const code = (await rows('select code from identity.referral_code limit 1'))[0]!.code as string;
+    await expect(as('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, now())', [p, code])).rejects.toThrow(/referral_code_code_idx/);
+    await expect(as('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, now())', [ids.noa, 'QQQQQQQQ'])).rejects.toThrow(/referral_code_pkey/);
+    for (const bad of ['abcdefgh', 'ABCDEFG', 'ABCDEFG0', 'ABCDEFGO', 'ABCDEFG1', 'ABCDEFGI', 'ABCDEFGHJ']) {
+      await expect(as('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, now())', [uuidv7(T0), bad])).rejects.toThrow(/referral_code_code_check/);
+    }
+  });
+});

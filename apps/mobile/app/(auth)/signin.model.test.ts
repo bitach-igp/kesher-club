@@ -20,6 +20,7 @@ class ApiProblem extends Error {
 
 function fakeAuthApi(opts: { otpCode?: string; attempts?: number; fail?: 'locked' | 'rate_limited'; restricted?: boolean } = {}) {
   const calls: string[] = [];
+  const registered: { purpose: OtpPurpose; response: boolean; referralCode: string | undefined }[] = [];
   let attemptsLeft = opts.attempts ?? 5;
   const tokens = (purpose: OtpPurpose | 'passkey') => ({
     accessToken: `at-${purpose}`,
@@ -42,7 +43,8 @@ function fakeAuthApi(opts: { otpCode?: string; attempts?: number; fail?: 'locked
       if (attemptsLeft <= 0) throw new ApiProblem('RATE_LIMITED', 429);
       return { verified: false, attemptsLeft };
     },
-    async registerPasskey({ purpose, response }) {
+    async registerPasskey({ purpose, response, referralCode }) {
+      registered.push({ purpose, response: response !== undefined, referralCode });
       calls.push(`registerPasskey:${purpose}:${response ? 'response' : 'options'}`);
       return response ? { credentialId: 'cred-1', tokens: tokens(lastPurpose) } : { options: { challenge: 'c1' } as unknown as Record<string, never> };
     },
@@ -52,17 +54,17 @@ function fakeAuthApi(opts: { otpCode?: string; attempts?: number; fail?: 'locked
       return response ? { tokens: tokens('passkey') } : { options: { challenge: 'a1' } as unknown as Record<string, never> };
     },
   };
-  return { api, calls };
+  return { api, calls, registered };
 }
 
 const now = () => new Date('2026-11-01T09:00:00Z');
 
-function setup(opts: Parameters<typeof fakeAuthApi>[0] = {}, authenticator = fakeAuthenticator()) {
-  const { api, calls } = fakeAuthApi(opts);
+function setup(opts: Parameters<typeof fakeAuthApi>[0] = {}, authenticator = fakeAuthenticator(), referralCode?: string) {
+  const { api, calls, registered } = fakeAuthApi(opts);
   const session = memorySession('test-install');
   const router = memoryRouter('/sign-in');
-  const model = createSignInModel({ api, authenticator, session, router, now, locale: 'en' });
-  return { model, calls, session, router, authenticator };
+  const model = createSignInModel({ api, authenticator, session, router, now, locale: 'en', ...(referralCode !== undefined ? { referralCode } : {}) });
+  return { model, calls, registered, session, router, authenticator };
 }
 
 describe('M03 sign-in: passkey first (TST-AUTH-002)', () => {
@@ -277,5 +279,82 @@ describe('the profile step sits between consent and home (T-1102)', () => {
   it('no redirect loop: the sign-in model routes once, and the profile step returns to a route that is not itself', async () => {
     const { history } = await signUp(async () => ({ accepted: [], pending: [] }), async () => unset);
     expect(history.filter((h) => h.startsWith('/(auth)/profile'))).toHaveLength(1);
+  });
+});
+
+describe('M03 sign-up: an optional referral code (T-1110)', () => {
+  const signUpTo = async (m: ReturnType<typeof setup>) => {
+    m.model.startSignUp();
+    m.model.setPhone('+972501234567');
+    await m.model.sendCode();
+    m.model.setCode('123456');
+    await m.model.submitCode();
+  };
+
+  it('sends nothing when no code was typed or linked', async () => {
+    const m = setup();
+    await signUpTo(m);
+    await m.model.createPasskey();
+    expect(m.registered).toEqual([
+      { purpose: 'register', response: false, referralCode: undefined },
+      { purpose: 'register', response: true, referralCode: undefined },
+    ]);
+  });
+
+  it('sends a typed code on the step that creates the account only, cleaned of spaces and case', async () => {
+    const m = setup();
+    m.model.startSignUp();
+    m.model.setReferralCode(' abcd 2345 ');
+    expect(m.model.store.get().referralCode).toBe('ABCD2345');
+    await signUpTo(m);
+    expect(m.model.store.get().referralCode).toBe('ABCD2345');
+    await m.model.createPasskey();
+    expect(m.registered.map((r) => [r.response, r.referralCode])).toEqual([
+      [false, undefined],
+      [true, 'ABCD2345'],
+    ]);
+    expect(m.model.store.get().mode).toBe('done');
+  });
+
+  it('starts with the code a link carried, keeps it when the member steps back, and a hyphen is kept for the server to read', async () => {
+    const m = setup({}, fakeAuthenticator(), 'wxyz-2345');
+    expect(m.model.store.get().referralCode).toBe('WXYZ-2345');
+    m.model.startSignUp();
+    m.model.backToPasskey();
+    expect(m.model.store.get().referralCode).toBe('WXYZ-2345');
+    m.model.startSignUp();
+    await signUpTo(m);
+    await m.model.createPasskey();
+    expect(m.registered.at(-1)).toEqual({ purpose: 'register', response: true, referralCode: 'WXYZ-2345' });
+  });
+
+  it('never sends a code on a recovery, even one that was typed', async () => {
+    const m = setup({}, fakeAuthenticator(), 'ABCD2345');
+    m.model.cantUsePasskey();
+    m.model.setPhone('+972501234567');
+    await m.model.sendCode();
+    m.model.setCode('123456');
+    await m.model.submitCode();
+    await m.model.createPasskey();
+    expect(m.registered.every((r) => r.purpose === 'recovery' && r.referralCode === undefined)).toBe(true);
+  });
+
+  it('keeps an over-long entry to 12 characters and treats a blank as no code', async () => {
+    const m = setup();
+    m.model.setReferralCode('A'.repeat(80));
+    expect(m.model.store.get().referralCode).toHaveLength(12);
+    m.model.setReferralCode('   ');
+    expect(m.model.store.get().referralCode).toBe('');
+    await signUpTo(m);
+    await m.model.createPasskey();
+    expect(m.registered.at(-1)?.referralCode).toBeUndefined();
+  });
+
+  it('a failed sign-up shows no sign of whether the code was known: the same error path as any other failure', async () => {
+    const m = setup({}, fakeAuthenticator({ create: 'cancel' }), 'ZZZZZZZZ');
+    await signUpTo(m);
+    await m.model.createPasskey();
+    expect(m.model.store.get().error).toBe('verify.passkey.failed');
+    expect(JSON.stringify(m.model.store.get().error)).not.toContain('ZZZZ');
   });
 });

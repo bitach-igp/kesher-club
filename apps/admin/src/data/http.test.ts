@@ -18,6 +18,8 @@ const rule1 = { id: '01932e5a-0000-7000-8000-00000000e001', kind: 'esim', provid
 const case1 = { id: '01932e5a-0000-7000-8000-0000000c5001', kind: 'suspense', severity: 'high', status: 'open', summary: 'ILS 5,000.00 by masav, no payment reference', payload: { reason: 'no_reference', rail: 'masav', amount: { minor: '500000', currency: 'ILS' }, bankReference: 'MSV-1', valueDate: '2026-11-09', remitterReference: 'see email' }, openedAt: '2026-11-10T06:00:00Z' };
 const case2 = { ...case1, id: '01932e5a-0000-7000-8000-0000000c5002', kind: 'balance_break', summary: 'Balance differs', payload: {} };
 const plan1 = { planCode: 'club-il', name: 'Kesher Club Israel', version: 2, market: 'IL', price: { minor: '9007199254740993', currency: 'ILS' }, termMonths: 10, entitlements: { 'esim.dataGb': { limit: '5', unit: 'gb', period: 'month' } }, fxMarkupBps: 75, effectiveFrom: '2026-11-10T00:00:00Z', state: 'proposed', offered: false, proposedBy: 'zvi', reason: 'Second year', createdAt: '2026-11-10T09:00:00Z' };
+const ref1 = { code: 'KM7Q2XDA', ambassadorPartyId: NOA, createdAt: '2026-11-28T09:00:00Z', signUps: 12, verified: 7, firstTransfer: 3 };
+const ref2 = { ...ref1, code: 'T4HNW9RB', createdAt: '2026-11-20T09:00:00Z', signUps: 0, verified: 0, firstTransfer: 0 };
 const problemOf = (status: number, code: string, detail: string) => Response.json({ type: 'about:blank', title: code, status, code, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
 const noaSummary = { partyId: NOA, displayName: 'Noa Example', phoneMasked: '•••• 4567', status: 'active', locale: 'he', mode: 'member', createdAt: '2026-10-01T09:00:00Z' };
 const noa360 = {
@@ -60,6 +62,7 @@ async function setup(clock?: () => Promise<Date>) {
     if (url.pathname === '/admin/complaints') return Response.json({ items: [cmp1, cmp2] });
     if (url.pathname === `/admin/complaints/${cmp1.id}/acknowledge`) return Response.json({ ...cmp1, status: 'acknowledged', acknowledgedAt: '2026-11-02T09:00:00Z', acknowledgedBy: 'zvi', owner: 'zvi' });
     if (url.pathname === `/admin/complaints/${cmp2.id}/resolve`) return Response.json({ type: 'about:blank', title: 'Conflict', status: 409, code: 'IDEMPOTENCY_CONFLICT', detail: 'Complaint already closed' }, { status: 409, headers: { 'content-type': 'application/problem+json' } });
+    if (url.pathname === '/admin/referrals') return Response.json(url.searchParams.get('cursor') === 'r2' ? { items: [ref2] } : { items: [ref1], nextCursor: 'r2' });
     if (url.pathname === '/admin/alerts') return Response.json({ items: [alert1] });
     if (url.pathname === `/admin/alerts/${alert1.id}/decisions`) return Response.json({ ...alert1, status: 'cleared', decidedBy: 'zvi', decidedAt: '2026-11-02T09:00:00Z', note: 'tuition' });
     if (url.pathname === '/admin/institutions') return Response.json({ items: [{ id: YESHIVA, name: 'Yeshivat Example', market: 'IL', activeStaff: 2, createdAt: '2026-11-01T09:00:00Z' }] });
@@ -181,6 +184,16 @@ describe('httpAdminData', () => {
     expect(view.balances).toEqual([{ id: 'acc-usd', currency: 'USD', available: '$80.00', holds: '$20.00', total: '$100.00' }]);
     expect(view.activeGrants).toEqual([]);
     expect(await data.getCustomer('01932e5a-0000-7000-8000-00000000dead')).toBeUndefined();
+  });
+
+  it('lists referral codes through the API a page at a time, counts only (T-1110)', async () => {
+    const { data, calls } = await setup();
+    const first = await data.listReferrals();
+    expect(first).toEqual({ items: [ref1], nextCursor: 'r2' });
+    expect(calls.at(-1)?.url).toBe('/admin/referrals');
+    expect(await data.listReferrals('r2')).toEqual({ items: [ref2] });
+    expect(calls.at(-1)?.url).toBe('/admin/referrals?cursor=r2');
+    expect(Object.keys(first.items[0]!).sort()).toEqual(['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'signUps', 'verified']);
   });
 
   it('sends club-wide calls to the IL API only, and keeps a client per market for provider actions (T-0913)', async () => {
