@@ -187,7 +187,7 @@ describe('recipientContext on POST /transfers', () => {
       ['a bidi override', { category: 'rabbi', israelConnection: 'secret-words-4‮evil' }, 'recipientContext.israelConnection'],
       ['a zero-width character', { category: 'rabbi', israelConnection: 'secret​-words-5' }, 'recipientContext.israelConnection'],
       ['281 characters', { category: 'rabbi', israelConnection: `secret-words-6${'x'.repeat(267)}` }, 'recipientContext.israelConnection'],
-      ['an unknown key', { category: 'rabbi', program: 'secret-words-7' }, 'recipientContext.program'],
+      ['an unknown key', { category: 'rabbi', 'secret-words-7-a-very-long-key-name-over-forty-characters': 'x' }, 'recipientContext.<unknown>'],
       ['not an object', 'secret-words-8', 'recipientContext'],
       ['an array', ['secret-words-9'], 'recipientContext'],
     ];
@@ -238,6 +238,55 @@ describe('when the context is required', () => {
     const replay = await send(a, { toPartyId: b.partyId, amount: ils('25000') }, key);
     expect(replay.status).toBe(201);
     expect((replay.body as { id: string }).id).toBe((first.body as { id: string }).id);
+  });
+
+  it('a required-context send cannot settle without it after a failed store: a bare retry is 422 and settles nothing; a retry with the context settles with it', async () => {
+    const key = fresh();
+    const body = { toPartyId: b.partyId, amount: ils('30000') };
+    const ctx = context('soldier', 'kept words');
+    const before = await available(a.partyId);
+    const spy = vi.spyOn(app.services.p2p, 'storeContext').mockRejectedValueOnce(new Error('connection lost'));
+    expect((await send(a, { ...body, recipientContext: ctx }, key)).status).toBeGreaterThanOrEqual(500);
+    spy.mockRestore();
+    expect((await app.services.transfers.byKey(key))!.state).toBe('created');
+    const bare = await send(a, body, key);
+    expect(bare.status).toBe(422);
+    expect(bare.body).toMatchObject({ code: 'VALIDATION_FAILED', field: 'recipientContext' });
+    expect((await app.services.transfers.byKey(key))!.state).toBe('created');
+    expect(await journalsOf(key)).toBe(0);
+    expect(await available(a.partyId)).toBe(before);
+    const ok = await send(a, { ...body, recipientContext: ctx }, key);
+    expect(ok.body).toMatchObject({ state: 'settled', recipientContext: { category: 'soldier', israelConnection: 'kept words' } });
+    expect(await journalsOf(key)).toBe(1);
+    expect((await contextRows(key)).rows).toHaveLength(1);
+  });
+
+  it('a replay of a transfer already past created is answered as made, even when its context would be refused today (flag off, or a body now invalid)', async () => {
+    const key = fresh();
+    const made = await send(a, { toPartyId: b.partyId, amount: ils('1100'), recipientContext: context('rabbi', 'orig') }, key);
+    const bad = await send(a, { toPartyId: b.partyId, amount: ils('1100'), recipientContext: { category: 'astronaut' } }, key);
+    expect(bad.status).toBe(201);
+    expect(bad.body).toEqual(made.body);
+    contextFlag = false;
+    try {
+      expect((await send(a, { toPartyId: b.partyId, amount: ils('1100'), recipientContext: { category: 'astronaut' } }, key)).body).toMatchObject({ id: (made.body as { id: string }).id, state: 'settled' });
+    } finally {
+      contextFlag = true;
+    }
+  });
+
+  it('a context that cannot be read back after the payment settled does not turn the send, or its replays, into an error', async () => {
+    const key = fresh();
+    const spy = vi.spyOn(app.services.p2p, 'contextOf').mockRejectedValue(new Error('cipher failure: secret-bytes'));
+    try {
+      const r = await send(a, { toPartyId: b.partyId, amount: ils('900'), recipientContext: context() }, key);
+      expect(r.status).toBe(201);
+      expect(r.body).toEqual({ id: expect.any(String), state: 'settled', amount: ils('900') });
+      expect((await send(a, { toPartyId: b.partyId, amount: ils('900') }, key)).status).toBe(201);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await contextRows(key)).rows).toHaveLength(1);
   });
 
   it('with no threshold configured the context is always optional', async () => {

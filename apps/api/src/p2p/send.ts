@@ -157,13 +157,21 @@ export class P2pSendService implements SendActivities {
   /** POST /transfers: eligibility, limits and balance, then the workflow. */
   async send(fromPartyId: string, body: unknown, key: string, now: Date, opts: SendOptions = {}): Promise<TransferView> {
     const parsed = parse(fromPartyId, body);
-    // Flag off: a supplied context is ignored without a word (not validated, not stored, not echoed), so a send never meets it.
-    const contextOn = await this.contextOn(fromPartyId);
-    const recipientContext = contextOn ? parseContext(body) : undefined;
-    const input: SendInput = { ...parsed, ...(recipientContext ? { recipientContext } : {}) };
     const existing = await this.d.transfers.byKey(key);
+    if (existing && (existing.kind !== 'p2p' || existing.fromPartyId !== fromPartyId)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+    // Flag off: a supplied context is ignored without a word (not validated, not stored, not echoed), so a send never meets it. A replay of a
+    // transfer past `created` is answered as it was made: its context is not read again, so a body that would be refused today (the flag
+    // toggled, a rule tightened) still returns the original transfer.
+    const contextOn = await this.contextOn(fromPartyId);
+    const reads = contextOn && (!existing || existing.state === 'created');
+    const recipientContext = reads ? parseContext(body) : undefined;
+    const input: SendInput = { ...parsed, ...(recipientContext ? { recipientContext } : {}) };
     if (existing) {
-      if (existing.kind !== 'p2p' || existing.fromPartyId !== fromPartyId) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+      // Still `created`: the request that made it may have died before storing the context. When one is required it must not settle without
+      // it, so a bare retry is refused here, before the workflow runs; a retry that carries it (or finds the row) goes on.
+      if (existing.state === 'created' && contextOn && opts.requireContext && !recipientContext && this.contextRequired(existing.amount) && !(await this.hasContext(existing.id))) {
+        throw new DomainError('VALIDATION_FAILED', 'recipientContext is required for an amount this size', { field: 'recipientContext' });
+      }
       const run = await runSend(this, input, key, now);
       return this.withContext(view(run.transfer), run.transfer, fromPartyId);
     }
@@ -192,8 +200,14 @@ export class P2pSendService implements SendActivities {
    */
   private async withContext(v: TransferView, t: Transfer, senderPartyId: string): Promise<TransferView> {
     if (t.fromPartyId !== senderPartyId) return v;
-    const c = await this.contextOf(t.id);
+    // The payment is done by now: a context that cannot be read back (a cipher failure) must not turn a settled send, or every replay of it,
+    // into an error. The answer goes without it; nothing about the value or the failure is logged.
+    const c = await this.contextOf(t.id).catch(() => undefined);
     return c ? { ...v, recipientContext: c } : v;
+  }
+
+  private async hasContext(transferId: string): Promise<boolean> {
+    return (await this.d.db.query('select 1 from ops.transfer_recipient_context where transfer_id = $1', [transferId])).rows.length > 0;
   }
 
   async contextOf(transferId: string): Promise<RecipientContext | undefined> {
@@ -425,7 +439,7 @@ function parseContext(body: unknown): RecipientContext | undefined {
   const refuse = (field: string, message: string): DomainError => new DomainError('VALIDATION_FAILED', message, { field });
   if (typeof raw !== 'object' || Array.isArray(raw)) throw refuse('recipientContext', 'recipientContext must be an object with a category');
   const c = raw as Record<string, unknown>;
-  for (const k of Object.keys(c)) if (!CONTEXT_KEYS.has(k)) throw refuse(`recipientContext.${k.slice(0, 40)}`, 'unknown field; send category and israelConnection');
+  for (const k of Object.keys(c)) if (!CONTEXT_KEYS.has(k)) throw refuse('recipientContext.<unknown>', 'unknown field; send category and israelConnection');
   if (typeof c['category'] !== 'string' || !(RECIPIENT_CATEGORIES as readonly string[]).includes(c['category'])) throw refuse('recipientContext.category', `category must be one of ${RECIPIENT_CATEGORIES.join(', ')}`);
   const israelConnection = c['israelConnection'] === undefined ? null : freeText(c['israelConnection'], 'recipientContext.israelConnection', CONNECTION_MAX);
   return { category: c['category'] as RecipientCategory, ...(israelConnection === null ? {} : { israelConnection }) };
