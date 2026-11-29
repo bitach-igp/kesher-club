@@ -146,6 +146,8 @@ export interface AppOptions {
   usBankingPlatformEntityRef?: string;
   /** The provider's saved counterparty for Kesher's US collection account, for an institution's ACH funding (T-0653); set up by ops. */
   usCollectionCounterpartyRef?: string;
+  /** The one web origin that may read the public request-link preview from a browser (T-1109, CORS). Unset: no CORS header. */
+  requestLinkWebOrigin?: string;
   /** The provider's id of Kesher's US collection account, for a book transfer from a platform sub-account (T-0653). */
   usCollectionAccountRef?: string;
   /**
@@ -369,7 +371,7 @@ export function createApp(o: AppOptions): App {
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
-    ...requestLinkHandlers(s.requestLinks, s.flags),
+    ...requestLinkHandlers(s.requestLinks, s.flags, o.requestLinkWebOrigin),
     ...fxHandlers(s.fx, s.stepUp),
     ...payoutHandlers(s.payouts, s.stepUp, {
       db: o.db,

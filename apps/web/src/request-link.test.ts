@@ -47,7 +47,8 @@ describe('request-link.js', () => {
     await p.settle();
     expect(p.calls).toHaveLength(1);
     expect(p.calls[0]!.url).toBe(`https://api.example.test/v1/p2p/request-links/${TOKEN}/preview`);
-    expect(p.calls[0]!.init).toMatchObject({ method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+    expect(p.calls[0]!.init).toMatchObject({ method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    expect(Object.keys((p.calls[0]!.init as { headers: object }).headers)).toEqual(['accept']); // only a CORS-safelisted header: a simple request, no preflight
     expect(p.shown()).toBe('preview');
     expect(p.name.textContent).toBe('Dana E.');
     expect(p.amount.textContent).toBe('₪12,345.67');

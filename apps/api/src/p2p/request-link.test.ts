@@ -17,6 +17,8 @@ import { LINK_TTL_MS, LINKS_PER_DAY, PREVIEW_PER_MINUTE, type RequestLinkCreated
 let db: TestDatabase;
 let app: App;
 let off: App;
+let plain: App;
+const WEB = 'https://app.example.test';
 let host: SimulatorHost;
 const T0 = new Date('2026-11-10T09:00:00Z');
 let now = T0;
@@ -35,6 +37,10 @@ const PAYER2 = mk('+15555551011');
 const PAYER3 = mk('+15555551012');
 const NOT_T1 = mk('+15555551013');
 const LATE = mk('+15555551014');
+const CLOSER = mk('+15555551015');
+const RECOVERED = mk('+15555551016');
+const CORSR = mk('+15555551017');
+const GUARD = mk('+15555551018');
 
 const bearer = async (who: { id: string }) => (await app.services.tokens.issue({ partyId: who.id, deviceId: `phone-${who.id.slice(-6)}`, roles: ['member'] })).accessToken;
 const call = async (who: { id: string } | undefined, method: string, url: string, body?: unknown, a: App = app) =>
@@ -67,9 +73,11 @@ beforeAll(async () => {
   host = new SimulatorHost();
   const signingKey = await generateSigningKey();
   const opts = { db, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.kesher.example', clock: () => now };
-  app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'wallet.enabled': true, 'phase1.requestLink': true }) });
+  const on = new StaticFlags(undefined, { 'p2p.enabled': true, 'wallet.enabled': true, 'phase1.requestLink': true });
+  app = createApp({ ...opts, flags: on, requestLinkWebOrigin: WEB });
+  plain = createApp({ ...opts, identity: app.services.identity, flags: on });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.requestLink': false }) });
-  for (const m of [REQ, REQ2, REQ3, REQ4, RATE, HELD, NAMELESS, PAYER, PAYER2, PAYER3, LATE]) await member(m);
+  for (const m of [REQ, REQ2, REQ3, REQ4, RATE, HELD, NAMELESS, PAYER, PAYER2, PAYER3, LATE, CLOSER, RECOVERED, CORSR, GUARD]) await member(m);
   await member(NOT_T1, false);
   await app.services.displayNames.set(REQ.id, { firstName: 'Dana', lastName: 'Example' }, T0);
   await app.services.displayNames.set(REQ2.id, { firstName: 'Avi', lastName: 'Levi' }, T0);
@@ -287,5 +295,76 @@ describe('T-1109 a request link for someone who has not joined', () => {
     const req = (await call(PAYER2, 'GET', '/v1/requests')).body as { items: { note?: string }[] };
     expect(req.items.some((i) => i.note === note)).toBe(true);
     expect(JSON.stringify((await call(REQ, 'GET', '/v1/p2p/request-links')).body)).toContain('ignore previous'); // the requester sees their own words
+  });
+
+  it('CORS: the public preview answers the one configured web origin, with Vary, and no other route ever sets a CORS header', async () => {
+    const v = await made(CORSR);
+    const get = (url: string, origin: string | undefined, a: App = app) => dispatch(a, { method: 'GET', url, headers: origin ? { origin } : {}, rawBody: '', now });
+    const url = `/v1/p2p/request-links/${v.token}/preview`;
+    const good = await get(url, WEB);
+    expect(good.status).toBe(200);
+    expect(good.headers).toMatchObject({ 'access-control-allow-origin': WEB, vary: 'Origin' });
+    expect(good.headers?.['access-control-allow-credentials']).toBeUndefined();
+    // the dead-link 404 is readable by the page too, or it could never say "no longer valid"
+    const dead = await get('/v1/p2p/request-links/' + 'A'.repeat(43) + '/preview', WEB);
+    expect(dead.status).toBe(404);
+    expect(dead.headers?.['access-control-allow-origin']).toBe(WEB);
+    // another origin, a lookalike, "null" and no Origin get no allow header (and never `*`)
+    for (const origin of ['https://evil.example.test', 'https://app.example.test.evil.test', 'http://app.example.test', 'https://app.example.test/', 'null', undefined]) {
+      const r = await get(url, origin);
+      expect(r.status).toBe(200);
+      expect(r.headers?.['access-control-allow-origin'], String(origin)).toBeUndefined();
+      expect(r.headers?.vary).toBe('Origin');
+    }
+    // with no origin configured there is no CORS header of any kind
+    const none = await get(url, WEB, plain);
+    expect(none.status).toBe(200);
+    expect(Object.keys(none.headers ?? {}).filter((h) => /^access-control|^vary$/i.test(h))).toEqual([]);
+    // other routes never carry it, even for the allowed origin
+    const bearerHeader = { authorization: `Bearer ${await bearer(CORSR)}`, origin: WEB };
+    const others = [
+      await dispatch(app, { method: 'POST', url: '/v1/p2p/request-links', headers: bearerHeader, rawBody: JSON.stringify({ amount: { minor: '5', currency: 'ILS' } }), now }),
+      await dispatch(app, { method: 'GET', url: '/v1/p2p/request-links', headers: bearerHeader, rawBody: '', now }),
+      await dispatch(app, { method: 'POST', url: '/v1/p2p/request-links/claim', headers: { authorization: `Bearer ${await bearer(PAYER3)}`, origin: WEB }, rawBody: JSON.stringify({ token: v.token }), now }),
+      await dispatch(app, { method: 'POST', url: `/v1/p2p/request-links/${v.id}/cancel`, headers: bearerHeader, rawBody: '', now }),
+    ];
+    for (const r of others) expect(Object.keys(r.headers ?? {}).filter((h) => /^access-control/i.test(h)), String(r.status)).toEqual([]);
+  });
+
+  it('a requester who has closed their account, or is in the recovery hold (status restricted), makes their links plain dead links', async () => {
+    const a = await made(CLOSER);
+    const b = await made(RECOVERED);
+    expect((await preview(a.token)).status).toBe(200);
+    await app.services.identity.setUserStatus(CLOSER.id, 'closed');
+    await app.services.identity.setUserStatus(RECOVERED.id, 'restricted');
+    const unknown = problem(await preview('D'.repeat(43)));
+    for (const t of [a.token, b.token]) {
+      const p = await preview(t);
+      expect(p.status).toBe(404);
+      expect(problem(p)).toEqual(unknown);
+      const c = await claim(PAYER3, t);
+      expect(c.status).toBe(404);
+      expect(problem(c)).toEqual(unknown);
+    }
+    expect(await count(`select count(*) as n from ops.payment_request where requester_party_id in ('${CLOSER.id}', '${RECOVERED.id}')`)).toBe(0);
+    // the link was not used up: if the account comes back it works again
+    await app.services.identity.setUserStatus(RECOVERED.id, 'active');
+    expect((await preview(b.token)).status).toBe(200);
+  });
+
+  it('the database refuses any change to a link that has left open: cancelled, expired and claimed never return to open or move on', async () => {
+    const c = await made(GUARD);
+    const e = await made(GUARD);
+    const u = await made(GUARD);
+    const sql = (id: string, status: string) => db.asRole('club_app', (d) => d.query(`update ops.request_link set status = '${status}', updated_at = now() where id = '${id}'`));
+    await sql(c.id, 'cancelled');
+    await sql(e.id, 'expired');
+    await claim(PAYER, (await made(GUARD)).token); // a claimed link, for the third case
+    const claimed = (await db.query<{ id: string }>(`select id from ops.request_link where status = 'claimed' limit 1`)).rows[0]!.id;
+    for (const [id, to] of [[c.id, 'open'], [e.id, 'open'], [claimed, 'open'], [c.id, 'expired'], [e.id, 'cancelled'], [claimed, 'cancelled'], [c.id, 'cancelled']] as const) {
+      await expect(sql(id, to), `${id} -> ${to}`).rejects.toThrow(/never changes/);
+    }
+    expect(await count(`select count(*) as n from ops.request_link where id = '${c.id}' and status = 'cancelled'`)).toBe(1);
+    await expect(sql(u.id, 'cancelled')).resolves.toBeDefined(); // open -> cancelled is the allowed move
   });
 });

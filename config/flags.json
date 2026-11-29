@@ -291,7 +291,7 @@
     "defaultProd": false,
     "owner": "Zvi",
     "gates": "Ask for money with a link before the payer has joined (no money moves until they have joined, passed T1 and pay the request)",
-    "turnOnTrigger": "p2p.enabled is on; the app and store link (JOIN_APP_URL) and the link host are set; an edge rate rule limits the public preview per client; a worker sweep calls expireDue (T-1109 As-built)"
+    "turnOnTrigger": "p2p.enabled is on; the app and store link (JOIN_APP_URL) and the link host are set; REQUEST_LINK_WEB_ORIGIN is set to the web site's https origin (the preview sends no CORS header without it, so the page cannot read it); an edge rate rule limits the public preview per client; a worker sweep calls expireDue (T-1109 As-built)"
   },
   {
     "key": "phase1.recipientProfile",

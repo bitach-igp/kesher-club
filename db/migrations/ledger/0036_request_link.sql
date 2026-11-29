@@ -29,5 +29,18 @@ create index on ops.request_link (requester_party_id, created_at desc);
 create index on ops.request_link (payment_request_id) where payment_request_id is not null;
 create index on ops.request_link (expires_at) where status = 'open';
 
+-- The state machine is enforced here, not only in the service: a link may leave `open` once (to claimed, cancelled or expired) and
+-- never changes again, so cancelled, expired and claimed can never return to open or move to another end. There is no history
+-- table: the row's status and updated_at are the whole record (the claim also leaves its ordinary payment request).
+create function ops.request_link_guard() returns trigger language plpgsql as $$
+begin
+  if old.status <> 'open' then
+    raise exception 'request_link % is %, and a link that has left open never changes', old.id, old.status using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+create trigger request_link_guard before update on ops.request_link for each row execute function ops.request_link_guard();
+
 grant select, insert on ops.request_link to club_app;
 grant update (status, payment_request_id, claimed_by_party_id, updated_at) on ops.request_link to club_app;

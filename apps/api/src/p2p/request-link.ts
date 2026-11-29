@@ -164,7 +164,7 @@ export class RequestLinkService {
       const row = (await tx.query<Row>('select * from ops.request_link where token_hash = $1 for update', [hash])).rows[0];
       if (!row) throw gone();
       if (row.status === 'claimed' && row.claimed_by_party_id === claimerPartyId) return { again: row.payment_request_id! };
-      if (row.status !== 'open' || Date.parse(new Date(row.expires_at).toISOString()) <= now.getTime() || row.requester_party_id === claimerPartyId) throw gone();
+      if (row.status !== 'open' || Date.parse(new Date(row.expires_at).toISOString()) <= now.getTime() || row.requester_party_id === claimerPartyId || !(await this.requesterActive(row.requester_party_id))) throw gone();
       const request = await this.d.requests.createForClaim(tx, { key: `request-link:${row.id}:claim`, requester: row.requester_party_id, payer: claimerPartyId, amount: money(BigInt(row.amount_minor), row.currency), note: row.note ?? undefined, now });
       await tx.query(`update ops.request_link set status = 'claimed', payment_request_id = $2, claimed_by_party_id = $3, updated_at = $4 where id = $1 and status = 'open'`, [row.id, request.id, claimerPartyId, now]);
       return { request: requestView(request) };
@@ -182,11 +182,19 @@ export class RequestLinkService {
     return r.rows.length;
   }
 
-  /** The open, unexpired link for a token, or nothing. */
+  /**
+   * The open, unexpired link for a token whose requester is still an active member, or nothing. A requester who has closed their
+   * account, or is in the 24-hour recovery hold (their status is `restricted`: someone may have taken the account over, and a payer
+   * must not be sent to it by a link made before), makes every one of their links a plain dead link.
+   */
   private async live(token: string, now: Date): Promise<Row | undefined> {
     if (!TOKEN_SHAPE.test(token)) return undefined;
     const row = (await this.d.db.query<Row>(`select * from ops.request_link where token_hash = $1 and status = 'open' and expires_at > $2`, [hashOf(token), now])).rows[0];
-    return row;
+    return row && (await this.requesterActive(row.requester_party_id)) ? row : undefined;
+  }
+
+  private async requesterActive(partyId: string): Promise<boolean> {
+    return (await this.d.identity.findUser(partyId))?.status === 'active';
   }
 }
 
@@ -227,7 +235,7 @@ function view(r: Row): RequestLinkView {
  * preview is public (nobody has joined yet). None moves money, so none takes a step-up or an Idempotency-Key: a retried
  * create is a new link (the token is shown once and is not stored, so a replay could not return it), bounded by the daily cap.
  */
-export function requestLinkHandlers(links: RequestLinkService, flags: FeatureFlags): Record<string, Handler> {
+export function requestLinkHandlers(links: RequestLinkService, flags: FeatureFlags, webOrigin?: string): Record<string, Handler> {
   const gate = async () => {
     if (!(await flags.isOn('p2p.enabled')) || !(await flags.isOn(LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Request links are not enabled yet');
   };
@@ -253,9 +261,17 @@ export function requestLinkHandlers(links: RequestLinkService, flags: FeatureFla
       await gate();
       return ok(await links.claim(p.partyId, req.body, req.now));
     }),
-    previewRequestLink: route(async (req) => {
-      await gate();
-      return ok(await links.preview(req.params['token'] ?? '', req.now));
-    }),
+    // CORS lives on this route only (the page is on another origin than the API): the one configured origin, no credentials, never `*`.
+    // It is added to errors too, or the browser could not read the 404 that says "no longer valid". A plain GET with an Accept header
+    // is a simple request, so there is no preflight and no OPTIONS route.
+    previewRequestLink: async (req) => {
+      const res = await route(async (r) => {
+        await gate();
+        return ok(await links.preview(r.params['token'] ?? '', r.now));
+      })(req);
+      if (!webOrigin) return res;
+      const allowed = req.headers['origin'] === webOrigin;
+      return { ...res, headers: { ...res.headers, vary: 'Origin', ...(allowed ? { 'access-control-allow-origin': webOrigin } : {}) } };
+    },
   };
 }

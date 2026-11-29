@@ -284,6 +284,19 @@ const shared = {
   /** Where the member app is served on the web (T-1014): an assistant's consent request opens {MEMBER_APP_URL}/connect/{id}.
    *  Unset, it opens the native app's kesher://connect link. */
   MEMBER_APP_URL: z.string().url().optional(),
+  /** The one web origin allowed to read the public request-link preview from a browser (T-1109): an https origin with no path, query,
+   *  credentials or wildcard, spelled exactly as a browser sends it in `Origin`. Unset, the preview sends no CORS header at all. */
+  REQUEST_LINK_WEB_ORIGIN: z
+    .string()
+    .refine((v) => {
+      try {
+        const u = new URL(v);
+        return u.protocol === 'https:' && u.origin === v && !v.includes('*');
+      } catch {
+        return false;
+      }
+    }, 'must be an https origin such as https://app.example.com, with no path, trailing slash or wildcard')
+    .optional(),
   MARKET: z.enum(['US', 'IL']),
   /** Public JWKS of the admin console's staff-token key (ADR-013). Public, so not a secret. */
   STAFF_JWKS: jwksJson,

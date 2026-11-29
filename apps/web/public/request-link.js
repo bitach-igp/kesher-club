@@ -1,7 +1,7 @@
 /* global window, document */
 // Same-origin and small (T-1109). Opens /r#<token>: reads the token from the URL fragment (never sent to a server), asks the public
 // preview for the requester's first name and last initial and the amount, and writes them with textContent only (never as markup).
-// Nothing is kept and no third party is called; the request omits credentials and the referrer. Any answer but 200 shows "no longer valid"
+// Nothing is kept and no third party is called; the request omits credentials and the referrer, and sends only the safelisted Accept header so the browser makes a simple CORS request (no preflight). Any answer but 200 shows "no longer valid"
 // for a 404 and leaves the generic text for anything else (a busy preview must not claim a good link is dead).
 (function () {
   var root = document.getElementById('request-link');
@@ -20,7 +20,7 @@
   var m = /^#([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
   if (!m) return show('gone');
   var base = root.getAttribute('data-api') || '';
-  fetch(base + '/p2p/request-links/' + m[1] + '/preview', { method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', headers: { accept: 'application/json' } })
+  fetch(base + '/p2p/request-links/' + m[1] + '/preview', { method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', headers: { accept: 'application/json' } })
     .then(function (r) {
       if (r.status === 404) return show('gone');
       if (!r.ok) return undefined;

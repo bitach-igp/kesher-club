@@ -1451,7 +1451,9 @@ paths:
         unknown, malformed, expired, used or cancelled answers one identical plain 404 NOT_FOUND.
         `p2p.enabled` and `phase1.requestLink` (404 FEATURE_OFF when off). There is no caller identity to limit, so one global
         bucket per API process allows 120 answers per clock minute and answers 429 RATE_LIMITED past it; the CDN's per-client rule
-        is the other limit. The token is 256 random bits, so the limit protects the database, not the links. The page sends no
+        is the other limit. The token is 256 random bits, so the limit protects the database, not the links. Cross-origin: the page is on another origin, so this route alone answers `Access-Control-Allow-Origin` with the one configured
+        site origin (`REQUEST_LINK_WEB_ORIGIN`, never `*`, no credentials, `Vary: Origin`, errors included) and nothing when it is unset or
+        the caller's Origin differs; a plain GET needs no preflight. The page sends no
         cookies and keeps the token in the URL fragment, so the token reaches this API but not the CDN; the API logs only the
         matched route, never the path.
       security: []
