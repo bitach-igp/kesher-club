@@ -185,6 +185,7 @@ threshold with VALIDATION_FAILED); no finance approval route. T-0659 keeps CROWD
 | 2026-11-29 | T-1109 | PR pending | built, ask for money with a link before the payer has joined: five routes dark behind `phase1.requestLink`, ledger migration 0036, a 256-bit token stored only as its hash, 14 days, one claim, claiming makes an ordinary request for the claimer; public preview (name and amount only) and a static `/r` page; real Postgres 16 checked locally, desktop handoff pending | |
 | 2026-11-29 | T-1110 | PR pending | built, referral codes and attribution, no pay: three routes dark behind `growth.referral`, identity migration 0010 (insert-only attribution, unique per referred member), an optional `referralCode` on passkey sign-up that never blocks or reveals, counts only for the ambassador and the admin list; real Postgres 16 checked locally, desktop handoff pending | |
 | 2026-11-29 | T-1113 | PR pending | built, a 'What do you want to do today?' choice shown once to a first-time member after Home loads (send, receive, add money, convert, gated by the status capabilities Home reads), Skip to home, seen kept per account with a memory fallback and never blocking on a storage failure, order sign-in then consent then profile then home unchanged; never rendered on a device, Hebrew unreviewed | pending |
+| 2026-11-29 | none (docs) | this PR | docs, Crowded order-form call recorded (2026-11-29 block, questions 1, 6, 7, 44, 49, 50, 55, 57, 59 updated, new question 75); no task card, no review |  |
 
 ## Carried follow-ups (T-1019 to T-1022)
 
