@@ -1135,7 +1135,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Decide a member's pending qualification
-         * @description T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404). `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters, untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits is refused: never document contents or ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404).
+         * @description T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404). `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters, untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404).
          */
         readonly post: operations["decideAdminQualification"];
         readonly delete?: never;
@@ -7852,9 +7852,9 @@ export interface operations {
                 readonly "application/json": {
                     /** @description One of the evidence kinds the owner approved (T-1112) */
                     readonly basis?: string;
-                    /** @description An opaque pointer, never document contents or a number */
+                    /** @description An opaque pointer, never document contents or a number: also refused when it holds a run of 7 digits or more than 6 digits in all */
                     readonly evidenceRef?: string;
-                    /** @description At most 500 characters after trimming; the reviewer's own untrusted text, required for rejected and needs_more */
+                    /** @description At most 500 characters (code points) after trimming; the reviewer's own untrusted text, required for rejected and needs_more */
                     readonly note?: string;
                     readonly reasonCode?: components["schemas"]["QualificationReason"];
                     /** @enum {string} */

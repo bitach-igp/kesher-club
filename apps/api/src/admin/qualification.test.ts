@@ -236,13 +236,13 @@ describe('T-1103: deciding', () => {
     }
   });
 
-  it('refuses an evidenceRef that looks like a number: a run of 7 digits, an Israeli ID, a card; a pointer with short digit groups passes', async () => {
+  it('refuses an evidenceRef that looks like a number: a run of 7 digits, more than 6 digits in all (hyphen-split IDs too), a card; a pointer with up to 6 digits passes', async () => {
     await ask('noa');
-    for (const ref of ['1234567', 'id_123456789', 'ref-4580123412341234', 'abc1234567xyz', '0000000000']) {
+    for (const ref of ['1234567', 'id_123456789', 'ref-4580123412341234', 'abc1234567xyz', '0000000000', 'ref-123-45-6789', '12-34-56-78-ref', 'ab1.2cd3.45ef6.789', 'id_123456_7']) {
       expect((await decide('noa', { ...verifiedBody, evidenceRef: ref })).status, ref).toBe(422);
     }
     expect((await cur('noa'))[0]).toMatchObject({ status: 'pending' });
-    expect((await decide('noa', { ...verifiedBody, evidenceRef: 'doc_123456.v2:a-9' }, at(1))).status).toBe(200);
+    expect((await decide('noa', { ...verifiedBody, evidenceRef: 'doc_1234.v2:a-9' }, at(1))).status).toBe(200);
   });
 
   it('only a pending request can be decided: a second decision is 409, an unknown member 404, a malformed id 404', async () => {
@@ -346,6 +346,14 @@ describe('T-1103: append-only, locked, and not logged', () => {
     await expect(db.asRole('club_app', (c) => c.query('select count(*) from identity.qualification_history'))).resolves.toBeTruthy();
   });
 
+  it('club_app can update only the columns the service writes: not party_id; and requested_at may not pass updated_at', async () => {
+    const p = uuidv7(T0);
+    await db.query(`insert into identity.qualification (party_id, status, requested_at, updated_at) values ($1, 'pending', $2, $2)`, [p, T0]);
+    await expect(db.asRole('club_app', (c) => c.query(`update identity.qualification set party_id = $1 where party_id = $2`, [uuidv7(T0), p]))).rejects.toThrow(/permission denied/);
+    await expect(db.asRole('club_app', (c) => c.query(`update identity.qualification set updated_at = $2 where party_id = $1`, [p, new Date(T0.getTime() - 1000)]))).rejects.toThrow(/check/);
+    await expect(db.asRole('club_app', (c) => c.query(`update identity.qualification set updated_at = $2 where party_id = $1`, [p, at(1)]))).resolves.toBeTruthy();
+  });
+
   it('the database refuses a duplicate or sub-1 revision, a decided row with no reviewer, a rejected row with no reason or note, and a numeric evidence pointer', async () => {
     const p = uuidv7(T0);
     const ins = (cols: string, vals: string, params: unknown[] = []) => db.query(`insert into identity.qualification_history (id, party_id, ${cols}, recorded_at) values ($1, $2, ${vals}, now())`, [uuidv7(T0), p, ...params]);
@@ -358,6 +366,7 @@ describe('T-1103: append-only, locked, and not logged', () => {
     await expect(ins('revision, status, reviewer_party_id, reason_code', '2, $3, $4, $5', ['rejected', uuidv7(T0), 'other'])).rejects.toThrow();
     await expect(ins('revision, status, reviewer_party_id, basis, evidence_ref', '2, $3, $4, $5, $6', ['verified', uuidv7(T0), 'x', '1234567890'])).rejects.toThrow();
     await expect(ins('revision, status, reviewer_party_id, basis, evidence_ref', '2, $3, $4, $5, $6', ['verified', uuidv7(T0), 'x', 'has space ok'])).rejects.toThrow();
+    await expect(ins('revision, status, reviewer_party_id, basis, evidence_ref', '2, $3, $4, $5, $6', ['verified', uuidv7(T0), 'x', 'ref-123-45-6789'])).rejects.toThrow();
     await ins('revision, status, reviewer_party_id, basis, evidence_ref', '2, $3, $4, $5, $6', ['verified', uuidv7(T0), 'x', 'ref_ok_12345']);
   });
 
@@ -400,7 +409,7 @@ describe('T-1103: append-only, locked, and not logged', () => {
 
   it('a failing audit write rolls the decision back', async () => {
     const p = uuidv7(T0);
-    await db.query(`insert into identity.qualification (party_id, status, requested_at, updated_at) values ($1, 'pending', now(), now())`, [p]);
+    await db.query(`insert into identity.qualification (party_id, status, requested_at, updated_at) values ($1, 'pending', $2, $2)`, [p, T0]);
     const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
     const flags = new StaticFlags();
     const failing = { record: async () => { throw new Error('audit down'); } } as unknown as typeof app.services.audit;

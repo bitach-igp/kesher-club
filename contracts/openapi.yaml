@@ -4339,7 +4339,7 @@ paths:
         `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters,
         untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved
         (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is
-        an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits is refused: never document contents or
+        an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or
         ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status
         only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404).
       security: [{ staff: [] }]
@@ -4355,9 +4355,9 @@ paths:
               properties:
                 status: { type: string, enum: [verified, rejected, needs_more] }
                 basis: { type: string, maxLength: 40, description: "One of the evidence kinds the owner approved (T-1112)" }
-                evidenceRef: { type: string, maxLength: 64, description: "An opaque pointer, never document contents or a number" }
+                evidenceRef: { type: string, minLength: 8, maxLength: 64, pattern: "^[A-Za-z0-9._:-]{8,64}$", description: "An opaque pointer, never document contents or a number: also refused when it holds a run of 7 digits or more than 6 digits in all" }
                 reasonCode: { $ref: "#/components/schemas/QualificationReason" }
-                note: { type: string, maxLength: 2000, description: "At most 500 characters after trimming; the reviewer's own untrusted text, required for rejected and needs_more" }
+                note: { type: string, maxLength: 500, description: "At most 500 characters (code points) after trimming; the reviewer's own untrusted text, required for rejected and needs_more" }
       responses:
         "200":
           description: The decision as recorded

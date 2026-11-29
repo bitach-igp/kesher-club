@@ -6,7 +6,7 @@
 // every decision is refused with a clear error and the feature cannot do anything. Tests inject a list of their own.
 //
 // `evidenceRef` is an opaque pointer (letters, digits and . _ : - only, 8 to 64 characters), never document contents, and a run of 7 or
-// more digits is refused so an ID number cannot be typed into it. The reviewer's `note` is untrusted plain text (500 characters, required
+// more digits, or more than 6 digits in all (so a hyphen-split number fails too), is refused so an ID number cannot be typed into it. The reviewer's `note` is untrusted plain text (500 characters, required
 // for rejected and needs_more), sealed at rest, kept only in the history, never logged, never audited, never shown to the member. The
 // member reads their own status and a reason CATEGORY from a closed list; never the note, the reviewer, the basis or the evidenceRef.
 //
@@ -38,6 +38,8 @@ export const COMPLIANCE_ROLE = 'compliance';
 const NOTE_COL = 'identity.qualification_history.note';
 const EVIDENCE_REF = /^[A-Za-z0-9._:-]{8,64}$/;
 const DIGIT_RUN = /[0-9]{7,}/;
+/** More digits than this in all, however split, looks like an ID or card number (an Israeli ID has 9, an IDF number 7). */
+const MAX_DIGITS = 6;
 /** Control (newline aside), format (bidi, zero-width) and separator characters. */
 const BAD_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const DECISION_KEYS = new Set(['status', 'basis', 'evidenceRef', 'reasonCode', 'note']);
@@ -170,7 +172,7 @@ export class QualificationService {
     if (b['evidenceRef'] !== undefined && b['evidenceRef'] !== null) {
       const e = b['evidenceRef'];
       if (typeof e !== 'string' || !EVIDENCE_REF.test(e)) throw bad('evidenceRef', 'evidenceRef must be a pointer of 8 to 64 letters, digits and . _ : - only');
-      if (DIGIT_RUN.test(e)) throw bad('evidenceRef', 'evidenceRef must be an opaque pointer, not a number: it holds a long run of digits');
+      if (DIGIT_RUN.test(e) || e.replace(/[^0-9]/g, '').length > MAX_DIGITS) throw bad('evidenceRef', 'evidenceRef must be an opaque pointer, not a number: it holds too many digits');
       out.evidenceRef = e;
     }
     if (b['reasonCode'] !== undefined && b['reasonCode'] !== null) {

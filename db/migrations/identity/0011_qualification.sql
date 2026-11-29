@@ -5,19 +5,20 @@
 -- `reason_code` are closed sets held by checks (both tables are new, so there is nothing to scan and no NOT VALID is needed).
 -- `basis` is the kind of evidence the owner approves in T-1112: the list lives in code and ships empty, so the column only
 -- holds a short lower-case token, never a closed enum that a migration would have to chase. `evidence_ref` is an opaque pointer
--- (letters, digits and . _ : - only, 8 to 64 characters, never a run of 7 digits, so an ID number cannot be typed into it); it is
+-- (letters, digits and . _ : - only, 8 to 64 characters, never a run of 7 digits and never more than 6 digits in all, so an ID number cannot be typed into it, hyphen-split or not); it is
 -- never document contents. `note` is the reviewer's own text for a rejected or needs_more decision: untrusted, sealed by the
 -- app's PII cipher (bytea), kept only in the history, never shown to the member. Nothing here reaches a vendor.
 create table identity.qualification (
   party_id           uuid primary key,
   status             text not null check (status in ('pending', 'verified', 'rejected', 'needs_more')),
   basis              text check (basis ~ '^[a-z0-9_]{1,40}$'),
-  evidence_ref       text check (evidence_ref ~ '^[A-Za-z0-9._:-]{8,64}$' and evidence_ref !~ '[0-9]{7,}'),
+  evidence_ref       text check (evidence_ref ~ '^[A-Za-z0-9._:-]{8,64}$' and evidence_ref !~ '[0-9]{7,}' and length(regexp_replace(evidence_ref, '[^0-9]', '', 'g')) <= 6),
   reason_code        text check (reason_code in ('evidence_missing', 'evidence_unclear', 'evidence_expired', 'details_mismatch', 'not_eligible', 'other')),
   reviewer_party_id  uuid,
   requested_at       timestamptz not null,
   decided_at         timestamptz,
   updated_at         timestamptz not null,
+  check (requested_at <= updated_at),
   check (
     (status = 'pending' and reviewer_party_id is null and reason_code is null and basis is null and evidence_ref is null and decided_at is null)
     or (status = 'verified' and reviewer_party_id is not null and reason_code is null and basis is not null and evidence_ref is not null and decided_at is not null)
@@ -34,7 +35,7 @@ create table identity.qualification_history (
   revision           integer not null check (revision >= 1),
   status             text not null check (status in ('pending', 'verified', 'rejected', 'needs_more')),
   basis              text check (basis ~ '^[a-z0-9_]{1,40}$'),
-  evidence_ref       text check (evidence_ref ~ '^[A-Za-z0-9._:-]{8,64}$' and evidence_ref !~ '[0-9]{7,}'),
+  evidence_ref       text check (evidence_ref ~ '^[A-Za-z0-9._:-]{8,64}$' and evidence_ref !~ '[0-9]{7,}' and length(regexp_replace(evidence_ref, '[^0-9]', '', 'g')) <= 6),
   reason_code        text check (reason_code in ('evidence_missing', 'evidence_unclear', 'evidence_expired', 'details_mismatch', 'not_eligible', 'other')),
   note               bytea,
   reviewer_party_id  uuid,
@@ -50,5 +51,8 @@ create table identity.qualification_history (
 -- index refuses a duplicate even if that ever failed. Readers order by it, never by time or id (uuidv7 ids tie within a millisecond).
 create unique index qualification_history_revision_idx on identity.qualification_history (party_id, revision);
 
-grant select, insert, update on identity.qualification to club_app;
+-- club_app may change only the columns the service really writes (a decision, or a member's resubmit after needs_more). party_id, the
+-- key, can never be updated; every column the service writes is listed, so a new column is read-only until a migration grants it.
+grant select, insert on identity.qualification to club_app;
+grant update (status, basis, evidence_ref, reason_code, reviewer_party_id, requested_at, decided_at, updated_at) on identity.qualification to club_app;
 grant select, insert on identity.qualification_history to club_app;
