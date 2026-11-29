@@ -1,12 +1,13 @@
 // M03 sign in / sign up view model (T-0113). Passkey is the default credential (REQ-AUTH-002); the
 // OTP path exists for sign-up and recovery only (REQ-AUTH-001, REQ-AUTH-003). Pure over injected deps.
-import { errorIs, type AuthApi, type LegalApi, type OtpPurpose } from '../../src/api.ts';
+import { errorIs, type AuthApi, type LegalApi, type OtpPurpose, type RecipientProfileApi } from '../../src/api.ts';
 import { routeIfPending, type ConsentGate } from '../../src/consent.ts';
 import type { CopyKey, Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
-import type { Router } from '../../src/navigation.ts';
+import { href, type Router } from '../../src/navigation.ts';
 import { NoPasskey, PasskeyCancelled, type Authenticator } from '../../src/passkeys.ts';
 import type { Session } from '../../src/session.ts';
+import { PROFILE_HREF, routeIfProfileUnset } from './profile.model.ts';
 
 export type SignInMode = 'passkey' | 'recovery' | 'signup' | 'verify' | 'locked' | 'enrol' | 'done';
 
@@ -37,6 +38,8 @@ export interface SignInDeps {
   legal?: Pick<LegalApi, 'mine'> | undefined;
   /** Held while a consent is owed, so the route guard keeps the member on the consent screen. */
   gate?: ConsentGate | undefined;
+  /** The profile step (T-1102): after consent and before home (and so KYC), only when the API says it is unset and the flag is on. */
+  profile?: Pick<RecipientProfileApi, 'get'> | undefined;
 }
 
 const E164 = /^\+[1-9]\d{6,14}$/;
@@ -80,9 +83,13 @@ export function createSignInModel(deps: SignInDeps): SignInModel {
   const finish = (tokens: { accessToken: string; refreshToken: string; accessExpiresAt: string; restrictedUntil?: string }) => {
     deps.session.signIn(tokens);
     store.patch({ mode: 'done', busy: false, error: undefined, recoveryHold: tokens.restrictedUntil !== undefined, code: '' });
-    // Signed in either way (a restricted recovery included): owing a consent comes before home, and so before KYC and money.
-    if (deps.legal && deps.gate) void routeIfPending({ legal: deps.legal, router: deps.router, gate: deps.gate }, home).then((routed) => (routed ? undefined : deps.router.replace(home)));
-    else deps.router.replace(home);
+    // Signed in either way (a restricted recovery included). The order is consent (if owed), then the profile (if unset and
+    // the flag is on), then home, and so KYC and money. A pending consent returns to the profile screen, which skips itself
+    // when there is nothing to ask; no step sends the member back to an earlier one.
+    const profile = deps.profile;
+    const next = (): void => void (profile ? routeIfProfileUnset({ profile, router: deps.router }, home).then((routed) => (routed ? undefined : deps.router.replace(home))) : deps.router.replace(home));
+    if (deps.legal && deps.gate) void routeIfPending({ legal: deps.legal, router: deps.router, gate: deps.gate }, profile ? href(PROFILE_HREF, { returnTo: home }) : home).then((routed) => (routed ? undefined : next()));
+    else next();
   };
 
   return {

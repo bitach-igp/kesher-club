@@ -50,6 +50,8 @@ export type PendingLegalDocument = Schemas['PendingLegalDocument'];
 export type ConsentRecord = Schemas['ConsentRecord'];
 export type MyConsents = Schemas['MyConsents'];
 export type LegalDocKey = Schemas['LegalDocKey'];
+export type RecipientProfile = Schemas['RecipientProfile'];
+export type RecipientCategory = Schemas['RecipientCategory'];
 export type OtpPurpose = 'register' | 'recovery';
 
 /** The legal documents and the member's consents (T-0061, read by T-0062). `documents` is public; the other two need a signed-in member. */
@@ -58,6 +60,13 @@ export interface LegalApi {
   mine(): Promise<MyConsents>;
   /** One call for every document shown; the server records each version in force, and the same one again is a no-op. */
   record(input: { documents: readonly { docKey: LegalDocKey; version: number }[]; locale: Locale }): Promise<{ accepted: readonly ConsentRecord[] }>;
+}
+
+/** Who the member is to Israel (T-1101, screens T-1102). Behind `phase1.recipientProfile`: off answers FEATURE_OFF (404) to both. Free text is the member's own, untrusted: shown as text only. */
+export interface RecipientProfileApi {
+  get(): Promise<RecipientProfile>;
+  /** Partial: a field left out keeps its value; null clears `program` or `israelConnection`. */
+  set(patch: { category?: RecipientCategory; program?: string | null; israelConnection?: string | null }): Promise<RecipientProfile>;
 }
 
 export interface AuthApi {
@@ -273,6 +282,7 @@ export interface Api {
   invites: InvitesApi;
   funder: FunderApi;
   legal: LegalApi;
+  recipientProfile: RecipientProfileApi;
 }
 
 export const ApiContext = createContext<Api | undefined>(undefined);
@@ -419,6 +429,10 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
       documents: () => client.get('/legal/documents'),
       mine: () => client.get('/me/consents'),
       record: ({ documents, locale }) => client.post('/me/consents', { body: { documents: documents.map((d) => ({ docKey: d.docKey, version: d.version })), locale } }),
+    },
+    recipientProfile: {
+      get: () => client.get('/me/recipient-profile'),
+      set: (patch) => client.patch('/me/recipient-profile', { body: patch }),
     },
     invites: {
       preview: (token) => client.get('/invites/{token}', { path: { token } }),

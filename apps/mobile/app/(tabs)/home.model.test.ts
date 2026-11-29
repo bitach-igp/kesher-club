@@ -296,3 +296,27 @@ describe('the redesigned home: hero, four quick actions, greeting (T-0672)', () 
   });
 });
 
+
+describe('The Israel profile row on Home (T-1102)', () => {
+  const set = { category: 'other', program: null, israelConnection: null, updatedAt: 'x' } as never;
+  it('shows only while the profile surface answers; FEATURE_OFF or any failure hides it', async () => {
+    const on = createHomeModel({ ...fakes(), recipientProfile: { get: async () => set }, router: memoryRouter(), now: () => NOW });
+    await on.load();
+    expect(on.store.get().profileAvailable).toBe(true);
+    const off = createHomeModel({ ...fakes(), recipientProfile: { get: () => Promise.reject(Object.assign(new Error('off'), { status: 404, code: 'FEATURE_OFF' })) }, router: memoryRouter(), now: () => NOW });
+    await off.load();
+    expect(off.store.get()).toMatchObject({ mode: 'ready', profileAvailable: false });
+    const down = createHomeModel({ ...fakes(), recipientProfile: { get: () => Promise.reject(new TypeError('offline')) }, router: memoryRouter(), now: () => NOW });
+    await down.load();
+    expect(down.store.get()).toMatchObject({ mode: 'ready', profileAvailable: false });
+    const none = createHomeModel({ ...fakes(), router: memoryRouter(), now: () => NOW });
+    await none.load();
+    expect(none.store.get().profileAvailable).toBe(false);
+  });
+
+  it('opens /settings/profile', () => {
+    const router = memoryRouter('/(tabs)/home');
+    createHomeModel({ ...fakes(), router, now: () => NOW }).goProfile();
+    expect(router.current()).toBe('/settings/profile');
+  });
+});

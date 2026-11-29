@@ -62,7 +62,7 @@ export const APPEARANCE_HOLD_MS = 1500;
 /** Where the member belongs for these segments, or undefined to stay; `resume` replaces Home after sign-in. */
 export function guard(signedIn: boolean, segments: readonly string[], resume?: string, consentPending = false): string | undefined {
   const inAuth = segments[0] === '(auth)';
-  if (!signedIn) return inAuth && segments[1] !== 'consent' ? undefined : SIGN_IN_HREF;
+  if (!signedIn) return inAuth && segments[1] !== 'consent' && segments[1] !== 'profile' ? undefined : SIGN_IN_HREF;
   // While a consent is owed (T-0062) every route but the consent screen sends the member there, whatever opened it
   // (a deep link, the URL bar, a push); they come back to where they were headed once they have accepted.
   if (consentPending) {
@@ -71,8 +71,8 @@ export function guard(signedIn: boolean, segments: readonly string[], resume?: s
     return `${CONSENT_HREF}?returnTo=${encodeURIComponent(here)}`;
   }
   // An invite link is read signed out and accepted signed in (T-0626), and a funder's invite (T-0309) is read and
-  // accepted signed in: the auth screens that keep a member.
-  if (inAuth && (segments[1] === 'invite' || segments[1] === 'join' || segments[1] === 'consent')) return undefined;
+  // accepted signed in, and the profile step (T-1102) follows sign-in: the auth screens that keep a member.
+  if (inAuth && (segments[1] === 'invite' || segments[1] === 'join' || segments[1] === 'consent' || segments[1] === 'profile')) return undefined;
   const nowhere = segments.length === 0 || segments[0]!.startsWith('+') || segments[0]!.startsWith('[');
   return inAuth || nowhere ? (resume ?? HOME_HREF) : undefined;
 }

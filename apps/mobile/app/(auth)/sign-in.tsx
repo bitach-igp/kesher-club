@@ -22,7 +22,7 @@ export function useSignInModel(): SignInModel {
   const now = useNow();
   const locale = useLocale();
   const gate = useConsentGate();
-  return useMemo(() => createSignInModel({ api: api.auth, legal: api.legal, gate, authenticator, session, router, now, locale }), [api, gate, authenticator, session, router, now, locale]);
+  return useMemo(() => createSignInModel({ api: api.auth, legal: api.legal, profile: api.recipientProfile, gate, authenticator, session, router, now, locale }), [api, gate, authenticator, session, router, now, locale]);
 }
 
 /** Route component: builds the model from the app contexts. */

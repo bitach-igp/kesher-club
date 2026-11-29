@@ -12,11 +12,12 @@ export interface ListRowProps {
   onPress?: () => void;
   accessibilityLabel?: string;
   accessibilityHint?: string;
+  accessibilityState?: { selected?: boolean };
   testID?: string;
   last?: boolean;
 }
 
-export function ListRow({ title, subtitle, trailing, onPress, accessibilityLabel, accessibilityHint, testID, last = false }: ListRowProps) {
+export function ListRow({ title, subtitle, trailing, onPress, accessibilityLabel, accessibilityHint, accessibilityState, testID, last = false }: ListRowProps) {
   const th = useTheme();
   const locale = useLocale();
   const body = (
@@ -56,6 +57,8 @@ export function ListRow({ title, subtitle, trailing, onPress, accessibilityLabel
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel ?? (subtitle ? `${title}. ${subtitle}` : title)}
         {...(accessibilityHint !== undefined ? { accessibilityHint } : {})}
+        {...(accessibilityState ? { accessibilityState } : {})}
+        {...(accessibilityState?.selected !== undefined ? { 'aria-pressed': accessibilityState.selected } : {})}
         onPress={onPress}
         testID={testID}
         style={({ pressed }) => (pressed ? { backgroundColor: th.color.bg.sunken } : null)}
