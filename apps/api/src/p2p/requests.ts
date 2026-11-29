@@ -5,7 +5,7 @@
 // left after 14 days. Request text is member text: stored and returned verbatim, never interpreted.
 import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
 import type { IdentityRepository } from '../auth/repository.ts';
-import type { Database } from '../db.ts';
+import type { Database, SqlClient } from '../db.ts';
 import type { P2pSendService, TransferView } from './send.ts';
 
 export const REQUEST_TTL_MS = 14 * 24 * 60 * 60_000;
@@ -130,6 +130,15 @@ export class PaymentRequestService {
     return { id: splitId, total: toWire(total), share: toWire(share), requests: requests.map(view) };
   }
 
+  /**
+   * A request link was claimed (T-1109): the ordinary request, addressed to the claimer, inside the caller's transaction so
+   * the link and the request change together. The key is derived from the link, so a replay is the same request. The 14 days
+   * run from the claim; nothing here moves money.
+   */
+  async createForClaim(tx: SqlClient, i: { key: string; requester: string; payer: string; amount: Money; note?: string | undefined; now: Date }): Promise<PaymentRequest> {
+    return this.insert(i, tx);
+  }
+
   /** GET /requests: what the member owes and what they asked for, open first, newest first. */
   async inbox(partyId: string, now: Date): Promise<{ items: PaymentRequestView[] }> {
     await this.expireDue(now);
@@ -204,18 +213,18 @@ export class PaymentRequestService {
     return v;
   }
 
-  private async insert(i: { key: string; requester: string; payer: string; amount: Money; note?: string | undefined; now: Date; splitId?: string }): Promise<PaymentRequest> {
+  private async insert(i: { key: string; requester: string; payer: string; amount: Money; note?: string | undefined; now: Date; splitId?: string }, tx: SqlClient = this.db): Promise<PaymentRequest> {
     const id = uuidv7(i.now);
-    await this.db.query(
+    await tx.query(
       `insert into ops.payment_request (id, idempotency_key, requester_party_id, payer_party_id, amount_minor, currency, note, split_id, status, created_at, expires_at, updated_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9, $10, $9) on conflict (idempotency_key) do nothing`,
       [id, i.key, i.requester, i.payer, i.amount.minor.toString(), i.amount.currency, i.note ?? null, i.splitId ?? null, i.now, new Date(i.now.getTime() + REQUEST_TTL_MS)],
     );
-    return (await this.byKey(i.key))!;
+    return (await this.byKey(i.key, tx))!;
   }
 
-  private async byKey(key: string): Promise<PaymentRequest | undefined> {
-    const r = await this.db.query<Row>('select * from ops.payment_request where idempotency_key = $1', [key]);
+  private async byKey(key: string, tx: SqlClient = this.db): Promise<PaymentRequest | undefined> {
+    const r = await tx.query<Row>('select * from ops.payment_request where idempotency_key = $1', [key]);
     return r.rows[0] ? toRequest(r.rows[0]) : undefined;
   }
 

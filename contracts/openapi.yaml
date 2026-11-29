@@ -1345,6 +1345,125 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RecipientInviteClaim" }
         default: { $ref: "#/components/responses/Problem" }
+  /p2p/request-links:
+    post:
+      operationId: createRequestLink
+      summary: Ask for money with a link, before the payer has joined; moves no money
+      description: >-
+        REQ-PAY-004 (T-1109, phase 1). Bearer, a requester with T1 approved outside the 24-hour recovery hold, and both
+        `p2p.enabled` and `phase1.requestLink` (404 FEATURE_OFF when either is off). The request names no member. The answer
+        carries the link's `token`, 256 random bits shown this once (only its SHA-256 is stored, so it cannot be recovered; lose
+        it and cancel the link). The link lives 14 days and can be claimed once. A requester may start 10 new links in any 24
+        hours; the 11th answers 429 RATE_LIMITED. No money moves and nothing is held (ADR-018). `note` is untrusted member text,
+        at most 140 characters, never logged. No Idempotency-Key: a replay could not return the token, so a retry is a new link,
+        bounded by the daily cap.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { $ref: "#/components/schemas/Money" }
+                note: { type: string, maxLength: 140 }
+      responses:
+        "201":
+          description: The new link and its token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RequestLinkCreated" }
+        default: { $ref: "#/components/responses/Problem" }
+    get:
+      operationId: listRequestLinks
+      summary: The requester's links, newest first
+      description: >-
+        REQ-PAY-004 (T-1109). Bearer, `p2p.enabled` and `phase1.requestLink`. Ends links past their 14 days. At most 100. Never
+        carries a token.
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: Links
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/RequestLink" } }
+        default: { $ref: "#/components/responses/Problem" }
+  /p2p/request-links/claim:
+    post:
+      operationId: claimRequestLink
+      summary: Take a request link; it becomes an ordinary payment request addressed to the caller
+      description: >-
+        REQ-PAY-004 (T-1109). Bearer, a caller with T1 approved, `p2p.enabled` and `phase1.requestLink`. The token travels in the
+        body so it is never in a URL or a log. The link and the new payment request change in one transaction: of two claims at
+        once exactly one wins. The request appears in the caller's inbox (GET /requests) and is paid with POST
+        /requests/{id}/pay, the ordinary send (limits, new-pair hold, idempotency unchanged); it has its own 14 days from the
+        claim. Moves no money. A link that is unknown, malformed, expired, used by someone else, cancelled or the caller's own
+        answers one identical plain 404 NOT_FOUND with no detail. The same claimer claiming again gets
+        the same request.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200":
+          description: The payment request now addressed to the caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentRequest" }
+        default: { $ref: "#/components/responses/Problem" }
+  /p2p/request-links/{id}/cancel:
+    post:
+      operationId: cancelRequestLink
+      summary: Withdraw an open request link
+      description: >-
+        REQ-PAY-004 (T-1109). Bearer, `p2p.enabled` and `phase1.requestLink`. Only the requester; anyone else or an unknown id
+        answers 404 NOT_FOUND. Idempotent for a cancelled link; a claimed link (cancel the payment request instead) or an
+        expired one answers 409 IDEMPOTENCY_CONFLICT.
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: The cancelled link
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RequestLink" }
+        default: { $ref: "#/components/responses/Problem" }
+  /p2p/request-links/{token}/preview:
+    get:
+      operationId: previewRequestLink
+      summary: What a visitor may see of a request link before joining (public)
+      description: >-
+        REQ-PAY-004, REQ-PAY-008 (T-1109). PUBLIC on purpose: the person opening the link has no account yet, and the static web
+        page (apps/web) reads this from the browser. It returns only the requester's display name (first name and last initial,
+        omitted when none is set), the amount and the expiry; never the note, an id, a phone or the status. A link that is
+        unknown, malformed, expired, used or cancelled answers one identical plain 404 NOT_FOUND.
+        `p2p.enabled` and `phase1.requestLink` (404 FEATURE_OFF when off). There is no caller identity to limit, so one global
+        bucket per API process allows 120 answers per clock minute and answers 429 RATE_LIMITED past it; the CDN's per-client rule
+        is the other limit. The token is 256 random bits, so the limit protects the database, not the links. The page sends no
+        cookies and keeps the token in the URL fragment, so the token reaches this API but not the CDN; the API logs only the
+        matched route, never the path.
+      security: []
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RequestLinkPreview" }
+        default: { $ref: "#/components/responses/Problem" }
   /transfers/{id}/cancel:
     post:
       operationId: cancelTransfer
@@ -5812,6 +5931,33 @@ components:
             partyId: { type: string, format: uuid, description: Pass as toPartyId to POST /transfers }
             displayName: { type: string, description: The first name and last initial they set; member text, shown as text }
             canReceive: { type: boolean }
+    RequestLink:
+      type: object
+      required: [id, status, amount, createdAt, expiresAt]
+      description: A request link the caller made. Never carries the token after it was created.
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [open, claimed, cancelled, expired], description: "open: waiting to be claimed; claimed: someone took it and `requestId` is the ordinary request; cancelled: the requester withdrew it; expired: 14 days passed" }
+        amount: { $ref: "#/components/schemas/Money" }
+        note: { type: string, description: Untrusted member text, shown as text }
+        requestId: { type: string, format: uuid, description: The ordinary payment request, once claimed }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+    RequestLinkCreated:
+      allOf:
+        - { $ref: "#/components/schemas/RequestLink" }
+        - type: object
+          required: [token]
+          properties:
+            token: { type: string, minLength: 43, maxLength: 43, description: "256 random bits, base64url. Shown once; put it after the # in the link, never in a query or a path" }
+    RequestLinkPreview:
+      type: object
+      required: [amount, expiresAt]
+      description: All the public page may show. Member text, shown as text.
+      properties:
+        requesterDisplayName: { type: string, example: "Dana E.", description: The first name and last initial; absent when none is set }
+        amount: { $ref: "#/components/schemas/Money" }
+        expiresAt: { type: string, format: date-time }
     DisplayName:
       type: object
       description: Member-written text, shown as text. Absent fields mean no name is set yet.

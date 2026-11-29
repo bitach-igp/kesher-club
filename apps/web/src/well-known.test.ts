@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_IDS, appIdProblems, type AppIds } from './app-ids.ts';
-import { loadBuildConfig, SiteConfigError, SUPPORT_EMAIL } from './site-config.ts';
+import { JOIN_APP_URL, loadBuildConfig, SiteConfigError, SUPPORT_EMAIL } from './site-config.ts';
 import { renderAppleAppSiteAssociation, renderAssetLinks } from './well-known.ts';
 
 // Fixture values for the format checks only; they are not the app's ids (T-0058 owns those).
@@ -70,6 +70,14 @@ describe('build configuration (T-0048)', () => {
       expect(text).toContain('SUPPORT_EMAIL');
       expect(text).not.toContain('T0058_APPLE_TEAM_ID');
     }
+  });
+
+  it('the join link of the request-link page (T-1109) is a placeholder until the store page exists, and a non-local build refuses it', () => {
+    expect(JOIN_APP_URL).toContain('PLACEHOLDER');
+    const env = { WEB_ENV: 'staging', LEGAL_API_URL: 'https://x.test/v1' };
+    expect(() => loadBuildConfig(env, { ...ok, joinUrl: JOIN_APP_URL })).toThrow(/JOIN_APP_URL/);
+    expect(() => loadBuildConfig(env, { ...ok, joinUrl: 'http://store.example.test/app' })).toThrow(/JOIN_APP_URL/);
+    expect(loadBuildConfig(env, { ...ok, joinUrl: 'https://store.example.test/app' }).webEnv).toBe('staging');
   });
 
   it('staging needs real ids too, but not the Stripe file', () => {
