@@ -11,6 +11,10 @@ import { Banner, BalanceHero, Button, Card, ListRow, Screen, Skeleton, Txt } fro
 import { useTheme } from '../../src/theme.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
+import { useSession } from '../../src/session.ts';
+import { createIntentGate } from '../intent.model.ts';
+import { seenStore } from '../intent.tsx';
+import { partyIdOf } from '../pay/pay.model.ts';
 import { useRouter } from '../../src/navigation.ts';
 import { createHomeModel, declinedCopy, fmt, frozenCard, greeting, heroActions, heroOf, HERO_ACTIONS, incidentBanner, kycCard, purseRows, quickActions, signedAmount, type HomeModel } from './home.model.ts';
 
@@ -22,7 +26,9 @@ export function useHomeModel(): HomeModel {
   const router = useRouter();
   const now = useNow();
   const locale = useLocale();
-  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, router, now, locale }), [api, router, now, locale]);
+  const session = useSession();
+  const account = partyIdOf(session.accessToken());
+  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, intent: createIntentGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
 }
 
 export default function HomeScreen() {

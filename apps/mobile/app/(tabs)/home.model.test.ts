@@ -9,6 +9,7 @@ import { money } from '@kesher/domain';
 import type { Account, CapabilityState, Card, CardsApi, KycApi, KycStatus, ServiceStatus, Transaction, WalletApi } from '../../src/api.ts';
 import { t } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
+import { createIntentGate, createIntentModel } from '../intent.model.ts';
 import { createHomeModel, declinedCopy, filterTransactions, frozenCard, greeting, groupByDay, heroActions, heroOf, incidentBanner, kycCard, purseRows, quickActions, signedAmount } from './home.model.ts';
 
 const NOW = new Date('2026-11-10T09:00:00Z');
@@ -318,5 +319,54 @@ describe('The Israel profile row on Home (T-1102)', () => {
     const router = memoryRouter('/(tabs)/home');
     createHomeModel({ ...fakes(), router, now: () => NOW }).goProfile();
     expect(router.current()).toBe('/settings/profile');
+  });
+});
+
+describe('the first-time choice (T-1113)', () => {
+  const gateOf = (shouldShow: () => boolean) => ({ shouldShow });
+  const status = { async get() { return { capabilities: { wallet: 'ok', p2p: 'ok', fx: 'ok', card: 'ok' } } as ServiceStatus; } };
+
+  it('a first-time member is sent to the choice once Home has loaded, and not before', async () => {
+    const router = memoryRouter('/(tabs)/home');
+    const m = createHomeModel({ ...fakes(), router, now: () => NOW, intent: gateOf(() => true) });
+    expect(router.current()).toBe('/(tabs)/home');
+    await m.load();
+    expect(router.current()).toBe('/intent');
+  });
+
+  it('a member who has seen it, or a build with no gate, stays on Home', async () => {
+    const seen = memoryRouter('/(tabs)/home');
+    await createHomeModel({ ...fakes(), router: seen, now: () => NOW, intent: gateOf(() => false) }).load();
+    expect(seen.current()).toBe('/(tabs)/home');
+    const none = memoryRouter('/(tabs)/home');
+    await createHomeModel({ ...fakes(), router: none, now: () => NOW }).load();
+    expect(none.current()).toBe('/(tabs)/home');
+  });
+
+  it('a gate that throws, or a Home that failed to load, never redirects', async () => {
+    const thrown = memoryRouter('/(tabs)/home');
+    const m = createHomeModel({ ...fakes(), router: thrown, now: () => NOW, intent: gateOf(() => { throw new Error('storage'); }) });
+    await m.load();
+    expect(m.store.get().mode).toBe('ready');
+    expect(thrown.current()).toBe('/(tabs)/home');
+    const failed = memoryRouter('/(tabs)/home');
+    const bad = fakes();
+    bad.wallet.listAccounts = async () => { throw new Error('down'); };
+    await createHomeModel({ ...bad, router: failed, now: () => NOW, intent: gateOf(() => true) }).load();
+    expect(failed.current()).toBe('/(tabs)/home');
+  });
+
+  it('no loop: Home, the choice, then Home again (by Skip, a choice or the tab bar) does not go back', async () => {
+    const router = memoryRouter('/(tabs)/home');
+    const gate = createIntentGate({ accountId: 'loop-1' });
+    await createHomeModel({ ...fakes(), router, now: () => NOW, intent: gate }).load();
+    expect(router.current()).toBe('/intent');
+    const intent = createIntentModel({ status, gate, router, requestLink: false });
+    await intent.load();
+    intent.skip();
+    expect(router.current()).toBe('/(tabs)/home');
+    await createHomeModel({ ...fakes(), router, now: () => NOW, intent: gate }).load();
+    expect(router.current()).toBe('/(tabs)/home');
+    expect(router.history).toHaveLength(1);
   });
 });
