@@ -15,6 +15,12 @@ import { APP_IDS, appIdProblems, type AppIds } from './app-ids.ts';
  */
 export const SUPPORT_EMAIL = 'support@PLACEHOLDER-set-in-src-site-config.invalid';
 
+/**
+ * Where a person who opens a request link (`/r#token`, T-1109) is sent to join the app: the app or store page. A PLACEHOLDER on purpose
+ * (no store listing exists yet and the product name is on hold); the production build refuses it. `.invalid` never resolves.
+ */
+export const JOIN_APP_URL = 'https://PLACEHOLDER-app-store-link-set-in-src-site-config.invalid/';
+
 const EMAIL = /^[^\s@<>"',;]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 
 export type WebEnv = 'local' | 'staging' | 'production';
@@ -40,13 +46,15 @@ const isLoopback = (host: string) => host === 'localhost' || host === '[::1]' ||
 export interface ConfigSources {
   appIds: AppIds;
   supportEmail: string;
+  /** The join link of the request-link page; unchecked when a test leaves it out. */
+  joinUrl?: string;
 }
 
 /**
  * Every problem at once (so a person fixes them in one pass). Messages name keys, never values. `sources` is for tests; the build uses
  * the real constants.
  */
-export function loadBuildConfig(env: Record<string, string | undefined>, sources: ConfigSources = { appIds: APP_IDS, supportEmail: SUPPORT_EMAIL }): BuildConfig {
+export function loadBuildConfig(env: Record<string, string | undefined>, sources: ConfigSources = { appIds: APP_IDS, supportEmail: SUPPORT_EMAIL, joinUrl: JOIN_APP_URL }): BuildConfig {
   const problems: string[] = [];
 
   const rawEnv = env.WEB_ENV;
@@ -82,6 +90,7 @@ export function loadBuildConfig(env: Record<string, string | undefined>, sources
   if (webEnv !== 'local') {
     for (const field of appIdProblems(sources.appIds)) problems.push(`app id ${field} in src/app-ids.ts is still a placeholder or malformed (T-0058 sets it)`);
     if (sources.supportEmail.includes('PLACEHOLDER') || !EMAIL.test(sources.supportEmail)) problems.push('SUPPORT_EMAIL in src/site-config.ts is still a placeholder or malformed');
+    if (sources.joinUrl !== undefined && (sources.joinUrl.includes('PLACEHOLDER') || !/^https:\/\/[^\s/]+\.[^\s/]+(?:\/\S*)?$/.test(sources.joinUrl))) problems.push('JOIN_APP_URL in src/site-config.ts is still a placeholder or not an https address');
   }
 
   if (problems.length > 0) throw new SiteConfigError(problems);

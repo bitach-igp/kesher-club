@@ -43,6 +43,14 @@ describe('API and worker config (T-0020)', () => {
     expect(c.STAFF_JWKS).toEqual([{ kty: 'EC', crv: 'P-256', x: 'x', y: 'y', kid: 'staff-1' }]);
   });
 
+  it('REQUEST_LINK_WEB_ORIGIN (T-1109) is optional and, when set, is exactly one https origin', () => {
+    expect(loadApiConfig(env).REQUEST_LINK_WEB_ORIGIN).toBeUndefined();
+    expect(loadApiConfig({ ...env, REQUEST_LINK_WEB_ORIGIN: 'https://app.example.com' }).REQUEST_LINK_WEB_ORIGIN).toBe('https://app.example.com');
+    for (const bad of ['*', 'https://*.example.com', 'http://app.example.com', 'https://app.example.com/', 'https://app.example.com/x', 'https://u:p@app.example.com', 'app.example.com']) {
+      expect(thrown(() => loadApiConfig({ ...env, REQUEST_LINK_WEB_ORIGIN: bad })).invalid.join(' '), bad).toContain('REQUEST_LINK_WEB_ORIGIN');
+    }
+  });
+
   it('the worker needs everything but the port', () => {
     const { PORT: _port, ...workerEnv } = env;
     expect(loadWorkerConfig(workerEnv).MARKET).toBe('IL');

@@ -15,6 +15,7 @@ import { LegalAdmin, legalAdminHandlers } from './legal/admin.ts';
 import { DisplayNameService, displayNameHandlers } from './me/display-name.ts';
 import { FundingDetailsService, fundingDetailsHandlers } from './me/funding-details.ts';
 import { RecipientInviteService, recipientInviteHandlers } from './p2p/recipient-invite.ts';
+import { RequestLinkService, requestLinkHandlers } from './p2p/request-link.ts';
 import { RecipientLookup } from './p2p/recipients.ts';
 import { CimdRegistry, type Fetcher, type Resolver } from './mcp/cimd.ts';
 import { AuthorizeService, oauthHandlers, type OAuthConfig } from './oauth/authorize.ts';
@@ -145,6 +146,8 @@ export interface AppOptions {
   usBankingPlatformEntityRef?: string;
   /** The provider's saved counterparty for Kesher's US collection account, for an institution's ACH funding (T-0653); set up by ops. */
   usCollectionCounterpartyRef?: string;
+  /** The one web origin that may read the public request-link preview from a browser (T-1109, CORS). Unset: no CORS header. */
+  requestLinkWebOrigin?: string;
   /** The provider's id of Kesher's US collection account, for a book transfer from a platform sub-account (T-0653). */
   usCollectionAccountRef?: string;
   /**
@@ -321,6 +324,8 @@ function buildServices(o: AppOptions) {
   const intents = new IntentService(o.db, transfers, stepUp, { p2p, loads }, flags, undefined, identity);
   const jit = new JitService({ db: o.db, port: cardIssuing, ledger, accounts, memberships, entitlements, plans, flags, intents, fx: { rates, markups: fx } });
   const requests = new PaymentRequestService(o.db, p2p, identity);
+  // A request link (T-1109) asks for money before the payer has joined; claiming it makes an ordinary request.
+  const requestLinks = new RequestLinkService({ db: o.db, requests, identity, kyc, names: displayNames });
   // Payouts (REQ-PO-001/002): the rail's status webhooks land on /hooks/payout; settled and failed are applied once (SEQ-09).
   const collections = new CollectionsService(o.db, ledger, accounts, transfers, flags);
   const payouts = new PayoutService({ db: o.db, port: o.registry.resolve<PayoutPort>('payout', o.market), ledger, accounts, transfers, approvals, identity, notify: notifyPort, flags, provider: o.registry.bindingFor('payout', o.market)?.provider ?? 'simulator', kyb: kybGate, payoutAccounts });
@@ -337,7 +342,7 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
-  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, recipients, recipientInvites, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, recipients, recipientInvites, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
@@ -366,6 +371,7 @@ export function createApp(o: AppOptions): App {
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
+    ...requestLinkHandlers(s.requestLinks, s.flags, o.requestLinkWebOrigin),
     ...fxHandlers(s.fx, s.stepUp),
     ...payoutHandlers(s.payouts, s.stepUp, {
       db: o.db,

@@ -3188,6 +3188,90 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/p2p/request-links": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The requester's links, newest first
+         * @description REQ-PAY-004 (T-1109). Bearer, `p2p.enabled` and `phase1.requestLink`. Ends links past their 14 days. At most 100. Never carries a token.
+         */
+        readonly get: operations["listRequestLinks"];
+        readonly put?: never;
+        /**
+         * Ask for money with a link, before the payer has joined; moves no money
+         * @description REQ-PAY-004 (T-1109, phase 1). Bearer, a requester with T1 approved outside the 24-hour recovery hold, and both `p2p.enabled` and `phase1.requestLink` (404 FEATURE_OFF when either is off). The request names no member. The answer carries the link's `token`, 256 random bits shown this once (only its SHA-256 is stored, so it cannot be recovered; lose it and cancel the link). The link lives 14 days and can be claimed once. A requester may start 10 new links in any 24 hours; the 11th answers 429 RATE_LIMITED. No money moves and nothing is held (ADR-018). `note` is untrusted member text, at most 140 characters, never logged. No Idempotency-Key: a replay could not return the token, so a retry is a new link, bounded by the daily cap.
+         */
+        readonly post: operations["createRequestLink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/p2p/request-links/{id}/cancel": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Withdraw an open request link
+         * @description REQ-PAY-004 (T-1109). Bearer, `p2p.enabled` and `phase1.requestLink`. Only the requester; anyone else or an unknown id answers 404 NOT_FOUND. Idempotent for a cancelled link; a claimed link (cancel the payment request instead) or an expired one answers 409 IDEMPOTENCY_CONFLICT.
+         */
+        readonly post: operations["cancelRequestLink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/p2p/request-links/{token}/preview": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * What a visitor may see of a request link before joining (public)
+         * @description REQ-PAY-004, REQ-PAY-008 (T-1109). PUBLIC on purpose: the person opening the link has no account yet, and the static web page (apps/web) reads this from the browser. It returns only the requester's display name (first name and last initial, omitted when none is set), the amount and the expiry; never the note, an id, a phone or the status. A link that is unknown, malformed, expired, used or cancelled answers one identical plain 404 NOT_FOUND. `p2p.enabled` and `phase1.requestLink` (404 FEATURE_OFF when off). There is no caller identity to limit, so one global bucket per API process allows 120 answers per clock minute and answers 429 RATE_LIMITED past it; the CDN's per-client rule is the other limit. The token is 256 random bits, so the limit protects the database, not the links. Cross-origin: the page is on another origin, so this route alone answers `Access-Control-Allow-Origin` with the one configured site origin (`REQUEST_LINK_WEB_ORIGIN`, never `*`, no credentials, `Vary: Origin`, errors included) and nothing when it is unset or the caller's Origin differs; a plain GET needs no preflight. The page sends no cookies and keeps the token in the URL fragment, so the token reaches this API but not the CDN; the API logs only the matched route, never the path.
+         */
+        readonly get: operations["previewRequestLink"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/p2p/request-links/claim": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Take a request link; it becomes an ordinary payment request addressed to the caller
+         * @description REQ-PAY-004 (T-1109). Bearer, a caller with T1 approved, `p2p.enabled` and `phase1.requestLink`. The token travels in the body so it is never in a URL or a log. The link and the new payment request change in one transaction: of two claims at once exactly one wins. The request appears in the caller's inbox (GET /requests) and is paid with POST /requests/{id}/pay, the ordinary send (limits, new-pair hold, idempotency unchanged); it has its own 14 days from the claim. Moves no money. A link that is unknown, malformed, expired, used by someone else, cancelled or the caller's own answers one identical plain 404 NOT_FOUND with no detail. The same claimer claiming again gets the same request.
+         */
+        readonly post: operations["claimRequestLink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/payouts": {
         readonly parameters: {
             readonly query?: never;
@@ -5351,6 +5435,43 @@ export interface components {
         };
         readonly RecordedConsents: {
             readonly accepted: readonly components["schemas"]["ConsentRecord"][];
+        };
+        /** @description A request link the caller made. Never carries the token after it was created. */
+        readonly RequestLink: {
+            readonly amount: components["schemas"]["Money"];
+            /** Format: date-time */
+            readonly createdAt: string;
+            /** Format: date-time */
+            readonly expiresAt: string;
+            /** Format: uuid */
+            readonly id: string;
+            /** @description Untrusted member text */
+            readonly note?: string;
+            /**
+             * Format: uuid
+             * @description The ordinary payment request
+             */
+            readonly requestId?: string;
+            /**
+             * @description open: waiting to be claimed; claimed: someone took it and `requestId` is the ordinary request; cancelled: the requester withdrew it; expired: 14 days passed
+             * @enum {string}
+             */
+            readonly status: "open" | "claimed" | "cancelled" | "expired";
+        };
+        readonly RequestLinkCreated: components["schemas"]["RequestLink"] & {
+            /** @description 256 random bits, base64url. Shown once; put it after the # in the link, never in a query or a path */
+            readonly token: string;
+        };
+        /** @description All the public page may show. Member text, shown as text. */
+        readonly RequestLinkPreview: {
+            readonly amount: components["schemas"]["Money"];
+            /** Format: date-time */
+            readonly expiresAt: string;
+            /**
+             * @description The first name and last initial; absent when none is set
+             * @example Dana E.
+             */
+            readonly requesterDisplayName?: string;
         };
         readonly ResolvedRecipient: {
             /** @description False until the recipient has passed T1 verification */
@@ -10755,6 +10876,130 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ResolvedRecipient"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listRequestLinks: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Links */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly components["schemas"]["RequestLink"][];
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly createRequestLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    readonly amount: components["schemas"]["Money"];
+                    readonly note?: string;
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The new link and its token */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["RequestLinkCreated"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly cancelRequestLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The cancelled link */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["RequestLink"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly previewRequestLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly token: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The preview */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["RequestLinkPreview"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly claimRequestLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    readonly token: string;
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The payment request now addressed to the caller */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PaymentRequest"];
                 };
             };
             readonly default: components["responses"]["Problem"];

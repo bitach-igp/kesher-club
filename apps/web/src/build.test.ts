@@ -18,7 +18,7 @@ describe('the static site, built from a fixture legal API', () => {
 
   it('builds, with one page per legal kind plus the landing, support and legal index pages', () => {
     expect(site.code, site.output).toBe(0);
-    for (const f of ['index.html', 'support.html', 'legal.html', ...DOC_KEYS.map((k) => `legal/${k}.html`)]) expect(site.files, f).toContain(f);
+    for (const f of ['index.html', 'support.html', 'r.html', 'legal.html', ...DOC_KEYS.map((k) => `legal/${k}.html`)]) expect(site.files, f).toContain(f);
   });
 
   it('renders a document body as escaped plain text: nothing in it becomes markup', () => {
@@ -71,6 +71,21 @@ describe('the static site, built from a fixture legal API', () => {
 
   it('a local build without STRIPE_APPLE_PAY_DOMAIN_FILE writes no Stripe file', () => {
     expect(site.files.some((f) => f.includes('apple-developer-merchantid-domain-association'))).toBe(false);
+  });
+
+  it('the request-link page (T-1109) is static and bilingual: generic text without JavaScript, one same-origin script, the join link, no token and no inline code', () => {
+    const html = site.read('r.html');
+    expect(html).toContain('<section lang="en" dir="ltr"');
+    expect(html).toContain('<section lang="he" dir="rtl"');
+    expect(html).toContain('Someone has asked you for money');
+    expect(html).toContain('מישהו ביקש ממך כסף');
+    expect(html).toMatch(/href="https:\/\/PLACEHOLDER-app-store-link[^"]*\.invalid\/"/); // the join link comes from site config
+    expect(html).toContain('<script src="/request-link.js"');
+    expect(html).toContain('data-api="http://127.0.0.1'); // the build's API base, the one place the page talks to
+    expect(html).toContain('name="robots" content="noindex'); // a link is not for search engines
+    expect(html).not.toMatch(/<script>[^<]*(?:fetch|request-links)/); // the page's own code is the same-origin file, never inline (Next's own bootstrap is the known exception, README)
+    expect(html).not.toMatch(/\bhref="[^"]*[?#][^"]*token/i);
+    expect(site.read('request-link.js')).toContain("'/p2p/request-links/'");
   });
 
   it('loads nothing from a third party: no external script, style, font, frame or image, and no inline event handler', () => {

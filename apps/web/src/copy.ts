@@ -18,6 +18,13 @@ export const COPY = {
     skip: 'Skip to the content',
     home: 'Home',
     langName: 'English',
+    reqTitle: 'A request for money',
+    reqGeneric: 'Someone has asked you for money. Join the app first, then open this same link in the app to see the request and decide.',
+    reqAsks: 'asks you for',
+    reqSomeone: 'Someone',
+    reqNext: 'Join the app, then open this link in the app. Nothing is paid from this page.',
+    reqGone: 'This link is no longer valid.',
+    reqJoin: 'Join the app',
   },
   he: {
     brand: 'Kesher Club',
@@ -33,6 +40,13 @@ export const COPY = {
     skip: 'דלג לתוכן',
     home: 'דף הבית',
     langName: 'עברית',
+    reqTitle: 'בקשה לכסף',
+    reqGeneric: 'מישהו ביקש ממך כסף. קודם מצטרפים לאפליקציה, ואז פותחים את אותו קישור באפליקציה כדי לראות את הבקשה ולהחליט.',
+    reqAsks: 'מבקש/ת ממך',
+    reqSomeone: 'מישהו',
+    reqNext: 'מצטרפים לאפליקציה ואז פותחים את הקישור באפליקציה. שום תשלום לא מתבצע מהעמוד הזה.',
+    reqGone: 'הקישור הזה כבר לא תקף.',
+    reqJoin: 'הצטרפות לאפליקציה',
   },
 } as const satisfies Record<Lang, Record<string, string>>;
 
