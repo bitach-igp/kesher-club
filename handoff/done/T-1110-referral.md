@@ -61,3 +61,20 @@ Steps (from repo root, PowerShell on Windows unless stated):
 31. docker rm -f kesher-pg
 Expected: step 4 prints `ok` for every schema, identity at 10 migrations; step 5 reports no pending migrations. Step 6 prints 10 and 0010. Step 7 prints `read committed`. Steps 8 and 9 print `INSERT 0 1`. Step 10 fails with `duplicate key value violates unique constraint "referral_code_code_idx"` (a code belongs to one member). Step 11 fails on `referral_code_pkey` (a member has one code). Steps 12, 13, 13a and 13b fail on `referral_code_code_check` (upper case only, no 0, O, 1 or I, exactly 8). Step 14 prints `INSERT 0 1`. Step 15 fails on `referral_attribution_referred_idx` (the first attribution stands). Step 16 fails on `referral_attribution_check` (no self-credit). Steps 17 to 22 fail with `permission denied for table referral_attribution` or `referral_code` (update, delete and truncate are never granted). Step 23 prints `read committed`. In step 24 both sessions print `read committed`; the job that took the lock first prints `INSERT 0 1`, the other waits about three seconds and prints `INSERT 0 0`; step 25 prints `RACEAAAA | 1`. In step 26 the first job prints `INSERT 0 1`; the second waits about three seconds and fails with `duplicate key value violates unique constraint "referral_code_pkey"`; step 27 prints `RACEAAA2`. In step 28 the first job prints `INSERT 0 1`, the second waits about three seconds and prints `INSERT 0 0`; step 29 prints the first ambassador's id (`...111001`) and 1. Steps 30a to 30c print `INSERT 0 1`; step 30d prints `2 | 1 | 1` (the first ambassador has two sign-ups, R1 from step 14 and the one that won the race in step 28; only R1 passed T1 and sent).
 Report back: the console output of steps 4, 6, 7, 10 to 13b, 15 to 29 and 30d.
+
+## Result
+Outcome: PASS, every expected outcome. Run 2026-11-29 21:06 (Asia/Jerusalem) by the Kesher desktop checker on Zvi's PC (Docker 29.9.3, postgres:16) from the runner worktree at 9d36c66. Script and full log: `06-ops\runs\T-1110.ps1` / `T-1110.log` on the PC.
+- Step 4: `Migrating to version 0010 (10 migrations in total)` for identity; `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent. Step 5: `No migration files to execute` for every schema.
+- Step 6: `10 | 0010`. Step 7: `read committed`.
+- Steps 8, 9: `INSERT 0 1`.
+- Step 10: `duplicate key value violates unique constraint "referral_code_code_idx"` (Key (code)=(KM7Q2XDA)).
+- Step 11: `duplicate key value violates unique constraint "referral_code_pkey"`.
+- Steps 12, 13, 13a, 13b: `violates check constraint "referral_code_code_check"` (km7q2xda, KM7Q2XD0, KM7Q2XDO, KM7Q2XD).
+- Step 14: `INSERT 0 1`. Step 15: `duplicate key value violates unique constraint "referral_attribution_referred_idx"`. Step 16: `violates check constraint "referral_attribution_check"`.
+- Steps 17 to 19: `permission denied for table referral_attribution`. Steps 20 to 22: `permission denied for table referral_code`.
+- Step 23: `read committed`.
+- Step 24: both sessions `read committed`; first `INSERT 0 1`, second (after the lock) `INSERT 0 0`. Step 25: `RACEAAAA | 1`.
+- Step 26: first `INSERT 0 1`; second `duplicate key value violates unique constraint "referral_code_pkey"`. Step 27: `RACEAAA2`.
+- Step 28: first `INSERT 0 1`, second `INSERT 0 0`. Step 29: `00000000-0000-7000-8000-000000111001 | 1`.
+- Steps 30a to 30c: `INSERT 0 1`. Step 30d: `2 | 1 | 1`.
+- Step 31: container removed.
