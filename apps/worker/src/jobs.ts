@@ -29,6 +29,7 @@ import { MonitoringJob } from './monitoring/job.ts';
 import { ReconJob } from './recon/recon.ts';
 import { FundingStatementSource } from './recon/statement-source.ts';
 import { UsBankingRecon } from './recon/us-banking.ts';
+import { EXPIRE_INVITES_CYCLE_MS, ExpireInvitesJob } from './p2p/expire-invites.ts';
 import { EXPIRE_CYCLE_MS, ExpireRequestsJob } from './p2p/expire-requests.ts';
 import { RELEASE_CYCLE_MS as P2P_RELEASE_CYCLE_MS, P2pReleaseHoldsJob } from './p2p/release-holds.ts';
 import { SWEEP_CYCLE_MS as SEND_SWEEP_CYCLE_MS, SendWorkflow } from './p2p/send-workflow.ts';
@@ -146,6 +147,7 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
   const rates = new RefreshRatesJob(registry.resolve<FxPort>('fx', market), s.rates, clock);
   const achHolds = new ReleaseHoldsJob(s.transfers, s.loads, clock);
   const requests = new ExpireRequestsJob(s.requests, clock);
+  const inviteExpiry = new ExpireInvitesJob(s.recipientInvites, s.requestLinks, clock);
   const autoReload = new AutoReloadJob(s.autoReload, clock);
   const intents = new ExpireIntentsJob(s.intents, clock);
   const monitoring = new MonitoringJob(db, s.flags, clock);
@@ -206,6 +208,7 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     { name: 'ach-release-holds', scope: 'market', everyMs: ACH_RELEASE_CYCLE_MS, run: () => achHolds.run() },
     { name: 'us-funding-sweep', scope: 'market', everyMs: US_FUNDING_SWEEP_CYCLE_MS, run: async () => ((await s.flags.isOn(US_BANKING_FLAG)) ? s.usFunding.sweep(market, clock()) : { sent: 0, polled: 0, errors: 0, blocked: 0, errorClasses: [] }) },
     { name: 'p2p-expire-requests', scope: 'club', everyMs: EXPIRE_CYCLE_MS, run: () => requests.run() },
+    { name: 'p2p-expire-invites', scope: 'club', everyMs: EXPIRE_INVITES_CYCLE_MS, run: () => inviteExpiry.run() },
     { name: 'auto-reload', scope: 'market', everyMs: AUTO_RELOAD_CYCLE_MS, run: () => autoReload.run() },
     { name: 'agent-expire-intents', scope: 'club', everyMs: EXPIRE_INTENTS_CYCLE_MS, run: () => intents.run() },
     { name: 'monitoring', scope: 'club', everyMs: MONITORING_CYCLE_MS, run: () => monitoring.run() },

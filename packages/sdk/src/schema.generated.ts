@@ -976,6 +976,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/admin/phone-opt-outs": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Put a phone number on the do-not-text list for invites
+         * @description T-1135 (A02, REQ-ADM-001). Staff token with the `compliance` role only (every staff token carries `admin`, so `admin` is not enough). Records that a stranger's number must never be texted by a recipient invite (T-1104). The number is in the BODY, never a URL, so no access log keeps it; it is read like an invite's phone (spaces, dashes and brackets stripped, international form). The list holds only the number's keyed hash (no plain or sealed copy), is insert-only for the service role, and has one row per number: a number already on the list answers 200 with its existing record and changes and audits nothing; a new one answers 201 and writes one audit entry carrying ids only, in the same transaction. Once recorded, an invite to that number is still accepted and shown to its sender as an ordinary open invite, but no text is sent (no sender can tell). Honoured whatever the flag says; recording needs `phase1.phoneOptOut` (off answers FEATURE_OFF, 404). How a STOP reply reaches us is not part of this route.
+         */
+        readonly post: operations["recordAdminPhoneOptOut"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/admin/plans": {
         readonly parameters: {
             readonly query?: never;
@@ -3279,7 +3299,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Invite someone with no account to receive; moves no money
-         * @description REQ-PAY-001 (T-1104, phase 1). Bearer, a sender with T1 approved, and both `p2p.enabled` and `phase1.recipientInvite` (404 FEATURE_OFF when either is off). The sender explicitly asks to invite a phone number; the lookup and the send keep answering their indistinguishable 404 for a non-member, so this is not a way to probe membership and answers the same for a number that already belongs to a member. Nothing here moves or holds money (ADR-018): no journal, hold or transfer is created. It stores the sender, the phone's keyed hash (and a sealed copy until the invite ends, never returned), an optional amount hint and a category from a closed set, lives 14 days, and sends exactly one text (no sender name, note or amount in it). The same sender inviting the same number again returns the live invite (200, no second text). A sender may start 10 new invites in 24 hours; the 11th answers 429 RATE_LIMITED. The sender is told when the invitee has joined and passed T1, and the invite is then `claimable`. No Idempotency-Key: the sender and the phone name the invite. The phone and the category are untrusted input and never logged.
+         * @description REQ-PAY-001 (T-1104, phase 1). Bearer, a sender with T1 approved, and both `p2p.enabled` and `phase1.recipientInvite` (404 FEATURE_OFF when either is off). The sender explicitly asks to invite a phone number; the lookup and the send keep answering their indistinguishable 404 for a non-member, so this is not a way to probe membership and answers the same for a number that already belongs to a member. Nothing here moves or holds money (ADR-018): no journal, hold or transfer is created. It stores the sender, the phone's keyed hash (and a sealed copy until the invite ends, never returned), an optional amount hint and a category from a closed set, lives 14 days, and sends exactly one text (no sender name, note or amount in it). The same sender inviting the same number again returns the live invite (200, no second text). A sender may start 10 new invites in 24 hours; the 11th answers 429 RATE_LIMITED. A number may be texted for at most 3 distinct senders in any rolling 7 days (`INVITES_PER_PHONE`), and never when it is on the do-not-text list (T-1135); in both cases this route answers exactly as above, 201 with an ordinary open invite, and sends no text: the answer does not say why or whether the number is a member, so neither limit is a probe, and there is no 429 for it. The sender is told when the invitee has joined and passed T1, and the invite is then `claimable`. No Idempotency-Key: the sender and the phone name the invite. The phone and the category are untrusted input and never logged.
          */
         readonly post: operations["createRecipientInvite"];
         readonly delete?: never;
@@ -5394,6 +5414,12 @@ export interface components {
         readonly PendingLegalDocument: components["schemas"]["LegalDocument"] & {
             /** @enum {string} */
             readonly reason: "first" | "material_change";
+        };
+        readonly PhoneOptOut: {
+            /** Format: uuid */
+            readonly id: string;
+            /** Format: date-time */
+            readonly recordedAt: string;
         };
         readonly PlanVersion: {
             readonly approval?: {
@@ -7600,6 +7626,43 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["PayoutAccount"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly recordAdminPhoneOptOut: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @description International form */
+                    readonly phone: string;
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The number was already on the list; nothing changed */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PhoneOptOut"];
+                };
+            };
+            /** @description The number is now on the list */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PhoneOptOut"];
                 };
             };
             readonly default: components["responses"]["Problem"];

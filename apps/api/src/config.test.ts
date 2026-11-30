@@ -51,6 +51,15 @@ describe('API and worker config (T-0020)', () => {
     }
   });
 
+  it('INVITES_PER_PHONE (T-1135) is optional (unset means the default of 3) and, when set, a whole number from 1 to 20', () => {
+    expect(loadApiConfig(env).INVITES_PER_PHONE).toBeUndefined();
+    expect(loadApiConfig({ ...env, INVITES_PER_PHONE: '1' }).INVITES_PER_PHONE).toBe(1);
+    expect(loadApiConfig({ ...env, INVITES_PER_PHONE: '20' }).INVITES_PER_PHONE).toBe(20);
+    for (const bad of ['0', '-1', '21', '2.5', '1e1', ' 3', '03', 'three', '100', '+3']) {
+      expect(thrown(() => loadApiConfig({ ...env, INVITES_PER_PHONE: bad })).invalid.join(' '), bad).toContain('INVITES_PER_PHONE');
+    }
+  });
+
   it('RECIPIENT_CONTEXT_THRESHOLD_*_MINOR (T-1105) are optional and, when set, a positive whole number of minor units', () => {
     const c = loadApiConfig(env);
     expect([c.RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR, c.RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR]).toEqual([undefined, undefined]);
