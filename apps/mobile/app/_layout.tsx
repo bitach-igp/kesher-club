@@ -11,7 +11,7 @@ import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Slot, useGlobalSearchParams, useRootNavigationState, useRouter as useExpoRouter, useSegments, type Href as ExpoHref } from 'expo-router';
 import { uuidv7 } from '@kesher/domain';
 import { createClient } from '@kesher/sdk';
-import { ApiProvider, sdkApi, type Api, type SavedPaymentMethod } from '../src/api.ts';
+import { ApiProvider, sdkApi, subjectOf, type Api, type SavedPaymentMethod } from '../src/api.ts';
 import { Banner, Skeleton, TabBar, Txt } from '../src/components/index.ts';
 import { buildEnv, parseMobileConfig, type MobileConfig } from '../src/config.ts';
 import { DeviceProvider, type Device } from '../src/device.ts';
@@ -59,6 +59,8 @@ export interface RootDeps {
   linkBase?: string | undefined;
   /** URLs that open the app (T-1136): the one it launched on, and later ones. Absent: none. */
   urls?: UrlSource | undefined;
+  /** Removes the `#fragment` from the address bar on web after a request link was tried (no-op on native); injected so tests use a fake. */
+  scrubUrl?: (() => void) | undefined;
 }
 
 /** The platform's deep links (react-native `Linking`), injected so tests drive them. */
@@ -108,14 +110,24 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
   if (!signedIn) resume.current = resumable(segments, params) ?? resume.current;
   const pendingConsent = useStore(deps.consent).pending;
   const [received, setReceived] = useState(0);
-  const entry = useLinkEntry(deps, router, () => setReceived((n) => n + 1));
+  // Who is signed in, for the request-link entry: a link never passes from one account to another (see `createLinkEntry`).
+  const account = signedIn ? (subjectOf(deps.session.accessToken()) ?? 'signed-in') : undefined;
+  const accountNow = useRef(account);
+  accountNow.current = account;
+  const entry = useLinkEntry(deps, router, accountNow, () => setReceived((n) => n + 1));
+  // Signing out of a signed-in session clears any held link and its notices; one held while signed out waits for the sign-in.
+  const wasSignedIn = useRef(signedIn);
+  useEffect(() => {
+    if (wasSignedIn.current && !signedIn) entry?.dismiss();
+    wasSignedIn.current = signedIn;
+  }, [signedIn, entry]);
   // A request link (T-1136): held in memory when the app opens on one, claimed once the member is signed in, owes no consent and
   // is past the sign-up screens (consent, profile, verification are (auth) screens), and T1 is approved. The token never enters a
   // route, a query string or a log, so the sign-in redirect does not carry it: this holder does.
   const settled = signedIn && !pendingConsent && segments.length > 0 && segments[0] !== '(auth)' && !segments[0]!.startsWith('+') && !segments[0]!.startsWith('[');
   useEffect(() => {
-    if (entry && settled) void entry.settle();
-  }, [entry, settled, received, segments.join('/')]);
+    if (entry && settled && account) void entry.settle(account);
+  }, [entry, settled, account, received, segments.join('/')]);
   const target = guard(signedIn, segments, resume.current, pendingConsent);
   // The stored appearance (T-1021): read once per sign-in, held back for at most APPEARANCE_HOLD_MS behind a neutral
   // system-themed frame, and written to the shared store even when it arrives later (the mode then switches once).
@@ -203,7 +215,7 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
 }
 
 /** The request-link entry for this app instance: it listens for URLs and holds the one request link until it can be claimed. */
-function useLinkEntry(deps: RootDeps, router: Router, onReceive: () => void): LinkEntry | undefined {
+function useLinkEntry(deps: RootDeps, router: Router, account: { current: string | undefined }, onReceive: () => void): LinkEntry | undefined {
   const latest = useRef(router);
   latest.current = router;
   const made = useRef<{ deps: RootDeps; entry: LinkEntry | undefined } | undefined>(undefined);
@@ -212,7 +224,7 @@ function useLinkEntry(deps: RootDeps, router: Router, onReceive: () => void): Li
     let entry: LinkEntry | undefined;
     if (base) {
       const model = createRequestLinkModel({ links: deps.api.requestLinks, share: () => Promise.resolve(), router: { push: (h) => latest.current.push(h), replace: (h) => latest.current.replace(h), back: () => latest.current.back() }, linkBase: base, locale: deps.locale });
-      entry = createLinkEntry({ model, kyc: deps.api.kyc, base });
+      entry = createLinkEntry({ model, kyc: deps.api.kyc, base, scrub: deps.scrubUrl });
     }
     made.current = { deps, entry };
   }
@@ -222,7 +234,7 @@ function useLinkEntry(deps: RootDeps, router: Router, onReceive: () => void): Li
     if (!entry || !urls) return;
     let live = true;
     const take = (u: string) => {
-      if (entry.receive(u)) onReceive();
+      if (entry.receive(u, account.current)) onReceive();
     };
     void urls.initial().then((u) => live && u && take(u), () => undefined);
     const off = urls.subscribe(take);
@@ -376,6 +388,11 @@ export function createRootDeps(config: MobileConfig, platform: Platform = {}): R
     consent: createConsentGate(),
     appearance: createSharedAppearance(),
     linkBase: legalBuild().webBaseUrl,
+    scrubUrl: () => {
+      // Web only: native has no address bar. Keeps the path and query, drops the fragment (the request link's token).
+      const w = globalThis as { location?: { hash?: string; pathname?: string; search?: string }; history?: { replaceState?: (s: unknown, t: string, u: string) => void } };
+      if (w.location?.hash && w.history?.replaceState) w.history.replaceState(null, '', `${w.location.pathname ?? '/'}${w.location.search ?? ''}`);
+    },
     urls: { initial: () => Linking.getInitialURL(), subscribe: (listener) => {
         const sub = Linking.addEventListener('url', ({ url }) => listener(url));
         return () => sub.remove();

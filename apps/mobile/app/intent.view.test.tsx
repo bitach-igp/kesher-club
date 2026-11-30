@@ -9,8 +9,11 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ServiceStatus, StatusApi } from '../src/api.ts';
 import { COPY, LocaleProvider, type Locale } from '../src/i18n.ts';
 import { memoryRouter } from '../src/navigation.ts';
+import { ApiProvider, type Api } from '../src/api.ts';
+import { memorySession, SessionProvider } from '../src/session.ts';
+import { RouterProvider } from '../src/navigation.ts';
 import { createIntentGate, createIntentModel } from './intent.model.ts';
-import { IntentView } from './intent.tsx';
+import IntentScreen, { IntentView } from './intent.tsx';
 
 afterEach(cleanup);
 const ok = { capabilities: { wallet: 'ok', p2p: 'ok', fx: 'off', card: 'ok' } } as ServiceStatus;
@@ -64,5 +67,47 @@ describe('IntentView', () => {
       expect(text, f).not.toMatch(/(?<![A-Za-z])(height|width):\s*\d|numberOfLines|adjustsFontSizeToFit|allowFontScaling=\{false\}/);
       expect(text, f).not.toMatch(/<(Text|TextInput)\b/);
     }
+  });
+});
+
+// T-1136: 'receive' follows the request-link probe. While the probe is pending, failed or off it is the plain request; only an answering surface routes to the link screen.
+describe('IntentScreen receive choice follows the request-link probe', () => {
+  function mountScreen(list: () => Promise<unknown>) {
+    const router = memoryRouter('/intent');
+    const api = { status: { get: async () => ok }, requestLinks: { list } } as unknown as Api;
+    render(
+      <LocaleProvider value="en">
+        <ApiProvider value={api}>
+          <SessionProvider value={memorySession('view-probe')}>
+            <RouterProvider value={router}>
+              <IntentScreen />
+            </RouterProvider>
+          </SessionProvider>
+        </ApiProvider>
+      </LocaleProvider>,
+    );
+    return router;
+  }
+
+  it('pending probe: the plain request path', async () => {
+    const router = mountScreen(() => new Promise(() => undefined));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByTestId('intent-receive'));
+    expect(router.current()).toBe('/pay/request');
+  });
+
+  it('FEATURE_OFF or a failed probe: the plain request path', async () => {
+    const router = mountScreen(() => Promise.reject(Object.assign(new Error('FEATURE_OFF'), { code: 'FEATURE_OFF', status: 404 })));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByTestId('intent-receive'));
+    expect(router.current()).toBe('/pay/request');
+  });
+
+  it('an answering probe: the link screen', async () => {
+    const router = mountScreen(async () => ({ items: [] }));
+    await act(async () => undefined);
+    await act(async () => undefined);
+    fireEvent.click(screen.getByTestId('intent-receive'));
+    expect(router.current()).toBe('/pay/request-link');
   });
 });

@@ -845,6 +845,82 @@ describe('a request link opens the app (T-1136)', () => {
     expect(s.claimed).toEqual([TOKEN, TOKEN]);
   });
 
+  const jwt = (sub: string) => `h.${btoa(JSON.stringify({ sub }))}.s`;
+  const signIn = (s: { deps: { session: { signIn(t: { accessToken: string; refreshToken: string; accessExpiresAt: string }): void } } }, sub: string) =>
+    s.deps.session.signIn({ accessToken: jwt(sub), refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });
+
+  it('a link held for A never reaches B: sign-out clears it and its waiting notice, and B signing in claims nothing', async () => {
+    const s = await setup({ kyc: { v: 'pending' } });
+    signIn(s, 'member-a');
+    const { rerender } = render(s.view(HOME));
+    await flush();
+    expect(screen.getByTestId('link-notice').textContent).toContain(COPY_EN['pay.link.waitingVerify']);
+    s.deps.session.signOut();
+    rerender(s.view(['(auth)', 'sign-in']));
+    await flush();
+    expect(screen.queryByTestId('link-notice')).toBeNull();
+    s.kycState.v = 'approved';
+    signIn(s, 'member-b');
+    rerender(s.view(['(auth)', 'sign-in']));
+    await flush();
+    rerender(s.view(HOME));
+    await flush();
+    expect(s.claimed).toEqual([]);
+    expect(screen.queryByTestId('link-notice')).toBeNull();
+  });
+
+  it('a link tapped while signed out survives the sign-in of that flow and is claimed once', async () => {
+    const s = await setup();
+    const { rerender } = render(s.view(['(auth)', 'sign-in']));
+    await flush();
+    signIn(s, 'member-a');
+    rerender(s.view(['(auth)', 'sign-in']));
+    await flush();
+    rerender(s.view(HOME));
+    await flush();
+    rerender(s.view(['(tabs)', 'wallet']));
+    await flush();
+    expect(s.claimed).toEqual([TOKEN]);
+  });
+
+  it('a link that arrives while another claim is running is not lost', async () => {
+    const OTHER = 'ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkj';
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const s = await setup({ claim: () => gate.then(() => ({ id: 'req-1' })) });
+    signIn(s, 'member-a');
+    render(s.view(HOME));
+    await flush();
+    expect(s.claimed).toEqual([TOKEN]);
+    act(() => void s.emit(`${BASE}/r#${OTHER}`));
+    await flush();
+    release?.();
+    await flush();
+    await flush();
+    expect(s.claimed).toEqual([TOKEN, OTHER]);
+  });
+
+  it('removes the fragment from the address bar after the attempt, whatever the answer', async () => {
+    const s = await setup({ claim: () => Promise.reject(problem('NOT_FOUND', 404)) });
+    let scrubbed = 0;
+    s.deps.scrubUrl = () => void scrubbed++;
+    signIn(s, 'member-a');
+    render(s.view(HOME));
+    await flush();
+    expect(s.claimed).toEqual([TOKEN]);
+    expect(scrubbed).toBe(1);
+  });
+
+  it('an unreadable verification status shows the generic error, not "finish verifying"', async () => {
+    const s = await setup();
+    s.deps.api = { ...s.deps.api, kyc: { status: async () => Promise.reject(new TypeError('offline')), start: async () => Promise.reject(new Error('no')) } };
+    signIn(s, 'member-a');
+    render(s.view(HOME));
+    await flush();
+    expect(screen.getByTestId('link-notice').textContent).toContain(COPY_EN['common.error.generic']);
+    expect(screen.getByTestId('link-notice').textContent).not.toContain(COPY_EN['pay.link.waitingVerify']);
+  });
+
   it('ignores a URL that is not a request link, and a build with no link base takes no link at all', async () => {
     const s = await setup({ url: `${BASE}/r?t=${TOKEN}` });
     s.deps.session.signIn({ accessToken: 'at', refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });

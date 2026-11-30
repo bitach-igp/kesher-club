@@ -169,57 +169,98 @@ export interface LinkEntryState {
 
 export interface LinkEntry {
   store: Store<LinkEntryState>;
-  /** The app opened on a URL. True when it is a request link on this build's base (only `<base>/r#<token>`); anything else is ignored. */
-  receive(url: string): boolean;
+  /**
+   * The app opened on a URL. True when it is a request link on this build's base (only `<base>/r#<token>`); anything else is ignored.
+   * `account` is who is signed in right now (undefined when signed out): a link taken while signed in belongs to that account.
+   */
+  receive(url: string, account?: string | undefined): boolean;
   /** Whether a link is held and not yet claimed. */
   held(): boolean;
-  /** Call when the member is signed in, owes no consent and is past the sign-up screens; claims a held link once T1 is approved. */
-  settle(): Promise<void>;
-  /** The member closes the message or gives the link up. */
+  /**
+   * Call when the member is signed in as `account`, owes no consent and is past the sign-up screens; claims a held link once T1 is approved.
+   * A link held for another account is dropped, never claimed. A link taken while signed out belongs to whoever signs in next.
+   */
+  settle(account: string): Promise<void>;
+  /** The member closes the message or gives the link up; also what sign-out does. Drops the link, the waiting and the result. */
   dismiss(): void;
 }
 
 /**
  * The deep-link entry (T-1136). The URL (its fragment is the token) is held in memory only: never in a route, a query string, storage
- * or a log. A claim is tried once the member is signed in AND T1 is approved (`GET /kyc/status`); until then it waits, and `settle` is
- * called again when the member moves on, so a new member who signs up and verifies has it claimed afterwards. The attempt itself
- * drops the token whatever the answer is (success, a dead link, a refusal, a failure): a retry is the member opening the link again,
- * so one tap is one attempt. Every dead link reads as the model's one 'no longer valid' message.
+ * or a log. Ownership: a link taken while signed out is kept until the sign-in that follows (the same flow) and then belongs to that
+ * account; a link taken while signed in belongs to that account; sign-out (`dismiss`) clears the link and every message, and `settle`
+ * refuses a link owned by another account, so one member can never claim, or see the notice of, another's link. A claim is tried once
+ * T1 is approved (`GET /kyc/status`): not approved reads "finish verifying" and the link waits; a status that cannot be read shows the
+ * generic error and the link is kept for the next try. The attempt itself drops the token whatever the answer, and then the address-bar
+ * fragment is removed (`scrub`, web only). Every dead link reads as the model's one 'no longer valid' message.
  */
-export function createLinkEntry(deps: { model: Pick<RequestLinkModel, 'claimFromUrl' | 'store'>; kyc: Pick<KycApi, 'status'>; base: string }): LinkEntry {
+export function createLinkEntry(deps: { model: Pick<RequestLinkModel, 'claimFromUrl' | 'store'>; kyc: Pick<KycApi, 'status'>; base: string; scrub?: (() => void) | undefined }): LinkEntry {
   const store = createStore<LinkEntryState>({ waiting: false });
   let url: string | undefined;
+  let owner: string | undefined;
   let running = false;
-  return {
+  let again: string | undefined;
+  let generation = 0;
+  const drop = () => {
+    generation++;
+    url = undefined;
+    owner = undefined;
+    again = undefined;
+  };
+  const entry: LinkEntry = {
     store,
     held: () => url !== undefined,
-    receive(next) {
+    receive(next, account) {
       if (!parseRequestLinkUrl(next, deps.base)) return false;
       url = next;
+      owner = account;
       store.set({ waiting: false });
       return true;
     },
-    async settle() {
-      if (!url || running) return;
+    async settle(account) {
+      if (!url) return;
+      if (running) {
+        // A link that arrived while a claim is in flight is tried right after it.
+        again = account;
+        return;
+      }
+      if (owner !== undefined && owner !== account) {
+        drop();
+        return void store.set({ waiting: false });
+      }
+      owner = account;
       running = true;
+      const mine = generation;
       try {
-        const approved = await deps.kyc.status().then((k) => k.status === 'approved', () => false);
-        if (!approved) return void store.set({ waiting: true });
+        const status = await deps.kyc.status().then(
+          (k) => (k.status === 'approved' ? 'approved' : 'not'),
+          () => 'failed',
+        );
+        if (mine !== generation) return;
+        if (status === 'not') return void store.set({ waiting: true });
+        if (status === 'failed') return void store.set({ waiting: false, message: { key: 'common.error.generic' } });
         const claiming = url;
         if (!claiming) return;
         url = undefined;
         store.set({ waiting: false });
         await deps.model.claimFromUrl(claiming);
+        deps.scrub?.();
+        if (mine !== generation) return;
         const m = deps.model.store.get();
         const message = m.error ?? m.notice;
         store.set({ waiting: false, ...(message ? { message } : {}) });
       } finally {
         running = false;
+        const next = again;
+        again = undefined;
+        if (next !== undefined && url) void entry.settle(next);
       }
     },
     dismiss() {
-      url = undefined;
+      if (url) deps.scrub?.();
+      drop();
       store.set({ waiting: false });
     },
   };
+  return entry;
 }
