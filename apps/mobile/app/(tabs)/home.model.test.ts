@@ -468,6 +468,20 @@ describe('a member with a restored session and no profile is asked once (T-1138)
     expect(second.current()).toBe(HOME);
   });
 
+  it('the flag is marked before the redirect (the loop guard): at the moment of replace the store already holds it', async () => {
+    const store = memStore();
+    const router = memoryRouter(HOME);
+    const seenAtReplace: (string | null)[] = [];
+    const replace = router.replace;
+    router.replace = (to) => {
+      seenAtReplace.push(store.getItem('profile.prompted.p-18'));
+      replace(to);
+    };
+    await home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store, accountId: 'p-18' }) }).load();
+    expect(seenAtReplace).toEqual(['1']);
+    expect(router.current()).toBe(PROFILE_TO_HOME);
+  });
+
   it('a gate that throws never blocks Home', async () => {
     const router = memoryRouter(HOME);
     const m = home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: { shouldShow: () => { throw new Error('x'); }, markSeen: () => undefined } });
