@@ -9,7 +9,8 @@ import { money } from '@kesher/domain';
 import type { Account, CapabilityState, Card, CardsApi, KycApi, KycStatus, ServiceStatus, Transaction, WalletApi } from '../../src/api.ts';
 import { t } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
-import { createIntentGate, createIntentModel } from '../intent.model.ts';
+import { createIntentGate, createIntentModel, createProfileGate, type IntentSeenStore } from '../intent.model.ts';
+import { createProfileModel, PROFILE_HREF } from '../(auth)/profile.model.ts';
 import { createHomeModel, declinedCopy, filterTransactions, frozenCard, greeting, groupByDay, heroActions, heroOf, incidentBanner, kycCard, purseRows, quickActions, signedAmount } from './home.model.ts';
 
 const NOW = new Date('2026-11-10T09:00:00Z');
@@ -394,5 +395,186 @@ describe('the first-time choice (T-1113)', () => {
     await createHomeModel({ ...fakes(), router, now: () => NOW, intent: gate }).load();
     expect(router.current()).toBe('/(tabs)/home');
     expect(router.history).toHaveLength(1);
+  });
+});
+
+describe('a member with a restored session and no profile is asked once (T-1138)', () => {
+  const UNSET = { category: null, program: null, israelConnection: null, updatedAt: null } as never;
+  const SET = { category: 'other', program: null, israelConnection: null, updatedAt: 'x' } as never;
+  const HOME = '/(tabs)/home';
+  const PROFILE_TO_HOME = `${PROFILE_HREF}?returnTo=${encodeURIComponent(HOME)}`;
+  const memStore = (): IntentSeenStore & { data: Map<string, string> } => {
+    const data = new Map<string, string>();
+    return { data, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v) };
+  };
+  const off = () => Promise.reject(Object.assign(new Error('off'), { status: 404, code: 'FEATURE_OFF' }));
+  const home = (router: ReturnType<typeof memoryRouter>, over: object) => createHomeModel({ ...fakes(), router, now: () => NOW, ...over });
+
+  it('an unset profile with the flag on replaces Home with the profile step, returning home, after Home is ready', async () => {
+    const router = memoryRouter(HOME);
+    const m = home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store: memStore(), accountId: 'p-1' }) });
+    await m.load();
+    expect(m.store.get().mode).toBe('ready');
+    expect(router.current()).toBe(PROFILE_TO_HOME);
+    expect(router.history).toHaveLength(1);
+  });
+
+  it('asks once: the flag is set when the prompt is made, so Home loading again stays on Home', async () => {
+    const store = memStore();
+    const router = memoryRouter(HOME);
+    const deps = { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store, accountId: 'p-2' }) };
+    await home(router, deps).load();
+    expect(store.data.get('profile.prompted.p-2')).toBe('1');
+    const again = memoryRouter(HOME);
+    await home(again, deps).load();
+    expect(again.current()).toBe(HOME);
+  });
+
+  it('a member who already has a profile, FEATURE_OFF, a failed read, or a build with no gate is never prompted, and Home shows', async () => {
+    const cases: [string, object][] = [
+      ['set', { recipientProfile: { get: async () => SET }, profilePrompt: createProfileGate({ store: memStore(), accountId: 'p-3' }) }],
+      ['feature off', { recipientProfile: { get: off }, profilePrompt: createProfileGate({ store: memStore(), accountId: 'p-4' }) }],
+      ['offline', { recipientProfile: { get: () => Promise.reject(new TypeError('offline')) }, profilePrompt: createProfileGate({ store: memStore(), accountId: 'p-5' }) }],
+      ['no gate', { recipientProfile: { get: async () => UNSET } }],
+      ['no api', { profilePrompt: createProfileGate({ store: memStore(), accountId: 'p-6' }) }],
+    ];
+    for (const [name, deps] of cases) {
+      const router = memoryRouter(HOME);
+      const m = home(router, deps);
+      await m.load();
+      expect([name, m.store.get().mode, router.current()]).toEqual([name, 'ready', HOME]);
+    }
+  });
+
+  it('a member who has a profile is not marked as asked (nothing was shown)', async () => {
+    const store = memStore();
+    await home(memoryRouter(HOME), { recipientProfile: { get: async () => SET }, profilePrompt: createProfileGate({ store, accountId: 'p-7' }) }).load();
+    expect(store.data.size).toBe(0);
+  });
+
+  it('a store that throws on read means no prompt and Home shows; a store that throws on write still prompts once (memory)', async () => {
+    const reads: IntentSeenStore = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+    const router = memoryRouter(HOME);
+    const m = home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store: reads, accountId: 'p-8' }) });
+    await m.load();
+    expect([m.store.get().mode, router.current()]).toEqual(['ready', HOME]);
+    const writes: IntentSeenStore = { getItem: () => null, setItem: () => { throw new Error('full'); } };
+    const first = memoryRouter(HOME);
+    const deps = { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store: writes, accountId: 'p-9' }) };
+    await home(first, deps).load();
+    expect(first.current()).toBe(PROFILE_TO_HOME);
+    const second = memoryRouter(HOME);
+    await home(second, deps).load();
+    expect(second.current()).toBe(HOME);
+  });
+
+  it('the flag is marked before the redirect (the loop guard): at the moment of replace the store already holds it', async () => {
+    const store = memStore();
+    const router = memoryRouter(HOME);
+    const seenAtReplace: (string | null)[] = [];
+    const replace = router.replace;
+    router.replace = (to) => {
+      seenAtReplace.push(store.getItem('profile.prompted.p-18'));
+      replace(to);
+    };
+    await home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store, accountId: 'p-18' }) }).load();
+    expect(seenAtReplace).toEqual(['1']);
+    expect(router.current()).toBe(PROFILE_TO_HOME);
+  });
+
+  it('a gate that throws never blocks Home', async () => {
+    const router = memoryRouter(HOME);
+    const m = home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: { shouldShow: () => { throw new Error('x'); }, markSeen: () => undefined } });
+    await m.load();
+    expect([m.store.get().mode, router.current()]).toEqual(['ready', HOME]);
+  });
+
+  it('a Home that failed to load never redirects', async () => {
+    const bad = fakes();
+    bad.wallet.listAccounts = async () => { throw new Error('down'); };
+    const router = memoryRouter(HOME);
+    await createHomeModel({ ...bad, router, now: () => NOW, recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store: memStore(), accountId: 'p-10' }) }).load();
+    expect(router.current()).toBe(HOME);
+  });
+
+  it('the order is profile, then intent, then the dashboard, with no loop', async () => {
+    const store = memStore();
+    let stored: unknown = UNSET;
+    const recipientProfile = { get: async () => stored as never };
+    const router = memoryRouter(HOME);
+    const deps = { recipientProfile, profilePrompt: createProfileGate({ store, accountId: 'p-11' }), intent: createIntentGate({ store, accountId: 'p-11' }) };
+    await home(router, deps).load();
+    expect(router.current()).toBe(PROFILE_TO_HOME);
+    // The profile screen is shown (marks seen), the member answers, and it returns home.
+    const profile = createProfileModel({ profile: { get: async () => stored as never, set: async (p) => (stored = { category: p.category, program: null, israelConnection: null, updatedAt: 'x' }) as never }, router, context: 'onboarding', returnTo: HOME, gate: createProfileGate({ store, accountId: 'p-11' }) });
+    await profile.load();
+    profile.setCategory('other');
+    await profile.save();
+    expect(router.current()).toBe(HOME);
+    // Home again: the profile is not asked a second time; the intent choice follows.
+    await home(router, deps).load();
+    expect(router.current()).toBe('/intent');
+    expect(router.history).toHaveLength(1);
+    // The intent screen marks itself seen when shown; back on Home after the choice, neither is shown again.
+    createIntentGate({ store, accountId: 'p-11' }).markSeen();
+    router.replace(HOME);
+    await home(router, deps).load();
+    expect(router.current()).toBe(HOME);
+  });
+
+  it('skipping with "Continue without it" counts as asked: Home does not prompt again', async () => {
+    const store = memStore();
+    const router = memoryRouter(HOME);
+    const unreadable = { get: () => Promise.reject(new TypeError('offline')), set: async () => UNSET };
+    await home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store, accountId: 'p-12' }) }).load();
+    const profile = createProfileModel({ profile: unreadable as never, router, context: 'onboarding', returnTo: HOME, gate: createProfileGate({ store, accountId: 'p-12' }) });
+    await profile.load();
+    profile.continueWithout();
+    expect(router.current()).toBe(HOME);
+    await home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store, accountId: 'p-12' }) }).load();
+    expect(router.current()).toBe(HOME);
+  });
+
+  it('the sign-in flow shares the flag: a member who was shown the step there is not prompted by Home', async () => {
+    const store = memStore();
+    const signIn = createProfileModel({ profile: { get: async () => UNSET, set: async () => UNSET } as never, router: memoryRouter(PROFILE_HREF), context: 'onboarding', returnTo: HOME, gate: createProfileGate({ store, accountId: 'p-13' }) });
+    await signIn.load();
+    const router = memoryRouter(HOME);
+    await home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store, accountId: 'p-13' }) }).load();
+    expect(router.current()).toBe(HOME);
+  });
+
+  it('the Settings screen does not mark the flag', async () => {
+    const store = memStore();
+    const settings = createProfileModel({ profile: { get: async () => UNSET, set: async () => UNSET } as never, router: memoryRouter('/settings/profile'), context: 'settings', gate: createProfileGate({ store, accountId: 'p-14' }) });
+    await settings.load();
+    expect(store.data.size).toBe(0);
+  });
+
+  it('is account-keyed: a second account on the same device is prompted on its own', async () => {
+    const store = memStore();
+    const deps = (accountId: string) => ({ recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store, accountId }) });
+    const a = memoryRouter(HOME);
+    await home(a, deps('p-15')).load();
+    const b = memoryRouter(HOME);
+    await home(b, deps('p-16')).load();
+    expect([a.current(), b.current()]).toEqual([PROFILE_TO_HOME, PROFILE_TO_HOME]);
+    const aAgain = memoryRouter(HOME);
+    await home(aAgain, deps('p-15')).load();
+    expect(aAgain.current()).toBe(HOME);
+    expect([...store.data.keys()].sort()).toEqual(['profile.prompted.p-15', 'profile.prompted.p-16']);
+  });
+
+  it('a signed-out member (no account id) is never prompted', async () => {
+    const router = memoryRouter(HOME);
+    await home(router, { recipientProfile: { get: async () => UNSET }, profilePrompt: createProfileGate({ store: memStore() }) }).load();
+    expect(router.current()).toBe(HOME);
+  });
+
+  it('the profile flag and the intent flag are separate keys', () => {
+    const store = memStore();
+    createProfileGate({ store, accountId: 'p-17' }).markSeen();
+    expect(createIntentGate({ store, accountId: 'p-17' }).shouldShow()).toBe(true);
+    expect([...store.data.keys()]).toEqual(['profile.prompted.p-17']);
   });
 });

@@ -12,7 +12,7 @@ import { useTheme } from '../../src/theme.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
 import { useSession } from '../../src/session.ts';
-import { createIntentGate } from '../intent.model.ts';
+import { createIntentGate, createProfileGate } from '../intent.model.ts';
 import { seenStore } from '../intent.tsx';
 import { partyIdOf } from '../pay/pay.model.ts';
 import { useRouter } from '../../src/navigation.ts';
@@ -28,7 +28,7 @@ export function useHomeModel(): HomeModel {
   const locale = useLocale();
   const session = useSession();
   const account = partyIdOf(session.accessToken());
-  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, referral: api.referral, intent: createIntentGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
+  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, referral: api.referral, intent: createIntentGate({ store: seenStore(), accountId: account }), profilePrompt: createProfileGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
 }
 
 export default function HomeScreen() {

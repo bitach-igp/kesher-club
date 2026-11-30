@@ -10,14 +10,15 @@
 // "Your name" row reads the name others see, or "Not set", and opens the screen that sets it.
 import { format, fromWire, money, type Currency, type Money } from '@kesher/domain';
 import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ReferralApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
-import { PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
+import { PROFILE_HREF, PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
+import { safeReturnTo } from '../../src/consent.ts';
 
 /** Where 'My referral code' lives (T-1137). */
 export const REFERRAL_SETTINGS_HREF = '/settings/referral';
 import type { IntentGate } from '../intent.model.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
-import { INTENT_HREF, type Router } from '../../src/navigation.ts';
+import { href, INTENT_HREF, TABS, type Router } from '../../src/navigation.ts';
 
 export type HomeMode = 'loading' | 'ready' | 'error';
 export type TxFilter = 'all' | 'load' | 'p2p' | 'card' | 'fx' | 'payout' | 'other';
@@ -92,6 +93,8 @@ export interface HomeDeps {
   referralHref?: string;
   /** T-1113: a first-time member goes to the 'What do you want to do today?' choice once, after Home has loaded. Absent: never. */
   intent?: Pick<IntentGate, 'shouldShow'>;
+  /** T-1138: a member whose Israel profile is unset (flag on) is offered the profile step once, after consent and before the intent choice. Absent: never. */
+  profilePrompt?: IntentGate;
 }
 
 // ---- pure views -------------------------------------------------------------------------------
@@ -283,13 +286,27 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         // Likewise the name: unknown reads as not set, and the balances still show.
         const displayName = deps.displayName ? await deps.displayName.get().then((d) => d.displayName).catch(() => undefined) : undefined;
         // Likewise the Israel profile: only a successful read (flag on) shows its Settings row.
-        const profileAvailable = deps.recipientProfile ? await deps.recipientProfile.get().then(() => true, () => false) : false;
+        const profileRead = deps.recipientProfile ? await deps.recipientProfile.get().then((p) => ({ available: true, unset: p.category === null }), () => ({ available: false, unset: false })) : { available: false, unset: false };
+        const profileAvailable = profileRead.available;
         // And the referral code: its Settings row shows only while the read answers (flag on).
         const referralAvailable = deps.referral ? await deps.referral.mine().then(() => true, () => false) : false;
         const rows = purseRows(accounts.items);
         const selected = store.get().selectedAccountId ?? rows[0]?.accountId;
         store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable });
         if (selected) await page(selected);
+        // T-1138: the profile step comes before the intent choice (consent, profile, intent, dashboard). Offered once: the flag is set
+        // before the replace, and the profile screen sets it too. A store that fails answers no; nothing here ever blocks Home.
+        let ask = false;
+        try {
+          ask = profileRead.unset && deps.profilePrompt?.shouldShow() === true;
+        } catch {
+          ask = false;
+        }
+        if (ask) {
+          deps.profilePrompt?.markSeen();
+          deps.router.replace(href(PROFILE_HREF, { returnTo: safeReturnTo(TABS[0]!.href) }));
+          return;
+        }
         // After the balances are in (so after consent and the profile step, which come before Home); never on an error. A gate that fails answers no.
         let intro = false;
         try {

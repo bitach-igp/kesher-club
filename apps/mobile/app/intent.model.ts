@@ -56,8 +56,9 @@ export interface IntentGate {
 
 const memorySeen = new Set<string>();
 
-export function createIntentGate(deps: { store?: IntentSeenStore | undefined; accountId?: string | undefined }): IntentGate {
-  const key = deps.accountId ? `intent.seen.${deps.accountId}` : undefined;
+/** One 'asked once per account and device' flag: `<prefix>.<account id>`, in the store with an in-memory fallback. A store that throws on read means no prompt; a write that throws keeps the flag in memory for this launch. */
+function createSeenGate(prefix: string, deps: { store?: IntentSeenStore | undefined; accountId?: string | undefined }): IntentGate {
+  const key = deps.accountId ? `${prefix}.${deps.accountId}` : undefined;
   return {
     shouldShow() {
       if (!key || memorySeen.has(key)) return false;
@@ -79,6 +80,11 @@ export function createIntentGate(deps: { store?: IntentSeenStore | undefined; ac
     },
   };
 }
+
+export const createIntentGate = (deps: { store?: IntentSeenStore | undefined; accountId?: string | undefined }): IntentGate => createSeenGate('intent.seen', deps);
+
+/** T-1138: the profile step is offered once per account and device, by the sign-in flow or by Home; both mark this same flag. */
+export const createProfileGate = (deps: { store?: IntentSeenStore | undefined; accountId?: string | undefined }): IntentGate => createSeenGate('profile.prompted', deps);
 
 export interface IntentState {
   mode: 'loading' | 'ready' | 'error';

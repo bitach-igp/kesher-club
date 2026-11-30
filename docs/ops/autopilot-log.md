@@ -228,3 +228,4 @@ Non-blocking survivors of the reviews, not fixed; the blockers are carded as T-1
 ## Carried follow-ups (T-0792, T-1120)
 
 Non-blocking findings of the independent reviews, now carded as T-1121 to T-1126 (T-1121 to T-1123, T-1125 and T-1126 gate `auth.orgSso`; T-1124 does not).
+| 2026-11-30 | T-1138 | PR pending | built, a member with a restored session and no recipient profile is offered the profile step once per account and device when Home is ready (after consent, before the intent choice; one shared seen flag with the sign-in step; a failed read, the flag off or a throwing store shows Home), no API change | pending |
