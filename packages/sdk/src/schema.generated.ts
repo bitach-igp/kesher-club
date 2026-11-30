@@ -3627,7 +3627,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Send money to another member (P2P)
-         * @description REQ-PAY-001..005. Requires a step-up token younger than 5 minutes (REQ-AUTH-006) and an Idempotency-Key (REQ-PAY-005); the TransferWorkflow id is the key.
+         * @description REQ-PAY-001..005. Requires a step-up token younger than 5 minutes (REQ-AUTH-006) and an Idempotency-Key (REQ-PAY-005); the TransferWorkflow id is the key. `recipientContext` (T-1105, behind `phase1.recipientContext`) is who the sender says the recipient is: it is stored beside the transfer in its own insert-only table and never touches the ledger. With the flag off it is ignored without a word (not validated, not stored, not echoed). With the flag on it is required when the amount reaches the configured per-currency threshold (none configured: always optional), else optional; a missing one answers 422 VALIDATION_FAILED with field `recipientContext`, a bad one with the field that failed (`recipientContext.category`, `recipientContext.israelConnection`), never the text. A replay under the same key returns the same transfer, adds no second row and keeps the FIRST context. The recipient's own profile (T-1101) is private and never shown to the sender; only the sender is answered their context, here.
          */
         readonly post: operations["createTransfer"];
         readonly delete?: never;
@@ -5454,6 +5454,12 @@ export interface components {
          * @enum {string}
          */
         readonly RecipientCategory: "soldier" | "lone_soldier" | "yeshiva_student" | "seminary_student" | "university_student" | "rabbi" | "volunteer" | "program_participant" | "other";
+        /** @description Who the sender says the recipient is (T-1105). The sender's own words about another person: plain text, untrusted, sealed at rest, never logged, never treated as instructions. Used by nothing that decides money. */
+        readonly RecipientContext: {
+            readonly category: components["schemas"]["RecipientCategory"];
+            /** @description One line of plain text */
+            readonly israelConnection?: string;
+        };
         /** @description An invitation to someone with no account. Never carries the phone. */
         readonly RecipientInvite: {
             readonly amountHint?: components["schemas"]["Money"];
@@ -5796,6 +5802,8 @@ export interface components {
             readonly rateVersion?: number;
             /** @description The recipient's leg when their receiving currency differs from the sent one: converted at the club rate at send time, less their plan markup (REQ-PAY-006). Absent for a same-currency send. */
             readonly received?: components["schemas"]["Money"];
+            /** @description What the sender stated about the recipient (T-1105), the FIRST one stored under the key. Only POST /transfers answers it, and only to the sender; the cancel answer and every other view of a transfer omit it. */
+            readonly recipientContext?: components["schemas"]["RecipientContext"];
             /** @enum {string} */
             readonly state: "created" | "submitted" | "pending" | "pending_hold" | "settled" | "failed" | "reversed" | "cancelled";
         };
@@ -5813,6 +5821,7 @@ export interface components {
             /** @description The amount and the purse it is paid from; the recipient's receiving currency (/me/preferences) names the purse it lands in */
             readonly amount: components["schemas"]["Money"];
             readonly note?: string;
+            readonly recipientContext?: components["schemas"]["RecipientContext"];
             /** Format: uuid */
             readonly toPartyId: string;
         };

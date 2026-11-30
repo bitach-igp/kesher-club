@@ -33,6 +33,9 @@ const key32 = () =>
     return bytes.length === 32 && bytes.toString('base64') === raw;
   }, 'must be 32 bytes, standard base64');
 
+/** A positive whole number of minor units (at most 15 digits, so it is exact as a bigint and never a float). The message never quotes the value. */
+const thresholdMinor = () => z.string().regex(/^[1-9]\d{0,14}$/, 'must be a positive whole number of minor units, with no sign, space or decimal point');
+
 /** An https URL with a host. The message never quotes the value. */
 const httpsUrl = () => z.string().refine((v) => /^https:\/\/[^/\s?#]+/.test(v) && URL.canParse(v), 'must be an https URL');
 
@@ -297,6 +300,10 @@ const shared = {
       }
     }, 'must be an https origin such as https://app.example.com, with no path, trailing slash or wildcard')
     .optional(),
+  /** From what send amount, in minor units, `recipientContext` is required while `phase1.recipientContext` is on (T-1105): one key per currency,
+   *  a positive whole number. Unset: the context is always optional in that currency. The owner sets them with the flag (T-1106). */
+  RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR: thresholdMinor().optional(),
+  RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR: thresholdMinor().optional(),
   MARKET: z.enum(['US', 'IL']),
   /** Public JWKS of the admin console's staff-token key (ADR-013). Public, so not a secret. */
   STAFF_JWKS: jwksJson,

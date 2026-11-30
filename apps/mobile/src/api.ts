@@ -123,7 +123,8 @@ export interface PayApi {
   listAccounts(): Promise<{ items: readonly Account[] }>;
   /** Who a payment would go to (T-0530): their id, the name they set ("Avi E."), whether they can receive. Moves nothing. */
   resolveRecipient(input: { phone: string } | { memberId: string }): Promise<ResolvedRecipient>;
-  send(input: { toPartyId: string; amount: MoneyWire; note?: string }, idempotencyKey: string): Promise<Transfer>;
+  /** `recipientContext` (T-1105): who the sender says the recipient is. Sent only while `phase1.recipientContext` is on; with it off the API ignores it. */
+  send(input: { toPartyId: string; amount: MoneyWire; note?: string; recipientContext?: { category: RecipientCategory; israelConnection?: string } }, idempotencyKey: string): Promise<Transfer>;
   /** What a send would land as in the recipient's purse, priced as the send prices it (T-0518). Moves nothing. */
   preview(input: { toPartyId: string; amount: MoneyWire }): Promise<TransferPreview>;
   cancelTransfer(id: string, idempotencyKey: string): Promise<Transfer>;

@@ -301,6 +301,13 @@
     "turnOnTrigger": "Owner confirms phase 1 scope (T-1106) and the identity migration 0009 is applied on real Postgres"
   },
   {
+    "key": "phase1.recipientContext",
+    "defaultProd": false,
+    "owner": "Kathleen",
+    "gates": "The send flow stores who the sender says the recipient is (category and Israel connection) beside the transfer, and requires it over a per-currency amount threshold when one is configured (not a money flag: it changes no amount, fee or limit)",
+    "turnOnTrigger": "Owner decides the threshold and fallback (T-1106) and ledger migration 0037 is applied on real Postgres"
+  },
+  {
     "key": "growth.referral",
     "defaultProd": false,
     "owner": "Kathleen",
