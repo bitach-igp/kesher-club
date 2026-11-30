@@ -891,14 +891,37 @@ paths:
       operationId: createMyReferralCode
       summary: Get the member's referral code, making it on first use
       description: >-
-        T-1110. Bearer only; moves no money. Any active member has ONE code: the first call makes it and every later call returns the
-        same one, so no Idempotency-Key is needed and two simultaneous first calls end with one code. The code is 8 characters from
+        T-1110. Bearer only; moves no money. Any active member has ONE ACTIVE code (T-1137): the first call makes it and every later call
+        returns the same one until it is replaced (`rotateMyReferralCode`), so no Idempotency-Key is needed and two simultaneous first
+        calls end with one code. The code is 8 characters from
         `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no I, O, 0, 1), random and unique; it is shown and typed case-insensitively, with an optional
         space or hyphen. A member who is not active answers FORBIDDEN (403). Behind growth.referral: off answers FEATURE_OFF (404).
       security: [{ bearer: [] }]
       responses:
         "200":
           description: The member's code and its counts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MyReferral" }
+        default: { $ref: "#/components/responses/Problem" }
+  /me/referral/rotate:
+    post:
+      operationId: rotateMyReferralCode
+      summary: Retire the member's referral code and get a new one
+      description: >-
+        T-1137. Bearer only; moves no money. One operation does both halves in one transaction under the member's lock: the active code
+        is revoked (an insert-only history row; the code stays on record and nothing is updated or deleted) and the member's next code is
+        made. A revoked code attributes nothing new: a sign-up that carries it is ignored exactly like an unknown code, with no hint.
+        Sign-ups already attributed stand, and `signUps`, `verified` and `firstTransfer` keep counting every code the member has had.
+        At most once per 24 hours (counted from the revocation history): sooner answers LIMIT_EXCEEDED (422) and changes nothing. A
+        member with no active code answers IDEMPOTENCY_CONFLICT (409: a state conflict, there is nothing to replace; make one with
+        `createMyReferralCode`). A member who is not active answers FORBIDDEN (403). No Idempotency-Key: a repeat inside the window
+        is refused, never a second rotation, so the client reads `getMyReferral` after a lost answer. Behind growth.referral: off
+        answers FEATURE_OFF (404), after the bearer.
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: The new active code and the member's counts
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MyReferral" }
@@ -4297,8 +4320,11 @@ paths:
       tags: [admin]
       summary: Every referral code with its counts
       description: >-
-        T-1110 (A01). Staff token only. Newest code first, cursor-paged. Each row is a code, the ambassador's party id (open Customer 360
-        for the person) and the same three counts the ambassador sees. It never lists the people who signed up. Behind growth.referral:
+        T-1110 (A01). Staff token only. Newest code first (by creation time, then code), cursor-paged. Each row is a code, whether it is
+        active or revoked (T-1137), the ambassador's party id (open Customer 360 for the person) and the same three counts the ambassador
+        sees: the ambassador's totals across every code they have had, so a member with a revoked and an active code shows the same counts
+        on both rows. The page of codes is chosen first and the counts are computed only for the ambassadors on it. It never lists the
+        people who signed up. Behind growth.referral:
         off answers FEATURE_OFF (404).
       security: [{ staff: [] }]
       parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
@@ -6224,7 +6250,7 @@ components:
         verified: { type: integer, minimum: 0, description: Of those, how many hold an approved T1 identity check or higher }
         firstTransfer: { type: integer, minimum: 0, description: Of those, how many have a settled person-to-person send of their own }
     MyReferral:
-      description: The caller's code (null until made) and its counts
+      description: The caller's active code (null until made) and the counts across every code they have had
       allOf:
         - $ref: "#/components/schemas/ReferralCounts"
         - type: object
@@ -6236,11 +6262,13 @@ components:
       allOf:
         - $ref: "#/components/schemas/ReferralCounts"
         - type: object
-          required: [code, ambassadorPartyId, createdAt]
+          required: [code, ambassadorPartyId, createdAt, status]
           properties:
             code: { type: string, pattern: "^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$" }
             ambassadorPartyId: { type: string, format: uuid }
             createdAt: { type: string, format: date-time }
+            status: { type: string, enum: [active, revoked], description: A revoked code attributes nothing new; what it already credited stands }
+            revokedAt: { type: string, format: date-time, description: When the code was revoked; present only when it is }
     QualificationReason:
       type: string
       enum: [evidence_missing, evidence_unclear, evidence_expired, details_mismatch, not_eligible, other]

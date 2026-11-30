@@ -1,4 +1,4 @@
-// Referral codes and attribution (T-1110): a member's one code, recorded once on the new member at sign-up, counted without ever naming
+// Referral codes and attribution (T-1110), and rotating or revoking a code with paged admin counts (T-1137): a member's one active code, recorded once on the new member at sign-up, counted without ever naming
 // the people it brought in. Attribution only: nothing is paid or promised. Fixture data only.
 import fs from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
-import { newReferralCode, normaliseReferralCode, REFERRAL_ALPHABET, ReferralService } from './referral.ts';
+import { newReferralCode, normaliseReferralCode, REFERRAL_ALPHABET, ReferralService, ROTATION_WINDOW_MS } from './referral.ts';
 
 let db: TestDatabase;
 let app: App;
@@ -383,7 +383,7 @@ describe('T-1110: staff see every code with its counts', () => {
     expect(times).toEqual([...times].sort((a, b) => b - a));
     const eli = seen.find((s) => s.ambassadorPartyId === ids.eli);
     expect(eli).toMatchObject({ signUps: 5, verified: 2, firstTransfer: 2 });
-    for (const item of seen) expect(Object.keys(item).sort()).toEqual(['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'signUps', 'verified']);
+    for (const item of seen) expect(Object.keys(item).sort()).toEqual(['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'signUps', 'status', 'verified']);
     const referred = await rows('select referred_party_id from identity.referral_attribution');
     const text = JSON.stringify(seen);
     for (const r of referred) expect(text).not.toContain(r.referred_party_id as string);
@@ -401,7 +401,7 @@ describe('T-1110: the database holds the rules', () => {
   const as = (sql: string, params: unknown[] = []) => db.asRole('club_app', (c) => c.query(sql, params));
 
   it('keeps attribution insert-only for the app role: no update, delete or truncate, on either table', async () => {
-    for (const sql of ["update identity.referral_attribution set ambassador_party_id = referred_party_id", 'delete from identity.referral_attribution', 'truncate identity.referral_attribution', "update identity.referral_code set code = 'AAAAAAAA'", 'delete from identity.referral_code', 'truncate identity.referral_code']) {
+    for (const sql of ["update identity.referral_attribution set ambassador_party_id = referred_party_id", 'delete from identity.referral_attribution', 'truncate identity.referral_attribution', "update identity.referral_code set code = 'AAAAAAAA'", 'delete from identity.referral_code', 'truncate identity.referral_code', "update identity.referral_code_state set revoked_at = now()", 'delete from identity.referral_code_state', 'truncate identity.referral_code_state']) {
       await expect(as(sql)).rejects.toThrow(/permission denied/);
     }
     await expect(as('select count(*) from identity.referral_attribution')).resolves.toBeTruthy();
@@ -420,9 +420,373 @@ describe('T-1110: the database holds the rules', () => {
     await expect(as('insert into identity.referral_attribution (id, referred_party_id, ambassador_party_id, recorded_at) values ($1, $2, $2, now())', [uuidv7(T0), p])).rejects.toThrow(/referral_attribution_check/);
     const code = (await rows('select code from identity.referral_code limit 1'))[0]!.code as string;
     await expect(as('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, now())', [p, code])).rejects.toThrow(/referral_code_code_idx/);
-    await expect(as('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, now())', [ids.noa, 'QQQQQQQQ'])).rejects.toThrow(/referral_code_pkey/);
+    await expect(as('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, now())', [ids.noa, 'QQQQQQQQ'])).rejects.toThrow(/referral_code_party_generation_idx/);
     for (const bad of ['abcdefgh', 'ABCDEFG', 'ABCDEFG0', 'ABCDEFGO', 'ABCDEFG1', 'ABCDEFGI', 'ABCDEFGHJ']) {
       await expect(as('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, now())', [uuidv7(T0), bad])).rejects.toThrow(/referral_code_code_check/);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// T-1137: rotate or revoke a code, the old attributions stand, and the staff list pages before it counts.
+// ---------------------------------------------------------------------------------------------------------------------------------
+const DAY = ROTATION_WINDOW_MS;
+const later = (ms: number) => new Date(T0.getTime() + ms);
+/** A fresh active member with a bearer on `app` (and none on `appOff`). */
+async function newMember(): Promise<{ partyId: string; token: string }> {
+  const partyId = uuidv7(T0);
+  await app.services.identity.createUser({ partyId, phone: nextPhone(), status: 'active', roles: ['member'], createdAt: T0.toISOString() });
+  return { partyId, token: (await app.services.tokens.issue({ partyId, deviceId: `phone-${partyId}`, roles: ['member'] })).accessToken };
+}
+const withToken = (token: string, method: string, url: string, target: App = app) => dispatch(target, { method, url: `/v1${url}`, headers: { authorization: `Bearer ${token}` }, rawBody: '', now: T0 });
+const rotateOver = (token: string) => withToken(token, 'POST', '/me/referral/rotate');
+const stateRows = (partyId: string) => rows('select generation, revoked_at from identity.referral_code_state where party_id = $1 order by generation', [partyId]);
+const allCodeRows = (partyId: string) => rows('select code, generation, replaces_generation from identity.referral_code where party_id = $1 order by generation', [partyId]);
+
+describe('T-1137: a member rotates their code', () => {
+  it('revokes the active code and answers a new one in one call, leaving the old row on record', async () => {
+    const m = await newMember();
+    const first = ((await withToken(m.token, 'POST', '/me/referral/code')).body as { code: string }).code;
+    const r = await rotateOver(m.token);
+    expect(r.status).toBe(200);
+    const second = (r.body as { code: string }).code;
+    expect(second).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
+    expect(second).not.toBe(first);
+    expect(r.body).toEqual({ code: second, signUps: 0, verified: 0, firstTransfer: 0 });
+    expect(((await withToken(m.token, 'GET', '/me/referral')).body as { code: string }).code).toBe(second);
+    // get-or-create now answers the new code, and makes nothing more
+    expect(((await withToken(m.token, 'POST', '/me/referral/code')).body as { code: string }).code).toBe(second);
+    expect(await allCodeRows(m.partyId)).toEqual([
+      { code: first, generation: 1, replaces_generation: null },
+      { code: second, generation: 2, replaces_generation: 1 },
+    ]);
+    expect(await stateRows(m.partyId)).toHaveLength(1);
+    expect((await stateRows(m.partyId))[0]).toMatchObject({ generation: 1 });
+  });
+
+  it('allows one rotation in any 24 hours, counted from the state history, and then another', async () => {
+    const m = await newMember();
+    const svc = app.services.referral;
+    const c1 = await svc.getOrCreate(m.partyId, T0);
+    const c2 = await svc.rotate(m.partyId, T0);
+    for (const ms of [0, 1, 60_000, DAY - 1]) {
+      await expect(svc.rotate(m.partyId, later(ms))).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' });
+    }
+    expect(await stateRows(m.partyId)).toHaveLength(1);
+    expect((await svc.mine(m.partyId)).code).toBe(c2);
+    const c3 = await svc.rotate(m.partyId, later(DAY));
+    expect(new Set([c1, c2, c3]).size).toBe(3);
+    await expect(svc.rotate(m.partyId, later(DAY + 3_600_000))).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' });
+    expect(await svc.rotate(m.partyId, later(2 * DAY))).toMatch(/^[A-Z2-9]{8}$/);
+    expect(await allCodeRows(m.partyId)).toHaveLength(4);
+    expect(await stateRows(m.partyId)).toHaveLength(3);
+  });
+
+  it('answers 422 LIMIT_EXCEEDED over HTTP for a second rotation the same day, and changes nothing', async () => {
+    const m = await newMember();
+    await withToken(m.token, 'POST', '/me/referral/code');
+    const ok = ((await rotateOver(m.token)).body as { code: string }).code;
+    const again = await rotateOver(m.token);
+    expect(again).toMatchObject({ status: 422, body: { code: 'LIMIT_EXCEEDED' } });
+    expect(((await withToken(m.token, 'GET', '/me/referral')).body as { code: string }).code).toBe(ok);
+    expect(await allCodeRows(m.partyId)).toHaveLength(2);
+  });
+
+  it('two simultaneous rotations end with one revocation and one new code', async () => {
+    const m = await newMember();
+    const svc = app.services.referral;
+    await svc.getOrCreate(m.partyId, T0);
+    const results = await Promise.allSettled([svc.rotate(m.partyId, T0), svc.rotate(m.partyId, T0), svc.rotate(m.partyId, T0)]);
+    expect(results.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    for (const x of results) if (x.status === 'rejected') expect(x.reason).toMatchObject({ code: 'LIMIT_EXCEEDED' });
+    expect(await allCodeRows(m.partyId)).toHaveLength(2);
+    expect(await stateRows(m.partyId)).toHaveLength(1);
+  });
+
+  it('a first call racing a rotation still ends with exactly one active code', async () => {
+    const m = await newMember();
+    const svc = app.services.referral;
+    await svc.getOrCreate(m.partyId, T0);
+    await Promise.allSettled([svc.rotate(m.partyId, T0), svc.getOrCreate(m.partyId, T0), svc.getOrCreate(m.partyId, T0)]);
+    const active = await rows('select c.code from identity.referral_code c where c.party_id = $1 and not exists (select 1 from identity.referral_code_state s where s.party_id = c.party_id and s.generation = c.generation)', [m.partyId]);
+    expect(active).toHaveLength(1);
+  });
+
+  it('rolls the revocation back when the new code cannot be made, so the member keeps their active code', async () => {
+    const m = await newMember();
+    const other = await newMember();
+    const fixed = (...bytes: number[]) => () => Uint8Array.from(bytes);
+    const holder = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags, random: fixed(4, 5, 6, 7, 8, 9, 10, 11) });
+    const taken = await holder.getOrCreate(other.partyId, T0);
+    const svc = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags });
+    const first = await svc.getOrCreate(m.partyId, T0);
+    const stuck = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags, random: fixed(4, 5, 6, 7, 8, 9, 10, 11) });
+    expect(taken).toBe(newReferralCode(fixed(4, 5, 6, 7, 8, 9, 10, 11)));
+    await expect(stuck.rotate(m.partyId, T0)).rejects.toThrow();
+    expect(await stateRows(m.partyId)).toEqual([]);
+    expect(await allCodeRows(m.partyId)).toEqual([{ code: first, generation: 1, replaces_generation: null }]);
+    expect((await svc.mine(m.partyId)).code).toBe(first);
+    // and the failure did not use up the day: a normal rotation works now
+    expect(await svc.rotate(m.partyId, T0)).not.toBe(first);
+  });
+
+  it('has nothing to rotate before a code exists (409), and refuses an inactive member (403)', async () => {
+    const m = await newMember();
+    expect(await rotateOver(m.token)).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT' } });
+    expect(await allCodeRows(m.partyId)).toEqual([]);
+    expect(await stateRows(m.partyId)).toEqual([]);
+    const partyId = uuidv7(T0);
+    await app.services.identity.createUser({ partyId, phone: nextPhone(), status: 'restricted', roles: ['member'], createdAt: T0.toISOString() });
+    const token = (await app.services.tokens.issue({ partyId, deviceId: 'x', roles: ['member'] })).accessToken;
+    expect((await rotateOver(token)).status).toBe(403);
+  });
+
+  it('needs a bearer, refuses a staff token, and answers FEATURE_OFF (404) after the bearer while the flag is off', async () => {
+    expect((await call(undefined, 'POST', '/me/referral/rotate')).status).toBe(401);
+    expect((await withToken(staff, 'POST', '/me/referral/rotate')).status).toBe(403);
+    expect((await call(undefined, 'POST', '/me/referral/rotate', undefined, T0, appOff)).status).toBe(401);
+    expect(await call('noa', 'POST', '/me/referral/rotate', undefined, T0, appOff)).toMatchObject({ status: 404, body: { code: 'FEATURE_OFF' } });
+    expect(await allCodeRows(ids.noa!)).toHaveLength(1);
+  });
+
+  it('keeps the old code out of logs and errors, and writes no audit entry', async () => {
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error'), vi.spyOn(process.stdout, 'write'), vi.spyOn(process.stderr, 'write')];
+    const m = await newMember();
+    const auditBefore = ((await rows('select count(*)::int as n from audit.entry'))[0] as { n: number }).n;
+    const old = ((await withToken(m.token, 'POST', '/me/referral/code')).body as { code: string }).code;
+    const fresh = ((await rotateOver(m.token)).body as { code: string }).code;
+    const refused = await rotateOver(m.token);
+    expect(JSON.stringify(refused.body)).not.toContain(old);
+    expect(JSON.stringify(refused.body)).not.toContain(fresh);
+    expect(spies.flatMap((x) => x.mock.calls.map((c) => String(c[0]))).filter((l) => l.includes(old) || l.includes(fresh))).toEqual([]);
+    expect(((await rows('select count(*)::int as n from audit.entry'))[0] as { n: number }).n).toBe(auditBefore);
+  });
+});
+
+describe('T-1137: a revoked code attributes nothing new, and what it already credited stands', () => {
+  it('treats a revoked code exactly like an unknown one: the same answer, nothing recorded, sign-up never affected', async () => {
+    const m = await newMember();
+    const old = ((await withToken(m.token, 'POST', '/me/referral/code')).body as { code: string }).code;
+    const live = ((await rotateOver(m.token)).body as { code: string }).code;
+    const outcomes = [];
+    for (const carried of [live, old, 'ZZZZZZZZ']) {
+      const s = await signUp(app, carried);
+      outcomes.push({ status: s.res.status, keys: Object.keys(s.res.body as object).sort(), tokenKeys: Object.keys((s.res.body as { tokens: object }).tokens).sort(), headers: Object.keys(s.res.headers ?? {}).sort(), partyId: s.partyId });
+    }
+    const [liveOutcome, revoked, unknown] = outcomes;
+    expect(revoked).toEqual({ ...unknown, partyId: revoked!.partyId });
+    expect({ ...revoked, partyId: 0 }).toEqual({ ...liveOutcome, partyId: 0 });
+    expect(revoked!.status).toBe(200);
+    expect(await attributions(liveOutcome!.partyId)).toEqual([{ ambassador_party_id: m.partyId }]);
+    expect(await attributions(revoked!.partyId)).toEqual([]);
+    expect(await attributions(unknown!.partyId)).toEqual([]);
+    // the service call itself returns nothing in either case, and does not throw
+    await expect(app.services.referral.attribute(uuidv7(T0), old, T0)).resolves.toBeUndefined();
+    // typed in lower case with a hyphen, a revoked code is still ignored
+    const typed = await signUp(app, `${old.slice(0, 4).toLowerCase()}-${old.slice(4)}`);
+    expect(typed.res.status).toBe(200);
+    expect(await attributions(typed.partyId)).toEqual([]);
+  });
+
+  it('keeps every attribution already made, untouched, and counts them for the member after the rotation', async () => {
+    const m = await newMember();
+    const svc = app.services.referral;
+    const old = await svc.getOrCreate(m.partyId, T0);
+    const [a, b] = [await signUp(app, old), await signUp(app, old)];
+    const before = await rows('select id, referred_party_id, ambassador_party_id, recorded_at from identity.referral_attribution where ambassador_party_id = $1 order by referred_party_id', [m.partyId]);
+    expect(before).toHaveLength(2);
+    const live = await svc.rotate(m.partyId, T0);
+    expect(await rows('select id, referred_party_id, ambassador_party_id, recorded_at from identity.referral_attribution where ambassador_party_id = $1 order by referred_party_id', [m.partyId])).toEqual(before);
+    await approveKyc(a.partyId!, 'T1');
+    await transfer(b.partyId!, 'settled');
+    expect(await svc.mine(m.partyId)).toEqual({ code: live, signUps: 2, verified: 1, firstTransfer: 1 });
+    // a sign-up with the new code adds to the same totals
+    const c = await signUp(app, live);
+    await approveKyc(c.partyId!, 'T2');
+    await transfer(c.partyId!, 'settled');
+    expect(await svc.mine(m.partyId)).toEqual({ code: live, signUps: 3, verified: 2, firstTransfer: 2 });
+    // and a sign-up with the old code adds nothing
+    await signUp(app, old);
+    expect((await svc.mine(m.partyId)).signUps).toBe(3);
+  });
+
+  it('counts across codes after more than one rotation, for the one member only', async () => {
+    const m = await newMember();
+    const other = await newMember();
+    const svc = app.services.referral;
+    const c1 = await svc.getOrCreate(m.partyId, T0);
+    const oc = await svc.getOrCreate(other.partyId, T0);
+    await signUp(app, c1);
+    await signUp(app, oc);
+    const c2 = await svc.rotate(m.partyId, T0);
+    await signUp(app, c2);
+    const c3 = await svc.rotate(m.partyId, later(DAY));
+    await signUp(app, c3);
+    await signUp(app, c1);
+    await signUp(app, c2);
+    expect(await svc.mine(m.partyId)).toMatchObject({ code: c3, signUps: 3 });
+    expect(await svc.mine(other.partyId)).toMatchObject({ code: oc, signUps: 1 });
+  });
+
+  it('never lets a member credit themselves with a new code either', async () => {
+    const m = await newMember();
+    const svc = app.services.referral;
+    await svc.getOrCreate(m.partyId, T0);
+    const live = await svc.rotate(m.partyId, T0);
+    await svc.attribute(m.partyId, live, T0);
+    expect(await attributions(m.partyId)).toEqual([]);
+  });
+});
+
+describe('T-1137: the database holds the one-active-code rule', () => {
+  const as = (sql: string, params: unknown[] = []) => db.asRole('club_app', (c) => c.query(sql, params));
+  /** A code of the right shape that no test above draws: seven Q and one more symbol. */
+  const fake = (n: number) => `QQQQQQ${REFERRAL_ALPHABET[Math.floor(n / 32) % 32]}${REFERRAL_ALPHABET[n % 32]}`;
+  const insertCode = (party: string, code: string, generation: number, replaces: number | null) =>
+    as('insert into identity.referral_code (party_id, code, created_at, generation, replaces_generation) values ($1, $2, now(), $3, $4)', [party, code, generation, replaces]);
+  const revoke = (party: string, generation: number) => as('insert into identity.referral_code_state (id, party_id, generation, revoked_at) values ($1, $2, $3, now())', [uuidv7(T0), party, generation]);
+
+  it('refuses a second active code however it is inserted, and accepts the next generation only after a revocation', async () => {
+    const p = uuidv7(T0);
+    await insertCode(p, fake(1), 1, null);
+    await expect(insertCode(p, fake(2), 1, null)).rejects.toThrow(/referral_code_party_generation_idx/);
+    await expect(insertCode(p, fake(3), 2, 1)).rejects.toThrow(/referral_code_replaces_fkey/);
+    await expect(insertCode(p, fake(4), 2, null)).rejects.toThrow(/referral_code_generation_check/);
+    await expect(insertCode(p, fake(5), 3, 1)).rejects.toThrow(/referral_code_generation_check/);
+    await expect(insertCode(p, fake(6), 0, null)).rejects.toThrow(/referral_code_generation_check/);
+    expect(await allCodeRows(p)).toHaveLength(1);
+    await revoke(p, 1);
+    await insertCode(p, fake(7), 2, 1);
+    await expect(insertCode(p, fake(8), 2, 1)).rejects.toThrow(/referral_code_party_generation_idx/);
+    await expect(insertCode(p, fake(9), 3, 2)).rejects.toThrow(/referral_code_replaces_fkey/);
+    expect(await allCodeRows(p)).toHaveLength(2);
+  });
+
+  it('refuses a second revocation of a generation, a revocation of a code that does not exist, and a code whose number is taken', async () => {
+    const p = uuidv7(T0);
+    await insertCode(p, fake(10), 1, null);
+    await revoke(p, 1);
+    await expect(revoke(p, 1)).rejects.toThrow(/referral_code_state_party_generation_idx/);
+    await expect(revoke(p, 2)).rejects.toThrow(/referral_code_state_party_id_generation_fkey/);
+    await expect(revoke(uuidv7(T0), 1)).rejects.toThrow(/referral_code_state_party_id_generation_fkey/);
+    await expect(insertCode(uuidv7(T0), fake(10), 1, null)).rejects.toThrow(/referral_code_code_idx/);
+  });
+
+  it('keeps party_id required after the primary key went, and the old code unique', async () => {
+    await expect(as('insert into identity.referral_code (party_id, code, created_at) values (null, $1, now())', [fake(11)])).rejects.toThrow(/not-null|null value/);
+  });
+
+  it('refuses update, delete and truncate on the state history for the app role while select and insert work', async () => {
+    const p = uuidv7(T0);
+    await insertCode(p, fake(12), 1, null);
+    await revoke(p, 1);
+    for (const sql of ['update identity.referral_code_state set revoked_at = now()', 'delete from identity.referral_code_state', 'truncate identity.referral_code_state', "update identity.referral_code set generation = 9", 'delete from identity.referral_code']) {
+      await expect(as(sql)).rejects.toThrow(/permission denied/);
+    }
+    expect((await as('select count(*)::int as n from identity.referral_code_state where party_id = $1', [p])).rows).toEqual([{ n: 1 }]);
+  });
+});
+
+describe('T-1137: the staff list picks the page of codes first and counts only those ambassadors', () => {
+  type Item = { code: string; ambassadorPartyId: string; signUps: number; verified: number; firstTransfer: number; createdAt: string; status: string; revokedAt?: string };
+  const spyDb = () => {
+    const seen: { sql: string; params: readonly unknown[] | undefined }[] = [];
+    const wrapped: Database = { query: ((sql: string, params?: readonly unknown[]) => (seen.push({ sql, params }), db.query(sql, params))) as Database['query'], transaction: db.transaction.bind(db) };
+    return { seen, svc: new ReferralService({ db: wrapped, identity: app.services.identity, flags: app.services.flags }) };
+  };
+  /** The old way, as an oracle: every ambassador's counts grouped over all attributions. */
+  const oracle = async () => {
+    const r = await rows(
+      `select c.party_id, count(x.referred_party_id)::int as sign_ups,
+         count(x.referred_party_id) filter (where exists (select 1 from identity.kyc_session k where k.party_id = x.referred_party_id and k.status = 'approved'))::int as verified,
+         count(x.referred_party_id) filter (where exists (select 1 from ops.transfer t join ops.transfer_event e on e.transfer_id = t.id where t.kind = 'p2p' and t.from_party_id = x.referred_party_id and e.to_state = 'settled'))::int as first_transfer
+       from (select distinct party_id from identity.referral_code) c left join identity.referral_attribution x on x.ambassador_party_id = c.party_id group by c.party_id`,
+    );
+    return new Map(r.map((x) => [x.party_id as string, { signUps: x.sign_ups, verified: x.verified, firstTransfer: x.first_transfer }]));
+  };
+
+  it('with more codes than the page, runs the counts for the page\'s ambassadors alone, and answers what grouping over everything would', async () => {
+    // a member with a revoked and an active code, so the same ambassador may sit on a page twice
+    const m = await newMember();
+    const old = await app.services.referral.getOrCreate(m.partyId, T0);
+    await signUp(app, old);
+    await app.services.referral.rotate(m.partyId, T0);
+    const total = ((await rows('select count(*)::int as n from identity.referral_code'))[0] as { n: number }).n;
+    const limit = 3;
+    expect(total).toBeGreaterThan(limit * 3);
+    const expected = await oracle();
+    const { seen, svc } = spyDb();
+    const items: Item[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      seen.length = 0;
+      const page = await svc.list(cursor, limit);
+      pages++;
+      const touching = seen.filter((q) => q.sql.includes('referral_attribution'));
+      expect(touching).toHaveLength(1);
+      expect(touching[0]!.sql).not.toMatch(/referral_code\b/);
+      const asked = JSON.parse(String(touching[0]!.params![0])) as string[];
+      expect(asked.length).toBeLessThanOrEqual(limit);
+      expect([...asked].sort()).toEqual([...new Set(page.items.map((i) => i.ambassadorPartyId))].sort());
+      // the code query is bounded by the page too (one extra row to learn whether there is a next page)
+      expect(seen.find((q) => q.sql.includes('identity.referral_code c'))!.params![2]).toBe(limit + 1);
+      expect(page.items.length).toBeLessThanOrEqual(limit);
+      items.push(...(page.items as Item[]));
+      cursor = page.nextCursor;
+    } while (cursor && pages < 100);
+    expect(items).toHaveLength(total);
+    expect(new Set(items.map((i) => i.code)).size).toBe(total);
+    for (const i of items) expect({ signUps: i.signUps, verified: i.verified, firstTransfer: i.firstTransfer }).toEqual(expected.get(i.ambassadorPartyId));
+    const times = items.map((i) => [Date.parse(i.createdAt), i.code] as const);
+    expect(times).toEqual([...times].sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? 1 : -1)));
+  });
+
+  it('shows active and revoked on the list, with the revocation time, and the member\'s totals on both rows', async () => {
+    const m = await newMember();
+    const svc = app.services.referral;
+    const old = await svc.getOrCreate(m.partyId, T0);
+    await signUp(app, old);
+    const live = await svc.rotate(m.partyId, later(60_000));
+    const all: Item[] = [];
+    let cursor: string | undefined;
+    do {
+      const r = await asStaff(`/admin/referrals?limit=4${cursor ? `&cursor=${cursor}` : ''}`);
+      expect(r.status).toBe(200);
+      all.push(...(r.body as { items: Item[] }).items);
+      cursor = (r.body as { nextCursor?: string }).nextCursor;
+    } while (cursor);
+    const oldRow = all.find((i) => i.code === old)!;
+    const liveRow = all.find((i) => i.code === live)!;
+    expect(oldRow).toMatchObject({ status: 'revoked', signUps: 1, ambassadorPartyId: m.partyId });
+    expect(oldRow.revokedAt).toBe(later(60_000).toISOString());
+    expect(liveRow).toMatchObject({ status: 'active', signUps: 1, ambassadorPartyId: m.partyId });
+    expect(liveRow).not.toHaveProperty('revokedAt');
+    for (const i of all) expect(Object.keys(i).sort()).toEqual(i.status === 'revoked' ? ['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'revokedAt', 'signUps', 'status', 'verified'] : ['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'signUps', 'status', 'verified']);
+    expect(all.filter((i) => i.ambassadorPartyId === m.partyId && i.status === 'active')).toHaveLength(1);
+  });
+
+  it('orders by creation time then code, so codes made in the same instant never reorder or repeat across pages', async () => {
+    const svc = app.services.referral;
+    const tied = await Promise.all([newMember(), newMember(), newMember(), newMember(), newMember()]);
+    for (const t of tied) await svc.getOrCreate(t.partyId, at(7 * 24 * 60));
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await svc.list(cursor, 2);
+      seen.push(...page.items.map((i) => i.code));
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen.slice(0, 5)).toEqual([...seen.slice(0, 5)].sort().reverse());
+  });
+
+  it('still refuses a cursor it did not give out and caps the limit, and an empty database page makes no count query', async () => {
+    expect((await asStaff('/admin/referrals?cursor=garbage')).status).toBe(422);
+    expect((await asStaff('/admin/referrals?limit=101')).status).toBe(422);
+    const { seen, svc } = spyDb();
+    const past = Buffer.from(JSON.stringify({ at: '2000-01-01T00:00:00.000Z', code: 'AAAAAAAA' })).toString('base64url');
+    expect(await svc.list(past, 5)).toEqual({ items: [] });
+    expect(seen.filter((q) => q.sql.includes('referral_attribution'))).toEqual([]);
   });
 });

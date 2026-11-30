@@ -2,7 +2,8 @@
 // up with and counts the outcome. It stores and pays no amount, has no tier, and follows one level (a member and the code they used),
 // never a chain. Compensation and its compliance are the owner and counsel decision in T-1111.
 //
-// Any active member may have ONE code. It is 8 characters from a 32-symbol alphabet without look-alikes (A to Z without I and O,
+// Any active member may have ONE ACTIVE code at a time (T-1137: it can be rotated, so a leaked one is retired and the member holds a
+// new one). It is 8 characters from a 32-symbol alphabet without look-alikes (A to Z without I and O,
 // 2 to 9), drawn from a CSPRNG, unique, stored upper case. Typed or carried codes are normalised by dropping spaces and hyphens
 // and upper-casing, so "abcd-efgh" and "ABCDEFGH" are one code.
 //
@@ -11,13 +12,18 @@
 // same way: sign-up goes on, nothing is recorded, and the caller learns nothing about whether the code existed.
 // A code is never logged and never echoed in an error; the service has no logger and writes no audit entry.
 //
+// Rotation (T-1137) revokes the active code and makes the next one in one transaction. Nothing is updated or deleted: a revoked code is a
+// row in identity.referral_code_state (insert-only) and stays on record, the new code is a new generation of the same member, and at most
+// one rotation is allowed per 24 hours (counted from the state table). A revoked code attributes nothing new and is treated exactly like
+// an unknown one; the attributions it already made stand, and the member's counts cover every code they have had.
+//
 // An ambassador sees counts only: sign-ups, how many of them hold an approved T1 (or higher) identity check, and how many have a
 // settled P2P send of their own. Never a referred person's name, phone, amount or id. Behind `growth.referral`.
 import { randomBytes } from 'node:crypto';
 import { DomainError, uuidv7 } from '@kesher/domain';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
-import type { Database } from '../db.ts';
+import type { Database, SqlClient } from '../db.ts';
 import { iso } from '../dates.ts';
 import { ok, requirePrincipal, route, type Handler } from '../http.ts';
 import { requireStaff } from '../admin/staff-token.ts';
@@ -28,6 +34,8 @@ export const REFERRAL_CODE_LENGTH = 8;
 const FORMAT = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/;
 const MAX_TYPED = 32;
 const ATTEMPTS = 8;
+/** One rotation per member in any 24 hours. */
+export const ROTATION_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type RandomSource = (n: number) => Uint8Array;
 
@@ -56,10 +64,13 @@ export interface MyReferral extends ReferralCounts {
   code: string | null;
 }
 
+/** One code on the staff list. The counts are the ambassador's totals across every code they have had, not this code's alone. */
 export interface AdminReferral extends ReferralCounts {
   code: string;
   ambassadorPartyId: string;
   createdAt: string;
+  status: 'active' | 'revoked';
+  revokedAt?: string;
 }
 
 interface CountRow {
@@ -75,6 +86,9 @@ const COUNTS_SQL = `
   count(x.referred_party_id)::int as sign_ups,
   count(x.referred_party_id) filter (where exists (select 1 from identity.kyc_session k where k.party_id = x.referred_party_id and k.status = 'approved'))::int as verified,
   count(x.referred_party_id) filter (where exists (select 1 from ops.transfer t join ops.transfer_event e on e.transfer_id = t.id where t.kind = 'p2p' and t.from_party_id = x.referred_party_id and e.to_state = 'settled'))::int as first_transfer`;
+
+/** A code row `c` is active while no state row revokes its generation. */
+const NOT_REVOKED = `not exists (select 1 from identity.referral_code_state s where s.party_id = c.party_id and s.generation = c.generation)`;
 
 export class ReferralService {
   private readonly db: Database;
@@ -92,45 +106,92 @@ export class ReferralService {
     if (!(await this.flags.isOn(REFERRAL_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Referral codes are not available yet');
   }
 
-  /** The caller's code (null until they create one) and what it has brought in. A read creates nothing. */
+  /** The caller's active code (null until they create one) and what every code they have had has brought in. A read creates nothing. */
   async mine(partyId: string): Promise<MyReferral> {
     const r = await this.db.query<CountRow & { code: string | null }>(
-      `select c.code, ${COUNTS_SQL}
+      `select (select c.code from identity.referral_code c where c.party_id = p.party_id and ${NOT_REVOKED}) as code, ${COUNTS_SQL}
        from (select $1::uuid as party_id) p
-       left join identity.referral_code c on c.party_id = p.party_id
        left join identity.referral_attribution x on x.ambassador_party_id = p.party_id
-       group by c.code`,
+       group by p.party_id`,
       [partyId],
     );
     return { code: r.rows[0]?.code ?? null, ...counts(r.rows[0]) };
   }
 
   /**
-   * The member's one code, made on first use. A per-member advisory lock (a bigint key from its own prefix, so it cannot meet the audit
+   * The member's active code, made on first use. A per-member advisory lock (a bigint key from its own prefix, so it cannot meet the audit
    * chain's two-int4 key or another feature's) is taken first and held to the end of the transaction, and the read after it is a new
    * statement, so under READ COMMITTED it sees what the lock holder committed: two simultaneous first calls end with one code.
    * A stronger isolation level would keep an older snapshot, so it is refused rather than trusted. A code that collides with another
    * member's is drawn again.
    */
   async getOrCreate(partyId: string, now: Date): Promise<string> {
-    const user = await this.identity.findUser(partyId);
-    if (!user || user.status !== 'active') throw new DomainError('FORBIDDEN', 'Referral codes are for active members');
-    return this.db.transaction(async (tx) => {
-      const lock = await tx.query<{ level: string }>(`select current_setting('transaction_isolation') as level from (select pg_advisory_xact_lock(hashtextextended('referral-code:' || $1::text, 0))) l`, [partyId]);
-      if (lock.rows[0]?.level !== 'read committed') throw new Error('referral code creation needs READ COMMITTED');
-      const have = await tx.query<{ code: string }>('select code from identity.referral_code where party_id = $1', [partyId]);
-      if (have.rows[0]) return have.rows[0].code;
-      for (let i = 0; i < ATTEMPTS; i++) {
-        const made = await tx.query<{ code: string }>('insert into identity.referral_code (party_id, code, created_at) values ($1, $2, $3) on conflict do nothing returning code', [partyId, newReferralCode(this.random), now]);
-        if (made.rows[0]) return made.rows[0].code;
-      }
-      throw new Error('could not allocate a referral code');
+    await this.assertActive(partyId);
+    return this.locked(partyId, async (tx) => {
+      const latest = await this.latest(tx, partyId);
+      if (latest && !latest.revoked) return latest.code;
+      return this.issue(tx, partyId, latest?.generation, now);
     });
   }
 
   /**
+   * Retires the member's active code and gives them a new one, in one transaction under the same per-member lock as above (so two
+   * simultaneous rotations, or a rotation beside a first call, cannot both win). The old code is not touched: a row in the insert-only
+   * state table says it is revoked, and the new code is the member's next generation. Allowed once per 24 hours, counted from the state
+   * table; a member with no active code has nothing to rotate. Any failure rolls the revocation back with it.
+   */
+  async rotate(partyId: string, now: Date): Promise<string> {
+    await this.assertActive(partyId);
+    return this.locked(partyId, async (tx) => {
+      const latest = await this.latest(tx, partyId);
+      if (!latest || latest.revoked) throw new DomainError('IDEMPOTENCY_CONFLICT', 'There is no active referral code to replace');
+      const last = await tx.query<{ at: string | Date | null }>('select max(revoked_at) as at from identity.referral_code_state where party_id = $1', [partyId]);
+      const at = last.rows[0]?.at;
+      if (at && new Date(at).getTime() > now.getTime() - ROTATION_WINDOW_MS) throw new DomainError('LIMIT_EXCEEDED', 'A referral code can be replaced once a day');
+      await tx.query('insert into identity.referral_code_state (id, party_id, generation, revoked_at) values ($1, $2, $3, $4)', [uuidv7(now), partyId, latest.generation, now]);
+      return this.issue(tx, partyId, latest.generation, now);
+    });
+  }
+
+  private async assertActive(partyId: string): Promise<void> {
+    const user = await this.identity.findUser(partyId);
+    if (!user || user.status !== 'active') throw new DomainError('FORBIDDEN', 'Referral codes are for active members');
+  }
+
+  /** Runs `fn` in a transaction holding the member's lock, READ COMMITTED only. */
+  private locked<T>(partyId: string, fn: (tx: SqlClient) => Promise<T>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      const lock = await tx.query<{ level: string }>(`select current_setting('transaction_isolation') as level from (select pg_advisory_xact_lock(hashtextextended('referral-code:' || $1::text, 0))) l`, [partyId]);
+      if (lock.rows[0]?.level !== 'read committed') throw new Error('referral code creation needs READ COMMITTED');
+      return fn(tx);
+    });
+  }
+
+  /** The member's newest code row and whether it is revoked (read after the lock, so it is current). */
+  private async latest(tx: SqlClient, partyId: string): Promise<{ code: string; generation: number; revoked: boolean } | undefined> {
+    const r = await tx.query<{ code: string; generation: number; revoked: boolean }>(
+      `select c.code, c.generation, exists (select 1 from identity.referral_code_state s where s.party_id = c.party_id and s.generation = c.generation) as revoked
+       from identity.referral_code c where c.party_id = $1 order by c.generation desc limit 1`,
+      [partyId],
+    );
+    return r.rows[0];
+  }
+
+  /** Inserts the member's next generation, drawing again on a collision with another code (8 draws, then an error and no row). */
+  private async issue(tx: SqlClient, partyId: string, after: number | undefined, now: Date): Promise<string> {
+    for (let i = 0; i < ATTEMPTS; i++) {
+      const made = await tx.query<{ code: string }>(
+        'insert into identity.referral_code (party_id, code, created_at, generation, replaces_generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning code',
+        [partyId, newReferralCode(this.random), now, (after ?? 0) + 1, after ?? null],
+      );
+      if (made.rows[0]) return made.rows[0].code;
+    }
+    throw new Error('could not allocate a referral code');
+  }
+
+  /**
    * Credits the new member to the code's owner, once. Called at sign-up and never throws: a flag that is off, a code that is not one,
-   * an unknown code, the member's own code, a second code and a database failure all return quietly, so sign-up is never blocked and
+   * an unknown code, a revoked code (T-1137: it reads as unknown), the member's own code, a second code and a database failure all return quietly, so sign-up is never blocked and
    * the caller cannot tell them apart. One statement does the whole write; the unique referred_party_id index settles two
    * simultaneous attributions, and the loser inserts nothing.
    */
@@ -140,7 +201,7 @@ export class ReferralService {
       if (!code || !(await this.flags.isOn(REFERRAL_FLAG, { partyId: referredPartyId }))) return;
       await this.db.query(
         `insert into identity.referral_attribution (id, referred_party_id, ambassador_party_id, recorded_at)
-         select $1::uuid, $2::uuid, c.party_id, $4::timestamptz from identity.referral_code c where c.code = $3 and c.party_id <> $2::uuid
+         select $1::uuid, $2::uuid, c.party_id, $4::timestamptz from identity.referral_code c where c.code = $3 and c.party_id <> $2::uuid and ${NOT_REVOKED}
          on conflict do nothing`,
         [uuidv7(now), referredPartyId, code, now],
       );
@@ -149,23 +210,45 @@ export class ReferralService {
     }
   }
 
-  /** Every code with its counts, newest first, cursor-paged. Ambassadors by party id; nothing about the people they brought in. */
+  /**
+   * Every code, newest first (created_at then code, both explicit), cursor-paged. The page of codes is chosen first; the counts are then
+   * computed for the ambassadors on that page only, so the cost follows the page size, not the number of codes or attributions. Counts are
+   * the ambassador's totals across every code they have had. Ambassadors by party id; nothing about the people they brought in.
+   */
   async list(cursor: string | undefined, limit: number): Promise<{ items: AdminReferral[]; nextCursor?: string }> {
     const after = decodeCursor(cursor);
-    const r = await this.db.query<CountRow & { code: string; party_id: string; created_at: string | Date }>(
-      `select c.code, c.party_id, c.created_at, ${COUNTS_SQL}
+    const codes = await this.db.query<{ code: string; party_id: string; created_at: string | Date; revoked_at: string | Date | null }>(
+      `select c.code, c.party_id, c.created_at, s.revoked_at
        from identity.referral_code c
-       left join identity.referral_attribution x on x.ambassador_party_id = c.party_id
+       left join identity.referral_code_state s on s.party_id = c.party_id and s.generation = c.generation
        where ($1::timestamptz is null or (c.created_at, c.code) < ($1::timestamptz, $2::text))
-       group by c.code, c.party_id, c.created_at
        order by c.created_at desc, c.code desc
        limit $3`,
       [after?.at ?? null, after?.code ?? null, limit + 1],
     );
-    const page = r.rows.slice(0, limit);
+    const page = codes.rows.slice(0, limit);
+    const ambassadors = [...new Set(page.map((x) => x.party_id))];
+    const byAmbassador = new Map<string, ReferralCounts>();
+    if (ambassadors.length > 0) {
+      const tallies = await this.db.query<CountRow & { ambassador_party_id: string }>(
+        `select x.ambassador_party_id, ${COUNTS_SQL}
+         from identity.referral_attribution x
+         where x.ambassador_party_id in (select jsonb_array_elements_text($1::jsonb)::uuid)
+         group by x.ambassador_party_id`,
+        [JSON.stringify(ambassadors)],
+      );
+      for (const t of tallies.rows) byAmbassador.set(t.ambassador_party_id, counts(t));
+    }
     const last = page[page.length - 1];
-    const items = page.map((x) => ({ code: x.code, ambassadorPartyId: x.party_id, createdAt: iso(x.created_at), ...counts(x) }));
-    return { items, ...(r.rows.length > limit && last ? { nextCursor: encodeCursor({ at: iso(last.created_at), code: last.code }) } : {}) };
+    const items = page.map<AdminReferral>((x) => ({
+      code: x.code,
+      ambassadorPartyId: x.party_id,
+      createdAt: iso(x.created_at),
+      status: x.revoked_at ? 'revoked' : 'active',
+      ...(x.revoked_at ? { revokedAt: iso(x.revoked_at) } : {}),
+      ...(byAmbassador.get(x.party_id) ?? counts(undefined)),
+    }));
+    return { items, ...(codes.rows.length > limit && last ? { nextCursor: encodeCursor({ at: iso(last.created_at), code: last.code }) } : {}) };
   }
 }
 
@@ -190,7 +273,7 @@ function pageSize(raw: string | undefined): number {
   return n;
 }
 
-/** The member's two operations and the staff list. Order of checks: bearer, then the flag, then the work. */
+/** The member's three operations and the staff list. Order of checks: bearer, then the flag, then the work. */
 export function referralHandlers(svc: ReferralService): Record<string, Handler> {
   return {
     getMyReferral: route(async (req) => {
@@ -202,6 +285,12 @@ export function referralHandlers(svc: ReferralService): Record<string, Handler> 
       const p = requirePrincipal(req);
       await svc.assertOn(p.partyId);
       await svc.getOrCreate(p.partyId, req.now);
+      return ok(await svc.mine(p.partyId));
+    }),
+    rotateMyReferralCode: route(async (req) => {
+      const p = requirePrincipal(req);
+      await svc.assertOn(p.partyId);
+      await svc.rotate(p.partyId, req.now);
       return ok(await svc.mine(p.partyId));
     }),
     listAdminReferrals: route(async (req) => {

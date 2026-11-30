@@ -53,6 +53,7 @@ export const ROUTES: readonly Route[] = [
   { method: 'PATCH', path: '/me/recipient-profile', operationId: 'updateRecipientProfile' },
   { method: 'GET', path: '/me/referral', operationId: 'getMyReferral' },
   { method: 'POST', path: '/me/referral/code', operationId: 'createMyReferralCode' },
+  { method: 'POST', path: '/me/referral/rotate', operationId: 'rotateMyReferralCode' },
   { method: 'GET', path: '/me/qualification', operationId: 'getMyQualification' },
   { method: 'POST', path: '/me/qualification/request', operationId: 'requestMyQualification' },
   { method: 'GET', path: '/households/{id}', operationId: 'getHousehold' },

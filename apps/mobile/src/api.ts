@@ -52,6 +52,7 @@ export type MyConsents = Schemas['MyConsents'];
 export type LegalDocKey = Schemas['LegalDocKey'];
 export type RecipientProfile = Schemas['RecipientProfile'];
 export type RecipientCategory = Schemas['RecipientCategory'];
+export type MyReferral = Schemas['MyReferral'];
 export type OtpPurpose = 'register' | 'recovery';
 
 /** The legal documents and the member's consents (T-0061, read by T-0062). `documents` is public; the other two need a signed-in member. */
@@ -67,6 +68,18 @@ export interface RecipientProfileApi {
   get(): Promise<RecipientProfile>;
   /** Partial: a field left out keeps its value; null clears `program` or `israelConnection`. */
   set(patch: { category?: RecipientCategory; program?: string | null; israelConnection?: string | null }): Promise<RecipientProfile>;
+}
+
+/**
+ * The member's referral code (T-1110, bound by T-1137, `growth.referral`). Attribution only: nothing here pays or promises anything. Every call
+ * answers FEATURE_OFF (404) while the flag is off, which the app treats as hidden. `mine` makes nothing (a probe is safe); `create` returns the
+ * same active code every time and makes the first on first use; `rotate` revokes the active code and answers the new one, at most once per
+ * 24 hours (LIMIT_EXCEEDED 422) and 409 when there is no active code. None of them sends an Idempotency-Key.
+ */
+export interface ReferralApi {
+  mine(): Promise<MyReferral>;
+  create(): Promise<MyReferral>;
+  rotate(): Promise<MyReferral>;
 }
 
 export interface AuthApi {
@@ -322,6 +335,7 @@ export interface Api {
   funder: FunderApi;
   legal: LegalApi;
   recipientProfile: RecipientProfileApi;
+  referral: ReferralApi;
   requestLinks: RequestLinkApi;
   recipientInvites: RecipientInvitesApi;
 }
@@ -474,6 +488,11 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
     recipientProfile: {
       get: () => client.get('/me/recipient-profile'),
       set: (patch) => client.patch('/me/recipient-profile', { body: patch }),
+    },
+    referral: {
+      mine: () => client.get('/me/referral'),
+      create: () => client.post('/me/referral/code'),
+      rotate: () => client.post('/me/referral/rotate'),
     },
     requestLinks: {
       create: (input) => client.post('/p2p/request-links', { body: input }),

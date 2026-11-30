@@ -311,8 +311,8 @@
     "key": "growth.referral",
     "defaultProd": false,
     "owner": "Kathleen",
-    "gates": "Referral codes and sign-up attribution: a member's one code, counts for the ambassador and the admin list (attribution only, nothing is paid or promised)",
-    "turnOnTrigger": "Owner and counsel decide ambassador rules (T-1111) and the identity migration 0010 is applied on real Postgres"
+    "gates": "Referral codes and sign-up attribution: a member's one active code (replaceable once a day), counts for the ambassador and the admin list (attribution only, nothing is paid or promised)",
+    "turnOnTrigger": "Owner and counsel decide ambassador rules (T-1111) and the identity migrations 0010 and 0012 are applied on real Postgres"
   },
   {
     "key": "phase1.qualification",
