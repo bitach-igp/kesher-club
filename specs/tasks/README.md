@@ -510,3 +510,13 @@ Known limits to carry into the pilot:
 - Residual risk until T-1125: the SSO state, code, attempt and link-start rows are never purged, and an internal error in `callback()` shows only as the `internal` metric reason.
 - Residual risk until T-1127: no sign-in method (passkey, social, SSO) delivers a new-device alert, because the event sink is an in-memory array nobody drains (T-1121 made SSO emit the event).
 - The link-flow residual risks above (fixation into the attacker's IdP session, an invite that proves nothing about the invitee's IdP identity) are decided in T-1126.
+
+Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable without any owner decision).
+
+| Card | Family | Title | REQ | Status |
+|---|---|---|---|---|
+| [T-1135](T-1135.md) | PAY | Invites and request links: a cross-sender cap per phone, an opt-out list and expiry sweeps | — | later · no decision needed |
+| [T-1136](T-1136.md) | UX | Mobile: wire request links and recipient invites to the client | — | later · no decision needed |
+| [T-1137](T-1137.md) | GRO | Referral follow-ups: rotate or revoke a code, a 'My referral code' screen, paged admin counts | — | later · no decision needed |
+| [T-1138](T-1138.md) | UX | A member with a restored session who has no recipient profile is asked once | — | later · no decision needed |
+| [T-1139](T-1139.md) | UX | Admin navigation entries for referrals and qualification | — | later · no decision needed |
