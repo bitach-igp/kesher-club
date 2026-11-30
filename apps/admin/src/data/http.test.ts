@@ -18,10 +18,10 @@ const rule1 = { id: '01932e5a-0000-7000-8000-00000000e001', kind: 'esim', provid
 const case1 = { id: '01932e5a-0000-7000-8000-0000000c5001', kind: 'suspense', severity: 'high', status: 'open', summary: 'ILS 5,000.00 by masav, no payment reference', payload: { reason: 'no_reference', rail: 'masav', amount: { minor: '500000', currency: 'ILS' }, bankReference: 'MSV-1', valueDate: '2026-11-09', remitterReference: 'see email' }, openedAt: '2026-11-10T06:00:00Z' };
 const case2 = { ...case1, id: '01932e5a-0000-7000-8000-0000000c5002', kind: 'balance_break', summary: 'Balance differs', payload: {} };
 const plan1 = { planCode: 'club-il', name: 'Kesher Club Israel', version: 2, market: 'IL', price: { minor: '9007199254740993', currency: 'ILS' }, termMonths: 10, entitlements: { 'esim.dataGb': { limit: '5', unit: 'gb', period: 'month' } }, fxMarkupBps: 75, effectiveFrom: '2026-11-10T00:00:00Z', state: 'proposed', offered: false, proposedBy: 'zvi', reason: 'Second year', createdAt: '2026-11-10T09:00:00Z' };
-const ref1 = { code: 'KM7Q2XDA', ambassadorPartyId: NOA, createdAt: '2026-11-28T09:00:00Z', signUps: 12, verified: 7, firstTransfer: 3 };
+const ref1 = { code: 'KM7Q2XDA', ambassadorPartyId: NOA, createdAt: '2026-11-28T09:00:00Z', status: 'active' as const, signUps: 12, verified: 7, firstTransfer: 3 };
 const ANOTHER = '01932e5a-0000-7000-8000-00000000a002';
 const qual1 = { partyId: NOA, requestedAt: '2026-11-29T09:00:00Z', category: 'rabbi', program: 'Mir', israelConnection: 'I teach <i>Torah</i>' };
-const ref2 = { ...ref1, code: 'T4HNW9RB', createdAt: '2026-11-20T09:00:00Z', signUps: 0, verified: 0, firstTransfer: 0 };
+const ref2 = { ...ref1, code: 'T4HNW9RB', createdAt: '2026-11-20T09:00:00Z', status: 'revoked' as const, revokedAt: '2026-11-28T09:00:00Z' };
 const problemOf = (status: number, code: string, detail: string) => Response.json({ type: 'about:blank', title: code, status, code, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
 const noaSummary = { partyId: NOA, displayName: 'Noa Example', phoneMasked: '•••• 4567', status: 'active', locale: 'he', mode: 'member', createdAt: '2026-10-01T09:00:00Z' };
 const noa360 = {
@@ -197,7 +197,11 @@ describe('httpAdminData', () => {
     expect(calls.at(-1)?.url).toBe('/admin/referrals');
     expect(await data.listReferrals('r2')).toEqual({ items: [ref2] });
     expect(calls.at(-1)?.url).toBe('/admin/referrals?cursor=r2');
-    expect(Object.keys(first.items[0]!).sort()).toEqual(['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'signUps', 'verified']);
+    expect(Object.keys(first.items[0]!).sort()).toEqual(['ambassadorPartyId', 'code', 'createdAt', 'firstTransfer', 'signUps', 'status', 'verified']);
+    // T-1137: a revoked code says so and when; an active one carries no revokedAt
+    const second = await data.listReferrals('r2');
+    expect(second.items[0]).toMatchObject({ status: 'revoked', revokedAt: '2026-11-28T09:00:00Z' });
+    expect(first.items[0]).not.toHaveProperty('revokedAt');
   });
 
   it('lists pending qualification requests a page at a time and sends a decision with only the fields it carries (T-1103)', async () => {

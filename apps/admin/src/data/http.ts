@@ -229,7 +229,7 @@ export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(mar
     },
     async listReferrals(cursor) {
       const r = await run(() => client.get('/admin/referrals', { query: cursor ? { cursor } : {} }));
-      return { items: r.items.map((x) => ({ code: x.code, ambassadorPartyId: x.ambassadorPartyId, createdAt: x.createdAt, signUps: x.signUps, verified: x.verified, firstTransfer: x.firstTransfer })), ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}) };
+      return { items: r.items.map((x) => ({ code: x.code, ambassadorPartyId: x.ambassadorPartyId, createdAt: x.createdAt, status: x.status, ...(x.revokedAt ? { revokedAt: x.revokedAt } : {}), signUps: x.signUps, verified: x.verified, firstTransfer: x.firstTransfer })), ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}) };
     },
     async listQualifications(cursor) {
       const r = await run(() => client.get('/admin/qualifications', { query: cursor ? { cursor } : {} }));

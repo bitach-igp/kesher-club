@@ -322,6 +322,32 @@ describe('The Israel profile row on Home (T-1102)', () => {
   });
 });
 
+describe('The My referral code row on Home (T-1137)', () => {
+  const mine = { code: 'KM7Q2XDA', signUps: 0, verified: 0, firstTransfer: 0 };
+  it('shows only while the referral read answers; FEATURE_OFF or any failure hides it, and the probe makes nothing', async () => {
+    const calls: string[] = [];
+    const on = createHomeModel({ ...fakes(), referral: { mine: async () => (calls.push('mine'), mine) }, router: memoryRouter(), now: () => NOW });
+    await on.load();
+    expect(on.store.get().referralAvailable).toBe(true);
+    expect(calls).toEqual(['mine']);
+    const off = createHomeModel({ ...fakes(), referral: { mine: () => Promise.reject(Object.assign(new Error('off'), { status: 404, code: 'FEATURE_OFF' })) }, router: memoryRouter(), now: () => NOW });
+    await off.load();
+    expect(off.store.get()).toMatchObject({ mode: 'ready', referralAvailable: false });
+    const down = createHomeModel({ ...fakes(), referral: { mine: () => Promise.reject(new TypeError('offline')) }, router: memoryRouter(), now: () => NOW });
+    await down.load();
+    expect(down.store.get()).toMatchObject({ mode: 'ready', referralAvailable: false });
+    const none = createHomeModel({ ...fakes(), router: memoryRouter(), now: () => NOW });
+    await none.load();
+    expect(none.store.get().referralAvailable).toBe(false);
+  });
+
+  it('opens /settings/referral', () => {
+    const router = memoryRouter('/(tabs)/home');
+    createHomeModel({ ...fakes(), router, now: () => NOW }).goReferral();
+    expect(router.current()).toBe('/settings/referral');
+  });
+});
+
 describe('the first-time choice (T-1113)', () => {
   const gateOf = (shouldShow: () => boolean) => ({ shouldShow });
   const status = { async get() { return { capabilities: { wallet: 'ok', p2p: 'ok', fx: 'ok', card: 'ok' } } as ServiceStatus; } };

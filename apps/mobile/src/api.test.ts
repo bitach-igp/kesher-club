@@ -92,6 +92,25 @@ describe('request links and recipient invites binding (T-1136)', () => {
     for (const s of seen) expect(Object.keys(s.headers).filter((h) => /idempotency|step-up/i.test(h))).toEqual([]);
   });
 
+  it('binds the referral code operations (T-1137) with these methods and paths, no body, no idempotency key or step-up', async () => {
+    const mine = { code: 'KM7Q2XDA', signUps: 0, verified: 0, firstTransfer: 0 };
+    const { api, seen } = wire({ status: 200, body: mine });
+    expect(await api.referral.mine()).toEqual(mine);
+    await api.referral.create();
+    await api.referral.rotate();
+    expect(seen.map((s) => [s.method, s.url, s.body])).toEqual([
+      ['GET', '/v1/me/referral', undefined],
+      ['POST', '/v1/me/referral/code', undefined],
+      ['POST', '/v1/me/referral/rotate', undefined],
+    ]);
+    for (const s of seen) expect(Object.keys(s.headers).filter((h) => /idempotency|step-up/i.test(h))).toEqual([]);
+  });
+
+  it('surfaceOn over the referral read is true only while the flag is on', async () => {
+    expect(await surfaceOn(() => wire().api.referral.mine())).toBe(true);
+    expect(await surfaceOn(() => wire(problem(404, 'FEATURE_OFF')).api.referral.mine())).toBe(false);
+  });
+
   it('keeps the claim token out of every URL', async () => {
     const { api, seen } = wire();
     await api.requestLinks.claim(TOKEN);

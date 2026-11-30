@@ -274,6 +274,10 @@ export interface ReferralRow {
   code: string;
   ambassadorPartyId: string;
   createdAt: string;
+  /** T-1137: a revoked code attributes nothing new; what it credited stands. */
+  status: 'active' | 'revoked';
+  revokedAt?: string | undefined;
+  /** The ambassador's totals across every code they have had (so a revoked and an active code of one member show the same numbers). */
   signUps: number;
   verified: number;
   firstTransfer: number;

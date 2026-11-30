@@ -28,7 +28,7 @@ export function useHomeModel(): HomeModel {
   const locale = useLocale();
   const session = useSession();
   const account = partyIdOf(session.accessToken());
-  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, intent: createIntentGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
+  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, referral: api.referral, intent: createIntentGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
 }
 
 export default function HomeScreen() {
@@ -104,6 +104,7 @@ export function HomeView({ model }: { model: HomeModel }) {
         {/* Member text, shown as written. */}
         <ListRow title={t('home.yourName', locale)} subtitle={s.displayName ?? t('home.yourName.notSet', locale)} onPress={model.goName} testID="home-your-name" />
         {s.profileAvailable ? <ListRow title={t('profile.entry', locale)} subtitle={t('profile.entry.hint', locale)} onPress={model.goProfile} testID="home-profile" /> : null}
+        {s.referralAvailable ? <ListRow title={t('referral.entry', locale)} subtitle={t('referral.entry.hint', locale)} onPress={model.goReferral} testID="home-referral" /> : null}
         <ListRow title={t('legal.entry', locale)} subtitle={t('legal.entry.hint', locale)} onPress={() => router.push(LEGAL_SETTINGS_HREF)} last testID="home-legal" />
       </Card>
       {/* Funder mode (decision 1): any signed-in adult may pay for someone's membership (T-0308). */}

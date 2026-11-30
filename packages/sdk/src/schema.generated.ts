@@ -1173,7 +1173,7 @@ export interface paths {
         };
         /**
          * Every referral code with its counts
-         * @description T-1110 (A01). Staff token only. Newest code first, cursor-paged. Each row is a code, the ambassador's party id (open Customer 360 for the person) and the same three counts the ambassador sees. It never lists the people who signed up. Behind growth.referral: off answers FEATURE_OFF (404).
+         * @description T-1110 (A01). Staff token only. Newest code first (by creation time, then code), cursor-paged. Each row is a code, whether it is active or revoked (T-1137), the ambassador's party id (open Customer 360 for the person) and the same three counts the ambassador sees: the ambassador's totals across every code they have had, so a member with a revoked and an active code shows the same counts on both rows. The page of codes is chosen first and the counts are computed only for the ambassadors on it. It never lists the people who signed up. Behind growth.referral: off answers FEATURE_OFF (404).
          */
         readonly get: operations["listAdminReferrals"];
         readonly put?: never;
@@ -3111,9 +3111,29 @@ export interface paths {
         readonly put?: never;
         /**
          * Get the member's referral code, making it on first use
-         * @description T-1110. Bearer only; moves no money. Any active member has ONE code: the first call makes it and every later call returns the same one, so no Idempotency-Key is needed and two simultaneous first calls end with one code. The code is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no I, O, 0, 1), random and unique; it is shown and typed case-insensitively, with an optional space or hyphen. A member who is not active answers FORBIDDEN (403). Behind growth.referral: off answers FEATURE_OFF (404).
+         * @description T-1110. Bearer only; moves no money. Any active member has ONE ACTIVE code (T-1137): the first call makes it and every later call returns the same one until it is replaced (`rotateMyReferralCode`), so no Idempotency-Key is needed and two simultaneous first calls end with one code. The code is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no I, O, 0, 1), random and unique; it is shown and typed case-insensitively, with an optional space or hyphen. A member who is not active answers FORBIDDEN (403). Behind growth.referral: off answers FEATURE_OFF (404).
          */
         readonly post: operations["createMyReferralCode"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/me/referral/rotate": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Retire the member's referral code and get a new one
+         * @description T-1137. Bearer only; moves no money. One operation does both halves in one transaction under the member's lock: the active code is revoked (an insert-only history row; the code stays on record and nothing is updated or deleted) and the member's next code is made. A revoked code attributes nothing new: a sign-up that carries it is ignored exactly like an unknown code, with no hint. Sign-ups already attributed stand, and `signUps`, `verified` and `firstTransfer` keep counting every code the member has had. At most once per 24 hours (counted from the revocation history): sooner answers LIMIT_EXCEEDED (422) and changes nothing. A member with no active code answers IDEMPOTENCY_CONFLICT (409: a state conflict, there is nothing to replace; make one with `createMyReferralCode`). A member who is not active answers FORBIDDEN (403). No Idempotency-Key: a repeat inside the window is refused, never a second rotation, so the client reads `getMyReferral` after a lost answer. Behind growth.referral: off answers FEATURE_OFF (404), after the bearer.
+         */
+        readonly post: operations["rotateMyReferralCode"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -4030,6 +4050,16 @@ export interface components {
             readonly code: string;
             /** Format: date-time */
             readonly createdAt: string;
+            /**
+             * Format: date-time
+             * @description When the code was revoked; present only when it is
+             */
+            readonly revokedAt?: string;
+            /**
+             * @description A revoked code attributes nothing new; what it already credited stands
+             * @enum {string}
+             */
+            readonly status: "active" | "revoked";
         };
         readonly AgentConsent: {
             /** @description From the client's own metadata document; shown as text, never followed without the member's tap. */
@@ -5228,7 +5258,7 @@ export interface components {
             /** Format: date-time */
             readonly updatedAt: string | null;
         };
-        /** @description The caller's code (null until made) and its counts */
+        /** @description The caller's active code (null until made) and the counts across every code they have had */
         readonly MyReferral: components["schemas"]["ReferralCounts"] & {
             /** @description 8 characters, upper case; null until the member makes one */
             readonly code: string | null;
@@ -10936,6 +10966,27 @@ export interface operations {
         readonly requestBody?: never;
         readonly responses: {
             /** @description The member's code and its counts */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MyReferral"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly rotateMyReferralCode: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The new active code and the member's counts */
             readonly 200: {
                 headers: {
                     readonly [name: string]: unknown;

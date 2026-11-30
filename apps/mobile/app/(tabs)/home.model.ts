@@ -9,8 +9,11 @@
 // member's tier still lacks: a T1 member is told about the card, never that payments are locked. T-0532: a
 // "Your name" row reads the name others see, or "Not set", and opens the screen that sets it.
 import { format, fromWire, money, type Currency, type Money } from '@kesher/domain';
-import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
+import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ReferralApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
 import { PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
+
+/** Where 'My referral code' lives (T-1137). */
+export const REFERRAL_SETTINGS_HREF = '/settings/referral';
 import type { IntentGate } from '../intent.model.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -61,6 +64,8 @@ export interface HomeState {
   displayName?: string | undefined;
   /** The Israel profile row (T-1102) shows only while the profile surface answers (`phase1.recipientProfile` on); FEATURE_OFF or any failure hides it. */
   profileAvailable: boolean;
+  /** The 'My referral code' row (T-1137) shows only while the referral read answers (`growth.referral` on); FEATURE_OFF or any failure hides it. */
+  referralAvailable: boolean;
 }
 
 export interface HomeDeps {
@@ -71,6 +76,8 @@ export interface HomeDeps {
   proposals?: Pick<ProposalsApi, 'list'>;
   displayName?: Pick<DisplayNameApi, 'get'>;
   recipientProfile?: Pick<RecipientProfileApi, 'get'>;
+  /** The probe for the referral row: `mine` makes nothing. */
+  referral?: Pick<ReferralApi, 'mine'>;
   router: Router;
   now: () => Date;
   locale?: Locale;
@@ -82,6 +89,7 @@ export interface HomeDeps {
   appearanceHref?: string;
   nameHref?: string;
   profileHref?: string;
+  referralHref?: string;
   /** T-1113: a first-time member goes to the 'What do you want to do today?' choice once, after Home has loaded. Absent: never. */
   intent?: Pick<IntentGate, 'shouldShow'>;
 }
@@ -224,6 +232,7 @@ export interface HomeModel {
   store: Store<HomeState>;
   load(): Promise<void>;
   goProfile(): void;
+  goReferral(): void;
   selectAccount(id: string): Promise<void>;
   setFilter(f: TxFilter): void;
   setQuery(q: string): void;
@@ -248,7 +257,7 @@ export interface HomeModel {
 
 export function createHomeModel(deps: HomeDeps): HomeModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false });
+  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false, referralAvailable: false });
   const page = async (accountId: string, cursor?: string): Promise<void> => {
     try {
       const p = await deps.wallet.listTransactions(accountId, cursor);
@@ -275,9 +284,11 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         const displayName = deps.displayName ? await deps.displayName.get().then((d) => d.displayName).catch(() => undefined) : undefined;
         // Likewise the Israel profile: only a successful read (flag on) shows its Settings row.
         const profileAvailable = deps.recipientProfile ? await deps.recipientProfile.get().then(() => true, () => false) : false;
+        // And the referral code: its Settings row shows only while the read answers (flag on).
+        const referralAvailable = deps.referral ? await deps.referral.mine().then(() => true, () => false) : false;
         const rows = purseRows(accounts.items);
         const selected = store.get().selectedAccountId ?? rows[0]?.accountId;
-        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable });
+        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable });
         if (selected) await page(selected);
         // After the balances are in (so after consent and the profile step, which come before Home); never on an error. A gate that fails answers no.
         let intro = false;
@@ -363,6 +374,9 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
     },
     goProfile() {
       deps.router.push(deps.profileHref ?? PROFILE_SETTINGS_HREF);
+    },
+    goReferral() {
+      deps.router.push(deps.referralHref ?? REFERRAL_SETTINGS_HREF);
     },
     goCard() {
       deps.router.push(deps.cardHref ?? '/card');
