@@ -121,7 +121,7 @@ import { simulatorVerifier } from './webhooks/verify.ts';
 import { OutboundEventsService, webhookHandlers } from './events/outbound.ts';
 import { ROUTES, type HandlerTable } from './routes.ts';
 import { randomBytes } from 'node:crypto';
-import { toWire, DomainError, Secret, stdoutMetrics } from '@kesher/domain';
+import { toWire, DomainError, Secret, stdoutMetrics, type Currency } from '@kesher/domain';
 import { createPiiCipher, type PiiCipher } from './crypto/pii.ts';
 
 export interface AppOptions {
@@ -152,6 +152,8 @@ export interface AppOptions {
   requestLinkWebOrigin?: string;
   /** The evidence kinds the owner approved for qualification review (T-1103, T-1112). Unset: the shipped list, which is empty, so no decision can be recorded. Tests inject one. */
   qualificationBases?: readonly string[];
+  /** Per currency, the send amount (minor units) from which `recipientContext` is required while `phase1.recipientContext` is on (T-1105). Unset: always optional. */
+  recipientContextThresholds?: Partial<Record<Currency, bigint>>;
   /** The provider's id of Kesher's US collection account, for a book transfer from a platform sub-account (T-0653). */
   usCollectionAccountRef?: string;
   /**
@@ -325,7 +327,7 @@ function buildServices(o: AppOptions) {
   const consent = new ConsentService(o.db, audit, oauthConfig);
   const tokenEndpoint = new TokenEndpoint(o.db, o.signingKey, oauthConfig);
   // A send to a member who receives in the other currency prices at the club rate with their plan's markup (REQ-PAY-006).
-  const p2p = new P2pSendService({ db: o.db, ledger, accounts, transfers, limits: p2pLimits, holds: p2pHolds, kyc, identity, notify: notifyPort, preferences, rates, markups: fx });
+  const p2p = new P2pSendService({ db: o.db, ledger, accounts, transfers, limits: p2pLimits, holds: p2pHolds, kyc, identity, notify: notifyPort, preferences, rates, markups: fx, flags, pii, ...(o.recipientContextThresholds ? { contextThresholds: o.recipientContextThresholds } : {}) });
   // An approved agent intent runs the member's own send or load (T-1008, T-1009), so the intents come after them, and the JIT after the intents.
   const intents = new IntentService(o.db, transfers, stepUp, { p2p, loads }, flags, undefined, identity);
   const jit = new JitService({ db: o.db, port: cardIssuing, ledger, accounts, memberships, entitlements, plans, flags, intents, fx: { rates, markups: fx } });

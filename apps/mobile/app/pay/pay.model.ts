@@ -8,7 +8,7 @@
 // money in it; M15 shows what the recipient receives from the server's preview (T-0518), which prices
 // exactly as the send does, and the sent sheet shows both amounts from the transfer itself.
 import { format, fromWire, isUuidShape, money, toWire, type Currency, type Money } from '@kesher/domain';
-import { errorIs, type Account, type MoneyWire, type PayApi, type PaymentRequest, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
+import { errorIs, type Account, type MoneyWire, type PayApi, type PaymentRequest, type RecipientCategory, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
 import type { Camera, Contacts } from '../../src/device.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -18,6 +18,26 @@ export type PayMode = 'loading' | 'ready' | 'error';
 export interface Problem {
   key: CopyKey;
   vars?: Record<string, string | number>;
+}
+
+/** The closed list shown on the confirm sheet, in order (T-1101's; copy `profile.category.<value>`). */
+export const CONTEXT_CATEGORIES: readonly RecipientCategory[] = ['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'volunteer', 'program_participant', 'other'];
+export const CONTEXT_CONNECTION_MAX = 280;
+/** The flag that shows the step (the API reports it under `features`). */
+export const CONTEXT_FLAG = 'phase1.recipientContext';
+export type ContextField = 'category' | 'israelConnection';
+
+/**
+ * M15 (T-1105): who the sender says the recipient is. The sender writes it; nothing about the recipient's own profile is shown or
+ * read. `enabled` comes from the capabilities (flag on); `required` turns on when the API answers that a send of this size needs it.
+ * Optional means a send is never blocked by it. The text is plain, one line, the sender's own: held and shown as text.
+ */
+export interface ContextState {
+  enabled: boolean;
+  required: boolean;
+  category?: RecipientCategory | undefined;
+  israelConnection: string;
+  problem?: ContextField | undefined;
 }
 
 export interface PayState {
@@ -40,6 +60,8 @@ export interface PayState {
   previewing: boolean;
   /** M13 (T-1104): a typed phone answered "not a member" and this screen can invite them; the 404 itself still stops the send. */
   canInvite: boolean;
+  /** M15 (T-1105): the recipient context step. */
+  context: ContextState;
   split: { totalText: string; participants: string[]; created?: Split | undefined };
   qrAmountText: string;
   error?: Problem | undefined;
@@ -59,6 +81,8 @@ export interface PayDeps {
   inviteRecipient?: ((input: { phone: string }) => Promise<unknown>) | undefined;
   /** Resolves a picked contact to a member id; defaults to the API's lookup (T-0530). None → unresolved. */
   resolveContact?: (phone: string) => Promise<string | undefined>;
+  /** The member's capabilities; the context step shows only when `phase1.recipientContext` is on. Absent or failing: no step (the send is never blocked by it). */
+  capabilities?: (() => Promise<{ features: Readonly<Record<string, boolean>> }>) | undefined;
   locale?: Locale;
 }
 
@@ -76,6 +100,14 @@ export function parseAmount(text: string, currency: Currency): { amount: Money }
   if (minor <= 0n) return { problem: 'pay.amount.zero' };
   return { amount: money(minor, currency) };
 }
+
+const cleanText = (v: string): string => v.replace(/[\r\n\t\u2028\u2029]+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '');
+const chars = (v: string): number => [...v.normalize('NFC')].length;
+/** One line of plain text, at most `max` code points: what the API accepts, so a refusal for the shape cannot happen. */
+export const capText = (v: string, max: number): string => {
+  const out = cleanText(v);
+  return chars(out) <= max ? out : [...out].slice(0, max).join('');
+};
 
 export const isMemberId = (v: string): boolean => isUuidShape(v.trim());
 /** A phone in international form, spaces and dashes allowed: "+972 50-123-4567". */
@@ -208,6 +240,12 @@ export interface PayModel {
   setRecipient(v: string): void;
   setAmount(v: string): void;
   setNote(v: string): void;
+  /** M15 (T-1105): reads the capabilities; the step shows only with the flag on. Never throws and never blocks the send. */
+  loadContext(): Promise<void>;
+  setContextCategory(c: RecipientCategory): void;
+  setContextConnection(v: string): void;
+  /** Characters used in the statement, as the API counts them (code points). */
+  contextCount(): number;
   /** M13: a contact from the phone book, resolved to a member by the API. */
   pickContact(): Promise<void>;
   /** M19 (scanner side): a code with the recipient and maybe an amount. */
@@ -257,6 +295,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     needsStepUp: false,
     previewing: false,
     canInvite: false,
+    context: { enabled: false, required: false, israelConnection: '' },
     split: { totalText: '', participants: [] },
     qrAmountText: '',
   });
@@ -326,6 +365,22 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     setNote(v) {
       store.patch({ note: v.slice(0, NOTE_MAX), error: undefined });
     },
+    async loadContext() {
+      if (!deps.capabilities) return;
+      try {
+        const caps = await deps.capabilities();
+        store.set((s) => ({ ...s, context: { ...s.context, enabled: caps.features[CONTEXT_FLAG] === true } }));
+      } catch {
+        // No signal, no step: a send is never blocked by an optional question.
+      }
+    },
+    setContextCategory(c) {
+      store.set((s) => ({ ...s, error: undefined, context: { ...s.context, category: c, problem: undefined } }));
+    },
+    setContextConnection(v) {
+      store.set((s) => ({ ...s, error: undefined, context: { ...s.context, israelConnection: capText(v, CONTEXT_CONNECTION_MAX), problem: undefined } }));
+    },
+    contextCount: () => chars(store.get().context.israelConnection),
     async pickContact() {
       clear();
       if (!deps.contacts) return store.patch({ error: { key: 'pay.recipient.contactsDenied' } });
@@ -422,14 +477,26 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       const amount = amountOrProblem();
       if (!amount) return;
       const key = s.confirmKey ?? this.openConfirm();
+      // T-1105: the context rides on the send only while the step is on. A statement with no category is not sent (the API needs the
+      // category), and the sender is told which field to fill; an unanswered optional step never blocks.
+      const c = s.context;
+      const text = c.israelConnection.trim();
+      const withContext = c.enabled && c.category !== undefined;
+      if (c.enabled && c.category === undefined && (text !== '' || c.required)) return store.set((cur) => ({ ...cur, context: { ...cur.context, problem: 'category' } }));
       store.patch({ busy: true, error: undefined, notice: undefined });
       try {
-        const t = await deps.pay.send({ toPartyId: s.recipient.trim(), amount: toWire(amount), ...(s.note ? { note: s.note } : {}) }, key);
+        const t = await deps.pay.send({ toPartyId: s.recipient.trim(), amount: toWire(amount), ...(s.note ? { note: s.note } : {}), ...(withContext ? { recipientContext: { category: c.category!, ...(text ? { israelConnection: text } : {}) } } : {}) }, key);
         const received = convertedTo(t);
         const notice: Problem = received ? { key: 'pay.confirm.sentConverted', vars: { amount: formatMoney(t.amount, locale), received: formatMoney(received, locale) } } : { key: 'pay.confirm.sent' };
         store.patch({ busy: false, result: t, needsStepUp: false, confirmKey: undefined, ...(t.state === 'pending_hold' ? {} : { notice }) });
         await this.load().catch(() => undefined);
       } catch (e) {
+        // A refusal about the context names its field (never the text): this is the member's to fill, not a generic failure.
+        const field = errorIs(e, { code: 'VALIDATION_FAILED' }) ? ((e as { problem?: { field?: unknown }; field?: unknown }).problem?.field ?? (e as { field?: unknown }).field) : undefined;
+        if (typeof field === 'string' && field.startsWith('recipientContext')) {
+          const problem: ContextField = field === 'recipientContext.israelConnection' ? 'israelConnection' : 'category';
+          return store.set((cur) => ({ ...cur, busy: false, context: { ...cur.context, enabled: true, required: cur.context.required || field === 'recipientContext', problem } }));
+        }
         fail(e);
       }
     },

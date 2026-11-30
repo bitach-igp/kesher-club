@@ -17,9 +17,12 @@
 // `runSend` is the deterministic body over `SendActivities`, so Temporal (ADR-002) can host it unchanged;
 // `P2pSendService` is both the activities and the HTTP-facing entry. The note is member text: stored,
 // rendered, never interpreted.
-import { applyBps, DomainError, fromWire, isUuidShape, money, sub, toWire, type Money, type Posting } from '@kesher/domain';
+import { applyBps, DomainError, type Currency, fromWire, isUuidShape, money, sub, toWire, type Money, type Posting } from '@kesher/domain';
 import { applyRate, type NotifyPort } from '@kesher/ports';
 import type { IdentityRepository } from '../auth/repository.ts';
+import type { FeatureFlags } from '../billing/capabilities.ts';
+import type { PiiCipher } from '../crypto/pii.ts';
+import { CONNECTION_MAX, freeText, RECIPIENT_CATEGORIES, type RecipientCategory } from '../identity/recipient-profile.ts';
 import type { Database } from '../db.ts';
 import type { RateService } from '../fx/rates.ts';
 import { rateString } from '../fx/service.ts';
@@ -36,11 +39,32 @@ export const P2P_JOURNAL_KIND = 'p2p';
 export const RECEIVED_TEMPLATE = 'money.p2p_received';
 export const NOTE_MAX = 140;
 
+/** `phase1.recipientContext` (T-1105): off in prod; not a money flag, it changes no amount, fee, limit or hold. */
+export const RECIPIENT_CONTEXT_FLAG = 'phase1.recipientContext';
+const CONTEXT_COL = 'ops.transfer_recipient_context.israel_connection';
+const CONTEXT_KEYS = new Set(['category', 'israelConnection']);
+
+/**
+ * Who the sender says the recipient is (T-1105): a category from the closed set (T-1101's) and an optional one-line statement of
+ * their tie to Israel, on the same rules as the member's own profile: plain text, at most 280 code points after NFC and trim, no
+ * control, bidi or zero-width character. The sender's own words about another person: untrusted, sealed at rest, never logged,
+ * never echoed in an error, never read by anything that decides money. The recipient's own profile is private and is never read.
+ */
+export interface RecipientContext {
+  category: RecipientCategory;
+  israelConnection?: string;
+}
+
+/** Per currency, the amount (minor units) from which the context is required while the flag is on; a currency with none is optional. */
+export type RecipientContextThresholds = Readonly<Partial<Record<Currency, bigint>>>;
+
 export interface SendInput {
   fromPartyId: string;
   toPartyId: string;
   amount: Money;
   note?: string;
+  /** Validated and only present while the flag is on; stored beside the transfer by `begin`. */
+  recipientContext?: RecipientContext;
 }
 
 export interface SendActivities {
@@ -112,6 +136,16 @@ interface Deps {
   rates: Pick<RateService, 'rateFor'>;
   /** The recipient's plan markup in basis points (FxService.markupFor). */
   markups: { markupFor(partyId: string): Promise<bigint> };
+  /** T-1105: the flag, the cipher for the statement, and the per-currency amount from which the context is required (none: never). */
+  /** createApp passes both; a bare service built without them (a unit test) has the context off. */
+  flags?: FeatureFlags;
+  pii?: PiiCipher;
+  contextThresholds?: RecipientContextThresholds;
+}
+
+/** What POST /transfers asks beyond the body: the API route enforces the threshold; an agent intent or a paid request carries no context and is not asked for one. */
+export interface SendOptions {
+  requireContext?: boolean;
 }
 
 export class P2pSendService implements SendActivities {
@@ -121,18 +155,77 @@ export class P2pSendService implements SendActivities {
   }
 
   /** POST /transfers: eligibility, limits and balance, then the workflow. */
-  async send(fromPartyId: string, body: unknown, key: string, now: Date): Promise<TransferView> {
-    const input = parse(fromPartyId, body);
+  async send(fromPartyId: string, body: unknown, key: string, now: Date, opts: SendOptions = {}): Promise<TransferView> {
+    const parsed = parse(fromPartyId, body);
     const existing = await this.d.transfers.byKey(key);
+    if (existing && (existing.kind !== 'p2p' || existing.fromPartyId !== fromPartyId)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+    // Flag off: a supplied context is ignored without a word (not validated, not stored, not echoed), so a send never meets it. A replay of a
+    // transfer past `created` is answered as it was made: its context is not read again, so a body that would be refused today (the flag
+    // toggled, a rule tightened) still returns the original transfer.
+    const contextOn = await this.contextOn(fromPartyId);
+    const reads = contextOn && (!existing || existing.state === 'created');
+    const recipientContext = reads ? parseContext(body) : undefined;
+    const input: SendInput = { ...parsed, ...(recipientContext ? { recipientContext } : {}) };
     if (existing) {
-      if (existing.kind !== 'p2p' || existing.fromPartyId !== fromPartyId) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
-      return view((await runSend(this, input, key, now)).transfer);
+      // Still `created`: the request that made it may have died before storing the context. When one is required it must not settle without
+      // it, so a bare retry is refused here, before the workflow runs; a retry that carries it (or finds the row) goes on.
+      if (existing.state === 'created' && contextOn && opts.requireContext && !recipientContext && this.contextRequired(existing.amount) && !(await this.hasContext(existing.id))) {
+        throw new DomainError('VALIDATION_FAILED', 'recipientContext is required for an amount this size', { field: 'recipientContext' });
+      }
+      const run = await runSend(this, input, key, now);
+      return this.withContext(view(run.transfer), run.transfer, fromPartyId);
     }
+    // A send that does not exist yet is judged now; a replay of one that does was judged when it was made.
+    if (contextOn && opts.requireContext && !recipientContext && this.contextRequired(input.amount)) throw new DomainError('VALIDATION_FAILED', 'recipientContext is required for an amount this size', { field: 'recipientContext' });
     await this.eligible(input);
     await this.d.limits.check(fromPartyId, input.amount, now);
     const purse = (await this.d.accounts.purses(fromPartyId)).find((p) => p.currency === input.amount.currency)!;
     if (purse.available.minor < input.amount.minor) throw new DomainError('INSUFFICIENT_FUNDS', 'Not enough in the purse for this transfer', { available: purse.available.minor.toString(), currency: purse.currency });
-    return view((await runSend(this, input, key, now)).transfer);
+    const run = await runSend(this, input, key, now);
+    return this.withContext(view(run.transfer), run.transfer, fromPartyId);
+  }
+
+  private async contextOn(partyId: string): Promise<boolean> {
+    return this.d.flags && this.d.pii ? this.d.flags.isOn(RECIPIENT_CONTEXT_FLAG, { partyId }) : false;
+  }
+
+  private contextRequired(amount: Money): boolean {
+    const threshold = this.d.contextThresholds?.[amount.currency];
+    return threshold !== undefined && amount.minor >= threshold;
+  }
+
+  /**
+   * The context stored for a transfer, for its sender alone: the send's own answer carries it, no other view of a transfer does (the
+   * cancel answer, the recipient's notification, the journal). Read back from the table, so a replay answers the FIRST context.
+   */
+  private async withContext(v: TransferView, t: Transfer, senderPartyId: string): Promise<TransferView> {
+    if (t.fromPartyId !== senderPartyId) return v;
+    // The payment is done by now: a context that cannot be read back (a cipher failure) must not turn a settled send, or every replay of it,
+    // into an error. The answer goes without it; nothing about the value or the failure is logged.
+    const c = await this.contextOf(t.id).catch(() => undefined);
+    return c ? { ...v, recipientContext: c } : v;
+  }
+
+  private async hasContext(transferId: string): Promise<boolean> {
+    return (await this.d.db.query('select 1 from ops.transfer_recipient_context where transfer_id = $1', [transferId])).rows.length > 0;
+  }
+
+  async contextOf(transferId: string): Promise<RecipientContext | undefined> {
+    const r = await this.d.db.query<{ category: RecipientCategory; israel_connection: Uint8Array | null }>('select category, israel_connection from ops.transfer_recipient_context where transfer_id = $1', [transferId]);
+    const row = r.rows[0];
+    if (!row) return undefined;
+    return { category: row.category, ...(row.israel_connection ? { israelConnection: this.d.pii!.open(row.israel_connection, CONTEXT_COL) } : {}) };
+  }
+
+  /**
+   * Stores the context beside the transfer. One row per transfer (the table's primary key): `on conflict do nothing` makes a replay, a
+   * concurrent twin or a different context under the same key add nothing, so the FIRST one stands. Run by `begin` right after the
+   * transfer exists and before it is submitted: if this fails the transfer waits in `created` with nothing moved, the request fails, and
+   * the same key finishes it (see `begin`).
+   */
+  async storeContext(transferId: string, c: RecipientContext, now: Date): Promise<void> {
+    const sealed = c.israelConnection === undefined ? null : this.d.pii!.seal(c.israelConnection, CONTEXT_COL);
+    await this.d.db.query('insert into ops.transfer_recipient_context (transfer_id, category, israel_connection, created_at) values ($1, $2, $3, $4) on conflict (transfer_id) do nothing', [transferId, c.category, sealed, now]);
   }
 
   /**
@@ -174,11 +267,19 @@ export class P2pSendService implements SendActivities {
     const existing = await this.d.transfers.byKey(workflowId);
     if (existing) {
       if (existing.kind !== 'p2p') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+      // Still `created`: the request that made it did not get past the store below. Nothing has moved, so this replay finishes that
+      // step; a transfer past `created` takes no context from a replay, so a later request can neither add one nor change it.
+      if (existing.state === 'created' && input.recipientContext) await this.storeContext(existing.id, input.recipientContext, now);
       return existing; // a replay keeps the price it was created at
     }
     const conversion = await this.price(input, now);
     const t = await this.d.transfers.create({ idempotencyKey: workflowId, kind: 'p2p', fromPartyId: input.fromPartyId, toPartyId: input.toPartyId, amount: input.amount, ...(input.note ? { note: input.note } : {}), ...(conversion ? { conversion } : {}) }, now);
     if (t.kind !== 'p2p') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+    // Right after the transfer and before it is submitted. A separate statement, not the transfer's transaction (TransferService is the
+    // one writer of ops.transfer): were it to fail here, the transfer is `created`, no journal exists and no money has moved, the request
+    // answers an error, and a retry under the key (above) stores it and goes on. A payment is never lost, never doubled and never
+    // submitted without the context its sender gave. Two requests racing on one key store one row (`on conflict do nothing`).
+    if (input.recipientContext) await this.storeContext(t.id, input.recipientContext, now);
     return t;
   }
 
@@ -331,6 +432,19 @@ function parse(fromPartyId: string, body: unknown): SendInput {
   return { fromPartyId, toPartyId: b.toPartyId, amount, ...(typeof b.note === 'string' && b.note ? { note: b.note } : {}) };
 }
 
+/** The `recipientContext` of a send body, or undefined when it carries none. Refusals name the field and never the text. */
+function parseContext(body: unknown): RecipientContext | undefined {
+  const raw = (body as { recipientContext?: unknown } | null)?.recipientContext;
+  if (raw === undefined || raw === null) return undefined;
+  const refuse = (field: string, message: string): DomainError => new DomainError('VALIDATION_FAILED', message, { field });
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw refuse('recipientContext', 'recipientContext must be an object with a category');
+  const c = raw as Record<string, unknown>;
+  for (const k of Object.keys(c)) if (!CONTEXT_KEYS.has(k)) throw refuse('recipientContext.<unknown>', 'unknown field; send category and israelConnection');
+  if (typeof c['category'] !== 'string' || !(RECIPIENT_CATEGORIES as readonly string[]).includes(c['category'])) throw refuse('recipientContext.category', `category must be one of ${RECIPIENT_CATEGORIES.join(', ')}`);
+  const israelConnection = c['israelConnection'] === undefined ? null : freeText(c['israelConnection'], 'recipientContext.israelConnection', CONNECTION_MAX);
+  return { category: c['category'] as RecipientCategory, ...(israelConnection === null ? {} : { israelConnection }) };
+}
+
 /** The markup kept by fee income: the gross at the rate applied, less what the recipient received. */
 function markupOf(t: Transfer, c: TransferConversion): bigint {
   return applyRate(t.amount.minor, c.rateScaled) - c.received.minor;
@@ -370,6 +484,8 @@ export interface TransferView {
   /** The recipient's leg when the send converted (REQ-PAY-006). */
   received?: ReturnType<typeof toWire>;
   rateVersion?: number;
+  /** T-1105: what the sender said about the recipient. Only the send's own answer to its sender carries it. */
+  recipientContext?: RecipientContext;
 }
 
 function view(t: Transfer): TransferView {

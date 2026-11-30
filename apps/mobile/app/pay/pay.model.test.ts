@@ -557,3 +557,122 @@ describe('the recipient, resolved (T-0530)', () => {
     expect(recipientLabel(gone.m.store.get(), 'en')).toBe('a Kesher member');
   });
 });
+
+// T-1105: the optional recipient-context step on the confirm sheet. It shows only when the capabilities say `phase1.recipientContext`
+// is on, never blocks an optional send, becomes required when the API says so, and never shows or reads the recipient's own profile.
+describe('recipient context step (T-1105)', () => {
+  const on = async () => ({ features: { 'phase1.recipientContext': true } });
+  const off = async () => ({ features: { 'phase1.recipientContext': false } });
+  /** A fake whose send also records the whole input, to see exactly what goes to the API. */
+  function recording(over: Parameters<typeof fakePay>[0] = {}) {
+    const f = fakePay(over);
+    const inputs: Parameters<PayApi['send']>[0][] = [];
+    const inner = f.api.send;
+    f.api.send = async (input, key) => {
+      inputs.push(input);
+      return inner(input, key);
+    };
+    return { ...f, inputs };
+  }
+  const ready = async (f: ReturnType<typeof recording>, caps: PayDeps['capabilities']) => {
+    const { m } = model(f.api, { capabilities: caps }, { recipient: BOB, amountText: '50', currency: 'ILS' });
+    await m.load();
+    m.openConfirm();
+    await m.loadContext();
+    return m;
+  };
+
+  it('shows the step only when the flag is on; flag off, no signal or a failing signal leaves it out and the send untouched', async () => {
+    for (const caps of [off, undefined, async () => Promise.reject(new TypeError('offline'))] as PayDeps['capabilities'][]) {
+      const f = recording();
+      const m = await ready(f, caps);
+      expect(m.store.get().context.enabled).toBe(false);
+      m.setContextCategory('rabbi'); // even if one were chosen, nothing rides on a send with the step off
+      await m.send();
+      expect(f.inputs[0]).not.toHaveProperty('recipientContext');
+      expect(m.store.get().result?.state).toBe('settled');
+    }
+    const f = recording();
+    expect((await ready(f, on)).store.get().context).toMatchObject({ enabled: true, required: false });
+  });
+
+  it('is optional: a send with nothing chosen goes without a context', async () => {
+    const f = recording();
+    const m = await ready(f, on);
+    await m.send();
+    expect(f.inputs[0]).not.toHaveProperty('recipientContext');
+    expect(m.store.get().result?.state).toBe('settled');
+  });
+
+  it('sends the chosen category and the statement, trimmed; a category alone is enough', async () => {
+    const f = recording();
+    const m = await ready(f, on);
+    m.setContextCategory('lone_soldier');
+    m.setContextConnection('  Serving since 2025  ');
+    await m.send();
+    expect(f.inputs[0]!.recipientContext).toEqual({ category: 'lone_soldier', israelConnection: 'Serving since 2025' });
+    const g = recording();
+    const m2 = await ready(g, on);
+    m2.setContextCategory('rabbi');
+    await m2.send();
+    expect(g.inputs[0]!.recipientContext).toEqual({ category: 'rabbi' });
+  });
+
+  it('a statement without a category is not sent: the category field is flagged and nothing goes out', async () => {
+    const f = recording();
+    const m = await ready(f, on);
+    m.setContextConnection('words only');
+    await m.send();
+    expect(f.inputs).toHaveLength(0);
+    expect(m.store.get().context.problem).toBe('category');
+    m.setContextCategory('other');
+    expect(m.store.get().context.problem).toBeUndefined();
+    await m.send();
+    expect(f.inputs[0]!.recipientContext).toEqual({ category: 'other', israelConnection: 'words only' });
+  });
+
+  it('keeps the statement to one plain line of at most 280 code points, counted live as the API counts them', async () => {
+    const m = await ready(recording(), on);
+    m.setContextConnection('line one\nline two\t‮three​');
+    expect(m.store.get().context.israelConnection).toBe('line one line two three');
+    m.setContextConnection('🇮🇱'.repeat(300));
+    expect(m.contextCount()).toBe(280);
+    m.setContextConnection('é'.repeat(10));
+    expect(m.contextCount()).toBe(10);
+  });
+
+  it('the API saying a context is required turns the step to required, flags the category, and the send goes through once it is filled, under the same key', async () => {
+    const f = recording();
+    f.setFail((input) => (input.amount.minor === '5000' && !('recipientContext' in input) ? problem('VALIDATION_FAILED', 422, { problem: { field: 'recipientContext' } }) : undefined));
+    const m = await ready(f, on);
+    await m.send();
+    expect(m.store.get()).toMatchObject({ busy: false, result: undefined, error: undefined, context: { enabled: true, required: true, problem: 'category' } });
+    expect(m.store.get().confirmKey).toBe('key-1');
+    // Required and unanswered: nothing is even sent until the category is chosen.
+    const calls = f.inputs.length;
+    await m.send();
+    expect(f.inputs).toHaveLength(calls);
+    m.setContextCategory('volunteer');
+    await m.send();
+    expect(f.inputs.at(-1)!.recipientContext).toEqual({ category: 'volunteer' });
+    expect(f.sends).toEqual([{ key: 'key-1', toPartyId: BOB, amount: '5000' }]);
+  });
+
+  it('a refusal naming the statement flags that field and keeps what was typed; it never shows the text', async () => {
+    const f = recording();
+    f.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field: 'recipientContext.israelConnection' } }));
+    const m = await ready(f, on);
+    m.setContextCategory('other');
+    m.setContextConnection('my words');
+    await m.send();
+    expect(m.store.get().context).toMatchObject({ problem: 'israelConnection', israelConnection: 'my words', category: 'other' });
+    expect(m.store.get().error).toBeUndefined();
+  });
+
+  it('shows nothing of the recipient\'s own profile: the model has no way to read it', async () => {
+    const f = recording();
+    const m = await ready(f, on);
+    expect(Object.keys(f.api).sort()).not.toContain('getRecipientProfile');
+    expect(JSON.stringify(m.store.get())).not.toContain('profile');
+  });
+});

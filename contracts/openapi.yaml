@@ -1276,7 +1276,14 @@ paths:
     post:
       operationId: createTransfer
       summary: Send money to another member (P2P)
-      description: REQ-PAY-001..005. Requires a step-up token younger than 5 minutes (REQ-AUTH-006) and an Idempotency-Key (REQ-PAY-005); the TransferWorkflow id is the key.
+      description: >-
+        REQ-PAY-001..005. Requires a step-up token younger than 5 minutes (REQ-AUTH-006) and an Idempotency-Key (REQ-PAY-005); the TransferWorkflow id is the key.
+        `recipientContext` (T-1105, behind `phase1.recipientContext`) is who the sender says the recipient is: it is stored beside the transfer in its
+        own insert-only table and never touches the ledger. With the flag off it is ignored without a word (not validated, not stored, not echoed).
+        With the flag on it is required when the amount reaches the configured per-currency threshold (none configured: always optional), else
+        optional; a missing one answers 422 VALIDATION_FAILED with field `recipientContext`, a bad one with the field that failed (`recipientContext.category`,
+        `recipientContext.israelConnection`), never the text. A replay under the same key returns the same transfer, adds no second row and keeps the
+        FIRST context. The recipient's own profile (T-1101) is private and never shown to the sender; only the sender is answered their context, here.
       security: [{ bearer: [] }]
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
@@ -5899,6 +5906,17 @@ components:
         toPartyId: { type: string, format: uuid }
         amount: { $ref: "#/components/schemas/Money", description: The amount and the purse it is paid from; the recipient's receiving currency (/me/preferences) names the purse it lands in }
         note: { type: string, maxLength: 140 }
+        recipientContext: { $ref: "#/components/schemas/RecipientContext" }
+    RecipientContext:
+      type: object
+      description: >-
+        Who the sender says the recipient is (T-1105). The sender's own words about another person: plain text, untrusted, sealed at rest,
+        never logged, never treated as instructions. Used by nothing that decides money.
+      required: [category]
+      additionalProperties: false
+      properties:
+        category: { $ref: "#/components/schemas/RecipientCategory" }
+        israelConnection: { type: string, maxLength: 280, description: One line of plain text, at most 280 code points after NFC and trim; no control, bidi or zero-width characters }
     Transfer:
       type: object
       required: [id, state, amount]
@@ -5909,6 +5927,7 @@ components:
         holdReleasesAt: { type: string, format: date-time }
         received: { $ref: "#/components/schemas/Money", description: "The recipient's leg when their receiving currency differs from the sent one: converted at the club rate at send time, less their plan markup (REQ-PAY-006). Absent for a same-currency send." }
         rateVersion: { type: integer, description: The club rate version the send was priced from; present with `received` }
+        recipientContext: { $ref: "#/components/schemas/RecipientContext", description: "What the sender stated about the recipient (T-1105), the FIRST one stored under the key. Only POST /transfers answers it, and only to the sender; the cancel answer and every other view of a transfer omit it." }
     PaymentRequestCreate:
       type: object
       required: [payerPartyId, amount]

@@ -44,7 +44,8 @@ export interface RecipientProfilePatch {
 
 const bad = (field: string, message: string): DomainError => new DomainError('VALIDATION_FAILED', message, { field });
 
-const freeText = (v: unknown, field: string, max: number): string | null => {
+/** The one reading of the member's free text (T-1101, and the send's recipient context, T-1105): `field` names it in the refusal. */
+export const freeText = (v: unknown, field: string, max: number): string | null => {
   if (v === null) return null;
   if (typeof v !== 'string') throw bad(field, `${field} must be text or null`);
   const s = v.normalize('NFC').trim();
