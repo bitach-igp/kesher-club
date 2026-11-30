@@ -4,8 +4,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it } from 'vitest';
-import { AREAS, areaLabel } from './nav.ts';
+import { staffSigner } from '../auth/staff-token.ts';
+import { AdminDataError } from '../data/types.ts';
+import { httpAdminData } from '../data/http.ts';
+import { AREAS, areaLabel, visibleAreas } from './nav.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => fs.readFileSync(path.resolve(here, rel), 'utf8');
@@ -16,7 +20,8 @@ const tokens = read('../../../../packages/tokens/dist/css/tokens.css');
 
 describe('admin navigation (T-0677)', () => {
   it('lists the areas once, each with a unique code, a label and an absolute href', () => {
-    expect(AREAS.map((a) => a.code)).toEqual(['A01', 'A02', 'A03', 'A04', 'A05', 'A06', 'A07', 'A08', 'A09', 'A12']);
+    // T-1139 deliberately adds A10 (referral codes) and A11 (qualification review), the two unused codes between A09 and A12; every other code and its order is unchanged.
+    expect(AREAS.map((a) => a.code)).toEqual(['A01', 'A02', 'A03', 'A04', 'A05', 'A06', 'A07', 'A08', 'A09', 'A10', 'A11', 'A12']);
     expect(new Set(AREAS.map((a) => a.href)).size).toBe(AREAS.length);
     for (const a of AREAS) {
       expect(a.label.length).toBeGreaterThan(2);
@@ -24,6 +29,64 @@ describe('admin navigation (T-0677)', () => {
     }
     expect(areaLabel('A01')).toBe('Customer 360');
     expect(areaLabel('A99')).toBeUndefined();
+    expect(areaLabel('A10')).toBe('Referral codes');
+    expect(areaLabel('A11')).toBe('Qualification review');
+  });
+});
+
+describe('admin navigation by staff role (T-1139)', () => {
+  const hrefs = (roles: readonly string[]) => visibleAreas(roles).map((a) => a.href);
+  const original = ['/customers', '/compliance', '/compliance/complaints', '/ledger', '/catalogue', '/plans', '/providers', '/legal', '/institutions', '/ops'];
+
+  it('shows the referrals entry to every staff role, including a staff member with no role claim, linking to /referrals', () => {
+    for (const roles of [[], ['ops'], ['finance'], ['support'], ['compliance'], ['ops', 'compliance']]) expect(hrefs(roles), roles.join(',')).toContain('/referrals');
+    expect(visibleAreas([]).find((a) => a.href === '/referrals')?.label).toBe('Referral codes');
+  });
+
+  it('shows the qualification entry to the compliance role only, as the API gate does, linking to /qualification', () => {
+    expect(hrefs(['compliance'])).toContain('/qualification');
+    expect(hrefs(['ops', 'compliance'])).toContain('/qualification');
+    for (const roles of [[], ['ops'], ['finance'], ['support'], ['admin'], ['Compliance'], ['compliance-lite']]) expect(hrefs(roles), roles.join(',')).not.toContain('/qualification');
+    expect(visibleAreas(['compliance']).find((a) => a.href === '/qualification')?.label).toBe('Qualification review');
+  });
+
+  it('keeps every other area visible to everyone, in the pinned order, with the two new entries before the ops queue', () => {
+    expect(hrefs(['ops']).filter((h) => original.includes(h))).toEqual(original);
+    expect(hrefs(['compliance'])).toEqual([...original.slice(0, 9), '/referrals', '/qualification', '/ops']);
+    expect(hrefs([])).toEqual([...original.slice(0, 9), '/referrals', '/ops']);
+  });
+
+  it('does not mutate the area list', () => {
+    const before = AREAS.map((a) => a.code).join();
+    visibleAreas([]);
+    expect(AREAS.map((a) => a.code).join()).toBe(before);
+  });
+});
+
+// A hidden entry is a convenience, not a gate: the page is still reachable by URL, so the API's answer is the security. These
+// drive the real data layer with an API that answers 403 and show the pages' calls fail closed instead of returning rows.
+describe('the pages do not rely on the navigation for security (T-1139)', () => {
+  const forbidden = async () => {
+    const { privateKey } = await generateKeyPair('ES256', { extractable: true });
+    const signer = await staffSigner(await exportJWK(privateKey), 'admin-1');
+    const fetchImpl: typeof globalThis.fetch = async () => Response.json({ type: 'about:blank', title: 'Forbidden', status: 403, code: 'FORBIDDEN', detail: 'Needs one of: compliance' }, { status: 403, headers: { 'content-type': 'application/problem+json' } });
+    return httpAdminData({ apis: { IL: 'https://api-il.kesher.example/v1', US: 'https://api-us.kesher.example/v1' }, signer, actor: async () => ({ subject: 'zvi', roles: ['support'] }), fetch: fetchImpl });
+  };
+
+  it('a staff member without the role gets FORBIDDEN from the qualification and referral calls, never rows', async () => {
+    const data = await forbidden();
+    await expect(data.listQualifications()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(data.listReferrals()).rejects.toBeInstanceOf(AdminDataError);
+    await expect(data.listReferrals()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('the qualification page shows the denial, and the referrals page lets a 403 propagate rather than render it as an empty or off page', () => {
+    const qualification = read('../../app/qualification/page.tsx');
+    const referrals = read('../../app/referrals/page.tsx');
+    expect(qualification).toMatch(/e\.code === 'FORBIDDEN'\) denied = true/);
+    expect(qualification).toContain('Only the compliance role may review qualifications.');
+    expect(referrals).toMatch(/e\.code === 'UNAVAILABLE' \|\| e\.code === 'INVALID'/);
+    expect(referrals).not.toContain('FORBIDDEN');
   });
 });
 
@@ -34,6 +97,8 @@ describe('admin shell styles (T-0677)', () => {
     expect(layout).toMatch(/import '@kesher\/tokens\/css';/);
     expect(layout).toMatch(/import '\.\/styles\.css';/);
     expect(layout).toMatch(/from '\.\.\/src\/ui\/nav\.ts'/);
+    // T-1139: the shell shows only the areas the signed-in staff member's roles allow.
+    expect(layout).toMatch(/visibleAreas\(actor \? actor\.roles : \[\]\)/);
   });
 
   it('the stylesheet reads only token variables, defines every one it reads, and keeps the classes the pages use', () => {

@@ -519,4 +519,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1136](T-1136.md) | UX | Mobile: wire request links and recipient invites to the client | — | built, dark behind `phase1.requestLink` and `phase1.recipientInvite` · PR pending |
 | [T-1137](T-1137.md) | GRO | Referral follow-ups: rotate or revoke a code, a 'My referral code' screen, paged admin counts | — | built, dark behind `growth.referral` · PR pending |
 | [T-1138](T-1138.md) | UX | A member with a restored session who has no recipient profile is asked once | — | built (branch `card/T-1138`, PR pending; reads `phase1.recipientProfile`, off) · no decision needed |
-| [T-1139](T-1139.md) | UX | Admin navigation entries for referrals and qualification | — | later · no decision needed |
+| [T-1139](T-1139.md) | UX | Admin navigation entries for referrals and qualification | — | built (branch `card/T-1139`, PR pending; entries stay visible while their flags are off) · no decision needed |

@@ -1,10 +1,10 @@
-// Admin shell (T-0901, T-0615, T-0931): the areas in the side nav, environment banner, signed-in admin.
+// Admin shell (T-0901, T-0615, T-0931, T-1139): the areas the staff member's roles allow in the side nav, environment banner, signed-in admin.
 import type { ReactNode } from 'react';
 import '@kesher/tokens/css';
 import './styles.css';
 import { getConfig } from '../src/config.ts';
 import { currentActor } from '../src/ui/actor.ts';
-import { AREAS } from '../src/ui/nav.ts';
+import { visibleAreas } from '../src/ui/nav.ts';
 
 export const metadata = { title: 'Kesher Club admin' };
 // Every page renders per request and reads its config then, never at build: one image serves every
@@ -25,7 +25,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <a href="/">
               <strong>Kesher Club admin</strong>
             </a>
-            {AREAS.map((a) => (
+            {visibleAreas(actor ? actor.roles : []).map((a) => (
               <a key={a.code} href={a.href}>
                 <span className="code">{a.code}</span>
                 {a.label}
