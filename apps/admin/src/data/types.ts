@@ -279,6 +279,25 @@ export interface ReferralRow {
   firstTransfer: number;
 }
 
+/** One pending qualification request for the reviewer (T-1103). `program` and `israelConnection` are the member's own untrusted text: render as text only. */
+export interface QualificationRow {
+  partyId: string;
+  requestedAt: string;
+  category: string | null;
+  program: string | null;
+  israelConnection: string | null;
+}
+
+export type QualificationDecisionStatus = 'verified' | 'rejected' | 'needs_more';
+export interface QualificationDecisionInput {
+  status: QualificationDecisionStatus;
+  basis?: string | undefined;
+  evidenceRef?: string | undefined;
+  reasonCode?: string | undefined;
+  /** The reviewer's own text: sealed by the API, never shown to the member, never logged. */
+  note?: string | undefined;
+}
+
 export interface AdminActor {
   subject: string;
   roles: readonly string[];
@@ -289,6 +308,10 @@ export interface AdminData {
   getCustomer(partyId: string): Promise<CustomerRecord | undefined>;
 
   listReferrals(cursor?: string): Promise<{ items: ReferralRow[]; nextCursor?: string | undefined }>;
+
+  /** The pending queue, newest first (T-1103). Compliance role only; the API answers FORBIDDEN to anyone else and UNAVAILABLE while phase1.qualification is off. */
+  listQualifications(cursor?: string): Promise<{ items: QualificationRow[]; nextCursor?: string | undefined }>;
+  decideQualification(partyId: string, input: QualificationDecisionInput, by: AdminActor): Promise<{ status: QualificationDecisionStatus; revision: number }>;
 
   listAlerts(): Promise<Alert[]>;
   decideAlert(id: string, decision: 'cleared' | 'escalated' | 'in_review', by: AdminActor, note: string, now: Date): Promise<Alert>;

@@ -1104,6 +1104,46 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/admin/qualifications": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The pending qualification queue
+         * @description T-1103 (A02). Staff token with the `compliance` role only (every staff token carries `admin`, so `admin` is not enough). Pending requests, newest request first (ordered by `requestedAt`, then member id), cursor-paged. Each row carries the member's recipient category, program and Israel connection statement because the reviewer needs them: the statement is the member's own untrusted plain text, so show it as text, never as markup or instructions. Behind phase1.qualification: off answers FEATURE_OFF (404).
+         */
+        readonly get: operations["listAdminQualifications"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/admin/qualifications/{id}/decisions": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Decide a member's pending qualification
+         * @description T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404). `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters, untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404).
+         */
+        readonly post: operations["decideAdminQualification"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/admin/referrals": {
         readonly parameters: {
             readonly query?: never;
@@ -2956,6 +2996,46 @@ export interface paths {
         readonly patch: operations["updatePreferences"];
         readonly trace?: never;
     };
+    readonly "/me/qualification": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The member's own qualification status and reason category
+         * @description T-1103 (phase 1 gap analysis; no REQ row yet). Bearer only; only the caller's own is ever readable. `status` is `pending`, `verified`, `rejected` or `needs_more`, and `null` while the member has never asked. For `rejected` and `needs_more` a `reasonCategory` from a closed list says why; the reviewer, the reviewer's note, the evidence kind and the evidence pointer are never returned. Gates no money (T-1107 does). Behind phase1.qualification: off answers FEATURE_OFF (404).
+         */
+        readonly get: operations["getMyQualification"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/me/qualification/request": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Ask for a qualification review
+         * @description T-1103. Bearer only. Needs a recipient profile (T-1101): without one the answer is VALIDATION_FAILED with `field: profile`. No record makes a `pending` one; `needs_more` goes back to `pending`; asking while `pending`, `verified` or `rejected` changes nothing and returns the stored standing, so it is naturally idempotent and takes no Idempotency-Key. Behind phase1.qualification: off answers FEATURE_OFF (404).
+         */
+        readonly post: operations["requestMyQualification"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/me/recipient-profile": {
         readonly parameters: {
             readonly query?: never;
@@ -3912,6 +3992,16 @@ export interface components {
             /** @enum {string} */
             readonly market: "US" | "IL";
             readonly name: string;
+        };
+        /** @description One pending request, with what the reviewer needs. The text fields are the member's own untrusted plain text. */
+        readonly AdminQualification: {
+            readonly category: string | null;
+            readonly israelConnection: string | null;
+            /** Format: uuid */
+            readonly partyId: string;
+            readonly program: string | null;
+            /** Format: date-time */
+            readonly requestedAt: string;
         };
         /** @description One code for staff */
         readonly AdminReferral: components["schemas"]["ReferralCounts"] & {
@@ -5107,6 +5197,17 @@ export interface components {
             /** @enum {string} */
             readonly role: "staff" | "finance" | "admin";
         };
+        readonly MyQualification: {
+            /** @description Set for rejected and needs_more only */
+            readonly reasonCategory: components["schemas"]["QualificationReason"] | null;
+            /**
+             * @description null while the member has never asked
+             * @enum {string|null}
+             */
+            readonly status: "pending" | "verified" | "rejected" | "needs_more" | null;
+            /** Format: date-time */
+            readonly updatedAt: string | null;
+        };
         /** @description The caller's code (null until made) and its counts */
         readonly MyReferral: components["schemas"]["ReferralCounts"] & {
             /** @description 8 characters, upper case; null until the member makes one */
@@ -5432,6 +5533,22 @@ export interface components {
             readonly encryptedPassData: string;
             readonly ephemeralPublicKey: string;
         };
+        readonly QualificationDecision: {
+            /** Format: date-time */
+            readonly decidedAt: string;
+            /** Format: uuid */
+            readonly partyId: string;
+            readonly reasonCategory: components["schemas"]["QualificationReason"] | null;
+            /** @description The member's history revision this decision wrote */
+            readonly revision: number;
+            /** @enum {string} */
+            readonly status: "verified" | "rejected" | "needs_more";
+        };
+        /**
+         * @description Why a request was rejected or needs more. A closed list; the reviewer's own words are never shown to the member.
+         * @enum {string}
+         */
+        readonly QualificationReason: "evidence_missing" | "evidence_unclear" | "evidence_expired" | "details_mismatch" | "not_eligible" | "other";
         readonly Receipt: {
             readonly amount: components["schemas"]["Money"];
             /** @description Untrusted text from the institution */
@@ -7698,6 +7815,70 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["PriceRule"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listAdminQualifications: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: components["parameters"]["Cursor"];
+                readonly limit?: components["parameters"]["Limit"];
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description A page of pending requests */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly components["schemas"]["AdminQualification"][];
+                        readonly nextCursor?: string;
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly decideAdminQualification: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @description One of the evidence kinds the owner approved (T-1112) */
+                    readonly basis?: string;
+                    /** @description An opaque pointer, never document contents or a number: also refused when it holds a run of 7 digits or more than 6 digits in all */
+                    readonly evidenceRef?: string;
+                    /** @description At most 500 characters (code points) after trimming; the reviewer's own untrusted text, required for rejected and needs_more */
+                    readonly note?: string;
+                    readonly reasonCode?: components["schemas"]["QualificationReason"];
+                    /** @enum {string} */
+                    readonly status: "verified" | "rejected" | "needs_more";
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The decision as recorded */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["QualificationDecision"];
                 };
             };
             readonly default: components["responses"]["Problem"];
@@ -10562,6 +10743,48 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["Preferences"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getMyQualification: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The caller's standing */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MyQualification"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly requestMyQualification: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The caller's standing after the request */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MyQualification"];
                 };
             };
             readonly default: components["responses"]["Problem"];
