@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { PaymentRequest } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
-import { createRequestLinkModel, parseRequestLinkUrl, requestLinkUrl, type RequestLinkApi, type RequestLinkItem } from './request-link.model.ts';
+import { createLinkEntry, createRequestLinkModel, parseRequestLinkUrl, requestLinkUrl, type RequestLinkApi, type RequestLinkItem } from './request-link.model.ts';
 
 const BASE = 'https://app.example.test';
 const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
@@ -117,6 +117,28 @@ describe('making and sharing a link', () => {
     }
   });
 
+  it('turns every control off on FEATURE_OFF, from the list as well as from a create, and only then', async () => {
+    const f = fake({ createFails: problem('FEATURE_OFF', 404) });
+    expect(f.model.store.get().off).toBe(false);
+    f.model.setAmount('5');
+    await f.model.create();
+    expect(f.model.store.get().off).toBe(true);
+    const g = fake({ createFails: problem('RATE_LIMITED', 429) });
+    g.model.setAmount('5');
+    await g.model.create();
+    expect(g.model.store.get().off).toBe(false);
+  });
+
+  it('lists the links made and cancels one by id', async () => {
+    const f = fake();
+    f.model.setAmount('5');
+    await f.model.create();
+    await f.model.load();
+    expect(f.model.store.get().links.map((l) => l.id)).toEqual(['link-1']);
+    await f.model.cancel('link-1');
+    expect(f.cancelled).toEqual(['link-1']);
+  });
+
   it('cancels a link, clears the one just made, and says so when it is already used or expired', async () => {
     const f = fake();
     f.model.setAmount('5');
@@ -160,10 +182,211 @@ describe('opening a request link in the app (the deep link)', () => {
   });
 });
 
+// T-1136: the app's deep-link entry. The URL is held in memory; a claim is tried only once T1 is approved; one attempt drops it.
+describe('the deep-link entry', () => {
+  const kyc = (status: string | Error) => ({ status: async () => (status instanceof Error ? Promise.reject(status) : ({ status } as never)) });
+  function entryFor(opts: { claimFails?: unknown; status?: string | Error } = {}) {
+    const f = fake(opts.claimFails ? { claimFails: opts.claimFails } : {});
+    const entry = createLinkEntry({ model: f.model, kyc: kyc(opts.status ?? 'approved'), base: BASE });
+    return { ...f, entry };
+  }
+
+  it('takes only <base>/r#<token>, keeps nothing else, and claims after T1 is approved, then goes to the inbox', async () => {
+    const e = entryFor();
+    for (const url of [`${BASE}/r?t=${TOKEN}`, `${BASE}/legal/terms`, 'kesher://pay', `https://evil.example.test/r#${TOKEN}`]) expect(e.entry.receive(url)).toBe(false);
+    expect(e.entry.held()).toBe(false);
+    await e.entry.settle('acct-a');
+    expect(e.claimed).toEqual([]);
+    expect(e.entry.receive(`${BASE}/r#${TOKEN}`)).toBe(true);
+    expect(e.entry.held()).toBe(true);
+    await e.entry.settle('acct-a');
+    expect(e.claimed).toEqual([TOKEN]);
+    expect(e.router.current()).toBe('/pay/inbox');
+    expect(e.entry.held()).toBe(false);
+    expect(e.entry.store.get()).toEqual({ waiting: false, message: { key: 'pay.link.claimed' } });
+    await e.entry.settle('acct-a'); // once: nothing left to claim
+    expect(e.claimed).toEqual([TOKEN]);
+  });
+
+  it('without T1 (not approved, pending, or the status unreadable) it waits and keeps the link, and claims once T1 is approved', async () => {
+    for (const status of ['none', 'pending', 'review', 'rejected']) {
+      const e = entryFor({ status });
+      e.entry.receive(`${BASE}/r#${TOKEN}`);
+      await e.entry.settle('acct-a');
+      expect(e.claimed, String(status)).toEqual([]);
+      expect(e.entry.held()).toBe(true);
+      expect(e.entry.store.get()).toEqual({ waiting: true });
+    }
+    let status = 'pending';
+    const f = fake();
+    const entry = createLinkEntry({ model: f.model, kyc: { status: async () => ({ status }) as never }, base: BASE });
+    entry.receive(`${BASE}/r#${TOKEN}`);
+    await entry.settle('acct-a');
+    expect(f.claimed).toEqual([]);
+    status = 'approved';
+    await entry.settle('acct-a');
+    expect(f.claimed).toEqual([TOKEN]);
+    expect(entry.store.get().waiting).toBe(false);
+  });
+
+  it('expired, used, cancelled, unknown, own link and an inactive requester are all the one 404: one plain message, no detail, and the link is dropped', async () => {
+    const e = entryFor({ claimFails: problem('NOT_FOUND', 404) });
+    e.entry.receive(`${BASE}/r#${TOKEN}`);
+    await e.entry.settle('acct-a');
+    expect(e.entry.store.get()).toEqual({ waiting: false, message: { key: 'pay.link.gone' } });
+    expect(e.entry.held()).toBe(false);
+    expect(e.router.current()).toBe('/pay/request-link');
+    expect(COPY.en['pay.link.gone']).toBe('This link is no longer valid.');
+  });
+
+  it('a refusal for T1 from the server, the flag being off and any failure drop the link with a plain message; a retry is opening it again', async () => {
+    for (const [fail, key] of [
+      [problem('FORBIDDEN', 403), 'pay.link.needsVerify'],
+      [problem('FEATURE_OFF', 404), 'pay.link.unavailable'],
+      [new TypeError('offline'), 'common.error.generic'],
+    ] as const) {
+      const e = entryFor({ claimFails: fail });
+      e.entry.receive(`${BASE}/r#${TOKEN}`);
+      await e.entry.settle('acct-a');
+      expect(e.entry.store.get().message).toEqual({ key });
+      expect(e.entry.held()).toBe(false);
+      await e.entry.settle('acct-a');
+      expect(e.claimed).toEqual([]);
+    }
+  });
+
+  it('one settle at a time: two calls together make one claim; dismissing gives the link up', async () => {
+    const e = entryFor();
+    e.entry.receive(`${BASE}/r#${TOKEN}`);
+    await Promise.all([e.entry.settle('acct-a'), e.entry.settle('acct-a')]);
+    expect(e.claimed).toEqual([TOKEN]);
+    const d = entryFor({ status: 'pending' });
+    d.entry.receive(`${BASE}/r#${TOKEN}`);
+    await d.entry.settle('acct-a');
+    d.entry.dismiss();
+    expect(d.entry.held()).toBe(false);
+    expect(d.entry.store.get()).toEqual({ waiting: false });
+  });
+
+  it('never puts the token or the URL in the state it shows or in an error', async () => {
+    const e = entryFor({ claimFails: problem('NOT_FOUND', 404) });
+    e.entry.receive(`${BASE}/r#${TOKEN}`);
+    await e.entry.settle('acct-a');
+    expect(JSON.stringify([e.entry.store.get(), e.model.store.get()])).not.toContain(TOKEN.slice(0, 12));
+  });
+});
+
+describe('the deep-link entry, review round 1', () => {
+  const approved = { status: async () => ({ status: 'approved' }) as never };
+
+  it('never lets one account claim a link held for another, and clears everything on dismiss (sign-out)', async () => {
+    const f = fake();
+    const entry = createLinkEntry({ model: f.model, kyc: { status: async () => ({ status: 'pending' }) as never }, base: BASE });
+    entry.receive(`${BASE}/r#${TOKEN}`, 'acct-a'); // taken while A was signed in
+    await entry.settle('acct-a');
+    expect(entry.store.get().waiting).toBe(true);
+    await entry.settle('acct-b'); // B signs in without a sign-out being seen: the entry still refuses
+    expect(entry.held()).toBe(false);
+    expect(entry.store.get()).toEqual({ waiting: false });
+    expect(f.claimed).toEqual([]);
+    entry.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    await entry.settle('acct-a');
+    entry.dismiss();
+    expect(entry.held()).toBe(false);
+    expect(entry.store.get()).toEqual({ waiting: false });
+  });
+
+  it('a link taken while signed out belongs to whoever signs in next, and is claimed once', async () => {
+    const f = fake();
+    const entry = createLinkEntry({ model: f.model, kyc: approved, base: BASE });
+    entry.receive(`${BASE}/r#${TOKEN}`, undefined);
+    await entry.settle('acct-a');
+    expect(f.claimed).toEqual([TOKEN]);
+  });
+
+  it('a link that arrives while a claim is running is tried right after it', async () => {
+    const f = fake();
+    const OTHER = 'ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkj';
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const model = { store: f.model.store, claimFromUrl: async (u: string) => (await gate, f.model.claimFromUrl(u)) };
+    const entry = createLinkEntry({ model, kyc: approved, base: BASE });
+    entry.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    const first = entry.settle('acct-a');
+    await new Promise((r) => setTimeout(r, 0)); // the first claim is now waiting on the gate
+    entry.receive(`${BASE}/r#${OTHER}`, 'acct-a');
+    await entry.settle('acct-a'); // returns at once: a claim is running
+    expect(f.claimed).toEqual([]);
+    release?.();
+    await first;
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.claimed).toEqual([TOKEN, OTHER]);
+  });
+
+  it('a status that cannot be read shows the generic error and keeps the link; only a status that says not approved shows "finish verifying"', async () => {
+    const f = fake();
+    let answer: 'fail' | 'pending' | 'approved' = 'fail';
+    const kyc = { status: async () => (answer === 'fail' ? Promise.reject(new TypeError('offline')) : ({ status: answer }) as never) };
+    const entry = createLinkEntry({ model: f.model, kyc, base: BASE });
+    entry.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    await entry.settle('acct-a');
+    expect(entry.store.get()).toEqual({ waiting: false, message: { key: 'common.error.generic' } });
+    expect(entry.held()).toBe(true);
+    answer = 'pending';
+    await entry.settle('acct-a');
+    expect(entry.store.get()).toEqual({ waiting: true });
+    answer = 'approved';
+    await entry.settle('acct-a');
+    expect(f.claimed).toEqual([TOKEN]);
+  });
+
+  it('removes the fragment after a claim attempt, whatever the answer, and when the link is given up; not while it only waits', async () => {
+    for (const claimFails of [undefined, problem('NOT_FOUND', 404)]) {
+      const f = fake(claimFails ? { claimFails } : {});
+      let scrubbed = 0;
+      const entry = createLinkEntry({ model: f.model, kyc: approved, base: BASE, scrub: () => void scrubbed++ });
+      entry.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+      expect(scrubbed).toBe(0);
+      await entry.settle('acct-a');
+      expect(scrubbed).toBe(1);
+    }
+    let scrubbed = 0;
+    const f = fake();
+    const waiting = createLinkEntry({ model: f.model, kyc: { status: async () => ({ status: 'pending' }) as never }, base: BASE, scrub: () => void scrubbed++ });
+    waiting.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    await waiting.settle('acct-a');
+    expect(scrubbed).toBe(0);
+    waiting.dismiss();
+    expect(scrubbed).toBe(1);
+  });
+});
+
+describe('a scrub that throws (T-1136)', () => {
+  const boom = () => {
+    throw new Error('SecurityError');
+  };
+  it('dismiss still drops the link, and settle still resolves with its result', async () => {
+    const f = fake();
+    const waiting = createLinkEntry({ model: f.model, kyc: { status: async () => ({ status: 'pending' }) as never }, base: BASE, scrub: boom });
+    waiting.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    await waiting.settle('acct-a');
+    expect(() => waiting.dismiss()).not.toThrow();
+    expect(waiting.held()).toBe(false);
+    expect(waiting.store.get()).toEqual({ waiting: false });
+    const g = fake();
+    const entry = createLinkEntry({ model: g.model, kyc: { status: async () => ({ status: 'approved' }) as never }, base: BASE, scrub: boom });
+    entry.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    await expect(entry.settle('acct-a')).resolves.toBeUndefined();
+    expect(g.claimed).toEqual([TOKEN]);
+    expect(entry.store.get().message).toEqual({ key: 'pay.link.claimed' });
+  });
+});
+
 describe('copy', () => {
   it('has English and Hebrew for every link message, with the same placeholders, and no product name', () => {
     const keys = Object.keys(COPY.en).filter((k) => k.startsWith('pay.link.')) as (keyof typeof COPY.en)[];
-    expect(keys.length).toBeGreaterThanOrEqual(14);
+    expect(keys.length).toBeGreaterThanOrEqual(18);
     for (const k of keys) {
       expect(COPY.he[k], k).toBeTruthy();
       expect(COPY.en[k], k).not.toMatch(/kesher/i);

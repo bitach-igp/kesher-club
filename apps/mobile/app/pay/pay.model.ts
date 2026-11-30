@@ -79,6 +79,8 @@ export interface PayDeps {
   contacts?: Contacts | undefined;
   /** Texts an invitation to a phone with no account (POST /p2p/recipient-invites, T-1104). Absent: the screen offers no invite. */
   inviteRecipient?: ((input: { phone: string }) => Promise<unknown>) | undefined;
+  /** Whether the invite surface answers for this member (`phase1.recipientInvite` on). Asked once, after "not a member"; false or a failure keeps the button hidden. Absent: offered whenever `inviteRecipient` is given. */
+  inviteAvailable?: (() => Promise<boolean>) | undefined;
   /** Resolves a picked contact to a member id; defaults to the API's lookup (T-0530). None → unresolved. */
   resolveContact?: (phone: string) => Promise<string | undefined>;
   /** The member's capabilities; the context step shows only when `phase1.recipientContext` is on. Absent or failing: no step (the send is never blocked by it). */
@@ -412,7 +414,10 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
           const r = await deps.pay.resolveRecipient({ phone: typed.replace(/[\s()-]/g, '') });
           store.patch({ recipient: r.partyId, recipientName: r.displayName });
         } catch (e) {
-          if (errorIs(e, { code: 'NOT_FOUND' })) return store.patch({ error: { key: 'pay.recipient.notMember' }, canInvite: deps.inviteRecipient !== undefined });
+          if (errorIs(e, { code: 'NOT_FOUND' })) {
+            const canInvite = deps.inviteRecipient !== undefined && (deps.inviteAvailable ? await deps.inviteAvailable().catch(() => false) : true);
+            return store.patch({ error: { key: 'pay.recipient.notMember' }, canInvite });
+          }
           return store.patch({ error: errorIs(e, { code: 'RATE_LIMITED' }) ? { key: 'pay.recipient.tooMany' } : { key: 'common.error.generic' } });
         }
       }

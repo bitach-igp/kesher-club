@@ -2,7 +2,7 @@
 // wait for the member. Each pay screen builds its own model; the flow travels in route params.
 import { useEffect, useMemo } from 'react';
 import { uuidv7 } from '@kesher/domain';
-import { useApi } from '../../src/api.ts';
+import { surfaceOn, useApi } from '../../src/api.ts';
 import { useNow } from '../../src/clock.ts';
 import { Banner, Button, Card, ListRow, Screen, Skeleton, Txt } from '../../src/components/index.ts';
 import { useDevice } from '../../src/device.ts';
@@ -24,7 +24,7 @@ export function usePayModel(): PayModel {
   return useMemo(
     () =>
       createPayModel(
-        { pay: api.pay, router, newKey: uuidv7, now, me: partyIdOf(session.accessToken()) ?? '', camera: device.camera, contacts: device.contacts, capabilities: () => api.club.getCapabilities(), locale },
+        { pay: api.pay, router, newKey: uuidv7, now, me: partyIdOf(session.accessToken()) ?? '', camera: device.camera, contacts: device.contacts, capabilities: () => api.club.getCapabilities(), inviteRecipient: ({ phone }) => api.recipientInvites.create({ phone }), inviteAvailable: () => surfaceOn(() => api.recipientInvites.list()), locale },
         { ...(params['to'] ? { recipient: params['to'] } : {}), ...(params['amount'] ? { amountText: params['amount'] } : {}), ...(params['note'] ? { note: params['note'] } : {}), ...(params['currency'] === 'USD' || params['currency'] === 'ILS' ? { currency: params['currency'] } : {}) },
       ),
     [api, router, device, session, locale, now, params],

@@ -5,30 +5,13 @@
 // (a deep link) gives the token to `claimFromUrl`, which claims it; the request then appears in the inbox as an ordinary one.
 // Nothing here moves money; a request's note is the requester's own text, never put in the share message.
 import { format, money, toWire, type Currency } from '@kesher/domain';
-import { errorIs, type MoneyWire, type PaymentRequest } from '../../src/api.ts';
+import { errorIs, type KycApi, type MoneyWire, type RequestLinkApi, type RequestLinkCreated, type RequestLinkItem } from '../../src/api.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import { href, type Router } from '../../src/navigation.ts';
 import { NOTE_MAX, parseAmount } from './pay.model.ts';
 
-/** The OpenAPI RequestLink and RequestLinkCreated, as the model needs them. */
-export interface RequestLinkItem {
-  id: string;
-  status: 'open' | 'claimed' | 'cancelled' | 'expired';
-  amount: MoneyWire;
-  expiresAt: string;
-}
-export interface RequestLinkCreated extends RequestLinkItem {
-  token: string;
-}
-
-/** POST /p2p/request-links, GET, POST .../claim and POST .../{id}/cancel (the SDK client binds these; api.ts is not on this card's files, so the screen gets them from a follow-up). */
-export interface RequestLinkApi {
-  create(input: { amount: MoneyWire; note?: string }): Promise<RequestLinkCreated>;
-  list(): Promise<{ items: readonly RequestLinkItem[] }>;
-  cancel(id: string): Promise<RequestLinkItem>;
-  claim(token: string): Promise<PaymentRequest>;
-}
+export type { RequestLinkApi, RequestLinkCreated, RequestLinkItem };
 
 /** The platform share sheet (React Native `Share.share`). Resolves when it closes; it may be dismissed. */
 export type ShareText = (message: string) => Promise<unknown>;
@@ -46,6 +29,8 @@ export interface RequestLinkState {
   /** The link just made: its shareable URL stays in memory so "share again" needs no second link. */
   link?: { id: string; url: string; amount: MoneyWire } | undefined;
   links: RequestLinkItem[];
+  /** The API answered FEATURE_OFF: every control on the screen is hidden. */
+  off: boolean;
   error?: Problem | undefined;
   notice?: Problem | undefined;
 }
@@ -100,10 +85,10 @@ export function parseRequestLinkUrl(url: string, base: string): string | undefin
 
 export function createRequestLinkModel(deps: RequestLinkDeps): RequestLinkModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<RequestLinkState>({ currency: 'ILS', amountText: '', note: '', busy: false, links: [] });
+  const store = createStore<RequestLinkState>({ currency: 'ILS', amountText: '', note: '', busy: false, off: false, links: [] });
   const fail = (e: unknown): void => {
     if (errorIs(e, { code: 'RATE_LIMITED' })) return store.patch({ busy: false, error: { key: 'pay.link.tooMany' } });
-    if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ busy: false, error: { key: 'pay.link.unavailable' } });
+    if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ busy: false, off: true, error: { key: 'pay.link.unavailable' } });
     store.patch({ busy: false, error: { key: 'common.error.generic' } });
   };
   const open = async (url: string, amount: MoneyWire): Promise<void> => {
@@ -174,4 +159,117 @@ export function createRequestLinkModel(deps: RequestLinkDeps): RequestLinkModel 
       return true;
     },
   };
+}
+
+/** What the root shows about a tapped request link: waiting for T1, or how the claim ended. Never the token or the URL. */
+export interface LinkEntryState {
+  waiting: boolean;
+  message?: Problem | undefined;
+}
+
+export interface LinkEntry {
+  store: Store<LinkEntryState>;
+  /**
+   * The app opened on a URL. True when it is a request link on this build's base (only `<base>/r#<token>`); anything else is ignored.
+   * `account` is who is signed in right now (undefined when signed out): a link taken while signed in belongs to that account.
+   */
+  receive(url: string, account?: string | undefined): boolean;
+  /** Whether a link is held and not yet claimed. */
+  held(): boolean;
+  /**
+   * Call when the member is signed in as `account`, owes no consent and is past the sign-up screens; claims a held link once T1 is approved.
+   * A link held for another account is dropped, never claimed. A link taken while signed out belongs to whoever signs in next.
+   */
+  settle(account: string): Promise<void>;
+  /** The member closes the message or gives the link up; also what sign-out does. Drops the link, the waiting and the result. */
+  dismiss(): void;
+}
+
+/**
+ * The deep-link entry (T-1136). The URL (its fragment is the token) is held in memory only: never in a route, a query string, storage
+ * or a log. Ownership: a link taken while signed out is kept until the sign-in that follows (the same flow) and then belongs to that
+ * account; a link taken while signed in belongs to that account; sign-out (`dismiss`) clears the link and every message, and `settle`
+ * refuses a link owned by another account, so one member can never claim, or see the notice of, another's link. A claim is tried once
+ * T1 is approved (`GET /kyc/status`): not approved reads "finish verifying" and the link waits; a status that cannot be read shows the
+ * generic error and the link is kept for the next try. The attempt itself drops the token whatever the answer, and then the address-bar
+ * fragment is removed (`scrub`, web only). Every dead link reads as the model's one 'no longer valid' message.
+ */
+export function createLinkEntry(deps: { model: Pick<RequestLinkModel, 'claimFromUrl' | 'store'>; kyc: Pick<KycApi, 'status'>; base: string; scrub?: (() => void) | undefined }): LinkEntry {
+  const store = createStore<LinkEntryState>({ waiting: false });
+  let url: string | undefined;
+  let owner: string | undefined;
+  let running = false;
+  let again: string | undefined;
+  let generation = 0;
+  // The address bar is a courtesy: a throw (a sandboxed frame, say) is swallowed and never logged, since the message could name the URL.
+  const scrub = () => {
+    try {
+      deps.scrub?.();
+    } catch {
+      // ignored
+    }
+  };
+  const drop = () => {
+    generation++;
+    url = undefined;
+    owner = undefined;
+    again = undefined;
+  };
+  const entry: LinkEntry = {
+    store,
+    held: () => url !== undefined,
+    receive(next, account) {
+      if (!parseRequestLinkUrl(next, deps.base)) return false;
+      url = next;
+      owner = account;
+      store.set({ waiting: false });
+      return true;
+    },
+    async settle(account) {
+      if (!url) return;
+      if (running) {
+        // A link that arrived while a claim is in flight is tried right after it.
+        again = account;
+        return;
+      }
+      if (owner !== undefined && owner !== account) {
+        drop();
+        return void store.set({ waiting: false });
+      }
+      owner = account;
+      running = true;
+      const mine = generation;
+      try {
+        const status = await deps.kyc.status().then(
+          (k) => (k.status === 'approved' ? 'approved' : 'not'),
+          () => 'failed',
+        );
+        if (mine !== generation) return;
+        if (status === 'not') return void store.set({ waiting: true });
+        if (status === 'failed') return void store.set({ waiting: false, message: { key: 'common.error.generic' } });
+        const claiming = url;
+        if (!claiming) return;
+        url = undefined;
+        store.set({ waiting: false });
+        await deps.model.claimFromUrl(claiming);
+        scrub();
+        if (mine !== generation) return;
+        const m = deps.model.store.get();
+        const message = m.error ?? m.notice;
+        store.set({ waiting: false, ...(message ? { message } : {}) });
+      } finally {
+        running = false;
+        const next = again;
+        again = undefined;
+        if (next !== undefined && url) void entry.settle(next);
+      }
+    },
+    dismiss() {
+      const held = url !== undefined;
+      drop();
+      store.set({ waiting: false });
+      if (held) scrub();
+    },
+  };
+  return entry;
 }
