@@ -58,6 +58,7 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
       ...(config.RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR || config.RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR
         ? { recipientContextThresholds: { ...(config.RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR ? { ILS: BigInt(config.RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR) } : {}), ...(config.RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR ? { USD: BigInt(config.RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR) } : {}) } }
         : {}),
+      ...(config.INVITES_PER_PHONE !== undefined ? { invitesPerPhone: config.INVITES_PER_PHONE } : {}),
       ...(config.REQUEST_LINK_WEB_ORIGIN ? { requestLinkWebOrigin: config.REQUEST_LINK_WEB_ORIGIN } : {}),
       ...(config.MEMBER_APP_URL ? { oauth: { consentUrl: `${config.MEMBER_APP_URL.replace(/\/$/, '')}/connect` } } : {}),
     });

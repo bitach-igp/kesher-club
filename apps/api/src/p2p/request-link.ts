@@ -173,10 +173,15 @@ export class RequestLinkService {
     return requestView((await this.d.requests.get(outcome.again))!);
   }
 
-  /** Open links past their 14 days become expired. Returns how many; safe any time (a worker sweep may call it). */
+  /**
+   * Open links past their 14 days become expired. Returns how many; safe any time (the worker sweep calls it, T-1135). Only `open` rows
+   * are ever written: the request_link_guard trigger refuses any update of a row that has left `open`, so the outer update repeats the
+   * status test (not only the subselect's). A link claimed or cancelled between the two reads is then skipped when the update meets its
+   * new version (READ COMMITTED re-checks the row's current values), instead of raising 23514 and failing the whole batch.
+   */
   async expireDue(now: Date, requesterPartyId?: string, limit = 500): Promise<number> {
     const r = await this.d.db.query<{ id: string }>(
-      `update ops.request_link set status = 'expired', updated_at = $1 where id in (select id from ops.request_link where status = 'open' and expires_at <= $1 and ($2::uuid is null or requester_party_id = $2::uuid) order by expires_at limit $3) returning id`,
+      `update ops.request_link set status = 'expired', updated_at = $1 where status = 'open' and id in (select id from ops.request_link where status = 'open' and expires_at <= $1 and ($2::uuid is null or requester_party_id = $2::uuid) order by expires_at limit $3) returning id`,
       [now, requesterPartyId ?? null, limit],
     );
     return r.rows.length;

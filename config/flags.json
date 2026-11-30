@@ -284,14 +284,14 @@
     "defaultProd": false,
     "owner": "Zvi",
     "gates": "Invite a person with no account to receive (no money moves until they have joined)",
-    "turnOnTrigger": "p2p.enabled is on; counsel confirms the invite holds no funds (ADR-018); a cross-sender cap per phone and a STOP/opt-out path for a stranger's number are built; a worker sweep ends expired invites and clears their sealed phones (T-1104 As-built, Before the flag goes on)"
+    "turnOnTrigger": "p2p.enabled is on; counsel confirms the invite holds no funds (ADR-018); ledger migration 0038 (per-phone cap, opt-out list) is applied on real Postgres and its desktop handoff has passed; INVITES_PER_PHONE is set or its default of 3 accepted; the inbound path that records a STOP reply (a separate card) exists and phase1.phoneOptOut is on, since the staff route is the only way in until then (T-1104 As-built, Before the flag goes on; T-1135)"
   },
   {
     "key": "phase1.requestLink",
     "defaultProd": false,
     "owner": "Zvi",
     "gates": "Ask for money with a link before the payer has joined (no money moves until they have joined, passed T1 and pay the request)",
-    "turnOnTrigger": "p2p.enabled is on; the app and store link (JOIN_APP_URL) and the link host are set; REQUEST_LINK_WEB_ORIGIN is set to the web site's https origin (the preview sends no CORS header without it, so the page cannot read it); an edge rate rule limits the public preview per client; a worker sweep calls expireDue (T-1109 As-built)"
+    "turnOnTrigger": "p2p.enabled is on; the app and store link (JOIN_APP_URL) and the link host are set; REQUEST_LINK_WEB_ORIGIN is set to the web site's https origin (the preview sends no CORS header without it, so the page cannot read it); an edge rate rule limits the public preview per client (T-1109 As-built; the expiry sweep is T-1135)"
   },
   {
     "key": "phase1.recipientProfile",
@@ -320,6 +320,13 @@
     "owner": "Kathleen",
     "gates": "Staff review of a recipient's qualification: a member asks for a review, compliance staff decide (verified, rejected, needs_more); gates no money (T-1107)",
     "turnOnTrigger": "Owner decides evidence kinds and who may decide (T-1112), the evidence list in code is filled, and the identity migration 0011 is applied on real Postgres"
+  },
+  {
+    "key": "phase1.phoneOptOut",
+    "defaultProd": false,
+    "owner": "Zvi",
+    "gates": "Compliance staff record a phone number that must never be texted by an invite (POST /admin/phone-opt-outs); not a money flag. Recorded numbers are honoured whatever this flag says",
+    "turnOnTrigger": "Ledger migration 0038 is applied on real Postgres and its desktop handoff has passed; compliance knows how a stranger's request to stop reaches them until the inbound-SMS card exists (T-1135)"
   },
   {
     "key": "ui.hebrew",

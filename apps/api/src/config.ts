@@ -304,6 +304,12 @@ const shared = {
    *  a positive whole number. Unset: the context is always optional in that currency. The owner sets them with the flag (T-1106). */
   RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR: thresholdMinor().optional(),
   RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR: thresholdMinor().optional(),
+  /** Distinct senders whose invite may text one phone in any rolling 7 days (T-1135): a whole number from 1 to 20. Unset: 3. */
+  INVITES_PER_PHONE: z
+    .string()
+    .regex(/^([1-9]|1\d|20)$/, 'must be a whole number from 1 to 20')
+    .transform(Number)
+    .optional(),
   MARKET: z.enum(['US', 'IL']),
   /** Public JWKS of the admin console's staff-token key (ADR-013). Public, so not a secret. */
   STAFF_JWKS: jwksJson,

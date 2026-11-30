@@ -17,6 +17,16 @@
 // capped at INVITES_PER_DAY new invites per sender. Phone numbers and the sender's words are untrusted: the phone is stored
 // sealed and indexed, cleared when the invite ends, and never logged or returned; the category is a closed set; the
 // amount hint never travels in the text.
+//
+// Two limits on texting a stranger (T-1135). (1) A phone may be texted for at most `invitesPerPhone` DISTINCT senders in any rolling
+// 7 days (default INVITES_PER_PHONE = 3, config INVITES_PER_PHONE). (2) A phone on the opt-out list (opt-out.ts) is never texted. In
+// both cases the answer to the sender is the ordinary one: 201, an open invite in the same shape, listed like any other; only the text
+// is withheld, and `text_withheld` (never returned) records why. One identical answer, with no 429 and no field that differs, is the
+// choice that adds no oracle: a 429 for "this number has been invited by others" would tell a sender something about strangers' numbers
+// and about other members, and would differ from the answer for an opted-out number. A withheld invite still becomes claimable if the
+// number is or becomes a member (that tells the sender nothing the resolve route does not), and it counts for neither limit.
+// The per-phone count is judged under a second advisory lock, on the phone's blind index, taken after the sender's lock (every create
+// takes the two in that order, so they cannot deadlock) and only under READ COMMITTED (the count reads after the lock is granted).
 import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
 import { NotifyError, type NotifyPort } from '@kesher/ports';
 import { assertNotRestricted } from '../auth/recovery.ts';
@@ -28,12 +38,16 @@ import { created, ok, requirePrincipal, route, type Handler } from '../http.ts';
 import { RECIPIENT_CATEGORIES, type RecipientCategory } from '../identity/recipient-profile.ts';
 import type { KycService } from '../kyc/service.ts';
 import type { DisplayNameService } from '../me/display-name.ts';
+import type { PhoneOptOutService } from './opt-out.ts';
 import { normalisePhone } from './recipients.ts';
 
 export const INVITE_FLAG = 'phase1.recipientInvite';
 export const INVITE_TTL_MS = 14 * 24 * 60 * 60_000;
 /** New invites one sender may start in any 24 hours; repeating an open invite does not count. */
 export const INVITES_PER_DAY = 10;
+/** Distinct senders whose invite may text one phone in any rolling INVITE_PHONE_WINDOW_MS. Configurable at boot (INVITES_PER_PHONE). */
+export const INVITES_PER_PHONE = 3;
+export const INVITE_PHONE_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const LIST_LIMIT = 100;
 /** Most sealed phones one list or claim opens (and so most directory lookups it makes), and the least time before one invite is looked at again. */
@@ -76,6 +90,7 @@ interface Row {
   created_at: string | Date;
   expires_at: string | Date;
   sender_told_at: string | Date | null;
+  text_withheld: 'phone_cap' | 'opted_out' | null;
 }
 
 interface Deps {
@@ -85,12 +100,18 @@ interface Deps {
   kyc: Pick<KycService, 'isApproved' | 'requireApproved'>;
   names: Pick<DisplayNameService, 'get'>;
   notify: NotifyPort;
+  optOuts: Pick<PhoneOptOutService, 'isOptedOut'>;
+  /** Distinct senders one phone may be texted for in a rolling week. Defaults to INVITES_PER_PHONE; the config validates it at boot. */
+  invitesPerPhone?: number;
 }
 
 export class RecipientInviteService {
   private readonly d: Deps;
+  private readonly perPhone: number;
   constructor(d: Deps) {
     this.d = d;
+    this.perPhone = d.invitesPerPhone ?? INVITES_PER_PHONE;
+    if (!Number.isInteger(this.perPhone) || this.perPhone < 1) throw new Error('invitesPerPhone must be a whole number of at least 1');
   }
 
   /**
@@ -115,17 +136,20 @@ export class RecipientInviteService {
       if (live) return { row: live, fresh: false };
       const recent = await tx.query<{ n: string }>('select count(*) as n from ops.recipient_invite where sender_party_id = $1 and created_at > $2', [senderPartyId, new Date(now.getTime() - DAY_MS)]);
       if (Number(recent.rows[0]!.n) >= INVITES_PER_DAY) throw new DomainError('RATE_LIMITED', 'Too many invites today; try again tomorrow');
+      const withheld = await this.withholdReason(tx, senderPartyId, input.phone, index, now);
       const id = uuidv7(now);
       await tx.query(
-        `insert into ops.recipient_invite (id, sender_party_id, phone_index, phone_sealed, amount_hint_minor, amount_hint_currency, category, status, created_at, expires_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $8)`,
-        [id, senderPartyId, index, this.d.pii.seal(input.phone, PHONE_COLUMN), input.amountHint?.minor.toString() ?? null, input.amountHint?.currency ?? null, input.category ?? null, now, new Date(now.getTime() + INVITE_TTL_MS)],
+        `insert into ops.recipient_invite (id, sender_party_id, phone_index, phone_sealed, amount_hint_minor, amount_hint_currency, category, status, text_withheld, created_at, expires_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, 'open', $10, $8, $9, $8)`,
+        [id, senderPartyId, index, this.d.pii.seal(input.phone, PHONE_COLUMN), input.amountHint?.minor.toString() ?? null, input.amountHint?.currency ?? null, input.category ?? null, now, new Date(now.getTime() + INVITE_TTL_MS), withheld ?? null],
       );
       await tx.query(`insert into ops.recipient_invite_event (invite_id, from_status, to_status, actor_party_id, at) values ($1, null, 'open', $2, $3)`, [id, senderPartyId, now]);
       return { row: (await tx.query<Row>('select * from ops.recipient_invite where id = $1', [id])).rows[0]!, fresh: true };
     });
-    // The text is idempotent by invite id: a repeat, or a retry after a lost response, never sends a second one.
-    if (row.status === 'open') await this.text(row.id, input.phone);
+    // The text is idempotent by invite id: a repeat, or a retry after a lost response, never sends a second one. An invite whose text
+    // was withheld never sends one, and the opt-out list is asked again here, right before the send, so a number opted out after the
+    // invite was made (a retry of a failed text, say) is not texted either.
+    if (row.status === 'open' && !row.text_withheld && !(await this.d.optOuts.isOptedOut(input.phone))) await this.text(row.id, input.phone);
     return { invite: view(row), created: fresh };
   }
 
@@ -199,6 +223,25 @@ export class RecipientInviteService {
   }
 
   // ---- internals ----
+
+  /**
+   * Why a new invite's text must not go out, or nothing. Called inside the create transaction after the sender's lock, so the phone
+   * lock is always second. The phone lock is one bigint key over a prefix of its own (`invite-phone:`) and the phone's blind index; the
+   * count below runs after the lock is granted, which is only sound under READ COMMITTED (a snapshot taken before the lock would not
+   * see a sender who committed while this one waited), so any other level is refused. An opted-out number is checked first and counts
+   * for nothing; otherwise the senders other than this one who texted the phone in the window are counted, and this one is withheld
+   * when they already number `perPhone`. A sender who already texted this phone in the window is one of them, not an extra.
+   */
+  private async withholdReason(tx: SqlClient, senderPartyId: string, phone: string, index: Buffer, now: Date): Promise<'phone_cap' | 'opted_out' | undefined> {
+    const l = await tx.query<{ level: string }>(`select current_setting('transaction_isolation') as level from (select pg_advisory_xact_lock(hashtextextended('invite-phone:' || encode($1::bytea, 'hex'), 0))) l`, [index]);
+    if (l.rows[0]?.level !== 'read committed') throw new Error('invite phone cap needs READ COMMITTED');
+    if (await this.d.optOuts.isOptedOut(phone, tx)) return 'opted_out';
+    const others = await tx.query<{ n: string }>(
+      `select count(distinct sender_party_id) as n from ops.recipient_invite where phone_index = $1 and created_at > $2 and text_withheld is null and sender_party_id <> $3`,
+      [index, new Date(now.getTime() - INVITE_PHONE_WINDOW_MS), senderPartyId],
+    );
+    return Number(others.rows[0]!.n) >= this.perPhone ? 'phone_cap' : undefined;
+  }
 
   private async byId(id: string): Promise<Row | undefined> {
     if (!isUuidShape(id)) return undefined;

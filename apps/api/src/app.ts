@@ -15,6 +15,7 @@ import { LegalAdmin, legalAdminHandlers } from './legal/admin.ts';
 import { DisplayNameService, displayNameHandlers } from './me/display-name.ts';
 import { FundingDetailsService, fundingDetailsHandlers } from './me/funding-details.ts';
 import { RecipientInviteService, recipientInviteHandlers } from './p2p/recipient-invite.ts';
+import { PhoneOptOutService, phoneOptOutHandlers } from './p2p/opt-out.ts';
 import { RequestLinkService, requestLinkHandlers } from './p2p/request-link.ts';
 import { RecipientLookup } from './p2p/recipients.ts';
 import { CimdRegistry, type Fetcher, type Resolver } from './mcp/cimd.ts';
@@ -150,6 +151,8 @@ export interface AppOptions {
   usCollectionCounterpartyRef?: string;
   /** The one web origin that may read the public request-link preview from a browser (T-1109, CORS). Unset: no CORS header. */
   requestLinkWebOrigin?: string;
+  /** Distinct senders one phone may be texted for in a rolling 7 days (T-1135). Unset: INVITES_PER_PHONE (3). main.ts passes the validated INVITES_PER_PHONE config. */
+  invitesPerPhone?: number;
   /** The evidence kinds the owner approved for qualification review (T-1103, T-1112). Unset: the shipped list, which is empty, so no decision can be recorded. Tests inject one. */
   qualificationBases?: readonly string[];
   /** Per currency, the send amount (minor units) from which `recipientContext` is required while `phase1.recipientContext` is on (T-1105). Unset: always optional. */
@@ -297,7 +300,9 @@ function buildServices(o: AppOptions) {
   const invites = new InviteService(o.db, notifyPort, kyc);
   // Someone invited to receive (T-1104) who has now passed T1 makes the sender's invite claimable and tells the sender; idempotent too.
   const displayNames = new DisplayNameService(o.db, pii);
-  const recipientInvites = new RecipientInviteService({ db: o.db, pii, identity, kyc, names: displayNames, notify: notifyPort });
+  // The opt-out list (T-1135) is asked before any invite text and written by the compliance staff route and, later, the STOP handler.
+  const phoneOptOuts = new PhoneOptOutService({ db: o.db, pii, audit });
+  const recipientInvites = new RecipientInviteService({ db: o.db, pii, identity, kyc, names: displayNames, notify: notifyPort, optOuts: phoneOptOuts, ...(o.invitesPerPhone !== undefined ? { invitesPerPhone: o.invitesPerPhone } : {}) });
   webhooks.bind('kyc', {
     verifier: kyc.webhookVerifier(),
     process: async (e) => {
@@ -350,7 +355,7 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
-  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
@@ -379,6 +384,7 @@ export function createApp(o: AppOptions): App {
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
+    ...phoneOptOutHandlers(s.phoneOptOuts, s.flags),
     ...requestLinkHandlers(s.requestLinks, s.flags, o.requestLinkWebOrigin),
     ...fxHandlers(s.fx, s.stepUp),
     ...payoutHandlers(s.payouts, s.stepUp, {

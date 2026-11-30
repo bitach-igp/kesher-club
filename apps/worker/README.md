@@ -44,6 +44,7 @@ their own flag checks.
 | `fx-refresh-rates` | `fx/refresh-rates` | 5 min |
 | `ach-release-holds` | `wallet/release-holds` | 5 min |
 | `p2p-expire-requests` | `p2p/expire-requests` | 15 min |
+| `p2p-expire-invites` | `p2p/expire-invites` (recipient invites and request links, T-1135) | 15 min |
 | `auto-reload` | `wallet/auto-reload-job` | 15 min |
 | `agent-expire-intents` | `agent/expire-intents` | 15 min |
 | `monitoring` | `monitoring/job` | 1 h |

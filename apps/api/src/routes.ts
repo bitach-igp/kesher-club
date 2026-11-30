@@ -197,6 +197,7 @@ export const ROUTES: readonly Route[] = [
   { method: 'GET', path: '/admin/referrals', operationId: 'listAdminReferrals' },
   { method: 'GET', path: '/admin/qualifications', operationId: 'listAdminQualifications' },
   { method: 'POST', path: '/admin/qualifications/{id}/decisions', operationId: 'decideAdminQualification' },
+  { method: 'POST', path: '/admin/phone-opt-outs', operationId: 'recordAdminPhoneOptOut' },
   { method: 'GET', path: '/admin/customers/{id}', operationId: 'getAdminCustomer' },
   { method: 'GET', path: '/admin/complaints', operationId: 'listAdminComplaints' },
   { method: 'POST', path: '/admin/complaints', operationId: 'openAdminComplaint' },
