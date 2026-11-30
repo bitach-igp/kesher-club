@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthSimulator, type PasskeyAuthenticationOptions, type PasskeyRegistrationOptions } from '@kesher/ports';
 import type * as ReactNative from 'react-native';
+import { COPY } from '../src/i18n.ts';
 import { memoryRouter } from '../src/navigation.ts';
 import { memorySession } from '../src/session.ts';
 
@@ -15,6 +16,7 @@ const phone = vi.hoisted(() => ({ scheme: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async (orig) => ({ ...(await orig<typeof ReactNative>()), useColorScheme: () => phone.scheme }));
 vi.mock('expo-router', () => ({ Slot: () => null, useRouter: () => ({}), useSegments: () => [], useGlobalSearchParams: () => ({}), useRootNavigationState: () => ({ key: 'root' }) }));
 
+const COPY_EN = COPY.en;
 const config = { apiUrl: 'http://localhost:3000', appEnv: 'development' as const };
 
 /** The layout module as a bundle built with this EXPO_PUBLIC_APP_ENV sees it. */
@@ -750,5 +752,114 @@ describe('the first-time choice is a signed-in place that never outranks consent
     expect(guard(true, ['(auth)', 'sign-in'])).toBe('/(tabs)/home');
     expect(guard(true, ['(auth)', 'profile'])).toBeUndefined();
     expect(guard(true, ['(tabs)', 'home'])).toBeUndefined();
+  });
+});
+
+// T-1136: a request link that opens the app. It is held in memory (never in a route or query), claimed only when the member is signed in,
+// owes no consent, is past the (auth) screens and has T1 approved; one attempt, one plain result.
+describe('a request link opens the app (T-1136)', () => {
+  const BASE = 'https://app.example.test';
+  const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
+  const URL_ = `${BASE}/r#${TOKEN}`;
+  const problem = (code: string, status: number) => Object.assign(new Error(code), { code, status });
+  const HOME = ['(tabs)', 'home'];
+
+  async function setup(opts: { kyc?: { v: string }; claim?: () => Promise<unknown>; url?: string | undefined } = {}) {
+    const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+    const deps = withStoredAppearance(createRootDeps(config));
+    const claimed: string[] = [];
+    const kycState = opts.kyc ?? { v: 'approved' };
+    deps.api = {
+      ...deps.api,
+      kyc: { status: async () => ({ status: kycState.v }) as never, start: async () => Promise.reject(new Error('no')) },
+      requestLinks: { create: async () => Promise.reject(new Error('no')), list: async () => ({ items: [] }), cancel: async () => Promise.reject(new Error('no')), claim: async (token: string) => (claimed.push(token), (opts.claim ? opts.claim() : { id: 'req-1' }) as never) },
+    };
+    let listener: ((url: string) => void) | undefined;
+    deps.linkBase = BASE;
+    deps.urls = { initial: async () => ('url' in opts ? opts.url : URL_), subscribe: (l) => ((listener = l), () => void (listener = undefined)) };
+    const router = memoryRouter('/');
+    const view = (segments: string[]) => <RootLayoutView deps={deps} router={router} segments={segments} />;
+    return { deps, router, claimed, view, kycState, emit: (u: string) => listener?.(u) };
+  }
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+
+  it('signed out, it waits through sign-in and is claimed once the member lands signed in; the token never reaches a route', async () => {
+    const s = await setup();
+    const { rerender } = render(s.view([]));
+    await flush();
+    expect(s.router.current()).toBe('/(auth)/sign-in');
+    rerender(s.view(['(auth)', 'sign-in']));
+    await flush();
+    expect(s.claimed).toEqual([]);
+    s.deps.session.signIn({ accessToken: 'at', refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });
+    rerender(s.view(['(auth)', 'sign-in']));
+    await flush();
+    expect(s.claimed).toEqual([]); // still on an (auth) screen
+    rerender(s.view(HOME));
+    await flush();
+    expect(s.claimed).toEqual([TOKEN]);
+    expect(s.router.current()).toBe('/pay/inbox');
+    expect(screen.getByTestId('link-notice').textContent).toContain(COPY_EN['pay.link.claimed']);
+    expect(s.router.current()).not.toContain(TOKEN.slice(0, 10));
+    fireEvent.click(screen.getByText(COPY_EN['pay.link.dismiss']));
+    expect(screen.queryByTestId('link-notice')).toBeNull();
+  });
+
+  it('an owed consent and the sign-up screens come first; T1 not yet approved waits and claims later', async () => {
+    const s = await setup({ kyc: { v: 'pending' } });
+    s.deps.session.signIn({ accessToken: 'at', refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });
+    s.deps.consent.set({ pending: true });
+    const { rerender } = render(s.view(['(auth)', 'consent']));
+    await flush();
+    rerender(s.view(['pay', 'index']));
+    await flush();
+    expect(s.claimed).toEqual([]); // consent still owed: nothing is claimed anywhere
+    s.deps.consent.set({ pending: false });
+    rerender(s.view(['(auth)', 'profile']));
+    await flush();
+    expect(s.claimed).toEqual([]);
+    rerender(s.view(HOME));
+    await flush();
+    expect(s.claimed).toEqual([]); // no T1 yet: waits with a plain message
+    expect(screen.getByTestId('link-notice').textContent).toContain(COPY_EN['pay.link.waitingVerify']);
+    s.kycState.v = 'approved';
+    rerender(s.view(['(tabs)', 'wallet']));
+    await flush();
+    expect(s.claimed).toEqual([TOKEN]);
+    expect(s.router.current()).toBe('/pay/inbox');
+  });
+
+  it('a dead link of any kind reads as the one plain message and sends nowhere; opening it again is a new attempt', async () => {
+    const s = await setup({ claim: () => Promise.reject(problem('NOT_FOUND', 404)) });
+    s.deps.session.signIn({ accessToken: 'at', refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });
+    const { rerender } = render(s.view(HOME));
+    await flush();
+    expect(screen.getByTestId('link-notice').textContent).toContain(COPY_EN['pay.link.gone']);
+    expect(s.router.current()).toBe('/');
+    rerender(s.view(['(tabs)', 'wallet']));
+    await flush();
+    expect(s.claimed).toEqual([TOKEN]); // dropped after one attempt
+    act(() => void s.emit(URL_));
+    rerender(s.view(['(tabs)', 'card']));
+    await flush();
+    expect(s.claimed).toEqual([TOKEN, TOKEN]);
+  });
+
+  it('ignores a URL that is not a request link, and a build with no link base takes no link at all', async () => {
+    const s = await setup({ url: `${BASE}/r?t=${TOKEN}` });
+    s.deps.session.signIn({ accessToken: 'at', refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });
+    render(s.view(HOME));
+    await flush();
+    act(() => void s.emit('kesher://pay?to=x'));
+    await flush();
+    expect(s.claimed).toEqual([]);
+    expect(screen.queryByTestId('link-notice')).toBeNull();
+    const none = await setup();
+    none.deps.linkBase = undefined;
+    none.deps.session.signIn({ accessToken: 'at', refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });
+    cleanup();
+    render(none.view(HOME));
+    await flush();
+    expect(none.claimed).toEqual([]);
   });
 });

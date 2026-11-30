@@ -5,30 +5,13 @@
 // (a deep link) gives the token to `claimFromUrl`, which claims it; the request then appears in the inbox as an ordinary one.
 // Nothing here moves money; a request's note is the requester's own text, never put in the share message.
 import { format, money, toWire, type Currency } from '@kesher/domain';
-import { errorIs, type MoneyWire, type PaymentRequest } from '../../src/api.ts';
+import { errorIs, type KycApi, type MoneyWire, type RequestLinkApi, type RequestLinkCreated, type RequestLinkItem } from '../../src/api.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import { href, type Router } from '../../src/navigation.ts';
 import { NOTE_MAX, parseAmount } from './pay.model.ts';
 
-/** The OpenAPI RequestLink and RequestLinkCreated, as the model needs them. */
-export interface RequestLinkItem {
-  id: string;
-  status: 'open' | 'claimed' | 'cancelled' | 'expired';
-  amount: MoneyWire;
-  expiresAt: string;
-}
-export interface RequestLinkCreated extends RequestLinkItem {
-  token: string;
-}
-
-/** POST /p2p/request-links, GET, POST .../claim and POST .../{id}/cancel (the SDK client binds these; api.ts is not on this card's files, so the screen gets them from a follow-up). */
-export interface RequestLinkApi {
-  create(input: { amount: MoneyWire; note?: string }): Promise<RequestLinkCreated>;
-  list(): Promise<{ items: readonly RequestLinkItem[] }>;
-  cancel(id: string): Promise<RequestLinkItem>;
-  claim(token: string): Promise<PaymentRequest>;
-}
+export type { RequestLinkApi, RequestLinkCreated, RequestLinkItem };
 
 /** The platform share sheet (React Native `Share.share`). Resolves when it closes; it may be dismissed. */
 export type ShareText = (message: string) => Promise<unknown>;
@@ -46,6 +29,8 @@ export interface RequestLinkState {
   /** The link just made: its shareable URL stays in memory so "share again" needs no second link. */
   link?: { id: string; url: string; amount: MoneyWire } | undefined;
   links: RequestLinkItem[];
+  /** The API answered FEATURE_OFF: every control on the screen is hidden. */
+  off: boolean;
   error?: Problem | undefined;
   notice?: Problem | undefined;
 }
@@ -100,10 +85,10 @@ export function parseRequestLinkUrl(url: string, base: string): string | undefin
 
 export function createRequestLinkModel(deps: RequestLinkDeps): RequestLinkModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<RequestLinkState>({ currency: 'ILS', amountText: '', note: '', busy: false, links: [] });
+  const store = createStore<RequestLinkState>({ currency: 'ILS', amountText: '', note: '', busy: false, off: false, links: [] });
   const fail = (e: unknown): void => {
     if (errorIs(e, { code: 'RATE_LIMITED' })) return store.patch({ busy: false, error: { key: 'pay.link.tooMany' } });
-    if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ busy: false, error: { key: 'pay.link.unavailable' } });
+    if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ busy: false, off: true, error: { key: 'pay.link.unavailable' } });
     store.patch({ busy: false, error: { key: 'common.error.generic' } });
   };
   const open = async (url: string, amount: MoneyWire): Promise<void> => {
@@ -172,6 +157,69 @@ export function createRequestLinkModel(deps: RequestLinkDeps): RequestLinkModel 
         else fail(e);
       }
       return true;
+    },
+  };
+}
+
+/** What the root shows about a tapped request link: waiting for T1, or how the claim ended. Never the token or the URL. */
+export interface LinkEntryState {
+  waiting: boolean;
+  message?: Problem | undefined;
+}
+
+export interface LinkEntry {
+  store: Store<LinkEntryState>;
+  /** The app opened on a URL. True when it is a request link on this build's base (only `<base>/r#<token>`); anything else is ignored. */
+  receive(url: string): boolean;
+  /** Whether a link is held and not yet claimed. */
+  held(): boolean;
+  /** Call when the member is signed in, owes no consent and is past the sign-up screens; claims a held link once T1 is approved. */
+  settle(): Promise<void>;
+  /** The member closes the message or gives the link up. */
+  dismiss(): void;
+}
+
+/**
+ * The deep-link entry (T-1136). The URL (its fragment is the token) is held in memory only: never in a route, a query string, storage
+ * or a log. A claim is tried once the member is signed in AND T1 is approved (`GET /kyc/status`); until then it waits, and `settle` is
+ * called again when the member moves on, so a new member who signs up and verifies has it claimed afterwards. The attempt itself
+ * drops the token whatever the answer is (success, a dead link, a refusal, a failure): a retry is the member opening the link again,
+ * so one tap is one attempt. Every dead link reads as the model's one 'no longer valid' message.
+ */
+export function createLinkEntry(deps: { model: Pick<RequestLinkModel, 'claimFromUrl' | 'store'>; kyc: Pick<KycApi, 'status'>; base: string }): LinkEntry {
+  const store = createStore<LinkEntryState>({ waiting: false });
+  let url: string | undefined;
+  let running = false;
+  return {
+    store,
+    held: () => url !== undefined,
+    receive(next) {
+      if (!parseRequestLinkUrl(next, deps.base)) return false;
+      url = next;
+      store.set({ waiting: false });
+      return true;
+    },
+    async settle() {
+      if (!url || running) return;
+      running = true;
+      try {
+        const approved = await deps.kyc.status().then((k) => k.status === 'approved', () => false);
+        if (!approved) return void store.set({ waiting: true });
+        const claiming = url;
+        if (!claiming) return;
+        url = undefined;
+        store.set({ waiting: false });
+        await deps.model.claimFromUrl(claiming);
+        const m = deps.model.store.get();
+        const message = m.error ?? m.notice;
+        store.set({ waiting: false, ...(message ? { message } : {}) });
+      } finally {
+        running = false;
+      }
+    },
+    dismiss() {
+      url = undefined;
+      store.set({ waiting: false });
     },
   };
 }

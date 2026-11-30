@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { money } from '@kesher/domain';
 import type { Account, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
+import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
 import { available, buildQr, convertedTo, createPayModel, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, type PayDeps } from './pay.model.ts';
 
@@ -674,5 +675,42 @@ describe('recipient context step (T-1105)', () => {
     const m = await ready(f, on);
     expect(Object.keys(f.api).sort()).not.toContain('getRecipientProfile');
     expect(JSON.stringify(m.store.get())).not.toContain('profile');
+  });
+});
+
+// T-1136: the invite button shows only while the invite surface answers (`phase1.recipientInvite` on); it never claims a text went out.
+describe('the invite offer follows the surface (T-1136)', () => {
+  const offer = async (inviteAvailable: (() => Promise<boolean>) | undefined) => {
+    const { api } = fakePay();
+    const { m } = model(api, { inviteRecipient: async () => undefined, ...(inviteAvailable ? { inviteAvailable } : {}) });
+    await m.load();
+    m.setRecipient('+972500000099');
+    await m.goAmount();
+    return m.store.get();
+  };
+
+  it('offers the invite when the surface answers and hides it for FEATURE_OFF, any failure, or a rejected probe', async () => {
+    expect(await offer(async () => true)).toMatchObject({ canInvite: true, error: { key: 'pay.recipient.notMember' } });
+    expect(await offer(async () => false)).toMatchObject({ canInvite: false, error: { key: 'pay.recipient.notMember' } });
+    expect(await offer(() => Promise.reject(new Error('offline')))).toMatchObject({ canInvite: false, error: { key: 'pay.recipient.notMember' } });
+  });
+
+  it('asks the surface only after "not a member", never for a member or a member id', async () => {
+    const { api } = fakePay();
+    let asked = 0;
+    const { m } = model(api, { inviteRecipient: async () => undefined, inviteAvailable: async () => { asked++; return true; } });
+    await m.load();
+    m.setRecipient('+972 50-000-0002');
+    await m.goAmount();
+    expect(asked).toBe(0);
+  });
+
+  it('the confirmation promises no text: it says only that they will be let known, and no money moves until they join', () => {
+    for (const locale of ['en', 'he'] as const) {
+      const copy = COPY[locale]['pay.invite.sent'];
+      expect(copy).not.toMatch(/texted|text message|sms|sent you|שלחנו/i);
+      expect(copy).not.toMatch(/kesher/i);
+    }
+    expect(COPY.en['pay.invite.sent']).toMatch(/let them know/);
   });
 });

@@ -1,7 +1,7 @@
 // The 'What do you want to do today?' screen (T-1113), reached once from Home for a first-time member. Choices are shared
 // ListRows (start/end edges, no fixed heights, scaling text), so it mirrors in Hebrew and grows with Dynamic Type.
 import { useEffect, useMemo } from 'react';
-import { useApi, type Api } from '../src/api.ts';
+import { useApi } from '../src/api.ts';
 import { Banner, Button, Card, ListRow, Screen, Skeleton } from '../src/components/index.ts';
 import { t, useLocale } from '../src/i18n.ts';
 import { useStore } from '../src/model.ts';
@@ -9,7 +9,7 @@ import { useRouter } from '../src/navigation.ts';
 import { useSession } from '../src/session.ts';
 import { partyIdOf } from './pay/pay.model.ts';
 import { createIntentGate, createIntentModel, type IntentModel, type IntentSeenStore } from './intent.model.ts';
-import type { RequestLinkApi } from './pay/request-link.model.ts';
+import { useRequestLinksOn } from './pay/request-link.tsx';
 
 /** The browser's localStorage when there is one and it can be read; otherwise none (the gate then keeps it in memory). */
 export function seenStore(): IntentSeenStore | undefined {
@@ -21,13 +21,15 @@ export function seenStore(): IntentSeenStore | undefined {
 }
 
 export default function IntentScreen() {
-  const api = useApi() as Api & { requestLinks?: RequestLinkApi };
+  const api = useApi();
+  // 'Receive' leads to the link screen only when request links answer for this member (T-1136); otherwise it keeps the plain request.
+  const linksOn = useRequestLinksOn();
   const router = useRouter();
   const session = useSession();
   const account = partyIdOf(session.accessToken());
   const model = useMemo(
-    () => createIntentModel({ status: api.status, gate: createIntentGate({ store: seenStore(), accountId: account }), router, requestLink: api.requestLinks !== undefined }),
-    [api, router, account],
+    () => createIntentModel({ status: api.status, gate: createIntentGate({ store: seenStore(), accountId: account }), router, requestLink: linksOn === true }),
+    [api, router, account, linksOn],
   );
   return <IntentView model={model} />;
 }

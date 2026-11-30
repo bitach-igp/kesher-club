@@ -261,6 +261,44 @@ export interface InvitesApi {
   accept(token: string, idempotencyKey: string): Promise<Schemas['InviteAcceptance']>;
 }
 
+/** The OpenAPI RequestLink and RequestLinkCreated, as the app needs them (T-1109). The token is in the create answer once and nowhere else. */
+export interface RequestLinkItem {
+  id: string;
+  status: 'open' | 'claimed' | 'cancelled' | 'expired';
+  amount: MoneyWire;
+  expiresAt: string;
+}
+export interface RequestLinkCreated extends RequestLinkItem {
+  token: string;
+}
+
+/**
+ * Request links (T-1109, `phase1.requestLink`; bound by T-1136). Every call answers 404 FEATURE_OFF while the flag is off: the app
+ * treats that as hidden. `claim` takes the token in the BODY (never a URL); a dead link of any kind answers one identical 404 NOT_FOUND.
+ */
+export interface RequestLinkApi {
+  create(input: { amount: MoneyWire; note?: string }): Promise<RequestLinkCreated>;
+  list(): Promise<{ items: readonly RequestLinkItem[] }>;
+  cancel(id: string): Promise<RequestLinkItem>;
+  claim(token: string): Promise<PaymentRequest>;
+}
+
+export type RecipientInvite = Schemas['RecipientInvite'];
+export type RecipientInviteClaim = Schemas['RecipientInviteClaim'];
+
+/** Invites to someone with no account (T-1104, `phase1.recipientInvite`; bound by T-1136). Nothing here moves money; FEATURE_OFF 404 while the flag is off. */
+export interface RecipientInvitesApi {
+  create(input: { phone: string; amountHint?: MoneyWire; category?: RecipientCategory }): Promise<RecipientInvite>;
+  list(): Promise<{ items: readonly RecipientInvite[] }>;
+  claim(id: string): Promise<RecipientInviteClaim>;
+}
+
+/**
+ * Whether a gated surface is on for this member: true when its read answers, false for FEATURE_OFF and for any other failure (a control
+ * stays hidden until the surface is known to answer). Never throws and carries nothing from the answer.
+ */
+export const surfaceOn = (read: () => Promise<unknown>): Promise<boolean> => read().then(() => true, () => false);
+
 export interface Api {
   agent: AgentApi;
   auth: AuthApi;
@@ -284,6 +322,8 @@ export interface Api {
   funder: FunderApi;
   legal: LegalApi;
   recipientProfile: RecipientProfileApi;
+  requestLinks: RequestLinkApi;
+  recipientInvites: RecipientInvitesApi;
 }
 
 export const ApiContext = createContext<Api | undefined>(undefined);
@@ -434,6 +474,17 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
     recipientProfile: {
       get: () => client.get('/me/recipient-profile'),
       set: (patch) => client.patch('/me/recipient-profile', { body: patch }),
+    },
+    requestLinks: {
+      create: (input) => client.post('/p2p/request-links', { body: input }),
+      list: () => client.get('/p2p/request-links'),
+      cancel: (id) => client.post('/p2p/request-links/{id}/cancel', { path: { id } }),
+      claim: (token) => client.post('/p2p/request-links/claim', { body: { token } }),
+    },
+    recipientInvites: {
+      create: (input) => client.post('/p2p/recipient-invites', { body: input }),
+      list: () => client.get('/p2p/recipient-invites'),
+      claim: (id) => client.post('/p2p/recipient-invites/{id}/claim', { path: { id } }),
     },
     invites: {
       preview: (token) => client.get('/invites/{token}', { path: { token } }),

@@ -2,7 +2,7 @@
 // the enrolment's purpose, so the server can key the challenge, the device row and later refreshes by it.
 import { describe, expect, it } from 'vitest';
 import { createClient } from '@kesher/sdk';
-import { sdkApi } from './api.ts';
+import { errorIs, sdkApi, surfaceOn } from './api.ts';
 import { memorySession } from './session.ts';
 
 const unused = () => Promise.reject(new Error('not used'));
@@ -45,5 +45,81 @@ describe('passkey binding (T-0120)', () => {
       { path: '/v1/auth/passkeys/authenticate', body: { deviceId: 'install-7f3a' } },
       { path: '/v1/auth/passkeys/authenticate', body: { deviceId: 'install-7f3a', response: { id: 'a' } } },
     ]);
+  });
+});
+
+// T-1136: request links and recipient invites over the SDK. Paths, methods and bodies are exact; the claim token travels in the BODY and
+// never in a URL; FEATURE_OFF and the one dead-link 404 stay two different codes the screens read.
+describe('request links and recipient invites binding (T-1136)', () => {
+  const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
+  type Seen = { method: string; url: string; search: string; body: unknown; headers: Record<string, string> };
+  function wire(answer: { status: number; body: unknown } = { status: 200, body: {} }) {
+    const seen: Seen[] = [];
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      const u = new URL(url);
+      seen.push({ method: init?.method ?? 'GET', url: u.pathname, search: u.search, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+      return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': answer.status >= 400 ? 'application/problem+json' : 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch });
+    return { api: sdkApi(client, memorySession('install-7f3a'), { esim: { usage: unused }, concierge: { start: unused } } as unknown as Parameters<typeof sdkApi>[2]), seen };
+  }
+  const problem = (status: number, code: string) => ({ status, body: { type: 'about:blank', title: code, status, code } });
+
+  it('binds the five request-link and three invite operations with these methods, paths and bodies', async () => {
+    const { api, seen } = wire();
+    const amount = { minor: '25000', currency: 'ILS' } as const;
+    await api.requestLinks.create({ amount, note: 'lunch' });
+    await api.requestLinks.create({ amount });
+    await api.requestLinks.list();
+    await api.requestLinks.cancel('0190b1c2-0000-7000-8000-000000000001');
+    await api.requestLinks.claim(TOKEN);
+    await api.recipientInvites.create({ phone: '+972501234567' });
+    await api.recipientInvites.create({ phone: '+972501234567', amountHint: amount, category: 'soldier' });
+    await api.recipientInvites.list();
+    await api.recipientInvites.claim('0190b1c2-0000-7000-8000-000000000002');
+    expect(seen.map((s) => [s.method, s.url, s.body])).toEqual([
+      ['POST', '/v1/p2p/request-links', { amount, note: 'lunch' }],
+      ['POST', '/v1/p2p/request-links', { amount }],
+      ['GET', '/v1/p2p/request-links', undefined],
+      ['POST', '/v1/p2p/request-links/0190b1c2-0000-7000-8000-000000000001/cancel', undefined],
+      ['POST', '/v1/p2p/request-links/claim', { token: TOKEN }],
+      ['POST', '/v1/p2p/recipient-invites', { phone: '+972501234567' }],
+      ['POST', '/v1/p2p/recipient-invites', { phone: '+972501234567', amountHint: amount, category: 'soldier' }],
+      ['GET', '/v1/p2p/recipient-invites', undefined],
+      ['POST', '/v1/p2p/recipient-invites/0190b1c2-0000-7000-8000-000000000002/claim', undefined],
+    ]);
+    // None of them moves money, so none sends an idempotency key or a step-up.
+    for (const s of seen) expect(Object.keys(s.headers).filter((h) => /idempotency|step-up/i.test(h))).toEqual([]);
+  });
+
+  it('keeps the claim token out of every URL', async () => {
+    const { api, seen } = wire();
+    await api.requestLinks.claim(TOKEN);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).not.toContain(TOKEN);
+    expect(seen[0]!.search).toBe('');
+    expect(seen[0]!.body).toEqual({ token: TOKEN });
+  });
+
+  it('reads FEATURE_OFF and a dead link as two different codes, and carries no token or phone in the error', async () => {
+    const off = wire(problem(404, 'FEATURE_OFF'));
+    const dead = wire(problem(404, 'NOT_FOUND'));
+    const offError = await off.api.requestLinks.claim(TOKEN).catch((e: unknown) => e);
+    const deadError = await dead.api.requestLinks.claim(TOKEN).catch((e: unknown) => e);
+    expect(errorIs(offError, { code: 'FEATURE_OFF' })).toBe(true);
+    expect(errorIs(offError, { code: 'NOT_FOUND' })).toBe(false);
+    expect(errorIs(deadError, { code: 'NOT_FOUND' })).toBe(true);
+    expect(errorIs(deadError, { code: 'FEATURE_OFF' })).toBe(false);
+    const phoneError = await off.api.recipientInvites.create({ phone: '+972501234567' }).catch((e: unknown) => e);
+    for (const e of [offError, deadError, phoneError]) {
+      expect(JSON.stringify({ message: (e as Error).message, problem: (e as { problem: unknown }).problem })).not.toMatch(/abcdefghij|972501234567/);
+    }
+  });
+
+  it('surfaceOn is true only while the read answers: FEATURE_OFF, any other problem and a network failure are all false', async () => {
+    expect(await surfaceOn(() => wire().api.requestLinks.list())).toBe(true);
+    expect(await surfaceOn(() => wire(problem(404, 'FEATURE_OFF')).api.requestLinks.list())).toBe(false);
+    expect(await surfaceOn(() => wire(problem(403, 'RECOVERY_HOLD')).api.recipientInvites.list())).toBe(false);
+    expect(await surfaceOn(() => Promise.reject(new TypeError('offline')))).toBe(false);
   });
 });

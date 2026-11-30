@@ -12,12 +12,12 @@ import { Slot, useGlobalSearchParams, useRootNavigationState, useRouter as useEx
 import { uuidv7 } from '@kesher/domain';
 import { createClient } from '@kesher/sdk';
 import { ApiProvider, sdkApi, type Api, type SavedPaymentMethod } from '../src/api.ts';
-import { Skeleton, TabBar, Txt } from '../src/components/index.ts';
+import { Banner, Skeleton, TabBar, Txt } from '../src/components/index.ts';
 import { buildEnv, parseMobileConfig, type MobileConfig } from '../src/config.ts';
 import { DeviceProvider, type Device } from '../src/device.ts';
 import { LocaleProvider, t, useLocale, type Locale } from '../src/i18n.ts';
 import { OpenerProvider, type Opener } from '../src/linking.ts';
-import { CONSENT_HREF, ConsentGateProvider, createConsentGate, type ConsentGate } from '../src/consent.ts';
+import { CONSENT_HREF, ConsentGateProvider, createConsentGate, legalBuild, type ConsentGate } from '../src/consent.ts';
 import { useStore } from '../src/model.ts';
 import { activeTab, ParamsProvider, RouterProvider, TABS, type Router } from '../src/navigation.ts';
 import { AuthenticatorProvider, seededAuthenticator, webAuthnAuthenticator, type Authenticator, type SeededDevice } from '../src/passkeys.ts';
@@ -25,6 +25,7 @@ import { installId, memorySession, SessionProvider, type Session } from '../src/
 import { ThemeOverrideProvider, useTheme } from '../src/theme.ts';
 import { asTheme, createSharedAppearance, overrideOf, resetSharedAppearance, SharedAppearanceProvider, type SharedAppearance } from './settings/appearance.model.ts';
 import { webDevice, type BrowserNavigator } from '../src/web-device.ts';
+import { createLinkEntry, createRequestLinkModel, type LinkEntry } from './pay/request-link.model.ts';
 
 export const SIGN_IN_HREF = '/(auth)/sign-in';
 export const HOME_HREF = '/(tabs)/home';
@@ -54,6 +55,16 @@ export interface RootDeps {
   personas?: PersonaPicker | undefined;
   /** The member's stored appearance (T-1021): `system` until a signed-in member's preference is read. */
   appearance: SharedAppearance;
+  /** The web base request links open on (T-1136); absent: the app takes no request link. */
+  linkBase?: string | undefined;
+  /** URLs that open the app (T-1136): the one it launched on, and later ones. Absent: none. */
+  urls?: UrlSource | undefined;
+}
+
+/** The platform's deep links (react-native `Linking`), injected so tests drive them. */
+export interface UrlSource {
+  initial(): Promise<string | null | undefined>;
+  subscribe(listener: (url: string) => void): () => void;
 }
 
 /** How long a signed-in launch waits for the stored appearance before it renders in the system mode (T-1021). */
@@ -96,6 +107,15 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
   const resume = useRef<string | undefined>(undefined);
   if (!signedIn) resume.current = resumable(segments, params) ?? resume.current;
   const pendingConsent = useStore(deps.consent).pending;
+  const [received, setReceived] = useState(0);
+  const entry = useLinkEntry(deps, router, () => setReceived((n) => n + 1));
+  // A request link (T-1136): held in memory when the app opens on one, claimed once the member is signed in, owes no consent and
+  // is past the sign-up screens (consent, profile, verification are (auth) screens), and T1 is approved. The token never enters a
+  // route, a query string or a log, so the sign-in redirect does not carry it: this holder does.
+  const settled = signedIn && !pendingConsent && segments.length > 0 && segments[0] !== '(auth)' && !segments[0]!.startsWith('+') && !segments[0]!.startsWith('[');
+  useEffect(() => {
+    if (entry && settled) void entry.settle();
+  }, [entry, settled, received, segments.join('/')]);
   const target = guard(signedIn, segments, resume.current, pendingConsent);
   // The stored appearance (T-1021): read once per sign-in, held back for at most APPEARANCE_HOLD_MS behind a neutral
   // system-themed frame, and written to the shared store even when it arrives later (the mode then switches once).
@@ -160,6 +180,7 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
                             pointerEvents={held ? 'none' : 'auto'}
                             {...(held ? { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const } : {})}
                           >
+                            {entry ? <LinkNotice entry={entry} /> : null}
                             {deps.personas && segments[0] === '(auth)' ? <PersonaBar picker={deps.personas} /> : null}
                             <Chrome signedIn={signedIn} segments={segments} router={router}>
                               {children}
@@ -179,6 +200,48 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
       </LocaleProvider>
     </ThemeOverrideProvider>
   );
+}
+
+/** The request-link entry for this app instance: it listens for URLs and holds the one request link until it can be claimed. */
+function useLinkEntry(deps: RootDeps, router: Router, onReceive: () => void): LinkEntry | undefined {
+  const latest = useRef(router);
+  latest.current = router;
+  const made = useRef<{ deps: RootDeps; entry: LinkEntry | undefined } | undefined>(undefined);
+  if (made.current?.deps !== deps) {
+    const base = deps.linkBase;
+    let entry: LinkEntry | undefined;
+    if (base) {
+      const model = createRequestLinkModel({ links: deps.api.requestLinks, share: () => Promise.resolve(), router: { push: (h) => latest.current.push(h), replace: (h) => latest.current.replace(h), back: () => latest.current.back() }, linkBase: base, locale: deps.locale });
+      entry = createLinkEntry({ model, kyc: deps.api.kyc, base });
+    }
+    made.current = { deps, entry };
+  }
+  const entry = made.current.entry;
+  useEffect(() => {
+    const urls = deps.urls;
+    if (!entry || !urls) return;
+    let live = true;
+    const take = (u: string) => {
+      if (entry.receive(u)) onReceive();
+    };
+    void urls.initial().then((u) => live && u && take(u), () => undefined);
+    const off = urls.subscribe(take);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [entry, deps.urls]);
+  return entry;
+}
+
+/** What a tapped request link did: waiting for verification, or its one plain result. Never the link or the token. */
+function LinkNotice({ entry }: { entry: LinkEntry }) {
+  const locale = useLocale();
+  const s = useStore(entry.store);
+  const text = s.waiting ? t('pay.link.waitingVerify', locale) : s.message ? t(s.message.key, locale, s.message.vars) : undefined;
+  if (!text) return null;
+  const tone = s.waiting ? 'info' : s.message?.key === 'pay.link.claimed' ? 'success' : 'warning';
+  return <Banner tone={tone} body={text} action={{ label: t('pay.link.dismiss', locale), onPress: entry.dismiss }} testID="link-notice" />;
 }
 
 /** Shown while a signed-in launch waits for the stored appearance: the loading skeleton on the system canvas, no content. */
@@ -312,6 +375,12 @@ export function createRootDeps(config: MobileConfig, platform: Platform = {}): R
     device: webDevice(platform.navigator),
     consent: createConsentGate(),
     appearance: createSharedAppearance(),
+    linkBase: legalBuild().webBaseUrl,
+    urls: { initial: () => Linking.getInitialURL(), subscribe: (listener) => {
+        const sub = Linking.addEventListener('url', ({ url }) => listener(url));
+        return () => sub.remove();
+      },
+    },
     ...(loadPersonas ? { personas: { load: loadPersonas, current: () => persona, choose: (key: string) => void (persona = key) } } : {}),
   };
 }

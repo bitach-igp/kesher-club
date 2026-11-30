@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { PaymentRequest } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
-import { createRequestLinkModel, parseRequestLinkUrl, requestLinkUrl, type RequestLinkApi, type RequestLinkItem } from './request-link.model.ts';
+import { createLinkEntry, createRequestLinkModel, parseRequestLinkUrl, requestLinkUrl, type RequestLinkApi, type RequestLinkItem } from './request-link.model.ts';
 
 const BASE = 'https://app.example.test';
 const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
@@ -117,6 +117,28 @@ describe('making and sharing a link', () => {
     }
   });
 
+  it('turns every control off on FEATURE_OFF, from the list as well as from a create, and only then', async () => {
+    const f = fake({ createFails: problem('FEATURE_OFF', 404) });
+    expect(f.model.store.get().off).toBe(false);
+    f.model.setAmount('5');
+    await f.model.create();
+    expect(f.model.store.get().off).toBe(true);
+    const g = fake({ createFails: problem('RATE_LIMITED', 429) });
+    g.model.setAmount('5');
+    await g.model.create();
+    expect(g.model.store.get().off).toBe(false);
+  });
+
+  it('lists the links made and cancels one by id', async () => {
+    const f = fake();
+    f.model.setAmount('5');
+    await f.model.create();
+    await f.model.load();
+    expect(f.model.store.get().links.map((l) => l.id)).toEqual(['link-1']);
+    await f.model.cancel('link-1');
+    expect(f.cancelled).toEqual(['link-1']);
+  });
+
   it('cancels a link, clears the one just made, and says so when it is already used or expired', async () => {
     const f = fake();
     f.model.setAmount('5');
@@ -160,10 +182,104 @@ describe('opening a request link in the app (the deep link)', () => {
   });
 });
 
+// T-1136: the app's deep-link entry. The URL is held in memory; a claim is tried only once T1 is approved; one attempt drops it.
+describe('the deep-link entry', () => {
+  const kyc = (status: string | Error) => ({ status: async () => (status instanceof Error ? Promise.reject(status) : ({ status } as never)) });
+  function entryFor(opts: { claimFails?: unknown; status?: string | Error } = {}) {
+    const f = fake(opts.claimFails ? { claimFails: opts.claimFails } : {});
+    const entry = createLinkEntry({ model: f.model, kyc: kyc(opts.status ?? 'approved'), base: BASE });
+    return { ...f, entry };
+  }
+
+  it('takes only <base>/r#<token>, keeps nothing else, and claims after T1 is approved, then goes to the inbox', async () => {
+    const e = entryFor();
+    for (const url of [`${BASE}/r?t=${TOKEN}`, `${BASE}/legal/terms`, 'kesher://pay', `https://evil.example.test/r#${TOKEN}`]) expect(e.entry.receive(url)).toBe(false);
+    expect(e.entry.held()).toBe(false);
+    await e.entry.settle();
+    expect(e.claimed).toEqual([]);
+    expect(e.entry.receive(`${BASE}/r#${TOKEN}`)).toBe(true);
+    expect(e.entry.held()).toBe(true);
+    await e.entry.settle();
+    expect(e.claimed).toEqual([TOKEN]);
+    expect(e.router.current()).toBe('/pay/inbox');
+    expect(e.entry.held()).toBe(false);
+    expect(e.entry.store.get()).toEqual({ waiting: false, message: { key: 'pay.link.claimed' } });
+    await e.entry.settle(); // once: nothing left to claim
+    expect(e.claimed).toEqual([TOKEN]);
+  });
+
+  it('without T1 (not approved, pending, or the status unreadable) it waits and keeps the link, and claims once T1 is approved', async () => {
+    for (const status of ['none', 'pending', 'review', 'rejected', new Error('offline')]) {
+      const e = entryFor({ status });
+      e.entry.receive(`${BASE}/r#${TOKEN}`);
+      await e.entry.settle();
+      expect(e.claimed, String(status)).toEqual([]);
+      expect(e.entry.held()).toBe(true);
+      expect(e.entry.store.get()).toEqual({ waiting: true });
+    }
+    let status = 'pending';
+    const f = fake();
+    const entry = createLinkEntry({ model: f.model, kyc: { status: async () => ({ status }) as never }, base: BASE });
+    entry.receive(`${BASE}/r#${TOKEN}`);
+    await entry.settle();
+    expect(f.claimed).toEqual([]);
+    status = 'approved';
+    await entry.settle();
+    expect(f.claimed).toEqual([TOKEN]);
+    expect(entry.store.get().waiting).toBe(false);
+  });
+
+  it('expired, used, cancelled, unknown, own link and an inactive requester are all the one 404: one plain message, no detail, and the link is dropped', async () => {
+    const e = entryFor({ claimFails: problem('NOT_FOUND', 404) });
+    e.entry.receive(`${BASE}/r#${TOKEN}`);
+    await e.entry.settle();
+    expect(e.entry.store.get()).toEqual({ waiting: false, message: { key: 'pay.link.gone' } });
+    expect(e.entry.held()).toBe(false);
+    expect(e.router.current()).toBe('/pay/request-link');
+    expect(COPY.en['pay.link.gone']).toBe('This link is no longer valid.');
+  });
+
+  it('a refusal for T1 from the server, the flag being off and any failure drop the link with a plain message; a retry is opening it again', async () => {
+    for (const [fail, key] of [
+      [problem('FORBIDDEN', 403), 'pay.link.needsVerify'],
+      [problem('FEATURE_OFF', 404), 'pay.link.unavailable'],
+      [new TypeError('offline'), 'common.error.generic'],
+    ] as const) {
+      const e = entryFor({ claimFails: fail });
+      e.entry.receive(`${BASE}/r#${TOKEN}`);
+      await e.entry.settle();
+      expect(e.entry.store.get().message).toEqual({ key });
+      expect(e.entry.held()).toBe(false);
+      await e.entry.settle();
+      expect(e.claimed).toEqual([]);
+    }
+  });
+
+  it('one settle at a time: two calls together make one claim; dismissing gives the link up', async () => {
+    const e = entryFor();
+    e.entry.receive(`${BASE}/r#${TOKEN}`);
+    await Promise.all([e.entry.settle(), e.entry.settle()]);
+    expect(e.claimed).toEqual([TOKEN]);
+    const d = entryFor({ status: 'pending' });
+    d.entry.receive(`${BASE}/r#${TOKEN}`);
+    await d.entry.settle();
+    d.entry.dismiss();
+    expect(d.entry.held()).toBe(false);
+    expect(d.entry.store.get()).toEqual({ waiting: false });
+  });
+
+  it('never puts the token or the URL in the state it shows or in an error', async () => {
+    const e = entryFor({ claimFails: problem('NOT_FOUND', 404) });
+    e.entry.receive(`${BASE}/r#${TOKEN}`);
+    await e.entry.settle();
+    expect(JSON.stringify([e.entry.store.get(), e.model.store.get()])).not.toContain(TOKEN.slice(0, 12));
+  });
+});
+
 describe('copy', () => {
   it('has English and Hebrew for every link message, with the same placeholders, and no product name', () => {
     const keys = Object.keys(COPY.en).filter((k) => k.startsWith('pay.link.')) as (keyof typeof COPY.en)[];
-    expect(keys.length).toBeGreaterThanOrEqual(14);
+    expect(keys.length).toBeGreaterThanOrEqual(18);
     for (const k of keys) {
       expect(COPY.he[k], k).toBeTruthy();
       expect(COPY.en[k], k).not.toMatch(/kesher/i);
