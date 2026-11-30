@@ -362,6 +362,27 @@ describe('the deep-link entry, review round 1', () => {
   });
 });
 
+describe('a scrub that throws (T-1136)', () => {
+  const boom = () => {
+    throw new Error('SecurityError');
+  };
+  it('dismiss still drops the link, and settle still resolves with its result', async () => {
+    const f = fake();
+    const waiting = createLinkEntry({ model: f.model, kyc: { status: async () => ({ status: 'pending' }) as never }, base: BASE, scrub: boom });
+    waiting.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    await waiting.settle('acct-a');
+    expect(() => waiting.dismiss()).not.toThrow();
+    expect(waiting.held()).toBe(false);
+    expect(waiting.store.get()).toEqual({ waiting: false });
+    const g = fake();
+    const entry = createLinkEntry({ model: g.model, kyc: { status: async () => ({ status: 'approved' }) as never }, base: BASE, scrub: boom });
+    entry.receive(`${BASE}/r#${TOKEN}`, 'acct-a');
+    await expect(entry.settle('acct-a')).resolves.toBeUndefined();
+    expect(g.claimed).toEqual([TOKEN]);
+    expect(entry.store.get().message).toEqual({ key: 'pay.link.claimed' });
+  });
+});
+
 describe('copy', () => {
   it('has English and Hebrew for every link message, with the same placeholders, and no product name', () => {
     const keys = Object.keys(COPY.en).filter((k) => k.startsWith('pay.link.')) as (keyof typeof COPY.en)[];

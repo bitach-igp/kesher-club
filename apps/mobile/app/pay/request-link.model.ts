@@ -201,6 +201,14 @@ export function createLinkEntry(deps: { model: Pick<RequestLinkModel, 'claimFrom
   let running = false;
   let again: string | undefined;
   let generation = 0;
+  // The address bar is a courtesy: a throw (a sandboxed frame, say) is swallowed and never logged, since the message could name the URL.
+  const scrub = () => {
+    try {
+      deps.scrub?.();
+    } catch {
+      // ignored
+    }
+  };
   const drop = () => {
     generation++;
     url = undefined;
@@ -244,7 +252,7 @@ export function createLinkEntry(deps: { model: Pick<RequestLinkModel, 'claimFrom
         url = undefined;
         store.set({ waiting: false });
         await deps.model.claimFromUrl(claiming);
-        deps.scrub?.();
+        scrub();
         if (mine !== generation) return;
         const m = deps.model.store.get();
         const message = m.error ?? m.notice;
@@ -257,9 +265,10 @@ export function createLinkEntry(deps: { model: Pick<RequestLinkModel, 'claimFrom
       }
     },
     dismiss() {
-      if (url) deps.scrub?.();
+      const held = url !== undefined;
       drop();
       store.set({ waiting: false });
+      if (held) scrub();
     },
   };
   return entry;
