@@ -47,6 +47,8 @@ export interface ProfileDeps {
   context: 'onboarding' | 'settings';
   /** Where onboarding goes on (validated; never this screen again). */
   returnTo?: string | undefined;
+  /** T-1138: onboarding marks the profile step as asked the moment it is shown, so Home never offers it again. */
+  gate?: { markSeen(): void } | undefined;
 }
 
 export interface ProfileModel {
@@ -99,6 +101,7 @@ export function createProfileModel(deps: ProfileDeps): ProfileModel {
     store,
 
     async load() {
+      if (onboarding) deps.gate?.markSeen();
       store.patch({ mode: 'loading', error: undefined, problem: undefined });
       try {
         const p = await deps.profile.get();
