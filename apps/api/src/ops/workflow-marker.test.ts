@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { uuidv7 } from '@kesher/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
-import { clearMarker, findByClaim, getMarker, getMarkers, putMarker } from './workflow-marker.ts';
+import { SSO_MARKER_KINDS, SSO_MARKER_RETENTION_MS, clearMarker, findByClaim, getMarker, getMarkers, putMarker } from './workflow-marker.ts';
 
 // TST-WAL-003: our own workflow markers are write-once rows in ops.workflow_marker (T-0768).
 describe('ops.workflow_marker store', () => {
@@ -277,3 +277,59 @@ describe('ops.workflow_marker delete (failed-owner markers only)', () => {
   });
 });
 
+
+// T-1125 (ledger/0039): the SSO kinds may be deleted by club_app once older than 70 minutes by the database clock; nothing else changes.
+describe('ops.workflow_marker SSO purge guard (T-1125)', () => {
+  let db: TestDatabase;
+  beforeAll(async () => {
+    db = await createTestDatabase();
+  });
+  afterAll(async () => {
+    await db.close();
+  });
+  const del = (kind: string, id: string) => db.asRole('club_app', (c) => c.query('delete from ops.workflow_marker where kind = $1 and subject_id = $2', [kind, id]));
+  const put = (kind: string, id: string, ageMin: number) => db.query(`insert into ops.workflow_marker (kind, subject_id, value, created_at) values ($1, $2, 'v', now() - make_interval(mins => $3::int))`, [kind, id, ageMin]);
+  const exists = async (kind: string, id: string) => (await db.query('select 1 from ops.workflow_marker where kind = $1 and subject_id = $2', [kind, id])).rowCount > 0;
+
+  it('the retention is 70 minutes: the 10-minute state plus an hour', () => {
+    expect(SSO_MARKER_RETENTION_MS).toBe(70 * 60_000);
+    expect([...SSO_MARKER_KINDS]).toEqual(['sso_state', 'sso_state_used', 'sso_code', 'sso_code_attempt', 'sso_code_used', 'sso_code_released', 'sso_link_start']);
+  });
+
+  it('every SSO kind: a row 71 minutes old is deleted by club_app, one 69 minutes old is refused and kept (a used marker of a live code cannot go)', async () => {
+    for (const kind of SSO_MARKER_KINDS) {
+      const old = uuidv7();
+      const young = uuidv7();
+      await put(kind, old, 71);
+      await put(kind, young, 69);
+      await del(kind, old);
+      expect(await exists(kind, old), kind).toBe(false);
+      const err = await del(kind, young).then(() => undefined, (e: unknown) => e as Error);
+      expect(err?.message, kind).toMatch(/an SSO marker may be deleted only after it expired/);
+      for (const leak of [kind, young]) expect(err!.message).not.toContain(leak);
+      expect(await exists(kind, young), kind).toBe(true);
+    }
+  });
+
+  it('a non-SSO kind cannot be deleted at any age, with the T-0787 message, and look-alike kinds are not SSO kinds', async () => {
+    for (const kind of ['credit_outcome', 'payout_payee', 'membership_lost_key', 'subaccount_purpose:crowded', 'sso_stat', 'sso_state_', 'SSO_STATE', 'xsso_state', 'sso']) {
+      const id = uuidv7();
+      await put(kind, id, 24 * 60);
+      await expect(del(kind, id), kind).rejects.toThrow('only a failed-owner marker may be deleted');
+      expect(await exists(kind, id), kind).toBe(true);
+    }
+  });
+
+  it('a failed-owner marker is still deletable at any age, and one statement that reaches a young SSO row or another kind deletes nothing', async () => {
+    const o = uuidv7();
+    await put('subaccount_owner:crowded', o, 0);
+    await del('subaccount_owner:crowded', o);
+    expect(await exists('subaccount_owner:crowded', o)).toBe(false);
+    const a = uuidv7();
+    await put('sso_code', a, 100);
+    await put('sso_code_used', a, 5);
+    await expect(db.asRole('club_app', (c) => c.query('delete from ops.workflow_marker where subject_id = $1', [a]))).rejects.toThrow('an SSO marker may be deleted only after it expired');
+    expect(await exists('sso_code', a)).toBe(true);
+    await expect(db.asRole('club_app', (c) => c.query(`update ops.workflow_marker set created_at = now() - interval '2 hours' where subject_id = $1`, [a]))).rejects.toThrow(/permission denied/);
+  });
+});

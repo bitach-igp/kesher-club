@@ -16,6 +16,7 @@ import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { StaffIdpLinks } from './staff-idp-link.ts';
 import type { AuthEvent } from '../auth/passkeys.ts';
 import { StaffSso, type StaffSsoDeps } from './staff-sso.ts';
+import { purgeSsoMarkers } from '../ops/workflow-marker.ts';
 
 // The lifetimes are written out, not imported: a changed constant must fail here.
 const SIGN_IN_TTL_MS = 10 * 60_000;
@@ -1203,5 +1204,107 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', ()
     expect((await svc.exchange({ code, verifier: p.verifier }, NOW)).institutionId).toBe(OHR); // the retry redeems
     expect(delivered).toHaveLength(DELIVERED_AFTER_RETRY);
     await expect(svc.exchange({ code, verifier: p.verifier }, NOW)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
+});
+
+// T-1125 (REQ-AUTH-008): a swallowed internal error leaves one PII-free log line, and the expired SSO markers are purged without ever letting a live code or a used marker go.
+describe('T-1125 the swallowed internal error line and the SSO marker purge', () => {
+  const FORBIDDEN_MESSAGE = 'driver said: subject idp-t1125-log alice.t1125@example.com';
+  class IdpStoreDown extends Error {}
+
+  it('(1) a callback that swallows an internal error logs one line with the error class and the institution id and none of the forbidden values', async () => {
+    const party = await staffer('t1125-log', OHR, 'staff', 'idp-t1125-log');
+    const logged: string[] = [];
+    const boom = { find: async () => { throw new IdpStoreDown(FORBIDDEN_MESSAGE); }, link: (...a: Parameters<StaffIdpLinks['link']>) => links.link(...a) };
+    const svc = mk({ links: boom, log: (l) => logged.push(l) });
+    const s = await svc.startSignIn(OHR, { deviceId: 'web-sso', challenge: pair().challenge }, NOW);
+    const cookieValue = s.setCookie.split(';')[0]!;
+    const idpCode = idp('idp-t1125-log', 'groups-t1125');
+    const r = await svc.callback({ code: idpCode, state: s.body.state }, cookieValue, NOW);
+    expect(r.location).toBe(`${CONSOLE}#error=unavailable`);
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(logged[0]!)).toEqual({ level: 'warn', event: 'staff.sso_callback_internal', errorClass: 'IdpStoreDown', institutionId: OHR });
+    const stateRow = (await db.query<{ subject_id: string }>("select subject_id from ops.workflow_marker where kind = 'sso_state' and claim = $1", [createHash('sha256').update(s.body.state).digest('hex')])).rows[0]!;
+    const secrets = [FORBIDDEN_MESSAGE, 'idp-t1125-log', 'alice.t1125', '@example.com', 'groups-t1125', idpCode, s.body.state, cookieValue, cookieValue.split('=')[1]!, s.body.url, party, stateRow.subject_id, createHash('sha256').update(s.body.state).digest('hex')];
+    for (const secret of secrets) expect(logged[0], secret).not.toContain(secret);
+    expect(logged[0]).not.toContain('stack');
+  });
+
+  it('(1b) a refusal is not an internal error and logs nothing; with no stored state the line carries the class alone; a throwing logger changes nothing', async () => {
+    const logged: string[] = [];
+    const svc = mk({ log: (l) => logged.push(l) });
+    const s = await svc.startSignIn(OHR, { deviceId: 'web-sso', challenge: pair().challenge }, NOW);
+    expect((await svc.callback({ code: idp('idp-t1125-nobody'), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(`${CONSOLE}#error=refused`);
+    expect(logged).toEqual([]);
+    const broken = { query: () => Promise.reject(new IdpStoreDown(FORBIDDEN_MESSAGE)), transaction: db.transaction } as unknown as Database;
+    const dead = mk({ db: broken, log: (l) => logged.push(l) });
+    expect((await dead.callback({ code: idp('idp-t1125-log'), state: rand43() }, undefined, NOW)).location).toBe(`${CONSOLE}#error=unavailable`);
+    expect(logged.map((l) => JSON.parse(l))).toEqual([{ level: 'warn', event: 'staff.sso_callback_internal', errorClass: 'IdpStoreDown' }]);
+    const mute = mk({ db: broken, log: () => { throw new Error('log sink down'); } });
+    expect((await mute.callback({ code: idp('idp-t1125-log'), state: rand43() }, undefined, NOW)).location).toBe(`${CONSOLE}#error=unavailable`);
+  });
+
+  /** Every marker row of one sign-in: the state and its used marker, and the code with its attempts and used markers. */
+  const rowsOf = async (state: string, exchange?: string) => {
+    const r = await db.query<{ kind: string; subject_id: string; seq: number }>(
+      `select kind, subject_id, seq from ops.workflow_marker where subject_id in (select subject_id from ops.workflow_marker where (kind = 'sso_state' and claim = $1) or (kind = 'sso_code' and claim = $2)) order by kind, seq`,
+      [createHash('sha256').update(state).digest('hex'), createHash('sha256').update(exchange ?? 'none').digest('hex')],
+    );
+    return r.rows;
+  };
+  const writtenAt = async (rows: { subject_id: string }[], t: Date) => db.query('update ops.workflow_marker set created_at = $1 where subject_id = any($2::uuid[]) and kind like $3', [t, [...new Set(rows.map((x) => x.subject_id))], 'sso%']);
+  const purge = (t: Date) => purgeSsoMarkers(db, t, 1000);
+
+  it('(2) expired SSO markers go; a live code and the used markers of a live code stay; a purged state or code cannot be replayed', async () => {
+    await staffer('t1125-purge', OHR, 'staff', 'idp-t1125-purge');
+    const p = pair();
+    const old = await signIn(OHR, idp('idp-t1125-purge'), p);
+    const code = old.f.slice('code='.length);
+    expect((await ex(code, p.verifier)).status).toBe(200);
+    expect((await ex(code, 'v'.repeat(43))).status).toBe(401);
+    const oldRows = await rowsOf(old.state, code);
+    expect(oldRows.map((x) => x.kind)).toEqual(expect.arrayContaining(['sso_state', 'sso_state_used', 'sso_code', 'sso_code_used']));
+    // a second sign-in, redeemed once, with a code that is still live
+    const p2 = pair();
+    const live = await signIn(OHR, idp('idp-t1125-purge'), p2);
+    const liveCode = live.f.slice('code='.length);
+    expect((await ex(liveCode, p2.verifier)).status).toBe(200);
+    const liveRows = await rowsOf(live.state, liveCode);
+    await writtenAt(oldRows, NOW);
+    await writtenAt(liveRows, at(65 * 60_000));
+    const sweep = at(71 * 60_000);
+    expect(await purge(sweep)).toBe(oldRows.length);
+    expect(await rowsOf(old.state, code)).toEqual([]);
+    expect(await rowsOf(live.state, liveCode)).toEqual(liveRows);
+    // the live code's used marker still refuses a second redemption, and the live state still refuses a replay
+    expect((await ex(liveCode, p2.verifier, at(10_000))).status).toBe(401);
+    expect(frag(await cb({ code: idp('idp-t1125-purge'), state: live.state }, live.cookie, at(10_000)))).toBe('error=refused');
+    expect(await markerCount('sso_state_used')).toBeGreaterThan(0);
+    // a purged state or code is unknown: neither can be redeemed or replayed
+    expect((await ex(code, p.verifier, at(10_000))).status).toBe(401);
+    expect(frag(await cb({ code: idp('idp-t1125-purge'), state: old.state }, old.cookie, at(10_000)))).toBe('error=refused');
+    expect(await rowsOf(old.state, code)).toEqual([]);
+    expect(await purge(sweep)).toBe(0);
+  });
+
+  it('(3) the cutoff is 70 minutes: the sign-in state (10 min) and the margin; a row 69 minutes old stays, one 71 minutes old goes; only SSO kinds are selected', async () => {
+    const a = uuidv7(NOW);
+    const b = uuidv7(NOW);
+    const keep = uuidv7(NOW);
+    await db.query(`insert into ops.workflow_marker (kind, subject_id, value, created_at) values ('sso_state_used', $1, 'used', $4), ('sso_state_used', $2, 'used', $5), ('credit_outcome', $3, 'x', $5)`, [a, b, keep, at(-69 * 60_000), at(-71 * 60_000)]);
+    expect(await purge(NOW)).toBe(1);
+    const left = (await db.query<{ subject_id: string }>('select subject_id from ops.workflow_marker where subject_id = any($1::uuid[])', [[a, b, keep]])).rows.map((r) => r.subject_id).sort();
+    expect(left).toEqual([a, keep].sort());
+    await db.query('delete from ops.workflow_marker where subject_id = $1 and kind = $2', [a, 'sso_state_used']);
+  });
+
+  it('(4) the purge keeps the link-start rate limit: old rows go, the newest stay, and the next start numbers on from them', async () => {
+    const party = await staffer('t1125-ls', OHR, 'staff');
+    for (let i = 0; i < 3; i += 1) expect((await linkIn('t1125-ls', OHR)).status).toBe(200);
+    await db.query(`update ops.workflow_marker set created_at = $2 where kind = 'sso_link_start' and subject_id = $1 and seq < 2`, [party, at(-2 * 60 * 60_000)]);
+    expect(await purge(NOW)).toBe(2);
+    const left = (await db.query<{ seq: number }>(`select seq from ops.workflow_marker where kind = 'sso_link_start' and subject_id = $1`, [party])).rows;
+    expect(left.map((r) => r.seq)).toEqual([2]);
+    expect((await linkIn('t1125-ls', OHR)).status).toBe(200);
   });
 });

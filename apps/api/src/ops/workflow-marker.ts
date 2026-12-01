@@ -56,3 +56,26 @@ export async function clearMarker(db: SqlClient, m: { kind: string; subjectId: s
   const r = await db.query('delete from ops.workflow_marker where kind = $1 and subject_id = $2 and seq = $3', [m.kind, m.subjectId, m.seq ?? 0]);
   return r.rowCount > 0;
 }
+
+/** The SSO marker kinds (T-0792) that may be purged once expired (T-1125); the table's delete trigger (ledger/0039) holds the same list. */
+export const SSO_MARKER_KINDS = ['sso_state', 'sso_state_used', 'sso_code', 'sso_code_attempt', 'sso_code_used', 'sso_code_released', 'sso_link_start'] as const;
+/**
+ * How long an SSO marker is kept (T-1125): the longest life of any of them, the 10-minute sign-in state, plus one hour of margin. A used,
+ * attempt or released marker is written after its state or code, so its age is a lower bound of theirs: a used marker outlives its code
+ * by at least an hour and a purged marker can never let a still-valid code be redeemed again. The trigger enforces the same 70 minutes
+ * against the database clock.
+ */
+export const SSO_MARKER_RETENTION_MS = 70 * 60_000;
+
+/**
+ * Deletes up to `limit` SSO markers written before `now` minus the retention, oldest first (so a link-start counter never loses a newer
+ * row before an older one). Returns how many went. Another kind is never selected, and the trigger would refuse it anyway.
+ */
+export async function purgeSsoMarkers(db: SqlClient, now: Date, limit: number): Promise<number> {
+  const cutoff = new Date(now.getTime() - SSO_MARKER_RETENTION_MS);
+  const r = await db.query(
+    `delete from ops.workflow_marker where (kind, subject_id, seq) in (select kind, subject_id, seq from ops.workflow_marker where kind = any($1::text[]) and created_at < $2 order by created_at, kind, subject_id, seq limit $3)`,
+    [[...SSO_MARKER_KINDS], cutoff, limit],
+  );
+  return r.rowCount;
+}
