@@ -55,3 +55,5 @@ export * from './member-sub-account-ref.ts';
 export * from './member-sub-account.simulator.ts';
 export * from './member-account.ts';
 export * from './member-account.simulator.ts';
+export * from './member-card.ts';
+export * from './member-card.simulator.ts';
