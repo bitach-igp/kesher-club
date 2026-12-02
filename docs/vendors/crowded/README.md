@@ -348,6 +348,21 @@ Timestamps are the transcript's [mm:ss]. Nothing here is in writing from Crowded
 
 **What this call does NOT change.** It was commercial. The technical questions (49 to 74 other than the parts above) and ADR-018 A to F are still unanswered, and the cards that wait on them (T-0755, T-0756, T-0709, T-0743, T-0758, T-0760) stay blocked. No question was closed.
 
+## Owner-reported, 2026-12-02 (not from Crowded in writing)
+Each line is OWNER-REPORTED: the owner said it on 2026-12-02 and Crowded has not confirmed it in writing. Used by ADR-019.
+- **Physical card (date of the event not recorded).** Ezra opened his own Crowded account and received a physical card four days later, at a US address. One observation; physical cards ship to US addresses only per the docs.
+- **Virtual card for a non-US resident (reported 2026-12-02).** Ezra issued a virtual card on Crowded for the owner, who is not a US resident. It shows a virtual card can be issued to a non-US resident. It does NOT show whether one can be issued on a member sub-account under a nonprofit through the partner API, what KYC the person went through, or whether Apple Pay or Google Pay provisioning works in Israel; those stay open (ADR-019 decision 7, Crowded question 3).
+- **Sub-account nesting: ANSWERED NO (Crowded's Kyle, WhatsApp, 2026-12-02 11:40, OWNER-REPORTED).** A sub-account cannot create a sub-account beneath it; the depth stops at one sub-account under the master. The owner's earlier recollection of Crowded saying otherwise was not borne out. On quota: sub-accounts are part of the SaaS API package "so long as it's not an exorbitant amount"; no number given, the production quota is still UNCONFIRMED. Used by ADR-019 decision 1.
+- **Crowded's answers to the seven questions (Kyle, WhatsApp, 2026-12-02 11:52 to 11:55, OWNER-REPORTED; not in a Crowded document).**
+  1. *Structure, not a number.* "Each yeshiva would have per diem cards for their students, under 1 sub account. That would be the structure. So it would not be several hundred sub accounts." The sub-account quota per master therefore stays without a number, and the member model changes: students are per-diem cards under ONE sub-account per yeshiva, not a sub-account each. What a per-diem card holds (its own balance, limit, owner contact) is UNCONFIRMED and is the next question.
+  2. `platform-charges` as the fee API: "I believe so yes". Soft: UNCONFIRMED until they name the endpoint and the authorization.
+  3. Cards: a digital card can be issued to the owner of a sub-account; non-US residents are supported; Apple Pay and Google Pay work internationally; physical cards ship only in the US.
+  4. ACH return after release: the return is debited from the sub-account that received the funds; the balance can go negative; the account holder must bring it back to zero. The risk sits with the holder, not with Zuz (a counsel and contract point).
+  5. Between two masters that are both within Crowded (held at the partner bank): instant. Money moves as an internal book transfer, settles instantly, never touches ACH or wire rails, and cannot be returned the way an ACH can. To a different bank or institution outside Crowded: normal ACH or wire with normal settlement times, not instant, and an ACH can be returned. (Clarified by the owner 2026-12-02; earlier readings of this answer were wrong in both directions.)
+  6. ILS: Crowded is finalizing a partner; no sandbox yet; a timeline when the partner is confirmed.
+  7. A member's money in a nonprofit sub-account: yes, subject to bank approval; the structure must be documented in writing and approved by the partner bank (i3); fund holding is still to be confirmed.
+- **Fees (WhatsApp, 2026-12-02).** Crowded's answer on how the platform takes its fees: "done via API, it's not a dashboard feature". The likely match is `POST /chapters/{chapterId}/payments/platform-charges` (documented, never called); that Crowded meant it is UNCONFIRMED until they name it (ADR-019 decision 5).
+
 ## Webhook registration
 `node tools/crowded-webhooks.mjs list | create --url … | delete --id … --yes`, with `--dry-run` to print the request
 with the token and secret redacted. Run by a person on the desktop, never from CI. It needs `CROWDED_BASE_URL`,
