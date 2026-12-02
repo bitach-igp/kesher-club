@@ -13,7 +13,7 @@ import type { JWK } from 'jose';
 import { createApp } from './app.ts';
 import { PostgresIdentityRepository } from './auth/pg-repository.ts';
 import { importSigningKey } from './auth/tokens.ts';
-import { loadApiConfig, type ApiConfig } from './config.ts';
+import { loadApiConfig, wireOrgSso, type ApiConfig } from './config.ts';
 import { createPiiCipher } from './crypto/pii.ts';
 import { createPgDatabase } from './pg.ts';
 import { createRegistry, crowdedWebhookSecrets, overridesFromConfig } from './registry.ts';
@@ -40,7 +40,9 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
     const pii = createPiiCipher({ dataKey: config.PII_DATA_KEY, indexKey: config.PII_INDEX_KEY });
     const signingKey = await importSigningKey(JSON.parse(config.JWT_SIGNING_KEY.reveal()) as JWK, config.JWT_SIGNING_KID);
     // The banking port's provider is chosen by config (T-0659); its idempotency keys live in Postgres so a restart loses none.
-    const { registry, providers } = createRegistry(config.PROVIDER_MODE_DEFAULT, undefined, overridesFromConfig(config, db, (message) => logger('warning', { message })), stdoutMetrics);
+    // T-1118: the adapter's `orgs` and the app's `orgIdp` come from one record and must agree, or this throws before anything listens.
+    const sso = wireOrgSso(config, overridesFromConfig(config, db, (message) => logger('warning', { message })));
+    const { registry, providers } = createRegistry(config.PROVIDER_MODE_DEFAULT, undefined, sso.overrides, stdoutMetrics);
     // T-0043: prod may leave a port on its simulator only while every flag it gates is off (registry default and store).
     await assertProdSimulatorsSafe(config.APP_ENV, registry, config.MARKET, new FlagService(db, new ApprovalService(db), new AuditService(db)));
     const app = createApp({
@@ -52,6 +54,7 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
       issuer: config.TOKEN_ISSUER,
       identity: new PostgresIdentityRepository(db, pii),
       pii,
+      ...(sso.orgIdp ? { orgIdp: sso.orgIdp } : {}),
       staffJwks: config.STAFF_JWKS,
       // The receiver at /webhooks/crowded verifies with these; with none (the simulator) it refuses every delivery.
       crowdedWebhookSecrets: crowdedWebhookSecrets(registry, config.MARKET),

@@ -223,6 +223,61 @@ describe('Crowded wiring (T-0659)', () => {
   });
 });
 
+// T-1118 (TST-AUTH-008): the worker builds the SAME org SSO record as the API, so its drift sweep lists the institution; bad records refuse.
+describe('org SSO wiring (T-1118)', () => {
+  const BEARER = 'scim-bearer-OHR-do-not-print';
+  const rec = (org: string, dir: string, bearer = BEARER) => ({ workosOrganizationId: org, directoryId: dir, scimBearer: bearer });
+  const ssoEnv = (record: unknown, extra: Record<string, string> = {}) => ({
+    ...env,
+    PROVIDER_ORG_IDP: 'workos',
+    WORKOS_CLIENT_ID: 'client_t1118',
+    WORKOS_API_KEY: 'sk_t1118_do_not_print',
+    WORKOS_WEBHOOK_SECRET: 'whsec_t1118_do_not_print',
+    ORG_SSO_DIRECTORIES: JSON.stringify(record),
+    STAFF_ALERT_EMAIL: 'staff-alerts@kesher.example',
+    ...extra,
+  });
+  const boot = async (e: Record<string, string>) => {
+    const lines: Line[] = [];
+    let institutions: readonly string[] | undefined;
+    const worker = await main(e, { log: (event, fields) => lines.push({ event, fields }), buildJobs: (deps) => ((institutions = deps.app.services.deprovision?.institutions()), []) });
+    await worker.shutdown();
+    return { lines, institutions };
+  };
+
+  it('(1) one institution: the sweep lists it; (4) with no record it lists none; (5) no secret is logged', async () => {
+    const withRecord = await boot(ssoEnv({ ohr1: rec('org_01A', 'directory_01A') }));
+    expect(withRecord.institutions).toEqual(['ohr1']);
+    const out = JSON.stringify(withRecord.lines);
+    for (const s of [BEARER, 'sk_t1118_do_not_print', 'whsec_t1118_do_not_print', 'org_01A', 'directory_01A', 'staff-alerts@kesher.example']) expect(out).not.toContain(s);
+    const today = await boot({ ...env, PROVIDER_ORG_IDP: 'workos', WORKOS_CLIENT_ID: 'c', WORKOS_API_KEY: 'k', WORKOS_WEBHOOK_SECRET: 'w' });
+    expect(today.institutions).toEqual([]);
+  });
+
+  it('(2) a directory or organisation claimed twice refuses, naming the keys not the values, before a pool opens', async () => {
+    for (const [record, field] of [
+      [{ a1: rec('org_01A', 'directory_01A'), b2: rec('org_01B', 'directory_01A', 'scim-bearer-NER-do-not-print') }, 'directoryId'],
+      [{ a1: rec('org_01A', 'directory_01A'), b2: rec('org_01A', 'directory_01B', 'scim-bearer-NER-do-not-print') }, 'workosOrganizationId'],
+    ] as const) {
+      vi.mocked(createPgDatabase).mockClear();
+      const err = await main(ssoEnv(record), { log: () => undefined }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConfigError);
+      const text = (err as ConfigError).message;
+      expect(text).toContain(`institutions a1 and b2 claim the same ${field}`);
+      for (const v of ['org_01A', 'directory_01A', BEARER, 'NER-do-not-print']) expect(text).not.toContain(v);
+      expect(createPgDatabase).not.toHaveBeenCalled();
+    }
+  });
+
+  it('(3) a record with no WorkOS adapter bound refuses to boot with a message free of secrets', async () => {
+    const { WORKOS_CLIENT_ID: _a, WORKOS_API_KEY: _b, WORKOS_WEBHOOK_SECRET: _c, ...bare } = ssoEnv({ ohr1: rec('org_01A', 'directory_01A') }, { PROVIDER_ORG_IDP: 'sim' });
+    const lines: Line[] = [];
+    const err = await main(bare, { log: (event, fields) => lines.push({ event, fields }) }).catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(/org SSO configuration disagrees, refusing to boot: institution ohr1 is in orgIdp.orgs but not in the WorkOS adapter/);
+    expect((err as Error).message + JSON.stringify(lines)).not.toContain(BEARER);
+  });
+});
+
 describe('the entry point under plain Node (T-0022)', () => {
   const run = (childEnv: Record<string, string>) => {
     const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', 'src/index.ts'], { cwd: WORKER_DIR, env: { ...(process.env['PATH'] ? { PATH: process.env['PATH'] } : {}), ...childEnv } });

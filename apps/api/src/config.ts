@@ -52,6 +52,61 @@ const secretPair = () =>
   });
 
 /**
+ * The per-institution WorkOS record (T-1118, ADR-004): our institution id to its WorkOS organisation id, directory id and SCIM bearer. It arrives as ONE
+ * secret JSON (`ORG_SSO_DIRECTORIES`, a Secrets Manager container delivered like every other secret), because the bearer is a secret. Every problem names the
+ * key (an institution id, which passes `INSTITUTION_KEY` before it is ever printed) or the field, and never a value. Two institutions claiming one
+ * directory id or one WorkOS organisation id is a mis-keyed event that could deprovision at the wrong institution, so the whole record is refused.
+ */
+const INSTITUTION_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const orgRecordSchema = z
+  .object({
+    workosOrganizationId: z.string().regex(/^org_[A-Za-z0-9]+$/),
+    directoryId: z.string().regex(/^directory_[A-Za-z0-9]+$/).optional(),
+    scimBearer: z.string().regex(/^[\x21-\x7e]{16,512}$/),
+  })
+  .strict();
+
+export interface OrgSsoRecord {
+  workosOrganizationId: string;
+  directoryId?: string | undefined;
+  scimBearer: string;
+}
+export type OrgSsoDirectories = Readonly<Record<string, OrgSsoRecord>>;
+
+/** Parses and validates the record; returns the problems (no values) instead of throwing, so the config can report them all. */
+export function parseOrgSsoDirectories(raw: string): { value: OrgSsoDirectories; problems: [] } | { value?: undefined; problems: string[] } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { problems: ['must be JSON: {"<institution id>": {"workosOrganizationId", "directoryId", "scimBearer"}}'] };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { problems: ['must be a JSON object keyed by institution id'] };
+  const problems: string[] = [];
+  const out: [string, OrgSsoRecord][] = [];
+  Object.entries(parsed).forEach(([key, v], i) => {
+    if (!INSTITUTION_KEY.test(key)) return void problems.push(`entry ${i + 1} has a malformed institution id`);
+    const r = orgRecordSchema.safeParse(v);
+    if (!r.success) return void problems.push(`institution ${key}: a field is missing, malformed or unknown (workosOrganizationId, directoryId, scimBearer)`);
+    out.push([key, { workosOrganizationId: r.data.workosOrganizationId, scimBearer: r.data.scimBearer, ...(r.data.directoryId ? { directoryId: r.data.directoryId } : {}) }]);
+  });
+  for (const field of ['workosOrganizationId', 'directoryId'] as const) {
+    const seen = new Map<string, string>();
+    for (const [key, rec] of out) {
+      const v = rec[field];
+      if (!v) continue;
+      const first = seen.get(v);
+      if (first !== undefined) problems.push(`institutions ${first} and ${key} claim the same ${field}`);
+      else seen.set(v, key);
+    }
+  }
+  return problems.length > 0 ? { problems } : { value: Object.fromEntries(out), problems: [] };
+}
+
+/** An email address for the alert (no whitespace, quotes, commas or angle brackets, so it cannot become a header or a second recipient). */
+const emailAddress = () => z.string().max(254).regex(/^[^\s@<>,;"'()[\]\\]+@[^\s@<>,;"'()[\]\\]+\.[^\s@<>,;"'()[\]\\]+$/, 'must be one email address');
+
+/**
  * The ports that can leave their simulator (T-0040). `env` is the key that chooses the provider; each adapter lists the
  * credentials it needs. Adding a vendor is a row here, its keys in `shared` and a registry binding.
  */
@@ -311,6 +366,14 @@ const shared = {
     .transform(Number)
     .optional(),
   MARKET: z.enum(['US', 'IL']),
+  /** Directory sync for institution staff (T-1118): the per-institution WorkOS record as secret JSON (see `parseOrgSsoDirectories`). Unset: no institution has a directory. */
+  ORG_SSO_DIRECTORIES: secret()
+    .superRefine((v, ctx) => {
+      for (const message of parseOrgSsoDirectories(v.reveal()).problems) ctx.addIssue({ code: 'custom', message });
+    })
+    .optional(),
+  /** The one mailbox, for the pilot, told when an IdP removal leaves an institution with no admin (T-1118). Per market is a later card. Unset: the audit row stands alone. */
+  STAFF_ALERT_EMAIL: emailAddress().optional(),
   /** Public JWKS of the admin console's staff-token key (ADR-013). Public, so not a secret. */
   STAFF_JWKS: jwksJson,
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
@@ -440,4 +503,64 @@ export function simulatorFlagViolations(modeOf: (port: string) => string | undef
 export function assertNoLiveFlagOnSimulator(violations: readonly SimulatorFlagViolation[]): void {
   if (violations.length === 0) return;
   throw new Error(`Production refuses to start: ${violations.map((v) => `port ${v.port} is a simulator but flag ${v.flag} is on`).join('; ')}`);
+}
+
+/** What the adapter and the app each get, built together from the one record. */
+export interface OrgSso {
+  /** The WorkOS adapter's `orgs`. */
+  adapterOrgs: OrgSsoDirectories;
+  /** `AppOptions.orgIdp`: the webhook and the drift sweep read this. */
+  orgIdp: { orgs: Readonly<Record<string, { directoryId?: string | undefined; scimBearer: string }>>; staffAlertEmail?: string };
+}
+
+/** The ONE function that turns the config into both shapes (T-1118). `undefined` when nothing is configured: the feature stays inert, exactly as before. */
+export function buildOrgSso(config: { ORG_SSO_DIRECTORIES?: Secret | undefined; STAFF_ALERT_EMAIL?: string | undefined }): OrgSso | undefined {
+  const raw = config.ORG_SSO_DIRECTORIES?.reveal();
+  const email = config.STAFF_ALERT_EMAIL;
+  if (raw === undefined && email === undefined) return undefined;
+  const parsed = raw === undefined ? { value: {} as OrgSsoDirectories, problems: [] as [] } : parseOrgSsoDirectories(raw);
+  if (!parsed.value) throw new Error(`ORG_SSO_DIRECTORIES: ${parsed.problems.join('; ')}`);
+  const adapter: [string, OrgSsoRecord][] = [];
+  const app: [string, { directoryId?: string | undefined; scimBearer: string }][] = [];
+  for (const [id, r] of Object.entries(parsed.value)) {
+    adapter.push([id, { ...r }]);
+    app.push([id, { scimBearer: r.scimBearer, ...(r.directoryId ? { directoryId: r.directoryId } : {}) }]);
+  }
+  return { adapterOrgs: Object.fromEntries(adapter), orgIdp: { orgs: Object.fromEntries(app), ...(email ? { staffAlertEmail: email } : {}) } };
+}
+
+/**
+ * Boot-time agreement (T-1118): the adapter's `orgs` and the app's `orgIdp.orgs` must hold the same institutions with the same directory id and
+ * bearer, or the process refuses to boot. Messages name the institution and the field, never a value. An adapter that is not WorkOS (the
+ * simulator) holds none, so a configured record with no WorkOS adapter is a divergence too.
+ */
+export function assertOrgSsoAgreement(
+  adapterOrgs: Readonly<Record<string, { directoryId?: string | undefined; scimBearer: string }>> | undefined,
+  appOrgs: Readonly<Record<string, { directoryId?: string | undefined; scimBearer: string }>> | undefined,
+): void {
+  const a = adapterOrgs ?? {};
+  const b = appOrgs ?? {};
+  const problems: string[] = [];
+  for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const x = a[id];
+    const y = b[id];
+    if (!x || !y) problems.push(`institution ${id} is ${x ? 'in the WorkOS adapter but not in orgIdp.orgs' : 'in orgIdp.orgs but not in the WorkOS adapter (is PROVIDER_ORG_IDP=workos?)'}`);
+    else {
+      if (x.directoryId !== y.directoryId) problems.push(`institution ${id}: directoryId differs between the adapter and orgIdp.orgs`);
+      if (x.scimBearer !== y.scimBearer) problems.push(`institution ${id}: scimBearer differs between the adapter and orgIdp.orgs`);
+    }
+  }
+  if (problems.length > 0) throw new Error(`org SSO configuration disagrees, refusing to boot: ${problems.join('; ')}`);
+}
+
+/** The both-mains entry (T-1118): builds the record once, gives the adapter override its `orgs`, checks the two agree, and returns the app's `orgIdp`. */
+export function wireOrgSso<O extends { orgIdp?: { orgs?: Readonly<Record<string, OrgSsoRecord>> | undefined } | undefined }>(
+  config: { ORG_SSO_DIRECTORIES?: Secret | undefined; STAFF_ALERT_EMAIL?: string | undefined },
+  overrides: O,
+): { overrides: O; orgIdp?: OrgSso['orgIdp'] } {
+  const sso = buildOrgSso(config);
+  if (!sso) return { overrides };
+  const wired = overrides.orgIdp ? { ...overrides, orgIdp: { ...overrides.orgIdp, orgs: sso.adapterOrgs } } : overrides;
+  assertOrgSsoAgreement(wired.orgIdp?.orgs, sso.orgIdp.orgs);
+  return { overrides: wired, orgIdp: sso.orgIdp };
 }

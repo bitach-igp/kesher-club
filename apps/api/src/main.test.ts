@@ -6,16 +6,23 @@ import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { computeCrowdedSignature } from '@kesher/adapters';
-import { ConfigError } from '@kesher/domain';
+import { ConfigError, uuidv7 } from '@kesher/domain';
+import { fixedClock, type AdvanceableClock } from '@kesher/ports';
 import { exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createApp } from './app.ts';
+import { generateSigningKey } from './auth/tokens.ts';
+import { loadApiConfig, wireOrgSso } from './config.ts';
+import { StaffIdpLinks } from './institutions/staff-idp-link.ts';
 import { drain, main } from './main.ts';
+import { createRegistry, overridesFromConfig } from './registry.ts';
+import { dispatch } from './server.ts';
 import { createPgDatabase } from './pg.ts';
-import { createMigratedPGlite } from './test-db.ts';
+import { createMigratedPGlite, createTestDatabase } from './test-db.ts';
 
 // A pass-through spy: the real pool is still created, and a test can assert that a refused start never reached it.
 vi.mock('./pg.ts', async (importOriginal) => {
@@ -189,6 +196,101 @@ describe('Crowded wiring (T-0659)', () => {
     expect(createPgDatabase).not.toHaveBeenCalled();
     await expect(fetch(`http://127.0.0.1:${port}/v1/status`)).rejects.toThrow();
     expect(out).toBe('');
+  });
+});
+
+// T-1118 (TST-AUTH-008): the per-institution WorkOS record reaches the webhook and the sweep, duplicates and divergence refuse to boot, and no secret is printed.
+describe('org SSO wiring (T-1118)', () => {
+  const BEARER = 'scim-bearer-OHR-do-not-print';
+  const BEARER2 = 'scim-bearer-NER-do-not-print';
+  const WHSEC = 'whsec_t1118_do_not_print';
+  const INST = 'ohr1';
+  const rec = (org: string, dir: string, bearer: string) => ({ workosOrganizationId: org, directoryId: dir, scimBearer: bearer });
+  const ssoEnv = (record: unknown, extra: Record<string, string> = {}) => ({
+    ...env,
+    PROVIDER_ORG_IDP: 'workos',
+    WORKOS_CLIENT_ID: 'client_t1118',
+    WORKOS_API_KEY: 'sk_t1118_do_not_print',
+    WORKOS_WEBHOOK_SECRET: WHSEC,
+    ORG_SSO_DIRECTORIES: JSON.stringify(record),
+    STAFF_ALERT_EMAIL: 'staff-alerts@kesher.example',
+    ...extra,
+  });
+  const capture = async <T>(fn: () => Promise<T>): Promise<{ out: string; result: T | unknown }> => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      const result = await fn().catch((e: unknown) => e);
+      return { out: write.mock.calls.map((c) => String(c[0])).join(''), result };
+    } finally {
+      write.mockRestore();
+    }
+  };
+
+  it('(1) one institution: the webhook deprovisions at its directory and the sweep lists it (the same wiring main uses)', async () => {
+    const NOW = new Date('2026-12-02T10:00:00Z');
+    const db = await createTestDatabase();
+    try {
+      const inst = uuidv7(NOW);
+      const config = loadApiConfig(ssoEnv({ [inst]: rec('org_01T1118', 'directory_01T1118', BEARER) }));
+      const clock = fixedClock(NOW.toISOString()) as AdvanceableClock;
+      const sso = wireOrgSso(config, overridesFromConfig(config, db, () => undefined));
+      const { registry } = createRegistry('sandbox', clock, sso.overrides);
+      const app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: { isOn: (k) => k === 'auth.orgSso', keys: () => ['auth.orgSso'] }, ...(sso.orgIdp ? { orgIdp: sso.orgIdp } : {}) });
+      expect(app.services.deprovision!.institutions()).toEqual([inst]);
+      await db.query(`insert into org.institution (id, name, market) values ($1, 'Ohr', 'IL')`, [inst]);
+      const party = uuidv7(NOW);
+      await db.query('insert into org.staff (party_id, institution_id, role, active) values ($1, $2, $3, true)', [party, inst, 'staff']);
+      await new StaffIdpLinks({ db, audit: app.services.audit }).link(inst, 'idp-t1118', party, { actorId: '00000000-0000-7000-8000-000000000000', actorRole: 'system' }, NOW);
+      const raw = JSON.stringify({ id: 'evt-t1118', event: 'dsync.user.deleted', created_at: NOW.toISOString(), data: { id: 'du1', idp_id: 'idp-t1118', organization_id: 'org_01T1118', directory_id: 'directory_01T1118', emails: [{ primary: true, value: 'x@example.com' }], state: 'inactive' } });
+      const t = NOW.getTime();
+      const header = `t=${t}, v1=${createHmac('sha256', WHSEC).update(`${t}.${raw}`).digest('hex')}`;
+      expect((await dispatch(app, { method: 'POST', url: '/v1/hooks/workos', headers: { 'workos-signature': header }, rawBody: raw, now: NOW })).status).toBe(200);
+      expect((await db.query<{ active: boolean }>('select active from org.staff where party_id = $1', [party])).rows[0]!.active).toBe(false);
+    } finally {
+      await db.close();
+    }
+  }, 120_000);
+
+  it('(2) two institutions claiming one directory id or WorkOS organisation id refuse to boot, naming the keys, opening nothing', async () => {
+    for (const [record, field] of [
+      [{ a1: rec('org_01A', 'directory_01A', BEARER), b2: rec('org_01B', 'directory_01A', BEARER2) }, 'directoryId'],
+      [{ a1: rec('org_01A', 'directory_01A', BEARER), b2: rec('org_01A', 'directory_01B', BEARER2) }, 'workosOrganizationId'],
+    ] as const) {
+      vi.mocked(createPgDatabase).mockClear();
+      const { out, result } = await capture(() => main({ ...ssoEnv(record), PORT: '8080' }));
+      expect(result).toBeInstanceOf(ConfigError);
+      const text = (result as ConfigError).message;
+      expect(text).toContain(`institutions a1 and b2 claim the same ${field}`);
+      for (const v of ['org_01A', 'directory_01A', BEARER, BEARER2, WHSEC]) expect(text + out).not.toContain(v);
+      expect(createPgDatabase).not.toHaveBeenCalled();
+    }
+  });
+
+  it('(3) a record with no WorkOS adapter bound (PROVIDER_ORG_IDP left on sim) diverges and refuses to boot, listening on nothing, printing no secret', async () => {
+    const port = await freePort();
+    const { out, result } = await capture(() => main({ ...ssoEnv({ [INST]: rec('org_01A', 'directory_01A', BEARER) }, { PROVIDER_ORG_IDP: 'sim' }), PORT: String(port) }));
+    // the same again with the WorkOS credentials absent, so the divergence is the only thing wrong
+    expect(result).toBeInstanceOf(Error);
+    expect(String((result as Error).message)).not.toContain(BEARER);
+    expect(out).not.toContain(BEARER);
+    await expect(fetch(`http://127.0.0.1:${port}/v1/status`)).rejects.toThrow();
+    const { WORKOS_CLIENT_ID: _a, WORKOS_API_KEY: _b, WORKOS_WEBHOOK_SECRET: _c, ...noKeys } = ssoEnv({ [INST]: rec('org_01A', 'directory_01A', BEARER) }, { PROVIDER_ORG_IDP: 'sim' });
+    const r2 = await capture(() => main({ ...noKeys, PORT: String(port) }));
+    expect(String((r2.result as Error).message)).toMatch(/org SSO configuration disagrees, refusing to boot: institution ohr1 is in orgIdp.orgs but not in the WorkOS adapter/);
+    expect(String((r2.result as Error).message) + r2.out).not.toContain(BEARER);
+    expect(r2.out).not.toContain('"event":"listening"');
+  });
+
+  it('(4) with no record the API boots exactly as before, and (5) with one it logs and answers without any secret', async () => {
+    const plain = await capture(async () => (await main({ ...env, PORT: String(await freePort()) })).shutdown());
+    expect(plain.result).toBeUndefined();
+    const { out, result } = await capture(async () => {
+      const api = await main({ ...ssoEnv({ [INST]: rec('org_01A', 'directory_01A', BEARER) }), PORT: String(await freePort()) });
+      await api.shutdown();
+    });
+    expect(result).toBeUndefined();
+    expect(out).toContain('"event":"listening"');
+    for (const s of [BEARER, WHSEC, 'sk_t1118_do_not_print', 'org_01A', 'directory_01A', 'staff-alerts@kesher.example']) expect(out).not.toContain(s);
   });
 });
 
