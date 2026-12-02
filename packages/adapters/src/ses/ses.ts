@@ -1,0 +1,99 @@
+// Amazon SES adapter (T-1150): NotifyPort for the `email` channel through SESv2 `SendEmail`.
+// SES has no idempotency key, no message GET and no template rendering we use, so this adapter
+// renders the template (`{{var}}`), dedupes by key and remembers what it sent, as the Twilio adapter
+// does. Not bound anywhere until T-1152. Error handling keys off the SDK error `name` only: a
+// vendor message can carry the recipient, so it is never copied into ours.
+import { NotifyError, type Delivery, type Notification, type NotifyPort } from '@kesher/ports';
+import type { SesClientLike, SesSendInput } from './client.ts';
+
+export interface SesTemplate {
+  /** Plain text; `{{var}}` placeholders; CR and LF are stripped after rendering. */
+  subject: string;
+  /** An HTML fragment, wrapped in a full document with the locale's lang and dir. */
+  html: string;
+  text?: string;
+}
+/** Our template name to one template per locale. */
+export type SesTemplates = Record<string, Record<'en' | 'he', SesTemplate>>;
+
+export interface SesOptions {
+  client: SesClientLike;
+  /** Verified sender, e.g. `Kesher <club@example.org>`. */
+  from: string;
+  /** Optional: without it the send carries none and no event destination is attached (T-1154 needs it). */
+  configurationSet?: string;
+  templates: SesTemplates;
+}
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]!);
+
+/** Own properties only: `{{constructor}}` must not render a function. A missing value renders empty. */
+function render(template: string, data: Record<string, string>, escape: (s: string) => string): string {
+  return template.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => (Object.hasOwn(data, k) ? escape(data[k]!) : ''));
+}
+const plain = (s: string): string => s;
+
+/** SES errors that mean the message itself is wrong; every other failure is the provider's or ours to fix. */
+const REJECTED_MESSAGE = new Set(['BadRequestException', 'MessageRejected']);
+
+const UTF8 = 'UTF-8';
+const content = (Data: string) => ({ Data, Charset: UTF8 });
+
+export class SesNotifyAdapter implements NotifyPort {
+  private readonly opts: SesOptions;
+  private readonly attempts = new Map<string, Promise<Delivery>>();
+  private readonly known = new Map<string, Delivery>();
+
+  constructor(opts: SesOptions) {
+    this.opts = opts;
+  }
+
+  async send(n: Notification, idempotencyKey: string): Promise<Delivery> {
+    if (n.channel !== 'email') throw new NotifyError('UNSUPPORTED_CHANNEL', `SES cannot send ${n.channel}`);
+    if (!EMAIL.test(n.to)) throw new NotifyError('VALIDATION_FAILED', 'Recipient must be an email address');
+    const tpl = Object.hasOwn(this.opts.templates, n.template) ? this.opts.templates[n.template]?.[n.locale] : undefined;
+    if (!tpl) throw new NotifyError('VALIDATION_FAILED', `Unknown template ${n.template}`);
+    const prior = this.attempts.get(idempotencyKey);
+    if (prior) return prior;
+    // Kept for good on success (a replay returns it, concurrent or later); dropped on failure so a retry sends.
+    const attempt = this.deliver(n, tpl);
+    this.attempts.set(idempotencyKey, attempt);
+    attempt.catch(() => this.attempts.delete(idempotencyKey));
+    return attempt;
+  }
+
+  async getDelivery(messageId: string): Promise<Delivery> {
+    const d = this.known.get(messageId);
+    if (!d) throw new NotifyError('UNKNOWN_MESSAGE', 'Unknown message id');
+    return d; // delivery events arrive with T-1154; until then this is what send returned
+  }
+
+  private async deliver(n: Notification, tpl: SesTemplate): Promise<Delivery> {
+    const html = `<!doctype html><html lang="${n.locale}" dir="${n.locale === 'he' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"></head><body>${render(tpl.html, n.data, escapeHtml)}</body></html>`;
+    const input: SesSendInput = {
+      FromEmailAddress: this.opts.from,
+      Destination: { ToAddresses: [n.to] },
+      Content: {
+        Simple: {
+          Subject: content(render(tpl.subject, n.data, plain).replace(/[\r\n]/g, '')),
+          Body: { Html: content(html), ...(tpl.text === undefined ? {} : { Text: content(render(tpl.text, n.data, plain)) }) },
+        },
+      },
+      EmailTags: [{ Name: 'category', Value: n.category }],
+      ...(this.opts.configurationSet ? { ConfigurationSetName: this.opts.configurationSet } : {}),
+    };
+    let messageId: string;
+    try {
+      ({ messageId } = await this.opts.client.sendEmail(input));
+    } catch (e) {
+      const name = e instanceof Error && /^\w{1,64}$/.test(e.name) ? e.name : 'unknown';
+      if (REJECTED_MESSAGE.has(name)) throw new NotifyError('VALIDATION_FAILED', `SES rejected the message (${name})`);
+      throw new NotifyError('PROVIDER_UNAVAILABLE', `SES send failed (${name})`);
+    }
+    const d: Delivery = { messageId, channel: 'email', status: 'sent' };
+    this.known.set(messageId, d);
+    return d;
+  }
+}

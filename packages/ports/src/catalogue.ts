@@ -30,7 +30,7 @@ export const PORTS: readonly PortDescriptor[] = [
   { capability: 'esim', port: 'EsimPort', direction: 'out', simulator: true, contract: 'esim.contract.ts', flags: ['esim.airalo', 'esim.holafly'], vendors: ['airalo', 'holafly'] },
   { capability: 'insurance', port: 'InsurancePort', direction: 'out', simulator: true, contract: 'insurance.contract.ts', flags: ['insurance.coverGenius'], vendors: ['cover-genius'] },
   { capability: 'concierge', port: 'ConciergePort', direction: 'out', simulator: true, contract: 'concierge.contract.ts', flags: ['concierge.partner'], vendors: ['partner-api', 'email-bridge'] },
-  { capability: 'notify', port: 'NotifyPort', direction: 'out', simulator: true, contract: 'notify.contract.ts', flags: ['notify.whatsapp'], vendors: ['expo-push', 'postmark', 'twilio', 'whatsapp'] },
+  { capability: 'notify', port: 'NotifyPort', direction: 'out', simulator: true, contract: 'notify.contract.ts', flags: ['notify.whatsapp'], vendors: ['expo-push', 'postmark', 'ses', 'twilio', 'whatsapp'] },
   { capability: 'pass', port: 'PassPort', direction: 'out', simulator: true, contract: 'pass.contract.ts', flags: ['wallet.pass'], vendors: ['apple-passkit', 'google-wallet'] },
   { capability: 'events', port: 'EventsPort', direction: 'out', simulator: true, contract: 'events.contract.ts', flags: ['webhooks.outbound'], vendors: ['svix', 'in-house'] },
   { capability: 'agent-gateway', port: 'AgentGateway', direction: 'in', simulator: false, contract: 'agent-gateway.contract.ts', flags: ['mcp.enabled', 'mcp.write.enabled', 'mcp.money.propose'], vendors: ['in-house'] },
