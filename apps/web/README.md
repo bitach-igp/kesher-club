@@ -29,7 +29,7 @@ the other. The query is a display hint only. Because CloudFront has no rewrite, 
 |---|---|
 | `WEB_ENV` | `local`, `staging` or `production`. Outside `local` the build refuses placeholders. |
 | `LEGAL_API_URL` | API base with `/v1`; the build fetches `${LEGAL_API_URL}/legal/documents`. https outside `local`. |
-| `STRIPE_APPLE_PAY_DOMAIN_FILE` | Path of the file Stripe issued for the domain. Required in production, optional otherwise, absent in dev. |
+| `STRIPE_APPLE_PAY_DOMAIN_FILE` | Path of the file Stripe issued for the domain. Optional in every environment (T-1166); unset, the file is not published. A set value must be a readable, non-empty file. |
 
 The build FAILS (fail closed) if the fetch fails, the answer is malformed, or any of the seven kinds has no published version.
 
@@ -51,7 +51,7 @@ WEB_ENV=local LEGAL_API_URL=http://localhost:3000/v1 pnpm --filter @kesher/web d
 
 `.github/workflows/deploy-web.yml` (manual, `staging` or `prod`): builds, assumes the deploy role through OIDC, uploads `out/` with explicit
 content types and cache control, invalidates CloudFront. GitHub environment variables: `LEGAL_API_URL`, `WEB_BUCKET`,
-`WEB_DISTRIBUTION_ID` (from `terraform output web_bucket_name` / `web_distribution_id`), and for prod `STRIPE_APPLE_PAY_DOMAIN_FILE_CONTENT`.
+`WEB_DISTRIBUTION_ID` (from `terraform output web_bucket_name` / `web_distribution_id`), and optionally `STRIPE_APPLE_PAY_DOMAIN_FILE_CONTENT` (optional in every environment, T-1166; unset, the file is not published).
 `apple-app-site-association` has no extension and is uploaded as `application/json`.
 
 ## Known limits
