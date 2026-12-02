@@ -37,7 +37,7 @@ Nearly every money flag is off in production, no KYC, card or payout vendor is b
 
 | Founder question | Where it stands | Card |
 |---|---|---|
-| Which organization is the intermediary and who is the legal entity? | ADR-018 chose a nonprofit sub-account structure for now; the entity and the friends-organization question are open with Crowded and counsel. | T-1106 |
+| Which organization is the intermediary and who is the legal entity? | ADR-018 chose a nonprofit sub-account structure for now; the entity and the friends-organization question are open with Crowded and counsel. Note 2026-12-02: Crowded said (OWNER-REPORTED, UNCONFIRMED in writing) that every per-diem must sit under an organization and that individuals outside an institution are to be confirmed with compliance, so a lone soldier or individual recipient has no structure yet (ADR-019, consequence (e)). | T-1106 |
 | Tax and receipt treatment (US and Israel) | Open; counsel brief T-0759 exists, no answer. | T-1106, T-1108 |
 | How is qualification verified, what documents? | Not defined; nothing stores a document and the KYC provider is unbound. | T-1112, T-1103 |
 | No category fits: block or ordinary transfer? | Not decided; the profile allows `other`. | T-1106 |
