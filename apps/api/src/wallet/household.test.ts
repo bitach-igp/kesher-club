@@ -27,7 +27,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   sim = new SimulatorHost();
   const opts = { db, registry: sim.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW };
-  app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+  app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'billing.stripe': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': false }) });
   for (const who of ['ben', 'tal', 'dana', 'noa']) {
     const partyId = uuidv7(NOW);

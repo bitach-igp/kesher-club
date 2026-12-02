@@ -4,8 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { uuidv7 } from '@kesher/domain';
 import { ApprovalService } from '../approvals/service.ts';
 import { AuditService } from '../audit/service.ts';
+import { simulatorFlagViolations } from '../config.ts';
+import { loadRegistry } from '../billing/capabilities.ts';
+import { createRegistry } from '../registry.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
-import { FlagService, isMoneyFlag } from './service.ts';
+import { assertProdSimulatorsSafe, FlagService, isMoneyFlag } from './service.ts';
 
 let db: TestDatabase;
 let flags: FlagService;
@@ -73,5 +76,34 @@ describe('a flag on a simulator port (T-0043)', () => {
     expect(await guarded.isOn('fx.enabled')).toBe(false);
     const req = await guarded.propose('p2p.enabled', true, admin1, 'go', now);
     expect(req.status).toBe('awaiting_second_approval');
+  });
+});
+
+// T-0736: membership billing is waived, so the three Stripe flags default off and a production boot with the billing port on its simulator passes the T-0043 guard.
+describe('the billing flags default off (T-0736)', () => {
+  const BILLING = ['billing.stripe', 'billing.applePay', 'billing.googlePay'];
+  const { registry } = createRegistry('sim');
+
+  it('the registry defaults leave no simulator port with a flag on, so a prod boot passes the guard (and a future default-on edit fails here)', async () => {
+    for (const key of BILLING) expect(await flags.isOn(key)).toBe(false);
+    expect(registry.bindingFor('billing', 'IL')?.mode).toBe('sim');
+    // The registry defaults alone (earlier tests in this file turned other flags on in the store).
+    const defaults = new Map(loadRegistry().map((r) => [r.key, r.defaultProd]));
+    const atDefaults = { isOn: async (key: string) => defaults.get(key) ?? false, keys: () => [...defaults.keys()] };
+    await expect(assertProdSimulatorsSafe('prod', registry, 'IL', atDefaults)).resolves.toBeUndefined();
+    await expect(assertProdSimulatorsSafe('prod', registry, 'US', atDefaults)).resolves.toBeUndefined();
+    // With one billing flag on, the same guard names it.
+    await expect(assertProdSimulatorsSafe('prod', registry, 'IL', { ...atDefaults, isOn: async (key) => key === 'billing.stripe' || (defaults.get(key) ?? false) })).rejects.toThrow(/port billing is a simulator but flag billing\.stripe is on/);
+  });
+
+  it('turning a billing flag on while billing is on the simulator is refused in production, and the flag stays off', async () => {
+    const guarded = new FlagService(db, new ApprovalService(db), audit, (key) => {
+      const hit = simulatorFlagViolations((port) => registry.bindingFor(port, 'IL')?.mode, (flag) => flag === key)[0];
+      return hit ? `Flag ${key} cannot go on: port ${hit.port} is still a simulator` : undefined;
+    });
+    for (const key of BILLING) {
+      await expect(guarded.propose(key, true, admin1, 'go', now)).rejects.toMatchObject({ code: 'VALIDATION_FAILED', message: expect.stringContaining('port billing is still a simulator') });
+      expect(await guarded.isOn(key)).toBe(false);
+    }
   });
 });

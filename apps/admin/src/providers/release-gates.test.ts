@@ -38,10 +38,10 @@ describe('release gates (T-0902)', () => {
   it('a flip to on with unticked gates is refused at proposal; the kill switch is immediate and single-person', async () => {
     const data = memoryAdminData();
     await expect(data.proposeFlip('insurance.coverGenius', true, ops1, now)).rejects.toMatchObject({ code: 'GATES_INCOMPLETE' });
-    expect((await data.getFlag('billing.stripe'))?.on).toBe(true);
-    const off = await data.killSwitch('billing.stripe', ops1, now);
+    expect((await data.getFlag('auth.passkey.primary'))?.on).toBe(true);
+    const off = await data.killSwitch('auth.passkey.primary', ops1, now);
     expect(off).toMatchObject({ on: false, lastChangedBy: 'admin:ops-1' });
-    expect((await data.auditLog())[0]).toMatchObject({ action: 'flag.kill_switch', subject: 'billing.stripe' });
+    expect((await data.auditLog())[0]).toMatchObject({ action: 'flag.kill_switch', subject: 'auth.passkey.primary' });
   });
 
   it('provider rows show the binding, gate progress and a status per port in each market (T-0913)', async () => {
@@ -51,12 +51,13 @@ describe('release gates (T-0902)', () => {
     expect(rows).toHaveLength(PORTS.length * 2);
     expect(rows.filter((r) => r.capability === 'kyb').map((r) => r.market).sort()).toEqual(['IL', 'US']);
     const billing = rows.find((r) => r.capability === 'billing' && r.market === 'IL')!;
-    expect(billing).toMatchObject({ binding: 'stripe', status: 'live', contractGreenNights: 9 });
-    // Flags are club-wide, so both markets' rows show billing.stripe on; the US still binds the simulator, so
-    // its row says so instead of live (T-0916).
+    // The three billing flags default off (T-0736), so a Stripe-bound IL row is blocked on its gates, not live.
+    expect(billing).toMatchObject({ binding: 'stripe', status: 'blocked', contractGreenNights: 9 });
+    // Flags are club-wide, so both markets' rows show billing.stripe off; the US still binds the simulator, so
+    // its row says so (T-0916).
     const us = rows.find((r) => r.capability === 'billing' && r.market === 'US')!;
     expect(us).toMatchObject({ binding: 'simulator', status: 'simulator', contractGreenNights: 0 });
-    expect(us.flags).toContainEqual(expect.objectContaining({ key: 'billing.stripe', on: true }));
+    expect(us.flags).toContainEqual(expect.objectContaining({ key: 'billing.stripe', on: false }));
     const esim = rows.find((r) => r.capability === 'esim' && r.market === 'IL')!;
     expect(esim).toMatchObject({ binding: 'simulator', status: 'simulator', flags: [expect.objectContaining({ key: 'esim.airalo', on: false, gatesTicked: 0, gatesTotal: 8 }), expect.anything()] });
   });

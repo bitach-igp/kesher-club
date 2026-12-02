@@ -22,24 +22,24 @@
   },
   {
     "key": "billing.stripe",
-    "defaultProd": true,
+    "defaultProd": false,
     "owner": "Ezra",
     "gates": "Subscriptions",
-    "turnOnTrigger": "Stripe live keys"
+    "turnOnTrigger": "Not used. Membership fees are Crowded platform charges (ADR-019, T-0737). On only if a later billing decision brings Stripe back and billing is bound to Stripe (T-0043 refuses it on the simulator)"
   },
   {
     "key": "billing.applePay",
-    "defaultProd": true,
+    "defaultProd": false,
     "owner": "Ezra",
     "gates": "Apple Pay in Payment Element",
-    "turnOnTrigger": "Domain verified with Stripe"
+    "turnOnTrigger": "Not used. Only with billing.stripe; needs the domain verified with Stripe and a later billing decision (ADR-019)"
   },
   {
     "key": "billing.googlePay",
-    "defaultProd": true,
+    "defaultProd": false,
     "owner": "Ezra",
     "gates": "Google Pay in Payment Element",
-    "turnOnTrigger": "Domain verified with Stripe"
+    "turnOnTrigger": "Not used. Only with billing.stripe; needs the domain verified with Stripe and a later billing decision (ADR-019)"
   },
   {
     "key": "esim.airalo",

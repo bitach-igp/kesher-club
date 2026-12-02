@@ -8,10 +8,13 @@ import { money, uuidv7 } from '@kesher/domain';
 import { SimulatorHost } from '@kesher/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
+import { StaticFlags } from './capabilities.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import type { FunderInvite } from './funder-invites.ts';
 
+// T-0736: the billing flags default off, so these suites turn on the ones they exercise.
+const BILLING_ON = { 'billing.stripe': true, 'billing.applePay': true, 'billing.googlePay': true };
 let db: TestDatabase;
 let app: App;
 let sim: SimulatorHost;
@@ -36,7 +39,7 @@ const subscriptions = async () => (await db.query<{ n: number }>(`select count(*
 beforeAll(async () => {
   db = await createTestDatabase();
   sim = new SimulatorHost();
-  app = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, BILLING_ON) });
   for (const who of ['ben', 'tal', 'dana', 'avi', 'eli']) {
     const partyId = uuidv7(NOW);
     people[who] = { partyId, token: (await app.services.tokens.issue({ partyId, deviceId: 'phone', roles: ['member'] })).accessToken };

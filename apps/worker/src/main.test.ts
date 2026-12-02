@@ -306,10 +306,31 @@ describe('the entry point under plain Node (T-0022)', () => {
   }, 30_000);
 });
 
-// T-0043: the worker applies the same prod guard as the API.
+// T-0043: the worker applies the same prod guard as the API. T-0736: the billing flags default off, so a prod boot on the
+// simulators passes with the registry defaults and refuses only when the flag store turns one on.
 describe('simulators in production (T-0043)', () => {
+  const setBillingFlag = async (value: boolean) => {
+    await lite.exec(`set session_replication_role = replica;
+      insert into ops.flag_state (key, value, changed_at, approval_id, audit_id) values ('billing.stripe', ${value}, now(), gen_random_uuid(), gen_random_uuid()) on conflict (key) do update set value = ${value};
+      reset session_replication_role;`);
+  };
+  afterAll(async () => {
+    await lite.exec(`delete from ops.flag_state where key = 'billing.stripe'`);
+  });
+
   it('refuses to start in prod while a simulator port has a flag on', async () => {
+    await setBillingFlag(true);
     const err = await main({ ...env, APP_ENV: 'prod' }, { log: () => undefined }).catch((e: unknown) => e);
     expect(String(err)).toMatch(/port billing is a simulator but flag billing\.stripe is on/);
   });
+
+  it('boots in prod on the simulators with the billing flags at their registry defaults', async () => {
+    await lite.exec(`delete from ops.flag_state where key = 'billing.stripe'`);
+    await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
+    const err = await main({ ...env, APP_ENV: 'prod' }, { log: () => undefined }).then(
+      (w) => w.shutdown().then(() => undefined),
+      (e: unknown) => e,
+    );
+    expect(err).toBeUndefined();
+  }, 60_000);
 });

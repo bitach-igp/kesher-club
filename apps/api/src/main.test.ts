@@ -367,14 +367,25 @@ describe('simulators in production (T-0043)', () => {
     await lite.exec(`delete from ops.flag_state where key in ('billing.stripe','billing.applePay','billing.googlePay','card.virtual')`);
   });
 
+  it('boots in production on the simulators with the billing flags at their registry defaults (membership billing waived, T-0736)', async () => {
+    const api = await main({ ...env, APP_ENV: 'prod', PORT: String(await freePort()) });
+    try {
+      expect((await get(api.port, '/v1/status')).status).toBe(200);
+    } finally {
+      await api.shutdown();
+    }
+  });
+
   it('refuses to start while a simulator port has a flag on, naming both, and listens on nothing', async () => {
+    await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
+    await setFlags(true, ['billing.stripe']);
     const port = String(await freePort());
     const err = await main({ ...env, APP_ENV: 'prod', PORT: port }).catch((e: unknown) => e);
     expect(String(err)).toMatch(/port billing is a simulator but flag billing\.stripe is on/);
     await expect(fetch(`http://127.0.0.1:${port}/v1/status`)).rejects.toThrow();
   });
 
-  it('boots with those flags off, and refuses a later flip of a card flag while the card port is a simulator', async () => {
+  it('boots again once the billing flag is off, and refuses a later flip of a card flag while the card port is a simulator', async () => {
     await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
     await setFlags(false, GATED_ON_BY_DEFAULT);
     const api = await main({ ...env, APP_ENV: 'prod', PORT: String(await freePort()) });
