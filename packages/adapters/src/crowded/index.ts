@@ -10,3 +10,4 @@ export { CrowdedFunding, type CrowdedFundingOptions, type CrowdedLoad, type Crow
 export { CrowdedMirror, type CrowdedMirrorOptions } from './mirror.ts';
 export { bookWireKey, checkingAccountId } from './book.ts';
 export { creditWallet, type CreditDeps, type CreditLoadView } from './credit.ts';
+export { CrowdedPerDiemAccounts, type CrowdedPerDiemAccountsOptions } from './per-diem-accounts.ts';

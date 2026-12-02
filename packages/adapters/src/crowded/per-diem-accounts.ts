@@ -1,0 +1,538 @@
+// CrowdedPerDiemAccounts (T-1161, REQ-INS-022, ADR-019 consequence (a)): MemberAccountPort over Crowded's REST API. A student is a contact plus a
+// `perdiem` account in an institution's HOME chapter; a move is ONE book payment between that chapter's checking account and the per-diem.
+// DORMANT: no registry binding, no config key, no flag (a later card, after Crowded confirms the per-diem API in writing). The vendor facts below
+// are OWNER-REPORTED and UNCONFIRMED (ADR-019, T-1115): the `perdiem` product on `POST /chapters/{id}/accounts`, a book payment naming a per-diem
+// in an institution's chapter, the codes `ACCOUNT_FROZEN` and `ACCOUNT_CLOSED`, and `transactionId` on an account's rows being the payment's id.
+// The sandbox block is `describe.skip` until then; today this runs against `FakeCrowded` only.
+//
+// How the port's promises are kept on an API that gives less:
+// - Refs are self-describing, as the port says: `h:<chapter>` home, `o:<chapter>:<contact>` owner, `d:<chapter>:<account>` per-diem account,
+//   `p:<chapter>:<payment>` payment. Contact and account ids are numbers from separate id spaces, so a ref carries its kind and the chapter, and
+//   each parser is strict (`[A-Za-z0-9_-]{1,64}` per part, so a ref is a safe path segment). A ref of another kind, malformed, or of another
+//   chapter than the home it is used with is `UNKNOWN_ACCOUNT` with NO request. `VALIDATION_FAILED` is for the SHAPE of a leg only (two homes, two
+//   accounts, an amount, memo or key out of range). Order on `move`: key, amount, memo, shape, refs, and only then anything that is stored.
+// - There is no `changeOwner` and no `closeAccount` (the API has neither). No account or routing number is ever read into a result: the
+//   Crowded list shows them unmasked, and nothing here takes more than a status, a balance and a hold.
+// - A contact create takes no key, so identity at Crowded is the MOBILE: the contact is found by exact mobile before a create (an answer that
+//   was lost is adopted), and our own records say which ENROLMENT a mobile belongs to: a second enrolment asking for it in the same home is
+//   `DUPLICATE_MOBILE` with no request. The account create takes a body `idempotencyKey` (a UUID v4 of the contact id) and `accountCreated: false`
+//   is success. One account per (home, enrolment): a new key for a known enrolment answers its refs and the vendor's CURRENT status.
+// - Keys are bound to a keyed hash. The KeyLedger holds HMAC-SHA256 values under a secret `hmacKey` (32+ characters, per instance, no default)
+//   and vendor ids only: no name, mobile, email, date of birth, memo, amount or ref is stored in clear. Not in an error or a log line either.
+// - A move is ONE book item. Its wire key is `bookWireKey('perdiem:move:', key)`, derived, so a resend sends the same one and the vendor
+//   answers the FIRST payment. The key's record (the MAC of the input, when it started, the payment id once known, a final answer) is written
+//   BEFORE the post, so a call that dies finds its own work. Account existence and product are read first (a wallet is never moved here).
+//   The outcome is in the item, never in the HTTP status: `Sent` is sent, `Pending` is pending, `Rejected` and a failed item are mapped by their
+//   code (`InsufficientFunds`, `ACCOUNT_FROZEN`, `ACCOUNT_CLOSED`); an unknown code is PROVIDER_UNAVAILABLE, never guessed. A rejection is
+//   final for its key (the caller retries under a NEW key); `pending` is a state.
+// - An outcome we cannot tell (a transport error, a 5xx, a shape we do not know, `DUPLICATE_PAYMENT`, an item with no payment id) is READ BACK:
+//   the chapter's book payments are listed and one is matched by description, both accounts, the amount and a creation time no earlier than
+//   the key's start (less a clock-skew margin). Exactly one hit answers `pending` with its `paymentRef` (never `sent`: we cannot prove it is ours
+//   beyond the match; the next call on the key reads that payment by id), and NO second post. No hit, two hits, or a list cut short is
+//   PROVIDER_UNAVAILABLE; a later call on the same key reads back first and only then re-sends the SAME wire key. Nothing is retried inside a call.
+// - A 429, 401 or 403 never left, so they are PROVIDER_UNAVAILABLE; a 4xx refusal of the whole request, a 5xx, a transport error, an unreadable
+//   body and a status we do not know are PROVIDER_UNAVAILABLE too, with FIXED text: Crowded's own message can echo what we sent.
+// - Calls with one key (and the same key's open) run one at a time in this process; the ledger has no compare-and-swap beyond insert-if-absent.
+//   Two different keys for one enrolment at once converge at the vendor (find by mobile, a keyed account create), not in our ledger.
+// - USD only, amounts are safe-integer cents on the wire (a larger amount is refused before any request). USD `Money` in and out.
+import type { Money } from '@kesher/domain';
+import {
+  MemberAccountError,
+  type MemberAccountErrorCode,
+  type MemberAccountPort,
+  type MemberAccountTransaction,
+  type MemberAccountView,
+  type MoveInput,
+  type MoveRejection,
+  type MoveResult,
+  type MoveStatusView,
+  type OpenMemberAccountInput,
+  type OpenedMemberAccount,
+} from '@kesher/ports';
+import { bookWireKey, checkingAccountId, getBookPayment, listBookPayments, postBookPayments, type BookAnswer, type BookRow } from './book.ts';
+import { CrowdedApiError, type CrowdedClient } from './client.ts';
+import { callCrowded, chapterPath, createAccount, findOrCreateContact, readAccount, type AccountScope, type ContactErrors, type ContactFailureCode } from './contact-accounts.ts';
+import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
+import { E164, EMAIL, fromCents, isRecord, low, macOf, parseHomeRef, parsePerDiemRef, perDiemRef, text, validDate } from './map.ts';
+
+export interface CrowdedPerDiemAccountsOptions {
+  client: CrowdedClient;
+  /** A secret of at least 32 characters (from configuration; there is no default) keying every hash this adapter stores. */
+  hmacKey: string;
+  /** Remembers key, enrolment and mobile bindings. In memory by default; production wires one that persists (as for the other Crowded adapters). */
+  ledger?: KeyLedger;
+  /** For the date-of-birth range check and the read-back window. */
+  now?: () => Date;
+}
+
+/** An enrolment's vendor ids in its home chapter. */
+interface Binding {
+  contactId: string;
+  accountId?: string;
+}
+
+type Final = { status: 'sent'; paymentId: string } | { status: 'rejected'; reason: MoveRejection };
+
+/** Where a move key got to. Plain JSON, so a ledger that persists can store it. */
+interface MoveState {
+  /** ISO instant the first call started: the lower bound of a read-back. */
+  at: string;
+  /** The vendor's payment id once the key's payment is known (even Pending). */
+  paymentId?: string;
+  final?: Final;
+}
+
+type Side = { home: string } | { chapter: string; account: string };
+
+/** A validated open request: nothing in it has been sent anywhere. */
+interface OpenSpec {
+  subjectId: string;
+  chapter: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  mobile: string;
+  dateOfBirth?: string;
+}
+
+/** A validated move: one home, one per-diem account of that home's chapter, and the leg's direction. */
+interface MoveSpec {
+  chapter: string;
+  accountId: string;
+  /** True when money goes home to account. */
+  toAccount: boolean;
+  minor: bigint;
+  memo: string;
+  fromRef: string;
+  toRef: string;
+}
+
+/** What a move needs once the chapter's checking account is known. */
+interface MoveCtx {
+  chapter: string;
+  checking: string;
+  account: string;
+  toAccount: boolean;
+  minor: bigint;
+  memo: string;
+}
+
+const MAX = { subjectId: 128, name: 100, email: 254, memo: 80, keyMin: 8, keyMax: 128 };
+const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+/** Pages of the book list one read-back walks at most. A walk past it is cut, never "not found". */
+const READBACK_MAX_PAGES = 20;
+/** A payment may be stamped a little before our clock says the key started. */
+const SKEW_MS = 120_000;
+/** Rows of one `transactions` window read at most; a longer window fails whole rather than hand back a part. */
+const MAX_ROWS = 10_000;
+const UNAVAILABLE = 'The funding provider is not available';
+
+const fail = (code: MemberAccountErrorCode, message: string): never => {
+  throw new MemberAccountError(code, message);
+};
+
+const ERRORS: ContactErrors = {
+  isOwn: (e) => e instanceof MemberAccountError,
+  make: (code, message) => new MemberAccountError(code, message),
+};
+
+/** The vendor's reason code as one lower-case word run: `InsufficientFunds`, `INSUFFICIENT_FUNDS` and `insufficient-funds` are one code. */
+const reasonOf = (code: string | undefined): MoveRejection | undefined => {
+  const c = (code ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  return c === 'insufficientfunds' ? 'INSUFFICIENT_FUNDS' : c === 'accountfrozen' ? 'ACCOUNT_FROZEN' : c === 'accountclosed' ? 'ACCOUNT_CLOSED' : undefined;
+};
+
+const FAILED_ROW = new Set(['failed', 'canceled', 'cancelled', 'returned', 'rejected']);
+
+export class CrowdedPerDiemAccounts implements MemberAccountPort {
+  private readonly c: CrowdedClient;
+  private readonly key: string;
+  private readonly ledger: KeyLedger;
+  private readonly now: () => Date;
+  private readonly checkingIds = new Map<string, string>();
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  constructor(opts: CrowdedPerDiemAccountsOptions) {
+    if (typeof opts.hmacKey !== 'string' || opts.hmacKey.length < 32) throw new Error('CrowdedPerDiemAccounts needs an hmacKey of at least 32 characters');
+    this.c = opts.client;
+    this.key = opts.hmacKey;
+    this.ledger = guardLedger(opts.ledger ?? new InMemoryKeyLedger(), () => fail('PROVIDER_UNAVAILABLE', UNAVAILABLE));
+    this.now = opts.now ?? (() => new Date());
+  }
+
+  // ---- plumbing -----------------------------------------------------------------------------------------------
+
+  private mac(scope: string, ...parts: string[]): string {
+    return macOf(this.key, scope, parts);
+  }
+
+  /** The shared failure mapper with this adapter's error class (see `callCrowded`). */
+  private call<T>(fn: () => Promise<T>, opts: { missing?: ContactFailureCode; refusal?: boolean } = {}): Promise<T> {
+    return callCrowded(ERRORS, fn, opts);
+  }
+
+  private scope(chapterId: string): AccountScope {
+    return { client: this.c, chapterId, errors: ERRORS, product: 'perdiem' };
+  }
+
+  /** One at a time per name within this process. */
+  private async locked<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(name) ?? Promise.resolve();
+    const next = prev.then(fn);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.locks.set(name, tail);
+    try {
+      return await next;
+    } finally {
+      if (this.locks.get(name) === tail) this.locks.delete(name);
+    }
+  }
+
+  private requireKey(key: unknown): asserts key is string {
+    if (typeof key !== 'string' || key.length < MAX.keyMin || key.length > MAX.keyMax) fail('VALIDATION_FAILED', 'The idempotency key must be 8 to 128 characters');
+  }
+
+  // ---- openAccount --------------------------------------------------------------------------------------------
+
+  async openAccount(input: OpenMemberAccountInput, idempotencyKey: string): Promise<OpenedMemberAccount> {
+    const v = this.validateOpen(input, idempotencyKey);
+    return this.locked(`open:${idempotencyKey}`, () => this.open(v, idempotencyKey));
+  }
+
+  private validateOpen(input: OpenMemberAccountInput, key: string): OpenSpec {
+    const i = (isRecord(input) ? input : {}) as Partial<Record<keyof OpenMemberAccountInput, unknown>>;
+    const o: Record<string, unknown> = isRecord(i.owner) ? i.owner : {};
+    this.requireKey(key);
+    if (!text(i.subjectId) || i.subjectId.length > MAX.subjectId) return fail('VALIDATION_FAILED', 'subjectId is required and must not be too long');
+    const chapter = parseHomeRef(i.homeRef);
+    if (chapter === undefined) return fail('VALIDATION_FAILED', 'homeRef is not valid');
+    if (!text(o['firstName']) || !text(o['lastName'])) return fail('VALIDATION_FAILED', 'A first and last name are required');
+    if (o['firstName'].length > MAX.name || o['lastName'].length > MAX.name) return fail('VALIDATION_FAILED', 'A name is too long');
+    if (typeof o['email'] !== 'string' || o['email'].length > MAX.email || !EMAIL.test(o['email'])) return fail('VALIDATION_FAILED', 'email is not valid');
+    if (typeof o['mobile'] !== 'string' || !E164.test(o['mobile'])) return fail('VALIDATION_FAILED', 'mobile must be E.164');
+    const dob = o['dateOfBirth'];
+    if (dob !== undefined && (typeof dob !== 'string' || !validDate(dob, this.now()))) return fail('VALIDATION_FAILED', 'dateOfBirth must be a past YYYY-MM-DD date');
+    return {
+      subjectId: i.subjectId,
+      chapter,
+      firstName: o['firstName'].trim(),
+      lastName: o['lastName'].trim(),
+      email: o['email'].toLowerCase(),
+      mobile: o['mobile'],
+      ...(typeof dob === 'string' ? { dateOfBirth: dob } : {}),
+    };
+  }
+
+  private async open(v: OpenSpec, key: string): Promise<OpenedMemberAccount> {
+    const dataMac = this.mac('data', v.firstName, v.lastName, v.email, v.mobile, v.dateOfBirth ?? '');
+    const inputMac = this.mac('open', v.subjectId, v.chapter, dataMac);
+    const keyK = `perdiem:key:${key}`;
+    const subjectMac = this.mac('subject', v.chapter, v.subjectId);
+    const subjectK = `perdiem:subject:${subjectMac}`;
+    const mobileK = `perdiem:mobile:${this.mac('mobile', v.chapter, v.mobile)}`;
+
+    const bound = await this.ledger.get(keyK);
+    if (bound && bound.body !== inputMac) return fail('IDEMPOTENCY_CONFLICT', 'The idempotency key was used with different input');
+    let binding = (await this.ledger.get(subjectK))?.result as Binding | undefined;
+    if (!binding) {
+      const owner = await this.ledger.get(mobileK);
+      if (owner && owner.result !== subjectMac) return fail('DUPLICATE_MOBILE', 'The mobile number belongs to another contact');
+      const contactId = await this.call(() => findOrCreateContact({ client: this.c, chapterId: v.chapter, errors: ERRORS }, v), { refusal: true });
+      binding = { contactId };
+      await this.ledger.put(subjectK, { body: dataMac, result: binding });
+      await this.ledger.put(mobileK, { body: '', result: subjectMac });
+    }
+    const result = await this.resolve(v.chapter, binding, subjectK, dataMac);
+    if (!bound) await this.ledger.put(keyK, { body: inputMac, result: null });
+    return result;
+  }
+
+  /** The contact's and account's current state, creating the account when there is none yet. */
+  private async resolve(chapter: string, binding: Binding, subjectK: string, dataMac: string): Promise<OpenedMemberAccount> {
+    const ownerRef = perDiemRef('o', chapter, binding.contactId);
+    const scope = this.scope(chapter);
+    try {
+      const contact = await this.call(() => this.c.get(chapterPath(chapter, `contacts/${binding.contactId}`)));
+      if (!isRecord(contact.data)) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      const status = low(contact.data['status']);
+      if (status === 'failed') return { ownerRef, status: 'owner_rejected' };
+      // An archived contact, or a status we do not know, takes no account: it is the vendor's trouble, not a state of ours.
+      if (status !== 'active') return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      let accountId = binding.accountId;
+      if (!accountId) {
+        accountId = await this.call(() => createAccount(scope, binding.contactId));
+        binding.accountId = accountId;
+        await this.ledger.put(subjectK, { body: dataMac, result: binding });
+      }
+      const view = await this.call(() => readAccount(scope, accountId));
+      return { ownerRef, accountRef: perDiemRef('d', chapter, accountId), status: view.status };
+    } catch (e) {
+      // An account we just made reading as another product is not an unknown ref of a caller's: it is the vendor.
+      if (e instanceof MemberAccountError && e.code === 'UNKNOWN_ACCOUNT') return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      throw e;
+    }
+  }
+
+  // ---- account ------------------------------------------------------------------------------------------------
+
+  async account(accountRef: string): Promise<MemberAccountView> {
+    const r = parsePerDiemRef('d', accountRef);
+    if (!r) return fail('UNKNOWN_ACCOUNT', 'Unknown account');
+    return this.call(() => readAccount(this.scope(r.chapterId), r.id), { missing: 'UNKNOWN_ACCOUNT' });
+  }
+
+  // ---- move ---------------------------------------------------------------------------------------------------
+
+  async move(input: MoveInput, idempotencyKey: string): Promise<MoveResult> {
+    const v = this.validateMove(input, idempotencyKey);
+    return this.locked(`move:${idempotencyKey}`, () => this.moveOnce(v, idempotencyKey));
+  }
+
+  /** Everything that needs no request: key, amount, memo, shape, refs, in that order. Nothing here claims a key. */
+  private validateMove(input: MoveInput, key: string): MoveSpec {
+    const i = (isRecord(input) ? input : {}) as Partial<Record<keyof MoveInput, unknown>>;
+    this.requireKey(key);
+    const amount = i.amount as Partial<Money> | null | undefined;
+    if (typeof amount !== 'object' || amount === null || typeof amount.minor !== 'bigint' || amount.currency !== 'USD') return fail('VALIDATION_FAILED', 'amount must be USD Money');
+    if (amount.minor <= 0n || amount.minor > SAFE) return fail('VALIDATION_FAILED', 'amount must be above zero and within the safe cent range');
+    if (typeof i.memo !== 'string' || i.memo === '' || i.memo.length > MAX.memo) return fail('VALIDATION_FAILED', 'memo must be text of 1 to 80 characters');
+    const from = this.side(i.fromRef);
+    const to = this.side(i.toRef);
+    const homes = [from, to].filter((s): s is { home: string } => s !== undefined && 'home' in s);
+    const accounts = [from, to].filter((s): s is { chapter: string; account: string } => s !== undefined && 'account' in s);
+    if (homes.length === 2 || accounts.length === 2) return fail('VALIDATION_FAILED', 'A move has exactly one home side');
+    // One home and a malformed ref, or no home at all, or an account of another chapter than the home: the account is unknown to this home.
+    const home = homes[0];
+    const acct = accounts[0];
+    if (!home || !acct || acct.chapter !== home.home) return fail('UNKNOWN_ACCOUNT', 'Unknown account');
+    return { chapter: home.home, accountId: acct.account, toAccount: from !== undefined && 'home' in from, minor: amount.minor, memo: i.memo, fromRef: i.fromRef as string, toRef: i.toRef as string };
+  }
+
+  private side(ref: unknown): Side | undefined {
+    const home = parseHomeRef(ref);
+    if (home !== undefined) return { home };
+    const a = parsePerDiemRef('d', ref);
+    return a ? { chapter: a.chapterId, account: a.id } : undefined;
+  }
+
+  private async moveOnce(v: MoveSpec, key: string): Promise<MoveResult> {
+    const inputMac = this.mac('move', v.fromRef, v.toRef, v.minor.toString(), v.memo);
+    const stateK = `perdiem:move:${key}`;
+    const stored = await this.ledger.get(stateK);
+    if (stored && stored.body !== inputMac) return fail('IDEMPOTENCY_CONFLICT', 'The idempotency key was used with different input');
+    let state = stored?.result as MoveState | undefined;
+    const save = async (s: MoveState): Promise<void> => {
+      state = s;
+      await this.ledger.put(stateK, { body: inputMac, result: s });
+    };
+    if (state?.final) return this.answer(v.chapter, state.final);
+
+    // The account is read BEFORE the key is claimed: an unknown one, or one that is not a per-diem (a wallet), moves nothing and binds nothing.
+    if (!state) await this.call(() => readAccount(this.scope(v.chapter), v.accountId), { missing: 'UNKNOWN_ACCOUNT' });
+    const checking = await this.checking(v.chapter);
+    if (!state) await save({ at: this.now().toISOString() });
+    const s = state as MoveState;
+    const ctx = { chapter: v.chapter, checking, account: v.accountId, toAccount: v.toAccount, minor: v.minor, memo: v.memo };
+
+    // A key that got further than the start: read its payment by id, or read back an unknown outcome before anything is sent again.
+    if (s.paymentId) return this.conclude(ctx, await this.readPayment(v.chapter, s.paymentId), s, save);
+    if (stored) {
+      const hit = await this.readBack(ctx, s.at);
+      if (hit) return this.found(ctx, hit, s, save);
+    }
+    return this.post(ctx, key, s, save);
+  }
+
+  /** The chapter's open checking account, found once per chapter (a chapter with none is PROVIDER_UNAVAILABLE). */
+  private async checking(chapter: string): Promise<string> {
+    const have = this.checkingIds.get(chapter);
+    if (have) return have;
+    const id = await this.call(() => checkingAccountId(this.c, chapter), { missing: 'UNKNOWN_ACCOUNT' });
+    if (!id) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    this.checkingIds.set(chapter, id);
+    return id;
+  }
+
+  /** The one write, and what its answer is. Where it fails decides whether the outcome is known. */
+  private async post(ctx: MoveCtx, key: string, s: MoveState, save: (s: MoveState) => Promise<void>): Promise<MoveResult> {
+    let answer: BookAnswer | undefined;
+    try {
+      answer = (await postBookPayments(this.c, ctx.chapter, [this.item(ctx, key)])).get(0);
+    } catch (e) {
+      // A request that provably never left, or that the vendor refused whole before processing: nothing was booked.
+      if (e instanceof CrowdedApiError && (e.status === 429 || e.isAuth || e.status === 400 || e.status === 422 || e.isMissing)) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      // Anything else after the write may have landed (a timeout, a 5xx, a reset connection, a body we cannot read): read it back.
+      return this.unknown(ctx, s, save);
+    }
+    if (!answer) return this.unknown(ctx, s, save);
+    if (answer.status === 'failed') {
+      if (answer.errorCode?.toUpperCase() === 'DUPLICATE_PAYMENT') return this.unknown(ctx, s, save);
+      const reason = reasonOf(answer.errorCode ?? answer.reasonCode);
+      if (reason) return this.finish(ctx, { status: 'rejected', reason }, save, s);
+      // The vendor does not know the account (it was read a moment ago) or says something we do not map: never guessed.
+      return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    }
+    if (answer.status !== 'success' || !answer.paymentId) return this.unknown(ctx, s, save);
+    const status = low(answer.paymentStatus);
+    if (status === 'sent') return this.finish(ctx, { status: 'sent', paymentId: answer.paymentId }, save, s);
+    const next = { ...s, paymentId: answer.paymentId };
+    await save(next);
+    if (status === 'rejected') {
+      const reason = reasonOf(answer.reasonCode ?? answer.errorCode);
+      return reason ? this.finish(ctx, { status: 'rejected', reason }, save, next) : fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    }
+    return { paymentRef: perDiemRef('p', ctx.chapter, answer.paymentId), status: 'pending' };
+  }
+
+  private item(ctx: MoveCtx, key: string) {
+    return {
+      sourceAccountId: ctx.toAccount ? ctx.checking : ctx.account,
+      destinationAccountId: ctx.toAccount ? ctx.account : ctx.checking,
+      amount: Number(ctx.minor),
+      description: ctx.memo,
+      idempotencyKey: bookWireKey('perdiem:move:', key),
+    };
+  }
+
+  /** The outcome of a post is not known: read the payment back by its description. One hit is `pending`; anything else is unavailable. */
+  private async unknown(ctx: MoveCtx, s: MoveState, save: (s: MoveState) => Promise<void>): Promise<MoveResult> {
+    const hit = await this.readBack(ctx, s.at);
+    return hit ? this.found(ctx, hit, s, save) : fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+  }
+
+  /** A payment found by read-back is ours by match only: remember its id (the next call on the key reads it by id) and answer `pending`, or its rejection. */
+  private async found(ctx: MoveCtx, row: BookRow, s: MoveState, save: (s: MoveState) => Promise<void>): Promise<MoveResult> {
+    const next = { ...s, paymentId: row.id };
+    await save(next);
+    if (FAILED_ROW.has(row.status)) return this.conclude(ctx, row, next, save);
+    return { paymentRef: perDiemRef('p', ctx.chapter, row.id), status: 'pending' };
+  }
+
+  /** What a payment's row says, as an answer to the key: final when sent or rejected for a reason we know, else pending. */
+  private async conclude(ctx: MoveCtx, row: BookRow, s: MoveState, save: (s: MoveState) => Promise<void>): Promise<MoveResult> {
+    if (row.status === 'sent') return this.finish(ctx, { status: 'sent', paymentId: row.id }, save, s);
+    if (FAILED_ROW.has(row.status)) {
+      const reason = reasonOf(row.reasonCode);
+      return reason ? this.finish(ctx, { status: 'rejected', reason }, save, s) : fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    }
+    return { paymentRef: perDiemRef('p', ctx.chapter, row.id), status: 'pending' };
+  }
+
+  private async finish(ctx: MoveCtx, final: Final, save: (s: MoveState) => Promise<void>, s: MoveState): Promise<MoveResult> {
+    await save({ ...s, final });
+    return this.answer(ctx.chapter, final);
+  }
+
+  private answer(chapter: string, f: Final): MoveResult {
+    return f.status === 'sent' ? { paymentRef: perDiemRef('p', chapter, f.paymentId), status: 'sent' } : { status: 'rejected', reason: f.reason };
+  }
+
+  private async readPayment(chapter: string, paymentId: string): Promise<BookRow> {
+    const row = await this.call(() => getBookPayment(this.c, chapter, paymentId));
+    return row ?? fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+  }
+
+  /**
+   * The payment of this move among the chapter's book payments: the description as sent, this source and destination, this amount, created no
+   * earlier than the key's start less the skew. Undefined when none (and the list was read whole). Two hits, or a list cut short with no hit, are
+   * PROVIDER_UNAVAILABLE: a miss that proves nothing must not become a second post.
+   */
+  private async readBack(ctx: MoveCtx, since: string): Promise<BookRow | undefined> {
+    const source = ctx.toAccount ? ctx.checking : ctx.account;
+    const destination = ctx.toAccount ? ctx.account : ctx.checking;
+    const lower = Date.parse(since) - SKEW_MS;
+    return this.call(async () => {
+      const hits: BookRow[] = [];
+      const state = { truncated: false };
+      for await (const row of listBookPayments(this.c, ctx.chapter, { maxPages: READBACK_MAX_PAGES, state })) {
+        // The order is the vendor's, not ours to rely on: an old row is skipped, never the end of the walk.
+        if (row.description !== ctx.memo || row.sourceAccountId !== source || row.destinationAccountId !== destination) continue;
+        if (fromCents(row.amount).minor !== ctx.minor) continue;
+        const at = typeof row.createdAt === 'string' ? Date.parse(row.createdAt) : Number.NaN;
+        if (Number.isNaN(at) || at < lower) continue;
+        hits.push(row);
+      }
+      if (hits.length > 1 || (state.truncated && hits.length === 0)) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      return hits[0];
+    });
+  }
+
+  // ---- moveStatus ---------------------------------------------------------------------------------------------
+
+  async moveStatus(paymentRef: string): Promise<MoveStatusView> {
+    const r = parsePerDiemRef('p', paymentRef);
+    if (!r) return fail('UNKNOWN_ACCOUNT', 'Unknown payment');
+    const row = await this.call(() => getBookPayment(this.c, r.chapterId, r.id), { missing: 'UNKNOWN_ACCOUNT' });
+    if (!row) return fail('UNKNOWN_ACCOUNT', 'Unknown payment');
+    // A payment of this port has the chapter's checking account on one side and a per-diem on the other (not a wallet credit, not a transfer).
+    const checking = await this.checking(r.chapterId);
+    const other = row.sourceAccountId === checking ? row.destinationAccountId : row.destinationAccountId === checking ? row.sourceAccountId : undefined;
+    if (other === undefined || other === checking || !/^[A-Za-z0-9_-]{1,64}$/.test(other)) return fail('UNKNOWN_ACCOUNT', 'Unknown payment');
+    await this.call(() => readAccount(this.scope(r.chapterId), other), { missing: 'UNKNOWN_ACCOUNT' });
+    if (row.status === 'sent') return { status: 'sent' };
+    if (FAILED_ROW.has(row.status)) {
+      const reason = reasonOf(row.reasonCode);
+      return { status: 'rejected', ...(reason ? { reason } : {}) };
+    }
+    return { status: 'pending' };
+  }
+
+  // ---- transactions -------------------------------------------------------------------------------------------
+
+  async *transactions(input: { accountRef: string; from: string; to: string }): AsyncGenerator<MemberAccountTransaction> {
+    const r = parsePerDiemRef('d', input?.accountRef);
+    if (!r) return fail('UNKNOWN_ACCOUNT', 'Unknown account');
+    const from = typeof input.from === 'string' ? Date.parse(input.from) : Number.NaN;
+    const to = typeof input.to === 'string' ? Date.parse(input.to) : Number.NaN;
+    if (Number.isNaN(from) || Number.isNaN(to)) return fail('VALIDATION_FAILED', 'from and to must be ISO instants');
+    await this.call(() => readAccount(this.scope(r.chapterId), r.id), { missing: 'UNKNOWN_ACCOUNT' });
+    // Buffered whole: an outage on a later page throws before anything is yielded (no partial list).
+    const rows = await this.call(async () => {
+      const out: { at: number; row: MemberAccountTransaction }[] = [];
+      const seen = new Set<string>();
+      const feed = this.c.list(chapterPath(r.chapterId, `accounts/${r.id}/transactions`), { 'filter[createdAt][min]': new Date(from).toISOString(), 'filter[createdAt][max]': new Date(to).toISOString() });
+      for await (const raw of feed) {
+        const t = this.toTransaction(r.chapterId, raw);
+        const at = Date.parse(t.postedAt);
+        // The vendor's max is inclusive and our `to` is not; its min we repeat, as a guard.
+        if (at < from || at >= to || seen.has(t.transactionRef)) continue;
+        if (out.length >= MAX_ROWS) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+        seen.add(t.transactionRef);
+        out.push({ at, row: t });
+      }
+      // Newest last. The sort is stable, so rows of one instant keep the vendor's order.
+      return out.sort((a, b) => a.at - b.at).map((x) => x.row);
+    });
+    yield* rows;
+  }
+
+  private toTransaction(chapter: string, row: unknown): MemberAccountTransaction {
+    if (!isRecord(row)) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    const id = idOf(row['id']);
+    const direction = low(row['direction']);
+    const created = typeof row['createdAt'] === 'string' ? new Date(row['createdAt']) : undefined;
+    if (id === undefined || (direction !== 'credit' && direction !== 'debit') || !created || Number.isNaN(created.getTime())) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    const amount = fromCents(row['amount']);
+    if (amount.minor <= 0n) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    // The two events of one book payment (one per account) share a `transactionId`: the payment's id (UNCONFIRMED, ADR-019).
+    const payment = idOf(row['transactionId']);
+    return {
+      transactionRef: `t:${chapter}:${id}`,
+      ...(payment !== undefined ? { paymentRef: perDiemRef('p', chapter, payment) } : {}),
+      kind: direction,
+      amount,
+      postedAt: created.toISOString(),
+      // The vendor's text: untrusted, passed through as data only.
+      memo: typeof row['title'] === 'string' ? row['title'] : '',
+    };
+  }
+}
+
+/** A vendor id as a string that is a safe path segment, or undefined (a string or a number; anything else is not an id). */
+function idOf(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v : typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : undefined;
+  return s !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(s) ? s : undefined;
+}
