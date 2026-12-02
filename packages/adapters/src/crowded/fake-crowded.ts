@@ -35,20 +35,28 @@
 // consolidated"), not a verified one. A release over the pool answers 201 `Rejected` / `InsufficientFunds`; the key is a UUID v4 and a
 // repeat of the same body replays the first answer. `loseNextResponse()` also drops the answer of the next release (it is processed).
 // `autoSettlePendingBook = true` settles a Pending book payment at the start of the second request after it (it then moves its money).
+// Per-diem accounts (T-1167, for the per-diem adapter T-1161; the vendor facts are OWNER-REPORTED and UNCONFIRMED in writing): the bulk account create
+// takes `product: 'perdiem'` beside `wallet`, and a contact may hold one of each. A per-diem account is stored beside the wallets (the same id
+// counter, so every account id is unique in the fake and an id of one chapter is unknown in another), shows `product: 'perdiem'` and an unmasked
+// number, and carries a balance, a hold and a status. A book payment moves money between a chapter's checking account and a per-diem account of
+// the SAME chapter, in both directions; any other pairing (per-diem to wallet, to another chapter's account, checking to checking) is a failed
+// VALIDATION_ERROR item. A per-diem side that is Frozen or Closed fails ACCOUNT_FROZEN or ACCOUNT_CLOSED (a wallet side still fails ACCOUNT_UNAVAILABLE).
+// The fixture emails apply to a contact: `ownerfail@example.test` creates it Failed (with an id), `frozen@example.test` makes its accounts Frozen,
+// `outage@example.test` answers 503. The two transaction rows of one booked payment share a `transactionId`, which is the payment's id.
 import { createHash } from 'node:crypto';
 
 type Json = Record<string, unknown>;
 interface Chapter { id: string; name: string; organizationId: string; parent?: string; ownerStatus?: 'Active' | 'Invited' | 'Failed'; application?: 'FormInProgress' | 'Approved' | 'Denied' | 'AwaitingDocuments' }
 interface Account { id: string; chapterId: string; accountNumber: string; balance: bigint; status: 'Open' | 'Frozen' | 'Closed'; hold: bigint }
 interface Contact { id: number; chapterId: string; firstName: string; lastName: string; mobile: string; email: string; dateOfBirth: string | null; status: 'Active' | 'Failed' | 'Archived'; createdAt: Date }
-interface Wallet { id: number; chapterId: string; contactId: number; status: 'Open' | 'Frozen' | 'Closed'; accountNumber: string; balance: bigint; hold: bigint; createdAt: Date }
+interface Wallet { id: number; chapterId: string; contactId: number; product: 'wallet' | 'perdiem'; status: 'Open' | 'Frozen' | 'Closed'; accountNumber: string; balance: bigint; hold: bigint; createdAt: Date }
 /** A payment on a hosted-collection intent (T-0700). `amount` is gross: the net plus the fee when the payer covered it. */
 interface IntentPayment { id: string; method: 'Card' | 'Ach'; status: 'Pending' | 'Processing' | 'Succeeded' | 'Failed' | 'Returned' | 'Refunded' | 'Cancelled'; amount: bigint; fee: bigint; feeCovered: boolean; createdAt: Date; updatedAt: Date }
 /** A book payment (T-0719). `source` and `dest` are account ids as strings: the chapter checking account's id or a wallet's number. */
 interface BookPayment { id: string; chapterId: string; key: string; source: string; dest: string; amount: bigint; description: string; status: 'sent' | 'failed' | 'pending'; reasonCode?: string; createdAt: Date; settleAfter?: number }
 /** A release of held collection funds (T-0741). */
 interface Release { chapterId: string; amount: bigint; key: string; at: Date }
-interface BookFixture { refuse?: string; status?: 'Rejected' | 'Pending'; lose?: boolean }
+interface BookFixture { refuse?: string; status?: 'Rejected' | 'Pending'; lose?: boolean; settleIn?: number }
 interface Intent { id: string; chapterId: string; collectionId: string; email: string; contactId?: number; amount: bigint; paid?: { id: string; at: Date }; payments: IntentPayment[]; successUrl?: string; failureUrl?: string; payerIp?: string }
 interface Payment { id: string; chapterId: string; method: 'ach'; status: 'pending' | 'processing' | 'sent' | 'returned' | 'canceled' | 'failed'; amount: bigint; counterpartyId: string; addenda: string; key: string; body: string }
 
@@ -98,7 +106,7 @@ export class FakeCrowded {
   private releaseFixture: string | undefined;
   private dropNextResponse = false;
   private armDrop = false;
-  private readonly ledger: { id: string; chapterId: string; accountId: string; direction: 'Credit' | 'Debit'; amount: bigint; title: string; at: Date; collectPaymentId?: string; counterpartyId?: string }[] = [];
+  private readonly ledger: { id: string; chapterId: string; accountId: string; direction: 'Credit' | 'Debit'; amount: bigint; title: string; at: Date; collectPaymentId?: string; counterpartyId?: string; paymentId?: string }[] = [];
   private readonly contacts: Contact[] = [];
   private readonly wallets: Wallet[] = [];
   private contactSeq = 0;
@@ -280,8 +288,9 @@ export class FakeCrowded {
   accountNumber(chapterId: string): string {
     return this.accountOf(chapterId).accountNumber;
   }
-  count(kind: 'organizations' | 'chapters' | 'collections' | 'payments' | 'contacts' | 'accounts' | 'intents'): number {
-    if (kind === 'accounts') return this.wallets.length; // wallet accounts; a chapter's checking account is not counted
+  count(kind: 'organizations' | 'chapters' | 'collections' | 'payments' | 'contacts' | 'accounts' | 'perdiem' | 'intents'): number {
+    if (kind === 'accounts') return this.wallets.filter((w) => w.product === 'wallet').length; // wallet accounts; a chapter's checking account is not counted
+    if (kind === 'perdiem') return this.wallets.filter((w) => w.product === 'perdiem').length;
     if (kind === 'intents') return this.intents.length;
     return this[kind === 'organizations' ? 'orgs' : kind].length;
   }
@@ -310,10 +319,18 @@ export class FakeCrowded {
   contactId(mobile: string): number {
     return this.contactByMobile(mobile).id;
   }
-  walletId(contactId: number): number {
-    const w = this.wallets.find((x) => x.contactId === contactId);
-    if (!w) throw new Error('no wallet');
+  walletId(contactId: number, product: 'wallet' | 'perdiem' = 'wallet'): number {
+    const w = this.wallets.find((x) => x.contactId === contactId && x.product === product);
+    if (!w) throw new Error(`no ${product} account`);
     return w.id;
+  }
+  /** A chapter's checking balance (the home side of a per-diem move, read by a test). */
+  checkingBalance(chapterId: string): bigint {
+    return this.accountOf(chapterId).balance;
+  }
+  /** An account's transaction rows, oldest first: the test's view of what `GET .../accounts/{id}/transactions` lists. `paymentId` is on both rows of a booked payment. */
+  accountRows(accountId: string | number): { direction: 'Credit' | 'Debit'; amount: bigint; title: string; at: Date; paymentId?: string }[] {
+    return this.ledger.filter((t) => t.accountId === String(accountId)).map((t) => ({ direction: t.direction, amount: t.amount, title: t.title, at: t.at, ...(t.paymentId ? { paymentId: t.paymentId } : {}) }));
   }
   freezeAccount(id: number): void {
     this.wallet(id).status = 'Frozen';
@@ -348,9 +365,9 @@ export class FakeCrowded {
   refuseBook(wireKey: string, code: string): void {
     this.bookFixtures.set(wireKey, { ...this.bookFixtures.get(wireKey), refuse: code });
   }
-  /** The wire key's payment is answered `Rejected` (persisted, nothing moves) or `Pending` (persisted, nothing moves yet). */
-  bookStatus(wireKey: string, status: 'Rejected' | 'Pending'): void {
-    this.bookFixtures.set(wireKey, { ...this.bookFixtures.get(wireKey), status });
+  /** The wire key's payment is answered `Rejected` (persisted, nothing moves) or `Pending` (persisted, nothing moves yet). A Pending one settles at the start of the request `settleIn` requests after the create (default 1; 0 is the very next one), when `autoSettlePendingBook` is on. */
+  bookStatus(wireKey: string, status: 'Rejected' | 'Pending', opts: { settleIn?: number } = {}): void {
+    this.bookFixtures.set(wireKey, { ...this.bookFixtures.get(wireKey), status, ...(opts.settleIn !== undefined ? { settleIn: opts.settleIn } : {}) });
   }
   /** The wire key's payment is booked and its item answers with neither a payment id nor a payment status. */
   loseBookAnswer(wireKey: string): void {
@@ -391,8 +408,8 @@ export class FakeCrowded {
     dst.move(p.amount);
     p.status = 'sent';
     const at = this.now();
-    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.source, direction: 'Debit', amount: p.amount, title: p.description, at, counterpartyId: p.dest });
-    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.dest, direction: 'Credit', amount: p.amount, title: p.description, at, counterpartyId: p.source });
+    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.source, direction: 'Debit', amount: p.amount, title: p.description, at, counterpartyId: p.dest, paymentId: p.id });
+    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.dest, direction: 'Credit', amount: p.amount, title: p.description, at, counterpartyId: p.source, paymentId: p.id });
   }
   private settlePending(): void {
     for (const p of this.bookPayments) if (p.status === 'pending' && p.settleAfter !== undefined && p.settleAfter < this.calls.length) this.settleBook(p.id);
@@ -609,7 +626,7 @@ export class FakeCrowded {
       const max = q['filter[createdAt][max]'] ? new Date(q['filter[createdAt][max]']) : undefined;
       const rows = this.ledger
         .filter((t) => t.chapterId === ch.id && t.accountId === accountId && (!min || t.at >= min) && (!max || t.at <= max))
-        .map((t) => ({ id: t.id, accountId: t.accountId, type: 'bookTransaction', direction: t.direction, amount: wire(t.amount), title: t.title, createdAt: t.at.toISOString(), ...(t.collectPaymentId ? { collectPaymentId: t.collectPaymentId } : {}), ...(t.counterpartyId ? { counterparty: { accountId: t.counterpartyId } } : {}) }));
+        .map((t) => ({ id: t.id, accountId: t.accountId, type: 'bookTransaction', direction: t.direction, amount: wire(t.amount), title: t.title, createdAt: t.at.toISOString(), ...(t.collectPaymentId ? { collectPaymentId: t.collectPaymentId } : {}), ...(t.paymentId ? { transactionId: t.paymentId } : {}), ...(t.counterpartyId ? { counterparty: { accountId: t.counterpartyId } } : {}) }));
       return this.page(rows, q);
     }
     if (method === 'POST' && rest === 'subaccounts') {
@@ -721,7 +738,7 @@ export class FakeCrowded {
     return { id: c.id, chapterId: c.chapterId, firstName: c.firstName, lastName: c.lastName, mobile: c.mobile, email: c.email, dateOfBirth: c.dateOfBirth, status: c.status, ...(c.status === 'Failed' ? { error: { message: 'Contact could not be verified', detail: {} } } : { error: null }), createdAt: c.createdAt.toISOString(), updatedAt: c.createdAt.toISOString(), archivedAt: null };
   }
   private walletJson(w: Wallet): Json {
-    return { id: w.id, name: 'Wallet', status: w.status, accountNumber: w.accountNumber, routingNumber: '084106768', currency: 'USD', balance: wire(w.balance), hold: wire(w.hold), available: wire(w.balance - w.hold), contactId: w.contactId, product: 'wallet', createdAt: w.createdAt.toISOString() };
+    return { id: w.id, name: w.product === 'perdiem' ? 'Per diem' : 'Wallet', status: w.status, accountNumber: w.accountNumber, routingNumber: '084106768', currency: 'USD', balance: wire(w.balance), hold: wire(w.hold), available: wire(w.balance - w.hold), contactId: w.contactId, product: w.product, createdAt: w.createdAt.toISOString() };
   }
 
   /** Bulk contact create: each item stands alone. A duplicate mobile or a malformed item is a Failed entry with no id. */
@@ -734,7 +751,7 @@ export class FakeCrowded {
       const bad = (message: string): Json => ({ firstName: it['firstName'], lastName: it['lastName'], mobile, email: it['email'], chapterId: ch.id, status: 'Failed', error: { message, detail: {} } });
       if (!/^\+[1-9]\d{7,14}$/.test(mobile) || !String(it['firstName'] ?? '') || !String(it['lastName'] ?? '') || !String(it['email'] ?? '')) return bad('Invalid contact');
       if (this.contacts.some((c) => c.chapterId === ch.id && c.mobile === mobile)) return bad('Duplicate mobile');
-      const failed = String(it['email']).toLowerCase() === 'rejected@example.test';
+      const failed = ['rejected@example.test', 'ownerfail@example.test'].includes(String(it['email']).toLowerCase());
       const c: Contact = { id: ++this.contactSeq, chapterId: ch.id, firstName: String(it['firstName']), lastName: String(it['lastName']), mobile, email: String(it['email']), dateOfBirth: typeof it['dateOfBirth'] === 'string' ? it['dateOfBirth'] : null, status: failed ? 'Failed' : 'Active', createdAt: this.now() };
       this.contacts.push(c);
       return this.contactJson(c);
@@ -742,7 +759,7 @@ export class FakeCrowded {
     return ok(out, 201);
   }
 
-  /** Bulk account create (wallet only): idempotent on the body `idempotencyKey`, and on a contact that already has the product. */
+  /** Bulk account create (`wallet` or `perdiem`, one of each per contact): idempotent on the body `idempotencyKey`, and on a contact that already has the product. */
   private createAccounts(ch: Chapter, d: Json): Response {
     const items = Array.isArray(d['items']) ? (d['items'] as Json[]) : [];
     if (items.length === 0 || items.length > 10) return err(400, 'Between 1 and 10 items', 'VALIDATION_ERROR');
@@ -754,12 +771,13 @@ export class FakeCrowded {
         if (this.accountProvisionError) return fail(this.accountProvisionError);
         const c = this.contacts.find((x) => x.chapterId === ch.id && String(x.id) === String(contactId));
         if (!c) return fail('CONTACT_NOT_FOUND');
-        if (it['product'] !== 'wallet' || c.status !== 'Active') return fail('PROVISION_FAILED');
-        const have = this.wallets.find((w) => w.contactId === c.id);
-        if (have) return { contactId, accountId: have.id, product: 'wallet', error: false, message: 'Account already exists', accountCreated: false, cardCreated: false };
-        const w: Wallet = { id: ++this.walletSeq, chapterId: ch.id, contactId: c.id, status: c.email.toLowerCase() === 'frozen@example.test' ? 'Frozen' : 'Open', accountNumber: `9000${String(this.n++).padStart(8, '0')}`, balance: 0n, hold: 0n, createdAt: this.now() };
+        const product = it['product'];
+        if ((product !== 'wallet' && product !== 'perdiem') || c.status !== 'Active') return fail('PROVISION_FAILED');
+        const have = this.wallets.find((w) => w.contactId === c.id && w.product === product);
+        if (have) return { contactId, accountId: have.id, product, error: false, message: 'Account already exists', accountCreated: false, cardCreated: false };
+        const w: Wallet = { id: ++this.walletSeq, chapterId: ch.id, contactId: c.id, product, status: c.email.toLowerCase() === 'frozen@example.test' ? 'Frozen' : 'Open', accountNumber: `9000${String(this.n++).padStart(8, '0')}`, balance: 0n, hold: 0n, createdAt: this.now() };
         this.wallets.push(w);
-        return { contactId, accountId: w.id, product: 'wallet', error: false, message: 'Account created successfully', accountCreated: true, cardCreated: false };
+        return { contactId, accountId: w.id, product, error: false, message: 'Account created successfully', accountCreated: true, cardCreated: false };
       });
     // A failure injected by a test is never remembered under the key, so a retry can succeed.
     if (this.accountProvisionError) {
@@ -818,13 +836,13 @@ export class FakeCrowded {
     return ok({ payments: page.map((p) => this.bookJson(p)) }, 200, { limit, offset, count: page.length });
   }
 
-  /** The account an id names in this chapter: the checking account or a wallet. `other` when it exists in another chapter, `none` when nowhere. */
-  private bookAccount(ch: Chapter, id: string): { kind: 'checking' | 'wallet'; balance: bigint; hold: bigint; status: string; move: (delta: bigint) => void } | 'other' | 'none' {
+  /** The account an id names in this chapter: the checking account, a wallet or a per-diem account. `other` when it exists in another chapter, `none` when nowhere. */
+  private bookAccount(ch: Chapter, id: string): { kind: 'checking' | 'wallet' | 'perdiem'; balance: bigint; hold: bigint; status: string; move: (delta: bigint) => void } | 'other' | 'none' {
     const chk = this.accounts.find((a) => a.id === id);
     if (chk) return chk.chapterId !== ch.id ? 'other' : { kind: 'checking', balance: chk.balance, hold: 0n, status: 'Open', move: (delta) => void (chk.balance += delta) };
     const w = this.wallets.find((x) => String(x.id) === id);
     if (!w) return 'none';
-    return w.chapterId !== ch.id ? 'other' : { kind: 'wallet', balance: w.balance, hold: w.hold, status: w.status, move: (delta) => void (w.balance += delta) };
+    return w.chapterId !== ch.id ? 'other' : { kind: w.product, balance: w.balance, hold: w.hold, status: w.status, move: (delta) => void (w.balance += delta) };
   }
 
   private bookRoute(ch: Chapter, d: Json): Response {
@@ -858,7 +876,13 @@ export class FakeCrowded {
     if (src === 'other' || dst === 'other') return fail('VALIDATION_ERROR');
     if (!Number.isInteger(amount) || (amount as number) <= 0 || typeof description !== 'string' || description === '' || description.length > 80) return fail('VALIDATION_ERROR');
     if ((src.kind === 'checking') === (dst.kind === 'checking')) return fail('VALIDATION_ERROR');
-    if (src.status !== 'Open' || dst.status !== 'Open') return fail('ACCOUNT_UNAVAILABLE');
+    if (src.status !== 'Open' || dst.status !== 'Open') {
+      // A per-diem side says which (T-1167); a wallet side keeps the one code the live probe saw.
+      const sides = [src, dst].filter((x) => x.kind === 'perdiem');
+      if (sides.some((x) => x.status === 'Closed')) return fail('ACCOUNT_CLOSED');
+      if (sides.some((x) => x.status === 'Frozen')) return fail('ACCOUNT_FROZEN');
+      return fail('ACCOUNT_UNAVAILABLE');
+    }
     if (fx?.refuse) return fail(fx.refuse);
 
     const minor = cents(amount);
@@ -869,7 +893,7 @@ export class FakeCrowded {
     };
     if (fx?.status === 'Pending') {
       const pending = persist('pending');
-      pending.settleAfter = this.calls.length + 1; // the read of the payment that follows the create still sees it Pending
+      pending.settleAfter = this.calls.length + (fx.settleIn ?? 1); // by default the read of the payment that follows the create still sees it Pending
       return done(pending, false);
     }
     if (fx?.status === 'Rejected' || src.balance - src.hold < minor) return done(persist('failed', 'InsufficientFunds'), false);
@@ -878,8 +902,8 @@ export class FakeCrowded {
     dst.move(minor);
     const p = persist('sent');
     const at = this.now();
-    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.source, direction: 'Debit', amount: minor, title: description, at, counterpartyId: p.dest });
-    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.dest, direction: 'Credit', amount: minor, title: description, at, counterpartyId: p.source });
+    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.source, direction: 'Debit', amount: minor, title: description, at, counterpartyId: p.dest, paymentId: p.id });
+    this.ledger.push({ id: this.id('tx'), chapterId: ch.id, accountId: p.dest, direction: 'Credit', amount: minor, title: description, at, counterpartyId: p.source, paymentId: p.id });
     return done(p, fx?.lose === true);
   }
 
