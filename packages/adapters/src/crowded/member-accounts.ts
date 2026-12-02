@@ -18,6 +18,7 @@
 //   log line or a ref: the mobile, email, name, date of birth, the account number or the routing number (never read at all).
 // - Status is read from the vendor each call: Active contact and Open/Frozen/Closed account; Failed is `rejected`. No retries
 //   here (a 429, a 5xx or a transport error is PROVIDER_UNAVAILABLE for the calling workflow to retry).
+// The contact, account and failure helpers live in `contact-accounts.ts` (T-1160), shared with the per-diem adapter; this class passes `wallet`.
 // Open question (not decided here): a member whose contact is `rejected` cannot re-apply with corrected data; see the card.
 import {
   FundingAccountError,
@@ -25,14 +26,14 @@ import {
   type EnsuredAccount,
   type FundingAccountErrorCode,
   type FundingAccountPort,
-  type FundingAccountStatus,
   type FundingAccountView,
   type FundingChapterView,
   type FundingTransaction,
 } from '@kesher/ports';
-import { CrowdedApiError, type CrowdedClient } from './client.ts';
+import type { CrowdedClient } from './client.ts';
 import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
-import { E164, EMAIL, fromCents, fundingRef, isRecord, low, macOf, parseFundingRef, str, text, USD, uuidFromKey, validDate } from './map.ts';
+import { callCrowded, chapterPath, createAccount, findOrCreateContact, readAccount, type AccountScope, type ContactErrors, type ContactFailureCode } from './contact-accounts.ts';
+import { E164, EMAIL, fromCents, fundingRef, isRecord, low, macOf, parseFundingRef, str, text, validDate } from './map.ts';
 
 export interface CrowdedMemberAccountsOptions {
   client: CrowdedClient;
@@ -58,11 +59,16 @@ const fail = (code: FundingAccountErrorCode, message: string): never => {
   throw new FundingAccountError(code, message);
 };
 
-const ACCOUNT_STATUS: Record<string, FundingAccountStatus> = { open: 'open', frozen: 'frozen', closed: 'closed' };
+const ERRORS: ContactErrors = {
+  isOwn: (e) => e instanceof FundingAccountError,
+  make: (code, message) => new FundingAccountError(code, message),
+};
 
 export class CrowdedMemberAccounts implements FundingAccountPort {
   private readonly c: CrowdedClient;
   private readonly chapterId: string;
+  /** The shared helpers' scope: this chapter, product `wallet`, this adapter's error class. */
+  private readonly scope: AccountScope;
   private readonly key: string;
   private readonly ledger: KeyLedger;
   private readonly now: () => Date;
@@ -72,6 +78,7 @@ export class CrowdedMemberAccounts implements FundingAccountPort {
     if (!/^[A-Za-z0-9_-]+$/.test(opts.chapterId ?? '')) throw new Error('CrowdedMemberAccounts needs the platform chapterId');
     this.c = opts.client;
     this.chapterId = opts.chapterId;
+    this.scope = { client: opts.client, chapterId: opts.chapterId, errors: ERRORS, product: 'wallet' };
     this.key = opts.hmacKey;
     this.ledger = guardLedger(opts.ledger ?? new InMemoryKeyLedger(), () => fail('PROVIDER_UNAVAILABLE', 'The funding provider is not available'));
     this.now = opts.now ?? (() => new Date());
@@ -84,26 +91,13 @@ export class CrowdedMemberAccounts implements FundingAccountPort {
     return macOf(this.key, scope, parts);
   }
 
-  /**
-   * Maps every failure to the port's closed set with fixed text (Crowded's own message can echo what we sent). `missing` is the
-   * code for a 404; `refusal` maps a 400 or 422 to VALIDATION_FAILED (only a create has input the vendor can refuse).
-   */
-  private async call<T>(fn: () => Promise<T>, opts: { missing?: FundingAccountErrorCode; refusal?: boolean } = {}): Promise<T> {
-    try {
-      return await fn();
-    } catch (e) {
-      if (e instanceof FundingAccountError) throw e;
-      if (e instanceof CrowdedApiError) {
-        if (e.isMissing && opts.missing) throw new FundingAccountError(opts.missing, 'Unknown account');
-        if (opts.refusal && (e.status === 400 || e.status === 422)) throw new FundingAccountError('VALIDATION_FAILED', 'The funding provider refused the member details');
-      }
-      // Transport, auth, 429, 5xx, a malformed answer and anything unforeseen all fail secure.
-      throw new FundingAccountError('PROVIDER_UNAVAILABLE', 'The funding provider is not available');
-    }
+  /** The shared failure mapper with this adapter's error class (see `callCrowded`). */
+  private call<T>(fn: () => Promise<T>, opts: { missing?: ContactFailureCode; refusal?: boolean } = {}): Promise<T> {
+    return callCrowded(ERRORS, fn, opts);
   }
 
   private path(rest: string): string {
-    return `/chapters/${this.chapterId}/${rest}`;
+    return chapterPath(this.chapterId, rest);
   }
 
   // ---- ensureAccount ------------------------------------------------------------------------------------------
@@ -125,7 +119,7 @@ export class CrowdedMemberAccounts implements FundingAccountPort {
     if (!binding) {
       const owner = await this.ledger.get(mobileK);
       if (owner && owner.result !== v.partyId) return fail('DUPLICATE_MOBILE', 'The mobile number belongs to another contact');
-      const contactId = await this.call(() => this.findOrCreateContact(v), { refusal: true });
+      const contactId = await this.call(() => findOrCreateContact(this.scope, v), { refusal: true });
       binding = { contactId };
       party = { body: dataMac, result: binding };
       await this.ledger.put(partyK, party);
@@ -155,24 +149,6 @@ export class CrowdedMemberAccounts implements FundingAccountPort {
     };
   }
 
-  /** The contact for this mobile: one the vendor already holds, else a new one. Returns its id. */
-  private async findOrCreateContact(v: { firstName: string; lastName: string; email: string; mobile: string; dateOfBirth?: string }): Promise<string> {
-    const found = await this.findContact(v.mobile);
-    if (found) return found;
-    const r = await this.c.post(this.path('contacts'), [{ firstName: v.firstName, lastName: v.lastName, mobile: v.mobile, email: v.email, ...(v.dateOfBirth ? { dateOfBirth: v.dateOfBirth } : {}) }]);
-    const entry = Array.isArray(r.data) ? r.data[0] : undefined;
-    if (isRecord(entry) && entry['id'] !== undefined && entry['id'] !== null) return str(entry['id']);
-    // A Failed entry with no id is the vendor's duplicate-mobile answer (a create that raced ours): adopt the one it holds.
-    return (await this.findContact(v.mobile)) ?? fail('PROVIDER_UNAVAILABLE', 'The funding provider did not create the contact');
-  }
-
-  private async findContact(mobile: string): Promise<string | undefined> {
-    for await (const item of this.c.list(this.path('contacts'), { search: mobile })) {
-      if (isRecord(item) && item['mobile'] === mobile) return str(item['id']);
-    }
-    return undefined;
-  }
-
   /** The contact's and account's current state, creating the wallet account when there is none yet. */
   private async resolve(binding: Binding, partyK: string, dataMac: string): Promise<EnsuredAccount> {
     const contactRef = fundingRef('c', binding.contactId);
@@ -185,45 +161,20 @@ export class CrowdedMemberAccounts implements FundingAccountPort {
 
     let accountId = binding.accountId;
     if (!accountId) {
-      accountId = await this.createAccount(binding.contactId);
+      accountId = await createAccount(this.scope, binding.contactId);
       binding.accountId = accountId;
       await this.ledger.put(partyK, { body: dataMac, result: binding });
     }
-    const view = await this.readAccount(accountId);
+    const view = await readAccount(this.scope, accountId);
     return { contactRef, accountRef: fundingRef('a', accountId), status: view.status };
-  }
-
-  private async createAccount(contactId: string): Promise<string> {
-    const r = await this.c.post(this.path('accounts'), { items: [{ contactId, product: 'wallet', withDigitalCard: false }], idempotencyKey: uuidFromKey(`funding-wallet:${contactId}`) });
-    const res = isRecord(r.data) && Array.isArray(r.data['results']) ? r.data['results'][0] : undefined;
-    if (!isRecord(res) || res['error'] === true) return fail('PROVIDER_UNAVAILABLE', 'The funding provider could not provision the account');
-    if (res['accountId'] !== undefined && res['accountId'] !== null) return str(res['accountId']);
-    // `accountCreated: false` should carry the existing account's id; if it does not, find it by its contact.
-    for await (const a of this.c.list(this.path('accounts'))) {
-      if (isRecord(a) && a['product'] === 'wallet' && String(a['contactId']) === contactId) return str(a['id']);
-    }
-    return fail('PROVIDER_UNAVAILABLE', 'The funding provider did not say which account it made');
   }
 
   // ---- reads --------------------------------------------------------------------------------------------------
 
-  /** A wallet account of this chapter: anything else (another product, another chapter's id, a missing one) is UNKNOWN_ACCOUNT. */
-  private async readAccount(id: string): Promise<FundingAccountView> {
-    const r = await this.c.get(this.path(`accounts/${id}`));
-    const a = r.data;
-    if (!isRecord(a)) return fail('PROVIDER_UNAVAILABLE', 'The funding provider sent an unreadable account');
-    if (low(a['product']) !== 'wallet') return fail('UNKNOWN_ACCOUNT', 'Unknown account');
-    const status = ACCOUNT_STATUS[low(a['status'])];
-    if (!status) return fail('PROVIDER_UNAVAILABLE', 'The funding provider sent an account status we do not know');
-    const balance = fromCents(a['balance'], a['currency']);
-    const hold = fromCents(a['hold'] ?? 0, a['currency']);
-    return { status, balance, hold, available: USD(balance.minor - hold.minor) };
-  }
-
   async account(accountRef: string): Promise<FundingAccountView> {
     const id = parseFundingRef('a', accountRef);
     if (!id) return fail('UNKNOWN_ACCOUNT', 'Unknown account');
-    return this.call(() => this.readAccount(id), { missing: 'UNKNOWN_ACCOUNT' });
+    return this.call(() => readAccount(this.scope, id), { missing: 'UNKNOWN_ACCOUNT' });
   }
 
   async chapter(): Promise<FundingChapterView> {
@@ -241,7 +192,7 @@ export class CrowdedMemberAccounts implements FundingAccountPort {
     const from = Date.parse(input.from);
     const to = Date.parse(input.to);
     if (Number.isNaN(from) || Number.isNaN(to)) return fail('VALIDATION_FAILED', 'from and to must be ISO instants');
-    await this.call(() => this.readAccount(id), { missing: 'UNKNOWN_ACCOUNT' });
+    await this.call(() => readAccount(this.scope, id), { missing: 'UNKNOWN_ACCOUNT' });
     const seen = new Set<string>();
     const rows = this.c.list(this.path(`accounts/${id}/transactions`), { 'filter[createdAt][min]': new Date(from).toISOString(), 'filter[createdAt][max]': new Date(to).toISOString() });
     for (;;) {
