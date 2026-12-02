@@ -43,6 +43,14 @@
 // VALIDATION_ERROR item. A per-diem side that is Frozen or Closed fails ACCOUNT_FROZEN or ACCOUNT_CLOSED (a wallet side still fails ACCOUNT_UNAVAILABLE).
 // The fixture emails apply to a contact: `ownerfail@example.test` creates it Failed (with an id), `frozen@example.test` makes its accounts Frozen,
 // `outage@example.test` answers 503. The two transaction rows of one booked payment share a `transactionId`, which is the payment's id.
+// Cards (T-1169, for the card adapter; the five routes are CONFIRMED in the docs, what a repeat does is not): `GET .../cards` (the filter
+// `filter[depositProduct][]`, a comma list or one value; the default shows checking and wallet cards only, as the docs say), `GET .../cards/{id}` (404 for
+// a card of another chapter) and `POST .../cards/{id}/freeze|unfreeze|close|report-lost|report-stolen` with no body and no key. The lifecycle is the docs':
+// freeze only from Active, unfreeze only from Frozen, the three ends only from Active or Frozen; any other POST is a 409 `INVALID_CARD_STATE` (the
+// docs do not say what a repeat answers, so the fake refuses it and an adapter must not rely on it). Answers carry the card's `last4Digits`, `expirationDate`
+// and `contactName` on purpose (an adapter must never pass them on). Controls: `addCard`, `setCardStatus` (any status, `Inactive` and `SuspectedFraud` too),
+// `cardApplied`, and one-shot fixtures per card: `cardOutage` (the next action POST answers 503, nothing applied), `loseCardAnswer` (the next action POST is applied
+// and its answer dropped), `cardRaceBefore` (another actor sets a status just before the next action POST is judged).
 import { createHash } from 'node:crypto';
 
 type Json = Record<string, unknown>;
@@ -51,6 +59,18 @@ interface Account { id: string; chapterId: string; accountNumber: string; balanc
 interface Contact { id: number; chapterId: string; firstName: string; lastName: string; mobile: string; email: string; dateOfBirth: string | null; status: 'Active' | 'Failed' | 'Archived'; createdAt: Date }
 interface Wallet { id: number; chapterId: string; contactId: number; product: 'wallet' | 'perdiem'; status: 'Open' | 'Frozen' | 'Closed'; accountNumber: string; balance: bigint; hold: bigint; createdAt: Date }
 /** A payment on a hosted-collection intent (T-0700). `amount` is gross: the net plus the fee when the payer covered it. */
+type CardStatus = 'Active' | 'Inactive' | 'Frozen' | 'ClosedByCustomer' | 'Stolen' | 'Lost' | 'SuspectedFraud';
+interface Card { id: string; chapterId: string; product: 'wallet' | 'perdiem' | 'checking'; status: CardStatus; type: 'digital' | 'physical'; applied: number }
+interface CardFixture { outage?: boolean; lose?: boolean; race?: CardStatus }
+/** The docs' lifecycle: each action's allowed sources and its result. */
+const CARD_RULES: Record<string, { from: CardStatus[]; to: CardStatus }> = {
+  freeze: { from: ['Active'], to: 'Frozen' },
+  unfreeze: { from: ['Frozen'], to: 'Active' },
+  close: { from: ['Active', 'Frozen'], to: 'ClosedByCustomer' },
+  'report-lost': { from: ['Active', 'Frozen'], to: 'Lost' },
+  'report-stolen': { from: ['Active', 'Frozen'], to: 'Stolen' },
+};
+
 interface IntentPayment { id: string; method: 'Card' | 'Ach'; status: 'Pending' | 'Processing' | 'Succeeded' | 'Failed' | 'Returned' | 'Refunded' | 'Cancelled'; amount: bigint; fee: bigint; feeCovered: boolean; createdAt: Date; updatedAt: Date }
 /** A book payment (T-0719). `source` and `dest` are account ids as strings: the chapter checking account's id or a wallet's number. */
 interface BookPayment { id: string; chapterId: string; key: string; source: string; dest: string; amount: bigint; description: string; status: 'sent' | 'failed' | 'pending'; reasonCode?: string; createdAt: Date; settleAfter?: number }
@@ -112,6 +132,9 @@ export class FakeCrowded {
   private readonly wallets: Wallet[] = [];
   private contactSeq = 0;
   private walletSeq = 0;
+  private readonly cards: Card[] = [];
+  private readonly cardFixtures = new Map<string, CardFixture>();
+  private cardSeq = 0;
   private readonly keys = new Map<string, { body: string; response: Response }>();
   private readonly funded = new Map<string, Json>();
   private readonly subKeys = new Set<string>();
@@ -298,6 +321,83 @@ export class FakeCrowded {
     if (kind === 'perdiem') return this.wallets.filter((w) => w.product === 'perdiem').length;
     if (kind === 'intents') return this.intents.length;
     return this[kind === 'organizations' ? 'orgs' : kind].length;
+  }
+
+  // ---- cards (T-1169) ---------------------------------------------------------------------------------------------
+
+  /** A card in a chapter (default a digital per-diem card, Active). Card ids are numeric strings, unique across chapters. */
+  addCard(chapterId: string, over: { product?: Card['product']; status?: CardStatus; type?: Card['type'] } = {}): string {
+    this.chapter(chapterId);
+    const card: Card = { id: String(900_000 + ++this.cardSeq), chapterId, product: over.product ?? 'perdiem', status: over.status ?? 'Active', type: over.type ?? 'digital', applied: 0 };
+    this.cards.push(card);
+    return card.id;
+  }
+  /** The bank's side: any status, with no action behind it. */
+  setCardStatus(cardId: string, status: CardStatus): void {
+    this.cardOf(cardId).status = status;
+  }
+  cardStatusOf(cardId: string): CardStatus {
+    return this.cardOf(cardId).status;
+  }
+  /** How many action POSTs changed this card. */
+  cardApplied(cardId: string): number {
+    return this.cardOf(cardId).applied;
+  }
+  /** The next action POST on the card answers 503 and applies nothing. */
+  cardOutage(cardId: string): void {
+    this.cardFixture(cardId).outage = true;
+  }
+  /** The next action POST on the card is applied and its answer never arrives (a transport error). */
+  loseCardAnswer(cardId: string): void {
+    this.cardFixture(cardId).lose = true;
+  }
+  /** Another actor sets this status just before the next action POST on the card is judged. */
+  cardRaceBefore(cardId: string, status: CardStatus): void {
+    this.cardFixture(cardId).race = status;
+  }
+  private cardOf(cardId: string): Card {
+    const c = this.cards.find((x) => x.id === cardId);
+    if (!c) throw new Error('no such card');
+    return c;
+  }
+  private cardFixture(cardId: string): CardFixture {
+    this.cardOf(cardId);
+    let f = this.cardFixtures.get(cardId);
+    if (!f) this.cardFixtures.set(cardId, (f = {}));
+    return f;
+  }
+  private cardJson(c: Card): Json {
+    return { cardId: c.id, contactId: '0190a0a0-0000-7000-8000-00000000c0de', contactName: 'Card Holder Example', last4Digits: '4242', accountId: '1', depositProduct: c.product, expirationDate: '2029-08', balance: wire(0n), available: wire(0n), status: c.status, type: c.type, pinStatus: null };
+  }
+  private cardRoute(ch: Chapter, method: string, rest: string, q: Record<string, string>): Response | undefined {
+    let m: RegExpMatchArray | null;
+    if (method === 'GET' && rest === 'cards') {
+      const products = (q['filter[depositProduct][]'] ?? 'checking,wallet').split(',');
+      return this.page(this.cards.filter((c) => c.chapterId === ch.id && products.includes(c.product)).map((c) => this.cardJson(c)), q);
+    }
+    if (!(m = rest.match(/^cards\/([^/]+)(?:\/([a-z-]+))?$/))) return undefined;
+    const card = this.cards.find((c) => c.chapterId === ch.id && c.id === m![1]);
+    if (method === 'GET' && m[2] === undefined) return card ? ok(this.cardJson(card)) : err(404, 'Card not found', undefined, 'NotExistError');
+    const rule = m[2] === undefined ? undefined : CARD_RULES[m[2]];
+    if (method !== 'POST' || !rule) return undefined;
+    if (!card) return err(404, 'Card not found', undefined, 'NotExistError');
+    const fx = this.cardFixtures.get(card.id);
+    if (fx?.outage) {
+      fx.outage = false;
+      return err(503, 'Unavailable');
+    }
+    if (fx?.race) {
+      card.status = fx.race;
+      delete fx.race;
+    }
+    if (!rule.from.includes(card.status)) return err(409, 'The card is not in a state that allows this', 'INVALID_CARD_STATE');
+    card.status = rule.to;
+    card.applied++;
+    if (fx?.lose) {
+      fx.lose = false;
+      this.dropNextResponse = true;
+    }
+    return ok(this.cardJson(card));
   }
 
   // ---- member contacts and wallet accounts (T-0699) -------------------------------------------------------------
@@ -737,6 +837,8 @@ export class FakeCrowded {
       const rows = this.ledger.filter((t) => t.chapterId === ch.id && (!min || t.at >= min) && (!max || t.at <= max)).map((t) => ({ id: t.id, accountId: t.accountId, type: t.counterpartyId ? 'bookTransaction' : 'achTransaction', direction: t.direction, amount: wire(t.amount), title: t.title, createdAt: t.at.toISOString(), ...(t.counterpartyId ? { counterparty: { accountId: t.counterpartyId } } : {}) }));
       return this.page(rows, q);
     }
+    const card = this.cardRoute(ch, method, rest, q);
+    if (card) return card;
     return err(404, 'No such route');
   }
 

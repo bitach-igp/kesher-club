@@ -21,6 +21,7 @@ import { CrowdedClient, SANDBOX_BASE_URL } from './crowded/client.ts';
 import { CrowdedMemberAccounts } from './crowded/member-accounts.ts';
 import { CrowdedMemberSubAccounts } from './crowded/member-sub-accounts.ts';
 import { CrowdedMirror } from './crowded/mirror.ts';
+import { CrowdedMemberCards } from './crowded/member-cards.ts';
 import { CrowdedPerDiemAccounts } from './crowded/per-diem-accounts.ts';
 import { money } from '@kesher/domain';
 import { TwilioNotifyAdapter } from './twilio/twilio.ts';
@@ -213,6 +214,24 @@ describe.skip('Crowded per-diem accounts sandbox', () => {
     const back = await adapter.move({ fromRef: first.accountRef, toRef: home, amount: money(1n, 'USD'), memo: `sandbox back ${unique}` }, `sandbox-back-${unique}`);
     expect(['sent', 'pending']).toContain(back.status);
     expect(typeof (await adapter.account(first.accountRef)).balance.minor).toBe('bigint');
+  });
+});
+
+// Crowded member cards (T-1169): freeze one per-diem card, replay the key, and unfreeze it. REVERSIBLE actions only: close, report-lost and report-stolen
+// are irreversible and are never run here. ALWAYS SKIPPED: no card exists to act on until T-1147 issues one (digital at account open), and the
+// card routes' answers to a repeat are not in the docs. No env gate on purpose, as the per-diem block above (the live workflow's chapter is the platform
+// chapter). To run it by hand, a person changes `describe.skip` to `describe`, points CROWDED_SANDBOX_CHAPTER_ID at the chapter that holds a per-diem
+// card and writes that card's id over `CARD_ID` below (no new environment variable: the sandbox workflow wires each one from a secret); the card ends the run Active.
+const CARD_ID = 'unset';
+describe.skip('Crowded member cards sandbox', () => {
+  it('freezes a per-diem card, a replay of the key sends nothing, and an unfreeze restores it', async () => {
+    const adapter = new CrowdedMemberCards({ client: new CrowdedClient({ baseUrl: crowded.baseUrl, token: crowded.token!, fetch: globalThis.fetch }), hmacKey: randomBytes(32).toString('hex') });
+    const unique = `${Date.now()}${randomInt(1000, 9999)}`;
+    const card = `k:${institutionChapterId}:${CARD_ID}`;
+    expect(await adapter.cardStatus(card)).toEqual({ status: 'active' });
+    expect(await adapter.freezeCard(card, `sandbox-freeze-${unique}`)).toEqual({ status: 'frozen' });
+    expect(await adapter.freezeCard(card, `sandbox-freeze-${unique}`)).toEqual({ status: 'frozen' });
+    expect(await adapter.unfreezeCard(card, `sandbox-unfreeze-${unique}`)).toEqual({ status: 'active' });
   });
 });
 

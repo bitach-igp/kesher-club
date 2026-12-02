@@ -11,3 +11,4 @@ export { CrowdedMirror, type CrowdedMirrorOptions } from './mirror.ts';
 export { bookWireKey, checkingAccountId } from './book.ts';
 export { creditWallet, type CreditDeps, type CreditLoadView } from './credit.ts';
 export { CrowdedPerDiemAccounts, type CrowdedPerDiemAccountsOptions } from './per-diem-accounts.ts';
+export { CrowdedMemberCards, type CrowdedMemberCardsOptions } from './member-cards.ts';
