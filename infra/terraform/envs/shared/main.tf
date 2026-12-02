@@ -234,7 +234,21 @@ module "mail_records" {
   dmarc_policy         = var.dmarc_policy
   dmarc_report_address = var.dmarc_report_address
   dkim                 = var.postmark_dkim
+  ses_identities       = var.ses_identities
   caa_report_address   = var.caa_report_address
+}
+
+# T-1153: the Amazon SES identities of the environments; the zone holds their DKIM CNAMEs and MAIL FROM records. Each environment root
+# (ses_enabled = true) outputs ses_identity; paste that object under its key here and apply, then SES verifies the domain.
+variable "ses_identities" {
+  description = "SES identity DNS by environment (staging, prod): domain, region, mail_from_domain and the three dkim_tokens, as the environment's ses_identity output prints them. Empty writes no SES record."
+  type = map(object({
+    domain           = string
+    region           = string
+    mail_from_domain = string
+    dkim_tokens      = list(string)
+  }))
+  default = {}
 }
 
 resource "aws_route53_query_log" "root" {

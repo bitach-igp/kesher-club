@@ -1,4 +1,4 @@
-# Plan-mode checks for modules/mail-records (T-0057): SPF, DMARC, DKIM, return path and CAA.
+# Plan-mode checks for modules/mail-records (T-0057): SPF, DMARC, DKIM, return path and CAA; and the Amazon SES records (T-1153).
 
 mock_provider "aws" {}
 
@@ -43,6 +43,11 @@ run "defaults_start_dmarc_at_none" {
   assert {
     condition     = one(aws_route53_record.return_path).name == "pm-bounces.kesher.club" && one(one(aws_route53_record.return_path).records) == "pm.mtasv.net"
     error_message = "the Postmark return path is a CNAME"
+  }
+
+  assert {
+    condition     = length(aws_route53_record.ses_dkim) == 0 && length(aws_route53_record.ses_mail_from_mx) == 0 && length(aws_route53_record.ses_mail_from_spf) == 0
+    error_message = "no SES identity, no SES record"
   }
 
   assert {
@@ -116,4 +121,75 @@ run "refuses_a_bad_policy_and_a_bad_report_address" {
   }
 
   expect_failures = [var.dmarc_policy, var.dmarc_report_address]
+}
+
+run "an_ses_identity_publishes_three_dkim_cnames_and_a_mail_from_subdomain_and_leaves_the_apex_spf_alone" {
+  command = plan
+
+  module {
+    source = "./modules/mail-records"
+  }
+
+  variables {
+    ses_identities = {
+      staging = {
+        domain           = "staging.kesher.club"
+        region           = "il-central-1"
+        mail_from_domain = "mail.staging.kesher.club"
+        dkim_tokens      = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"]
+      }
+    }
+  }
+
+  assert {
+    condition     = length(aws_route53_record.ses_dkim) == 3 && aws_route53_record.ses_dkim["staging-1"].type == "CNAME" && aws_route53_record.ses_dkim["staging-1"].name == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb._domainkey.staging.kesher.club" && one(aws_route53_record.ses_dkim["staging-1"].records) == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.dkim.amazonses.com"
+    error_message = "Easy DKIM is three CNAMEs from <token>._domainkey.<domain> to <token>.dkim.amazonses.com"
+  }
+
+  assert {
+    condition     = aws_route53_record.ses_mail_from_mx["staging"].name == "mail.staging.kesher.club" && one(aws_route53_record.ses_mail_from_mx["staging"].records) == "10 feedback-smtp.il-central-1.amazonses.com"
+    error_message = "the MAIL FROM subdomain has an MX to the SES feedback endpoint of the identity's region"
+  }
+
+  assert {
+    condition     = aws_route53_record.ses_mail_from_spf["staging"].name == "mail.staging.kesher.club" && one(aws_route53_record.ses_mail_from_spf["staging"].records) == "v=spf1 include:amazonses.com ~all"
+    error_message = "SES SPF is on the MAIL FROM subdomain"
+  }
+
+  assert {
+    condition     = one(aws_route53_record.spf.records) == "v=spf1 include:spf.mtasv.net ~all" && one(aws_route53_record.return_path).name == "pm-bounces.kesher.club"
+    error_message = "the apex SPF and the Postmark return path are unchanged while Postmark is selectable"
+  }
+}
+
+run "refuses_an_identity_without_three_dkim_tokens" {
+  command = plan
+
+  module {
+    source = "./modules/mail-records"
+  }
+
+  variables {
+    ses_identities = {
+      staging = { domain = "staging.kesher.club", region = "il-central-1", mail_from_domain = "mail.staging.kesher.club", dkim_tokens = ["aaaa", "bbbb"] }
+    }
+  }
+
+  expect_failures = [var.ses_identities]
+}
+
+run "refuses_a_mail_from_domain_outside_the_identity" {
+  command = plan
+
+  module {
+    source = "./modules/mail-records"
+  }
+
+  variables {
+    ses_identities = {
+      staging = { domain = "staging.kesher.club", region = "il-central-1", mail_from_domain = "mail.kesher.club", dkim_tokens = ["aaaa", "bbbb", "cccc"] }
+    }
+  }
+
+  expect_failures = [var.ses_identities]
 }
