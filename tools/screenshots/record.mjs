@@ -176,11 +176,14 @@ async function shoot(page, file, { fullPage = false } = {}) {
 }
 
 /** Opens a route of the member app inside the app: no reload, so the in-memory session stays (nothing links to every screen). */
-const goInApp = (page, to) =>
-  page.evaluate((pathname) => {
+const goInApp = async (page, to) => {
+  const skip = page.getByText('Skip to home');
+  if (await skip.waitFor({ timeout: 12000 }).then(() => true, () => false)) { await skip.click(); await page.waitForTimeout(2500); }
+  return page.evaluate((pathname) => {
     history.pushState({}, '', pathname);
     dispatchEvent(new PopStateEvent('popstate', { state: {} }));
   }, to);
+};
 
 /**
  * Signs the persona in with the seeded passkey, then goes to Home. After sign-in the app replaces the route with `/`
