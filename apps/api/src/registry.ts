@@ -16,6 +16,9 @@ import {
   CROWDED_SIGNATURE_HEADER,
   CrowdedClient,
   CrowdedInstitutionBankingAdapter,
+  CrowdedMemberAccounts,
+  CrowdedMemberSubAccounts,
+  CrowdedMirror,
   crowdedHeaderValue,
   createEumSmsClient,
   createSesClient,
@@ -52,6 +55,10 @@ import {
   type OrgIdPPort,
   type Market,
   type ProviderRegistry,
+  isFundingAccountPort,
+  isMemberSubAccountPort,
+  isMirrorPort,
+  PORTS,
 } from '@kesher/ports';
 import { SimulatorHost } from '@kesher/simulators';
 import type { SqlClient } from './db.ts';
@@ -219,6 +226,8 @@ export interface ExpoPushOverride {
 }
 
 export interface RegistryOverrides {
+  /** The process's `APP_ENV` (`overridesFromConfig` copies it). In `prod`, `createRegistry` refuses a retired binding (T-1149). */
+  appEnv?: string;
   funding?: StripeOverride;
   notifySms?: TwilioSmsOverride | EumSmsOverride;
   notifyEmail?: PostmarkEmailOverride | SesEmailOverride;
@@ -516,12 +525,51 @@ export function createRegistry(
     providers['notify-push'] = 'expo';
   }
   if (Object.keys(routes).length > 0) bindBoth('notify', 'notify-router', new NotifyChannelRouter(routes, simulators.simulators.notify));
+  // T-1149: before metering wraps what resolve returns, so the check sees the bound objects themselves.
+  assertNoRetiredBindings(overrides.appEnv, simulators.registry);
   if (metrics) meterResolve(simulators.registry, metrics);
   return { registry: simulators.registry, simulators, providers };
 }
 
+/**
+ * What ADR-019 retired and production must never bind (T-1149): the three method-exists guards and the three Crowded adapter
+ * classes. ONE list; a capability's binding is refused if it satisfies any entry (the guard, or `instanceof` the class), so a
+ * composite that adds the methods later is caught too. The per-diem pieces (`MemberAccountPort`, `CrowdedPerDiemAccounts`,
+ * `MemberCardPort`) are deliberately not here. Nothing is deleted: outside production these objects still bind.
+ */
+export const RETIRED_BINDINGS: readonly { readonly name: string; readonly port: string; readonly matches: (bound: unknown) => boolean }[] = Object.freeze([
+  { name: 'isFundingAccountPort', port: 'FundingAccountPort', matches: isFundingAccountPort },
+  { name: 'isMemberSubAccountPort', port: 'MemberSubAccountPort', matches: isMemberSubAccountPort },
+  { name: 'isMirrorPort', port: 'MirrorPort', matches: isMirrorPort },
+  { name: 'CrowdedMirror', port: 'MirrorPort', matches: (b: unknown) => b instanceof CrowdedMirror },
+  { name: 'CrowdedMemberAccounts', port: 'FundingAccountPort', matches: (b: unknown) => b instanceof CrowdedMemberAccounts },
+  { name: 'CrowdedMemberSubAccounts', port: 'MemberSubAccountPort', matches: (b: unknown) => b instanceof CrowdedMemberSubAccounts },
+]);
+
+/** Every capability the catalogue lists (`funding`, `billing`, `institution-banking`, ...): the set a binding can be made for. */
+const BINDABLE_CAPABILITIES: readonly string[] = PORTS.map((p) => p.capability);
+
+/**
+ * In production, throws one error naming each capability, market and retired entry (ADR-019); outside production it does nothing.
+ * Pure over `registry.resolve`: it asks every capability in both markets and reads only what is bound. Never quotes a value.
+ */
+export function assertNoRetiredBindings(appEnv: string | undefined, registry: Pick<ProviderRegistry, 'bindingFor' | 'resolve'>): void {
+  if (appEnv !== 'prod') return;
+  const found: string[] = [];
+  for (const capability of BINDABLE_CAPABILITIES) {
+    for (const market of ['US', 'IL'] as const) {
+      if (!registry.bindingFor(capability, market)) continue;
+      const bound = registry.resolve<unknown>(capability, market);
+      for (const entry of RETIRED_BINDINGS) if (entry.matches(bound)) found.push(`capability ${capability} (${market}) is bound to ${entry.name} (${entry.port})`);
+    }
+  }
+  if (found.length > 0) throw new Error(`Production refuses to start: ${found.join('; ')}; ADR-019 retired these, and the per-diem accounts replace them`);
+}
+
 /** The slice of the API and worker config that picks the providers. */
 export interface ProviderConfig {
+  /** Only read to arm the retired-binding check (T-1149); the real config always has it. */
+  APP_ENV?: string | undefined;
   PROVIDER_INSTITUTION_BANKING: 'sim' | 'crowded';
   CROWDED_BASE_URL?: string | undefined;
   CROWDED_API_TOKEN?: Secret | undefined;
@@ -680,13 +728,14 @@ export function overridesFromConfig(config: ProviderConfig, db: SqlClient, warn?
   // `fetch` is the transport for the marketplace and identity adapters (T-0042); tests inject a fake vendor, a process passes none.
   const marketplace = marketplaceOverrides(config, fetch);
   const institutionBanking = crowdedOverride(config, db, warn);
+  const appEnv = config.APP_ENV ? { appEnv: config.APP_ENV } : {};
   if (!institutionBanking) {
     // T-0771 slice 2: the warning reads whether a Crowded binding was declared, not the provider's name. A live setting for a
     // vendor that is not bound binds nothing; say so rather than accept it silently.
     if (config.CROWDED_BINDING === 'live') warn?.(IGNORED_LIVE_BINDING_WARNING);
-    return marketplace;
+    return { ...marketplace, ...appEnv };
   }
-  return { ...marketplace, institutionBanking };
+  return { ...marketplace, institutionBanking, ...appEnv };
 }
 
 /** The Crowded banking override, or `undefined` when the config does not bind Crowded (the one place the choice is read). */

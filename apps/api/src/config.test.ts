@@ -494,6 +494,11 @@ describe('Stripe and notification provider choices (T-0041)', () => {
     }
   });
 
+  it('PROVIDER_FUNDING=crowded is refused today (T-1149): the card that adds it (T-0709, rescoped) must change this test on purpose', () => {
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_FUNDING: 'crowded' })).invalid.join()).toMatch(/PROVIDER_FUNDING/);
+    expect(thrown(() => loadWorkerConfig({ ...env, PROVIDER_FUNDING: 'crowded' })).invalid.join()).toMatch(/PROVIDER_FUNDING/);
+  });
+
   it('takes one or two Stripe webhook secrets, as Secrets, and refuses none, three, a repeat or an empty entry', () => {
     const { choose, keys } = SETS['stripe']!;
     const one = loadApiConfig({ ...env, ...choose, ...keys });
