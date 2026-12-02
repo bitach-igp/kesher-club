@@ -139,6 +139,26 @@ locals {
   }
   # T-1142: the one pilot mailbox for staff alerts (not a secret). Unset (null) passes no key, which the config reads as none.
   staff_alert_env = var.staff_alert_email == null ? tomap({}) : tomap({ STAFF_ALERT_EMAIL = var.staff_alert_email })
+  # T-1152: the AWS notification adapters (SES, End User Messaging SMS) sign with the task IAM role, so their sets are plain values, not
+  # secrets, and pass as environment. A set is passed only for the chosen adapter; a null value is dropped, so a missing one reaches the
+  # config as absent and the process refuses to boot naming the key. The configuration sets are optional and pass whenever set. The
+  # authorisation service (jit) is not given these: it runs notify on sim.
+  notify_plain_env = {
+    for k, v in merge(
+      var.provider_notify_email == "ses" ? tomap({
+        SES_REGION    = var.ses_region
+        SES_FROM      = var.ses_from
+        SES_TEMPLATES = var.ses_templates
+      }) : tomap({}),
+      tomap({ SES_CONFIGURATION_SET = var.ses_configuration_set }),
+      var.provider_notify_sms == "eum-sms" ? tomap({
+        EUM_REGION               = var.eum_region
+        EUM_ORIGINATION_IDENTITY = var.eum_origination_identity
+        EUM_SMS_TEMPLATES        = var.eum_sms_templates
+      }) : tomap({}),
+      tomap({ EUM_CONFIGURATION_SET = var.eum_configuration_set }),
+    ) : k => v if v != null
+  }
   provider_secrets = merge(
     var.provider_esim == "airalo" ? local.adapter_secrets["airalo"] : tomap({}),
     var.provider_insurance == "cover-genius" ? local.adapter_secrets["cover-genius"] : tomap({}),
@@ -482,7 +502,7 @@ module "api" {
   desired_count              = 2
   min_capacity               = 2
   max_capacity               = 8
-  environment                = merge(local.common_env, { SERVICE_ROLE = "api", MARKET = each.value.code }, local.staff_alert_env)
+  environment                = merge(local.common_env, { SERVICE_ROLE = "api", MARKET = each.value.code }, local.staff_alert_env, local.notify_plain_env)
   secrets                    = merge(local.common_secrets, { PROVIDER_WEBHOOK_SECRETS = module.secrets.arns["provider-webhook-secrets"] }, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id
@@ -592,7 +612,7 @@ module "worker" {
   desired_count              = 2
   min_capacity               = 2
   max_capacity               = 6
-  environment                = merge(local.common_env, { SERVICE_ROLE = "worker", MARKET = each.value.code }, local.staff_alert_env)
+  environment                = merge(local.common_env, { SERVICE_ROLE = "worker", MARKET = each.value.code }, local.staff_alert_env, local.notify_plain_env)
   secrets                    = merge(local.common_secrets, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id
@@ -1125,22 +1145,22 @@ variable "provider_funding" {
 }
 
 variable "provider_notify_sms" {
-  description = "Which provider sends SMS: sim or twilio."
+  description = "Which provider sends SMS: sim, twilio or eum-sms (AWS End User Messaging SMS, plain values only)."
   type        = string
   default     = "sim"
   validation {
-    condition     = contains(["sim", "twilio"], var.provider_notify_sms)
-    error_message = "provider_notify_sms must be sim or twilio."
+    condition     = contains(["sim", "twilio", "eum-sms"], var.provider_notify_sms)
+    error_message = "provider_notify_sms must be sim, twilio or eum-sms."
   }
 }
 
 variable "provider_notify_email" {
-  description = "Which provider sends email: sim or postmark."
+  description = "Which provider sends email: sim, postmark or ses (Amazon SES, plain values only)."
   type        = string
   default     = "sim"
   validation {
-    condition     = contains(["sim", "postmark"], var.provider_notify_email)
-    error_message = "provider_notify_email must be sim or postmark."
+    condition     = contains(["sim", "postmark", "ses"], var.provider_notify_email)
+    error_message = "provider_notify_email must be sim, postmark or ses."
   }
 }
 
@@ -1152,4 +1172,55 @@ variable "provider_notify_push" {
     condition     = contains(["sim", "expo"], var.provider_notify_push)
     error_message = "provider_notify_push must be sim or expo."
   }
+}
+
+# T-1152: plain values for the AWS notification adapters; none is a secret (the task IAM role signs). The three required values of an
+# adapter come together or the process refuses to boot, naming the missing keys. Templates are JSON and ride in the container
+# environment, so the config refuses a map over about 8 KB; the configuration sets are optional (T-1154 wants them).
+variable "ses_region" {
+  description = "SES_REGION: the AWS region SES sends from. Required when provider_notify_email = ses."
+  type        = string
+  default     = null
+}
+
+variable "ses_from" {
+  description = "SES_FROM: the verified sender, `club@example.org` or `Kesher <club@example.org>`. Required when provider_notify_email = ses."
+  type        = string
+  default     = null
+}
+
+variable "ses_templates" {
+  description = "SES_TEMPLATES: JSON of template name to { en: { subject, html, text? }, he: { ... } }, under about 8 KB. Required when provider_notify_email = ses."
+  type        = string
+  default     = null
+}
+
+variable "ses_configuration_set" {
+  description = "SES_CONFIGURATION_SET: optional SES configuration set name."
+  type        = string
+  default     = null
+}
+
+variable "eum_region" {
+  description = "EUM_REGION: the AWS region End User Messaging SMS sends from. Required when provider_notify_sms = eum-sms."
+  type        = string
+  default     = null
+}
+
+variable "eum_origination_identity" {
+  description = "EUM_ORIGINATION_IDENTITY: the phone number, sender ID or pool (id or ARN) SMS is sent from. Required when provider_notify_sms = eum-sms."
+  type        = string
+  default     = null
+}
+
+variable "eum_sms_templates" {
+  description = "EUM_SMS_TEMPLATES: JSON of template name to { en: body, he: body }, under about 8 KB. Required when provider_notify_sms = eum-sms."
+  type        = string
+  default     = null
+}
+
+variable "eum_configuration_set" {
+  description = "EUM_CONFIGURATION_SET: optional End User Messaging configuration set name or ARN."
+  type        = string
+  default     = null
 }

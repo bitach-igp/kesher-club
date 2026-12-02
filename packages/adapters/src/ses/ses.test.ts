@@ -3,7 +3,7 @@ import { notifyContract } from '@kesher/ports/contracts';
 import type { Notification } from '@kesher/ports';
 import { SesNotifyAdapter, type SesTemplates } from './ses.ts';
 import type { SesClientLike, SesSendInput } from './client.ts';
-import { createSesClient, wrapSesV2 } from './client.ts';
+import { createSesClient, sesV2Client, wrapSesV2 } from './client.ts';
 
 const named = (name: string, message = 'boom'): Error => Object.assign(new Error(message), { name });
 
@@ -156,6 +156,10 @@ describe('SesNotifyAdapter', () => {
 describe('SES client wrapper', () => {
   it('createSesClient builds from a region alone, without a network call or credentials', () => {
     expect(typeof createSesClient({ region: 'us-east-1' }).sendEmail).toBe('function');
+  });
+
+  it('the SDK client makes one attempt per send, so a lost response is never retried into a second email', async () => {
+    await expect(sesV2Client({ region: 'us-east-1' }).config.maxAttempts()).resolves.toBe(1);
   });
 
   it('wrapSesV2 sends a SendEmail command and returns the message id, or fails when SES returns none', async () => {

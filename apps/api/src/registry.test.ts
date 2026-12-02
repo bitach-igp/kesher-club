@@ -1,6 +1,6 @@
 // T-0659 (REQ-INS-022, REQ-INS-025): the provider registry a process runs on. `sim` binds every port to the
 // simulators; a per-port override binds `institution-banking` to the Crowded adapter and nothing else.
-import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedInstitutionBankingAdapter, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@kesher/adapters';
+import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedInstitutionBankingAdapter, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@kesher/adapters';
 import { generateKeyPairSync } from 'node:crypto';
 import { createMetrics, Secret } from '@kesher/domain';
 import { fixedClock, NotifyError, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@kesher/ports';
@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { handle } from '@kesher/simulators';
 import { simulatorFlagViolations } from './config.ts';
 import type { SqlClient } from './db.ts';
-import { createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, systemClock, type CrowdedBankingOverride } from './registry.ts';
+import { createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, systemClock, type CrowdedBankingOverride, type RegistryOverrides } from './registry.ts';
 
 const BASE = 'https://crowded.test/api/v1';
 const TOKEN = 'crowded-token-do-not-print';
@@ -592,6 +592,99 @@ describe('Stripe and notification bindings (T-0041)', () => {
     const err = thrownBy(() => createRegistry('sandbox', systemClock(), { funding: { provider: 'stripe', secretKey: new Secret(STRIPE_KEY), webhookSecrets: [], planProducts: {} } }));
     expect(err.message).toMatch(/webhook secret/);
     for (const v of NOTIFY_SECRETS) expect(err.message).not.toContain(v);
+  });
+});
+
+// T-1152: SES (email) and AWS End User Messaging SMS (sms) bind by plain values; the task IAM role signs, so no Secret is involved.
+const SES_COPY = { 'money.received': { en: { subject: '{{from}} sent you {{amount}}', html: '<p>{{from}} sent {{amount}}</p>' }, he: { subject: 'כסף מ{{from}}', html: '<p>{{amount}}</p>', text: '{{amount}}' } } };
+const sesSet = { PROVIDER_NOTIFY_EMAIL: 'ses' as const, SES_REGION: 'il-central-1', SES_FROM: 'Kesher <club@kesher.example>', SES_TEMPLATES: SES_COPY };
+const eumSet = { PROVIDER_NOTIFY_SMS: 'eum-sms' as const, EUM_REGION: 'us-east-1', EUM_ORIGINATION_IDENTITY: 'pool-0123456789abcdef', EUM_SMS_TEMPLATES: copy };
+
+describe('AWS notification bindings (T-1152)', () => {
+  /** The overrides the config produced, with the vendor clients swapped for fakes: no AWS call is made. */
+  const withClients = (o: RegistryOverrides, c: { ses?: SesClientLike; eum?: EumSmsClientLike }): RegistryOverrides => ({
+    ...o,
+    ...(o.notifyEmail?.provider === 'ses' && c.ses ? { notifyEmail: { ...o.notifyEmail, client: c.ses } } : {}),
+    ...(o.notifySms?.provider === 'eum-sms' && c.eum ? { notifySms: { ...o.notifySms, client: c.eum } } : {}),
+  });
+  const fakes = () => {
+    const mail: Parameters<SesClientLike['sendEmail']>[0][] = [];
+    const sms: Parameters<EumSmsClientLike['sendTextMessage']>[0][] = [];
+    return { mail, sms, ses: { sendEmail: async (i) => (mail.push(i), { messageId: 'ses_1' }) } satisfies SesClientLike, eum: { sendTextMessage: async (i) => (sms.push(i), { messageId: 'eum_1' }) } satisfies EumSmsClientLike };
+  };
+
+  it('PROVIDER_NOTIFY_EMAIL=ses and PROVIDER_NOTIFY_SMS=eum-sms bind a router for their channel only, and the summary says so', () => {
+    for (const [key, vendor, set] of [['notify-email', 'ses', sesSet], ['notify-sms', 'eum-sms', eumSet]] as const) {
+      const { registry, simulators, providers } = bind({ ...sim, ...set });
+      expect(providers).toEqual({ ...ALL_SIM, [key]: vendor });
+      for (const market of MARKETS) expect(registry.bindingFor('notify', market)).toMatchObject({ mode: 'sandbox' });
+      expect(registry.resolve('notify', 'US')).not.toBe(simulators.simulators.notify);
+    }
+    expect(bind({ ...sim, ...sesSet, ...eumSet }).providers).toEqual({ ...ALL_SIM, 'notify-email': 'ses', 'notify-sms': 'eum-sms' });
+  });
+
+  it('routes email to SES and sms to End User Messaging, passing the identity, sender and configuration set, and the rest to the simulator', async () => {
+    const { mail, sms, ses, eum } = fakes();
+    const overrides = overridesFromConfig({ ...sim, ...sesSet, SES_CONFIGURATION_SET: 'kesher-email', ...eumSet, EUM_CONFIGURATION_SET: 'kesher-sms' }, nodb);
+    expect(overrides.notifyEmail).toMatchObject({ provider: 'ses', region: 'il-central-1', from: 'Kesher <club@kesher.example>', configurationSet: 'kesher-email' });
+    expect(overrides.notifySms).toMatchObject({ provider: 'eum-sms', region: 'us-east-1', originationIdentity: 'pool-0123456789abcdef', configurationSet: 'kesher-sms' });
+    const { registry, simulators } = createRegistry('sandbox', systemClock(), withClients(overrides, { ses, eum }));
+    const port = registry.resolve<NotifyPort>('notify', 'IL');
+    const base = { template: 'money.received', locale: 'en' as const, data: { amount: '$5', from: 'Dani' }, category: 'money' as const };
+    const m = await port.send({ ...base, channel: 'email', to: 'dani@example.com' }, 'route-ses-1');
+    const s = await port.send({ ...base, channel: 'sms', to: '+12025550111' }, 'route-eum-1');
+    expect([m.messageId, s.messageId]).toEqual(['ses_1', 'eum_1']);
+    expect(mail).toHaveLength(1);
+    expect(mail[0]).toMatchObject({ FromEmailAddress: 'Kesher <club@kesher.example>', ConfigurationSetName: 'kesher-email' });
+    expect(sms).toEqual([{ DestinationPhoneNumber: '+12025550111', OriginationIdentity: 'pool-0123456789abcdef', MessageBody: 'Dani sent you $5', MessageType: 'TRANSACTIONAL', ConfigurationSetName: 'kesher-sms' }]);
+    const wa = await port.send({ ...base, channel: 'whatsapp', to: '+12025550111' }, 'route-wa-2');
+    expect(simulators.simulators.notify.sent.map((x) => x.messageId)).toEqual([wa.messageId]);
+    expect((await port.getDelivery('ses_1')).channel).toBe('email');
+    expect((await port.getDelivery('eum_1')).channel).toBe('sms');
+  });
+
+  it('the registry builds the real adapters (no network at construction), and an absent configuration set sends none', async () => {
+    const overrides = overridesFromConfig({ ...sim, ...sesSet, ...eumSet }, nodb);
+    expect(overrides.notifyEmail).not.toHaveProperty('configurationSet');
+    expect(overrides.notifySms).not.toHaveProperty('configurationSet');
+    expect(() => createRegistry('sandbox', systemClock(), overrides)).not.toThrow();
+    const { mail, ses } = fakes();
+    const { registry } = createRegistry('sandbox', systemClock(), withClients(overrides, { ses }));
+    await registry.resolve<NotifyPort>('notify', 'US').send({ channel: 'email', to: 'dani@example.com', template: 'money.received', locale: 'he', data: { amount: '$5', from: 'D' }, category: 'money' }, 'route-ses-he');
+    expect(mail[0]).not.toHaveProperty('ConfigurationSetName');
+    expect(new SesNotifyAdapter({ client: fakes().ses, from: 'a@b.example', templates: SES_COPY })).toBeInstanceOf(SesNotifyAdapter);
+    expect(new EumSmsNotifyAdapter({ client: fakes().eum, originationIdentity: 'x', templates: copy })).toBeInstanceOf(EumSmsNotifyAdapter);
+  });
+
+  it('postmark and twilio still bind next to the other channel on AWS', () => {
+    const { providers } = bind({ ...sim, ...sesSet, ...smsSet });
+    expect(providers).toEqual({ ...ALL_SIM, 'notify-email': 'ses', 'notify-sms': 'twilio' });
+    expect(bind({ ...sim, ...emailSet, ...eumSet }).providers).toEqual({ ...ALL_SIM, 'notify-email': 'postmark', 'notify-sms': 'eum-sms' });
+  });
+
+  it('a partial required set fails closed naming key names only, and the optional configuration set is never named missing', () => {
+    const base = { ...sim, ...sesSet, ...eumSet };
+    const drops: [string, string][] = [
+      ['SES_REGION', 'PROVIDER_NOTIFY_EMAIL=ses'],
+      ['SES_FROM', 'PROVIDER_NOTIFY_EMAIL=ses'],
+      ['SES_TEMPLATES', 'PROVIDER_NOTIFY_EMAIL=ses'],
+      ['EUM_REGION', 'PROVIDER_NOTIFY_SMS=eum-sms'],
+      ['EUM_ORIGINATION_IDENTITY', 'PROVIDER_NOTIFY_SMS=eum-sms'],
+      ['EUM_SMS_TEMPLATES', 'PROVIDER_NOTIFY_SMS=eum-sms'],
+    ];
+    for (const [key, choice] of drops) {
+      const err = thrownBy(() => overridesFromConfig({ ...base, [key]: undefined }, nodb));
+      expect(err.message).toContain(key);
+      expect(err.message).toContain(choice);
+      expect(err.message).not.toMatch(/CONFIGURATION_SET|kesher\.example|pool-0123/);
+    }
+    expect(() => overridesFromConfig(base, nodb)).not.toThrow();
+  });
+
+  it('plain values while the choice stays sim bind nothing', () => {
+    const { providers, registry, simulators } = bind({ ...sim, ...sesSet, ...eumSet, SES_CONFIGURATION_SET: 'x', PROVIDER_NOTIFY_EMAIL: 'sim', PROVIDER_NOTIFY_SMS: 'sim' });
+    expect(providers).toEqual(ALL_SIM);
+    expect(registry.resolve('notify', 'US')).toBe(simulators.simulators.notify);
   });
 });
 

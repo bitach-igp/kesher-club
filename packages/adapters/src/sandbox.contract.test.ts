@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest';
 import { fixedClock } from '@kesher/ports';
 import { notifyContract } from '@kesher/ports/contracts';
 import { ExpoPushNotifyAdapter } from './expo-push/expo-push.ts';
+import { createEumSmsClient } from './eum-sms/client.ts';
+import { EumSmsNotifyAdapter } from './eum-sms/eum-sms.ts';
 import { PostmarkNotifyAdapter } from './postmark/postmark.ts';
+import { createSesClient } from './ses/client.ts';
+import { SesNotifyAdapter } from './ses/ses.ts';
 import { StripeBillingAdapter } from './stripe/billing.ts';
 import { StripeFundingAdapter } from './stripe/funding.ts';
 import { signStripePayload } from './stripe/signature.ts';
@@ -47,6 +51,34 @@ if (enabled && postmark.token && postmark.from && postmark.alias && postmark.to)
   );
 } else {
   describe.skip('NotifyPort contract: postmark sandbox (SANDBOX_CONTRACTS=1 with SANDBOX_POSTMARK_SERVER_TOKEN, _FROM, _ALIAS and _TO)', () => it('skipped', () => undefined));
+}
+
+// T-1152: the AWS adapters. They sign with the default credential chain (a role or profile in the shell running this), so the gate is the
+// region, the sender and one recipient: SES's mailbox simulator (success@simulator.amazonses.com) or a verified address in an SES sandbox
+// account, and an End User Messaging simulator number or a verified destination. Real sends: run by hand against a sandbox account.
+// Read through `awsEnv`, not `env`, on purpose: these two runs are NOT wired into .github/workflows/sandbox-contract.yml (CI has no AWS role
+// to assume yet), and tools/release/sandbox-contract-workflow.test.mjs requires every `env('...')` name here to be a workflow secret.
+const awsEnv = (name: string): string | undefined => env(name);
+const ses = { region: awsEnv('SANDBOX_SES_REGION'), from: awsEnv('SANDBOX_SES_FROM'), to: awsEnv('SANDBOX_SES_TO') };
+if (enabled && ses.region && ses.from && ses.to) {
+  notifyContract(
+    'ses sandbox',
+    () => new SesNotifyAdapter({ client: createSesClient({ region: ses.region! }), from: ses.from!, templates: { 'money.received': { en: { subject: '{{from}} sent you {{amount}}', html: '<p>{{from}} sent you {{amount}}</p>' }, he: { subject: '{{from}} sent you {{amount}}', html: '<p>{{from}} sent you {{amount}}</p>' } } } }),
+    { channel: 'email', goodRecipient: ses.to, badRecipient: BAD },
+  );
+} else {
+  describe.skip('NotifyPort contract: ses sandbox (SANDBOX_CONTRACTS=1 with SANDBOX_SES_REGION, _FROM and _TO, and AWS credentials)', () => it('skipped', () => undefined));
+}
+
+const eum = { region: awsEnv('SANDBOX_EUM_REGION'), identity: awsEnv('SANDBOX_EUM_ORIGINATION_IDENTITY'), to: awsEnv('SANDBOX_EUM_TO') };
+if (enabled && eum.region && eum.identity && eum.to) {
+  notifyContract(
+    'eum-sms sandbox',
+    () => new EumSmsNotifyAdapter({ client: createEumSmsClient({ region: eum.region! }), originationIdentity: eum.identity!, templates: { 'money.received': { en: '{{from}} sent you {{amount}}', he: '{{from}} sent you {{amount}}' } } }),
+    { channel: 'sms', goodRecipient: eum.to, badRecipient: BAD },
+  );
+} else {
+  describe.skip('NotifyPort contract: eum-sms sandbox (SANDBOX_CONTRACTS=1 with SANDBOX_EUM_REGION, _ORIGINATION_IDENTITY and _TO, and AWS credentials)', () => it('skipped', () => undefined));
 }
 
 const expo = { token: env('SANDBOX_EXPO_PUSH_TOKEN'), access: env('SANDBOX_EXPO_ACCESS_TOKEN') };

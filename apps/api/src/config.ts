@@ -143,10 +143,21 @@ export const PROVIDER_PORTS = {
   // T-0041: Stripe backs funding and billing together (one key, one credential set); each notification channel is chosen on its own,
   // and a channel left on `sim` stays on the notify simulator (WhatsApp has no choice yet: notify.whatsapp is off).
   funding: { env: 'PROVIDER_FUNDING', adapters: { stripe: ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PLAN_PRODUCTS'] } },
-  'notify-sms': { env: 'PROVIDER_NOTIFY_SMS', adapters: { twilio: ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_SMS', 'TWILIO_TEMPLATES'] } },
-  'notify-email': { env: 'PROVIDER_NOTIFY_EMAIL', adapters: { postmark: ['POSTMARK_SERVER_TOKEN', 'POSTMARK_FROM', 'POSTMARK_TEMPLATES'] } },
+  // T-1152: the AWS adapters (SES, End User Messaging SMS) sign with the task IAM role, so their sets are plain values: `plain` names
+  // the keys that pass as `KEY = var.<lower>` in the ECS environment and never map to Secrets Manager. It lists the whole set,
+  // required (`adapters`, all-there-or-refused) and optional (the configuration set, accepted alone and while the port stays on sim).
+  'notify-sms': {
+    env: 'PROVIDER_NOTIFY_SMS',
+    adapters: { twilio: ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_SMS', 'TWILIO_TEMPLATES'], 'eum-sms': ['EUM_REGION', 'EUM_ORIGINATION_IDENTITY', 'EUM_SMS_TEMPLATES'] },
+    plain: { 'eum-sms': ['EUM_REGION', 'EUM_ORIGINATION_IDENTITY', 'EUM_SMS_TEMPLATES', 'EUM_CONFIGURATION_SET'] },
+  },
+  'notify-email': {
+    env: 'PROVIDER_NOTIFY_EMAIL',
+    adapters: { postmark: ['POSTMARK_SERVER_TOKEN', 'POSTMARK_FROM', 'POSTMARK_TEMPLATES'], ses: ['SES_REGION', 'SES_FROM', 'SES_TEMPLATES'] },
+    plain: { ses: ['SES_REGION', 'SES_FROM', 'SES_TEMPLATES', 'SES_CONFIGURATION_SET'] },
+  },
   'notify-push': { env: 'PROVIDER_NOTIFY_PUSH', adapters: { expo: ['EXPO_ACCESS_TOKEN', 'EXPO_TEMPLATES'] } },
-} as const satisfies Record<string, { env: string; adapters: Record<string, readonly string[]> }>;
+} as const satisfies Record<string, { env: string; adapters: Record<string, readonly string[]>; plain?: Record<string, readonly string[]> }>;
 
 /** A JSON object of our insurance product codes to XCover policy types. The message never quotes the value. */
 const coverGeniusProducts = () =>
@@ -205,12 +216,35 @@ const localised = (v: unknown): { en: string; he: string } | undefined => {
   return typeof en === 'string' && en !== '' && typeof he === 'string' && he !== '' ? { en, he } : undefined;
 };
 
+/** A `shape` per locale, both present: `{ "en": …, "he": … }` and nothing else. */
+const perLocale = <T>(shape: (v: unknown) => T | undefined) => (v: unknown): { en: T; he: T } | undefined => {
+  if (!isPlain(v) || Object.keys(v).length !== 2) return undefined;
+  const en = shape(v['en']);
+  const he = shape(v['he']);
+  return en !== undefined && he !== undefined ? { en, he } : undefined;
+};
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v !== '';
+/** One SES template: `subject` and `html` required, `text` optional, no other field (a stray `cc` or `from` is a mistake, not copy). */
+const sesTemplate = (v: unknown): { subject: string; html: string; text?: string } | undefined => {
+  if (!isPlain(v) || !Object.keys(v).every((k) => k === 'subject' || k === 'html' || k === 'text')) return undefined;
+  const { subject, html, text } = v;
+  if (!nonEmpty(subject) || !nonEmpty(html) || (text !== undefined && !nonEmpty(text))) return undefined;
+  return { subject, html, ...(text !== undefined ? { text } : {}) };
+};
+
+/** An ECS container environment value is capped, and a task definition as a whole is too: a template map past this is the signal to store the copy elsewhere. */
+const MAX_TEMPLATE_MAP_BYTES = 8192;
+
 /**
  * A JSON object of notification template name to `shape(value)`, with names that are plain own keys. The messages say which rule
  * failed and never quote the value (templates are copy, but the same parser guards every key).
  */
-const templateMap = <T>(what: string, shape: (v: unknown) => T | undefined) =>
+const templateMap = <T>(what: string, shape: (v: unknown) => T | undefined, maxBytes?: number) =>
   z.string().transform((raw, ctx): Record<string, T> => {
+    if (maxBytes !== undefined && Buffer.byteLength(raw) > maxBytes) {
+      ctx.addIssue({ code: 'custom', message: `is ${Buffer.byteLength(raw)} bytes, over the ${maxBytes} byte limit for an ECS environment value; move the templates to a stored set` });
+      return z.NEVER;
+    }
     try {
       const parsed: unknown = JSON.parse(raw);
       if (isPlain(parsed) && Object.keys(parsed).length > 0) {
@@ -248,6 +282,9 @@ const stripePlanProducts = () =>
     ctx.addIssue({ code: 'custom', message: 'must be a JSON object of plan code (lower-case, hyphens) to Stripe product id (prod_…)' });
     return z.NEVER;
   });
+
+/** An AWS region code such as `il-central-1`. */
+const awsRegion = () => z.string().regex(/^[a-z]{2}(?:-[a-z]+){1,2}-\d{1,2}$/, 'must be an AWS region such as il-central-1');
 
 const shared = {
   /**
@@ -312,18 +349,34 @@ const shared = {
   STRIPE_WEBHOOK_SECRET: secretPair().optional(),
   STRIPE_PLAN_PRODUCTS: stripePlanProducts().optional(),
   /** Each notification channel is chosen on its own (T-0041); a channel left on `sim` stays on the notify simulator. */
-  PROVIDER_NOTIFY_SMS: z.enum(['sim', 'twilio']).default('sim'),
+  PROVIDER_NOTIFY_SMS: z.enum(['sim', 'twilio', 'eum-sms']).default('sim'),
   TWILIO_ACCOUNT_SID: secret().optional(),
   TWILIO_AUTH_TOKEN: secret().optional(),
   /** The sending number, E.164. */
   TWILIO_FROM_SMS: z.string().regex(/^\+[1-9]\d{6,14}$/, 'must be an E.164 number').optional(),
   /** Our template name to the message body per locale, with {{var}} placeholders. */
   TWILIO_TEMPLATES: templateMap('{ "en": body, "he": body }', localised).optional(),
-  PROVIDER_NOTIFY_EMAIL: z.enum(['sim', 'postmark']).default('sim'),
+  PROVIDER_NOTIFY_EMAIL: z.enum(['sim', 'postmark', 'ses']).default('sim'),
   POSTMARK_SERVER_TOKEN: secret().optional(),
   POSTMARK_FROM: z.string().regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'must be an email address').optional(),
   /** Our template name to the Postmark template alias per locale. */
   POSTMARK_TEMPLATES: templateMap('{ "en": alias, "he": alias }', localised).optional(),
+  /**
+   * SES and End User Messaging SMS (T-1152): plain values, never secrets (the task IAM role signs). Both template maps travel as ECS
+   * environment values, so each is refused past MAX_TEMPLATE_MAP_BYTES; the configuration-set keys are optional (T-1154 wants them).
+   */
+  SES_REGION: awsRegion().optional(),
+  /** The verified sender: `club@example.org` or `Kesher <club@example.org>`. No line break, so it cannot become a second header. */
+  SES_FROM: z.string().regex(/^(?:[^\s@<>\r\n,;"][^@<>\r\n,;"]*<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/, 'must be an email address, or "Name <address>"').optional(),
+  SES_CONFIGURATION_SET: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'must be a configuration set name (letters, digits, - and _)').optional(),
+  /** Our template name to `{ "en": { subject, html, text? }, "he": { … } }`. */
+  SES_TEMPLATES: templateMap('{ "en": { "subject", "html", "text"? }, "he": { … } }', perLocale(sesTemplate), MAX_TEMPLATE_MAP_BYTES).optional(),
+  EUM_REGION: awsRegion().optional(),
+  /** A phone number, sender ID or pool (id or ARN) to send from. */
+  EUM_ORIGINATION_IDENTITY: z.string().regex(/^[A-Za-z0-9+:/_.-]{1,256}$/, 'must be a phone number, sender ID, or pool id or ARN, with no spaces').optional(),
+  EUM_CONFIGURATION_SET: z.string().regex(/^[A-Za-z0-9_:/.-]{1,256}$/, 'must be a configuration set name or ARN, with no spaces').optional(),
+  /** Our template name to the message body per locale, with {{var}} placeholders. */
+  EUM_SMS_TEMPLATES: templateMap('{ "en": body, "he": body }', localised, MAX_TEMPLATE_MAP_BYTES).optional(),
   PROVIDER_NOTIFY_PUSH: z.enum(['sim', 'expo']).default('sim'),
   EXPO_ACCESS_TOKEN: secret().optional(),
   /** Our template name to `{ "title": { en, he }, "body": { en, he } }`. */

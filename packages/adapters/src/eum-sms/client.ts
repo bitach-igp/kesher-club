@@ -32,7 +32,12 @@ export function wrapEumSms(sdk: EumSmsSender): EumSmsClientLike {
   };
 }
 
+/** The SDK client. One attempt per send: an SDK retry after a lost response could send the SMS twice (SendTextMessage has no idempotency key). */
+export function eumSmsSdkClient(opts: { region: string }): PinpointSMSVoiceV2Client {
+  return new PinpointSMSVoiceV2Client({ region: opts.region, maxAttempts: 1 });
+}
+
 /** Builds the client without a network call; credentials are resolved lazily by the default chain. */
 export function createEumSmsClient(opts: { region: string }): EumSmsClientLike {
-  return wrapEumSms(new PinpointSMSVoiceV2Client({ region: opts.region }));
+  return wrapEumSms(eumSmsSdkClient(opts));
 }

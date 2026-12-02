@@ -301,6 +301,7 @@ const APPLE_KEY = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.
 const RSA_PEM = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 const GOOGLE_SECRET = 'google-secret-do-not-print';
 const AIRALO_SECRET = 'airalo-secret-do-not-print';
+const SES_COPY = '{"auth.otp":{"en":{"subject":"Code","html":"<p>{{code}}</p>","text":"{{code}}"},"he":{"subject":"קוד","html":"<p>{{code}}</p>"}}}';
 const SETS: Record<string, { choose: Record<string, string>; keys: Record<string, string> }> = {
   airalo: {
     choose: { PROVIDER_ESIM: 'airalo' },
@@ -345,6 +346,15 @@ const SETS: Record<string, { choose: Record<string, string>; keys: Record<string
   postmark: {
     choose: { PROVIDER_NOTIFY_EMAIL: 'postmark' },
     keys: { POSTMARK_SERVER_TOKEN: 'postmark-token-do-not-print', POSTMARK_FROM: 'club@kesher.example', POSTMARK_TEMPLATES: '{"auth.otp":{"en":"otp-en","he":"otp-he"}}' },
+  },
+  // T-1152: AWS adapters. Plain values only (the task IAM role signs); the configuration-set keys are optional and not in these sets.
+  ses: {
+    choose: { PROVIDER_NOTIFY_EMAIL: 'ses' },
+    keys: { SES_REGION: 'il-central-1', SES_FROM: 'Kesher <club@kesher.example>', SES_TEMPLATES: SES_COPY },
+  },
+  'eum-sms': {
+    choose: { PROVIDER_NOTIFY_SMS: 'eum-sms' },
+    keys: { EUM_REGION: 'us-east-1', EUM_ORIGINATION_IDENTITY: 'pool-0123456789abcdef', EUM_SMS_TEMPLATES: '{"auth.otp":{"en":"Code {{code}}","he":"קוד {{code}}"}}' },
   },
   expo: {
     choose: { PROVIDER_NOTIFY_PUSH: 'expo' },
@@ -549,6 +559,93 @@ describe('Stripe and notification provider choices (T-0041)', () => {
       expect(JSON.stringify(c)).not.toMatch(/do-not-print/);
       expect(String(c.TWILIO_AUTH_TOKEN)).toBe('[redacted]');
     }
+  });
+});
+
+describe('AWS notification adapters: plain values, SES and End User Messaging SMS (T-1152)', () => {
+  it('accepts ses and eum-sms, keeps postmark and twilio, and refuses a name it does not know', () => {
+    expect(loadApiConfig({ ...env, ...SETS['ses']!.choose, ...SETS['ses']!.keys }).PROVIDER_NOTIFY_EMAIL).toBe('ses');
+    expect(loadWorkerConfig({ ...env, ...SETS['eum-sms']!.choose, ...SETS['eum-sms']!.keys }).PROVIDER_NOTIFY_SMS).toBe('eum-sms');
+    expect(loadApiConfig({ ...env, ...SETS['postmark']!.choose, ...SETS['postmark']!.keys }).PROVIDER_NOTIFY_EMAIL).toBe('postmark');
+    expect(loadApiConfig({ ...env, ...SETS['twilio']!.choose, ...SETS['twilio']!.keys }).PROVIDER_NOTIFY_SMS).toBe('twilio');
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_NOTIFY_EMAIL: 'eum-sms' })).invalid.join()).toMatch(/PROVIDER_NOTIFY_EMAIL/);
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_NOTIFY_SMS: 'ses' })).invalid.join()).toMatch(/PROVIDER_NOTIFY_SMS/);
+  });
+
+  it('the configuration set is optional: never reported missing, accepted alone and while the port stays on sim', () => {
+    for (const [name, key, value] of [['ses', 'SES_CONFIGURATION_SET', 'kesher-email'], ['eum-sms', 'EUM_CONFIGURATION_SET', 'kesher-sms']] as const) {
+      const { choose, keys } = SETS[name]!;
+      expect(loadApiConfig({ ...env, ...choose, ...keys })[key]).toBeUndefined();
+      expect(loadApiConfig({ ...env, ...choose, ...keys, [key]: value })[key]).toBe(value);
+      expect(loadApiConfig({ ...env, [key]: value })[key]).toBe(value);
+      expect(thrown(() => loadApiConfig({ ...env, ...choose, [key]: value })).missing).toEqual(Object.keys(keys));
+    }
+  });
+
+  it('the AWS sets are plain strings, not Secrets, and print as themselves', () => {
+    const c = loadApiConfig({ ...env, ...SETS['ses']!.choose, ...SETS['ses']!.keys, ...SETS['eum-sms']!.choose, ...SETS['eum-sms']!.keys });
+    expect(c.SES_REGION).toBe('il-central-1');
+    expect(c.EUM_ORIGINATION_IDENTITY).toBe('pool-0123456789abcdef');
+    expect(c.SES_TEMPLATES?.['auth.otp']?.he).toEqual({ subject: 'קוד', html: '<p>{{code}}</p>' });
+    expect(c.SES_TEMPLATES?.['auth.otp']?.en.text).toBe('{{code}}');
+    expect(c.EUM_SMS_TEMPLATES?.['auth.otp']).toEqual({ en: 'Code {{code}}', he: 'קוד {{code}}' });
+    expect(Object.getPrototypeOf(c.SES_TEMPLATES)).toBeNull();
+  });
+
+  it('checks the values it can, naming the key and quoting nothing', () => {
+    const bad: [string, Record<string, string>, string][] = [
+      ['ses', { SES_REGION: 'Israel' }, 'SES_REGION'],
+      ['ses', { SES_FROM: 'not an address do-not-print' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'a@b.example\r\nBcc: x@y.example' }, 'SES_FROM'],
+      ['ses', { SES_CONFIGURATION_SET: 'has space do-not-print' }, 'SES_CONFIGURATION_SET'],
+      ['ses', { SES_TEMPLATES: '{"auth.otp":{"en":{"subject":"s","html":"h"}}}' }, 'SES_TEMPLATES'], // no he
+      ['ses', { SES_TEMPLATES: '{"auth.otp":{"he":{"subject":"s","html":"h"}}}' }, 'SES_TEMPLATES'], // no en
+      ['ses', { SES_TEMPLATES: '{"auth.otp":{"en":{"subject":"s","html":"h"},"he":{"subject":"","html":"h"}}}' }, 'SES_TEMPLATES'],
+      ['ses', { SES_TEMPLATES: '{"auth.otp":{"en":{"subject":"s","html":"h","cc":"x"},"he":{"subject":"s","html":"h"}}}' }, 'SES_TEMPLATES'],
+      ['ses', { SES_TEMPLATES: '{"__proto__":{"en":{"subject":"s","html":"h"},"he":{"subject":"s","html":"h"}}}' }, 'SES_TEMPLATES'],
+      ['ses', { SES_TEMPLATES: 'not json do-not-print' }, 'SES_TEMPLATES'],
+      ['eum-sms', { EUM_REGION: 'us_east_1' }, 'EUM_REGION'],
+      ['eum-sms', { EUM_ORIGINATION_IDENTITY: 'has space do-not-print' }, 'EUM_ORIGINATION_IDENTITY'],
+      ['eum-sms', { EUM_CONFIGURATION_SET: 'has space do-not-print' }, 'EUM_CONFIGURATION_SET'],
+      ['eum-sms', { EUM_SMS_TEMPLATES: '{"auth.otp":{"en":"only english"}}' }, 'EUM_SMS_TEMPLATES'],
+      ['eum-sms', { EUM_SMS_TEMPLATES: '{"auth.otp":{"he":"only hebrew"}}' }, 'EUM_SMS_TEMPLATES'],
+      ['eum-sms', { EUM_SMS_TEMPLATES: '{"constructor":{"en":"a","he":"b"}}' }, 'EUM_SMS_TEMPLATES'],
+    ];
+    for (const [name, patch, key] of bad) {
+      const { choose, keys } = SETS[name]!;
+      const e = thrown(() => loadApiConfig({ ...env, ...choose, ...keys, ...patch }));
+      expect(e.invalid.join(), `${name} ${key}`).toMatch(new RegExp(`${key}:`));
+      expect(`${e.message} ${e.invalid.join()}`).not.toContain('do-not-print');
+    }
+    expect(() => loadApiConfig({ ...env, ...SETS['ses']!.choose, ...SETS['ses']!.keys, SES_FROM: 'club@kesher.example' })).not.toThrow();
+  });
+
+  it('refuses a template map over about 8 KB at boot, naming the key and never the copy', () => {
+    const filler = (bytes: number) => 'x'.repeat(bytes);
+    const ses = (html: string) => JSON.stringify({ 'auth.otp': { en: { subject: 's', html }, he: { subject: 's', html } } });
+    const sms = (body: string) => JSON.stringify({ 'auth.otp': { en: body, he: body } });
+    const under = { SES_TEMPLATES: ses(filler(3_500)), EUM_SMS_TEMPLATES: sms(filler(3_500)) };
+    const over = { SES_TEMPLATES: ses(filler(4_500)), EUM_SMS_TEMPLATES: sms(filler(4_500)) };
+    for (const [name, key] of [['ses', 'SES_TEMPLATES'], ['eum-sms', 'EUM_SMS_TEMPLATES']] as const) {
+      const { choose, keys } = SETS[name]!;
+      const u = under[key];
+      const o = over[key];
+      expect(Buffer.byteLength(u)).toBeLessThan(8_192);
+      expect(Buffer.byteLength(o)).toBeGreaterThan(8_192);
+      expect(() => loadApiConfig({ ...env, ...choose, ...keys, [key]: u })).not.toThrow();
+      const e = thrown(() => loadWorkerConfig({ ...env, ...choose, ...keys, [key]: o }));
+      expect(e.invalid.join()).toMatch(new RegExp(`${key}: .*8192`));
+      expect(`${e.message} ${e.invalid.join()}`).not.toContain('xxxx');
+    }
+    // Hebrew counts in bytes (two per letter), as ECS sees it.
+    const he = 'ש'.repeat(2_200);
+    expect(Buffer.byteLength(sms(he))).toBeGreaterThan(8_192);
+    expect(thrown(() => loadApiConfig({ ...env, ...SETS['eum-sms']!.choose, ...SETS['eum-sms']!.keys, EUM_SMS_TEMPLATES: sms(he) })).invalid.join()).toMatch(/EUM_SMS_TEMPLATES/);
+  });
+
+  it('every choice together loads for the API and the worker', () => {
+    const all = { ...env, ...Object.assign({}, ...['stripe', 'twilio', 'ses', 'expo'].map((n) => ({ ...SETS[n]!.choose, ...SETS[n]!.keys }))), ...SETS['eum-sms']!.choose, ...SETS['eum-sms']!.keys };
+    for (const load of [loadApiConfig, loadWorkerConfig]) expect([load(all).PROVIDER_NOTIFY_SMS, load(all).PROVIDER_NOTIFY_EMAIL]).toEqual(['eum-sms', 'ses']);
   });
 });
 

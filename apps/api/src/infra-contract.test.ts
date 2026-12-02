@@ -128,15 +128,53 @@ describe('marketplace and identity providers are opt-in in Terraform (T-0042)', 
         const variable = port.env.toLowerCase();
         expect(hcl, port.env).toMatch(new RegExp(`${port.env}\\s*=\\s*var\\.${variable}\\b`));
         expect(hcl, variable).toMatch(new RegExp(`variable "${variable}" \\{[\\s\\S]*?default\\s*=\\s*"sim"`));
+        const plainKeys = (port as { plain?: Record<string, readonly string[]> }).plain ?? {};
         for (const [adapter, adapterKeys] of Object.entries(port.adapters)) {
+          const plain = new Set(plainKeys[adapter] ?? []);
           const mapped = block(hcl, 'adapter_secrets').slice(block(hcl, 'adapter_secrets').search(new RegExp(`^\\s*"?${adapter}"?\\s*=\\s*tomap`, 'm')));
-          for (const k of adapterKeys) {
+          for (const k of (adapterKeys as readonly string[]).filter((key) => !plain.has(key))) {
             const container = k.toLowerCase().replace(/_/g, '-');
             expect(mapped, k).toMatch(new RegExp(`${k}\\s*=\\s*module\\.secrets\\.arns\\["${container}"\\]`));
             expect(names.has(container), `${container} container`).toBe(true);
           }
         }
       }
+    });
+
+    it(`${file}: plain-value keys (T-1152) ride in the api and worker environment as KEY = var.<lower>, never as a secret, and never reach jit`, () => {
+      const hcl = read(file);
+      const plainEnv = block(hcl, 'notify_plain_env');
+      const secretsBlock = block(hcl, 'adapter_secrets');
+      const names = new Set([...(/names\s*=\s*\[([\s\S]*?)\]/.exec(hcl.slice(hcl.indexOf('module "secrets"')))?.[1] ?? '').matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]!));
+      const wired = Object.values(PROVIDER_PORTS).flatMap((port) => Object.values((port as { plain?: Record<string, readonly string[]> }).plain ?? {}).flat());
+      expect(wired.sort()).toEqual(['EUM_CONFIGURATION_SET', 'EUM_ORIGINATION_IDENTITY', 'EUM_REGION', 'EUM_SMS_TEMPLATES', 'SES_CONFIGURATION_SET', 'SES_FROM', 'SES_REGION', 'SES_TEMPLATES']);
+      for (const k of wired) {
+        const variable = k.toLowerCase();
+        expect(plainEnv, k).toMatch(new RegExp(`\\b${k}\\s*=\\s*var\\.${variable}\\b`));
+        expect(hcl, variable).toMatch(new RegExp(`variable "${variable}" \\{[\\s\\S]*?type\\s*=\\s*string[\\s\\S]*?default\\s*=\\s*null`));
+        // Not a secret: no ECS secret mapping, no Secrets Manager container.
+        expect(hcl, k).not.toMatch(new RegExp(`\\b${k}\\s*=\\s*module\\.secrets\\.arns`));
+        expect(secretsBlock, k).not.toContain(k);
+        expect(names.has(variable.replace(/_/g, '-')), `${k} container`).toBe(false);
+      }
+      // Null values are dropped, so a missing required key reaches the config as absent and boot names it.
+      expect(hcl).toMatch(/notify_plain_env\s*=\s*\{\s*for k, v in merge\([\s\S]*\) : k => v if v != null/);
+      for (const module of ['api', 'worker']) {
+        const body = hcl.slice(hcl.indexOf(`module "${module}" {`), hcl.indexOf('\nmodule "', hcl.indexOf(`module "${module}" {`) + 10));
+        expect(body, `module ${module}`).toMatch(/environment\s*=\s*merge\([^\n]*local\.notify_plain_env\)/);
+      }
+      const jit = hcl.slice(hcl.indexOf('module "jit" {'), hcl.indexOf('\nmodule "', hcl.indexOf('module "jit" {') + 10));
+      expect(jit).not.toMatch(/notify_plain_env/);
+      for (const port of ['PROVIDER_NOTIFY_SMS', 'PROVIDER_NOTIFY_EMAIL']) expect(jit, port).toMatch(new RegExp(`${port}\\s*=\\s*"sim"`));
+    });
+
+    it(`${file}: the notify variable validations allow the AWS adapters and keep postmark and twilio`, () => {
+      const hcl = read(file);
+      const allowed = (variable: string) => /contains\(\[([^\]]*)\]/.exec(hcl.slice(hcl.indexOf(`variable "${variable}"`)))?.[1]?.match(/"([a-z-]+)"/g)?.map((v) => v.replaceAll('"', ''));
+      expect(allowed('provider_notify_email')).toEqual(['sim', 'postmark', 'ses']);
+      expect(allowed('provider_notify_sms')).toEqual(['sim', 'twilio', 'eum-sms']);
+      expect(hcl).toMatch(/provider_notify_email must be sim, postmark or ses/);
+      expect(hcl).toMatch(/provider_notify_sms must be sim, twilio or eum-sms/);
     });
 
     it(`${file}: a sim choice passes the config, the API and worker receive the chosen sets and jit receives none`, () => {
