@@ -26,3 +26,16 @@ Steps (from repo root, PowerShell on Windows unless stated):
 23. docker rm -f kesher-pg
 Expected: step 3 ends with `accepting connections`. Step 5 prints `ok` for every schema, with ledger at 39 migrations. Step 6 reports no pending migrations. Step 7 prints migrations 39, latest 0039 (or the same count as step 5). Step 8 prints `INSERT 0 7`. Step 9 prints `DELETE 1` (an old state, 3 hours, is purged by club_app). Step 10 prints `DELETE 1` (its old used marker too). Step 11 fails with `ERROR:  ops.workflow_marker: an SSO marker may be deleted only after it expired` (a live code, written now; the row is kept). Step 12 fails with the same SSO message (a used marker written 60 minutes ago is younger than 70 minutes, so the used marker of a live code cannot go). Step 13 fails with `ERROR:  ops.workflow_marker: only a failed-owner marker may be deleted` (a credit_outcome marker is never deletable, however old; the trigger, NOT `permission denied`). Step 14 fails with one of the two trigger errors and deletes nothing (the whole statement rolls back). Step 15 fails with the failed-owner message (the trigger applies to the superuser as well). Step 16 fails with the SSO message (the young code, for the superuser as well). Step 17 fails with `permission denied for table workflow_marker`. Step 18 fails with `permission denied for table workflow_marker`. Step 19 prints 5 rows: `credit_outcome` 0004, `sso_code` 0003, `sso_code_used` 0003, `sso_link_start` 0002, `subaccount_owner:crowded` 0005. Step 20 prints `DELETE 1` (a failed-owner marker is still deletable, T-0787 unchanged). Step 21 prints `DELETE 1` (the purge statement of `purgeSsoMarkers` removes only the 3-hour-old link-start row; the 3-hour-old credit_outcome is not selected and the young SSO rows are not old enough). Step 22 prints 3 rows: `credit_outcome` 0004, `sso_code` 0003, `sso_code_used` 0003.
 Report back: the console output of steps 3 and 5 to 22.
+
+## Result
+PASS, every expected outcome, on a fresh postgres:16 (Docker 29.9.3) on Zvi's PC, 2026-12-02 ~02:15 Asia/Jerusalem, at 254d2ff.
+- Step 3: accepting connections. Step 5: `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent. Step 6: `No migration files to execute` for every schema.
+- Step 7: migrations 39, latest 0039. Step 8: `INSERT 0 7`.
+- Steps 9 and 10: `DELETE 1` each (3-hour-old sso_state and sso_state_used purged by club_app).
+- Steps 11 and 12: `ERROR:  ops.workflow_marker: an SSO marker may be deleted only after it expired` (young sso_code; 60-minute sso_code_used).
+- Step 13: `ERROR:  ops.workflow_marker: only a failed-owner marker may be deleted` (credit_outcome, trigger not permission).
+- Step 14: SSO-message error, nothing deleted. Step 15 (superuser): failed-owner message. Step 16 (superuser): SSO message.
+- Steps 17 and 18: `ERROR:  permission denied for table workflow_marker` (update, truncate).
+- Step 19: 5 rows: credit_outcome 0004, sso_code 0003, sso_code_used 0003, sso_link_start 0002, subaccount_owner:crowded 0005.
+- Step 20: `DELETE 1` (failed-owner marker still deletable). Step 21: `DELETE 1` (only the 3-hour sso_link_start).
+- Step 22: 3 rows: credit_outcome 0004, sso_code 0003, sso_code_used 0003. Step 23: container removed.
