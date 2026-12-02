@@ -8,6 +8,7 @@ export * from './apple/index.ts';
 export * from './google/index.ts';
 export * from './expo-push/index.ts';
 export * from './postmark/index.ts';
+export * from './eum-sms/index.ts';
 export * from './ses/index.ts';
 export * from './twilio/index.ts';
 export * from './concierge/index.ts';

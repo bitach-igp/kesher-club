@@ -331,6 +331,9 @@ importers:
 
   packages/adapters:
     dependencies:
+      '@aws-sdk/client-pinpoint-sms-voice-v2':
+        specifier: 3.1170.0
+        version: 3.1170.0
       '@aws-sdk/client-sesv2':
         specifier: 3.1170.0
         version: 3.1170.0
@@ -418,6 +421,10 @@ packages:
   '@asamuzakjp/dom-selector@10.0.3':
     resolution: {integrity: sha512-3+777rEPsOOjoy5/sRmIzHnoRDaLpm3XWY2dmWn/N7f/XwDG0bcpnFaKL3X9FYJUbNwLmpcJC1bUYexJRxsFlw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
+
+  '@aws-sdk/client-pinpoint-sms-voice-v2@3.1170.0':
+    resolution: {integrity: sha512-fBpputJ5wvhAjlxkczOP2scWzHAbj1YE9cmwK/uIoHre2cUB1FMlGQqCJwLKtAMlP+dy6aZlkSokP04HYoaSfw==}
+    engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-sesv2@3.1170.0':
     resolution: {integrity: sha512-a3hlssZv86kSK1/jyz1VS5348NpLkmitN38FzWv6RYR1cyiBk8a1rvo6CyeG1/yPnb0FDWdYST7xYN02vmWfpw==}
@@ -4927,6 +4934,17 @@ snapshots:
       css-tree: 3.2.1
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.5.3
+
+  '@aws-sdk/client-pinpoint-sms-voice-v2@3.1170.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.0
+      '@aws-sdk/credential-provider-node': 3.972.97
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.0
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.8.1
 
   '@aws-sdk/client-sesv2@3.1170.0':
     dependencies:
