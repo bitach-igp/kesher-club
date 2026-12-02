@@ -17,6 +17,10 @@ import {
   CrowdedClient,
   CrowdedInstitutionBankingAdapter,
   crowdedHeaderValue,
+  createEumSmsClient,
+  createSesClient,
+  EumSmsNotifyAdapter,
+  SesNotifyAdapter,
   verifyCrowdedSignature,
   ExpoPushNotifyAdapter,
   PostmarkNotifyAdapter,
@@ -26,8 +30,11 @@ import {
   StripeFundingAdapter,
   TwilioNotifyAdapter,
   verifyStripeSignature,
+  type EumSmsClientLike,
   type ExpoPushOptions,
   type KeyLedger,
+  type SesClientLike,
+  type SesTemplates,
 } from '@kesher/adapters';
 import { guarded, type Metrics, type Secret } from '@kesher/domain';
 import {
@@ -178,6 +185,31 @@ export interface PostmarkEmailOverride {
   fetch?: typeof globalThis.fetch;
 }
 
+/**
+ * Binds the `email` channel of `notify` to Amazon SES (T-1152). Plain values only: the task IAM role signs, so there is no Secret.
+ * `client` is for tests (a fake SES); a process passes none and gets the SDK client for `region`.
+ */
+export interface SesEmailOverride {
+  provider: 'ses';
+  region: string;
+  from: string;
+  /** Optional: none attached when absent (T-1154 wants one for event destinations). */
+  configurationSet?: string;
+  templates: Readonly<SesTemplates>;
+  client?: SesClientLike;
+}
+
+/** Binds the `sms` channel of `notify` to AWS End User Messaging SMS (T-1152); plain values only, `client` as for SES. */
+export interface EumSmsOverride {
+  provider: 'eum-sms';
+  region: string;
+  /** Phone number, sender ID or pool (id or ARN). */
+  originationIdentity: string;
+  configurationSet?: string;
+  templates: Readonly<Record<string, Record<'en' | 'he', string>>>;
+  client?: EumSmsClientLike;
+}
+
 /** Binds the `push` channel of `notify` to the Expo push service. */
 export interface ExpoPushOverride {
   provider: 'expo';
@@ -188,8 +220,8 @@ export interface ExpoPushOverride {
 
 export interface RegistryOverrides {
   funding?: StripeOverride;
-  notifySms?: TwilioSmsOverride;
-  notifyEmail?: PostmarkEmailOverride;
+  notifySms?: TwilioSmsOverride | EumSmsOverride;
+  notifyEmail?: PostmarkEmailOverride | SesEmailOverride;
   notifyPush?: ExpoPushOverride;
   institutionBanking?: CrowdedBankingOverride;
   esim?: AiraloEsimOverride;
@@ -207,8 +239,8 @@ export type ProviderSummary = {
   'federated-idp': 'sim' | 'oidc';
   /** `stripe` backs both `funding` and `billing`. */
   funding: 'sim' | 'stripe';
-  'notify-sms': 'sim' | 'twilio';
-  'notify-email': 'sim' | 'postmark';
+  'notify-sms': 'sim' | 'twilio' | 'eum-sms';
+  'notify-email': 'sim' | 'postmark' | 'ses';
   'notify-push': 'sim' | 'expo';
 };
 
@@ -442,7 +474,15 @@ export function createRegistry(
   // Notification channels (T-0041): one router over the vendors chosen, the simulator for every other channel.
   const routes: Partial<Record<Channel, NotifyPort>> = {};
   const sms = overrides.notifySms;
-  if (sms) {
+  if (sms?.provider === 'eum-sms') {
+    routes.sms = new EumSmsNotifyAdapter({
+      client: sms.client ?? createEumSmsClient({ region: sms.region }),
+      originationIdentity: sms.originationIdentity,
+      templates: { ...sms.templates },
+      ...(sms.configurationSet ? { configurationSet: sms.configurationSet } : {}),
+    });
+    providers['notify-sms'] = 'eum-sms';
+  } else if (sms) {
     routes.sms = new TwilioNotifyAdapter({
       accountSid: sms.accountSid.reveal(),
       authToken: sms.authToken.reveal(),
@@ -453,7 +493,15 @@ export function createRegistry(
     providers['notify-sms'] = 'twilio';
   }
   const email = overrides.notifyEmail;
-  if (email) {
+  if (email?.provider === 'ses') {
+    routes.email = new SesNotifyAdapter({
+      client: email.client ?? createSesClient({ region: email.region }),
+      from: email.from,
+      templates: { ...email.templates },
+      ...(email.configurationSet ? { configurationSet: email.configurationSet } : {}),
+    });
+    providers['notify-email'] = 'ses';
+  } else if (email) {
     routes.email = new PostmarkNotifyAdapter({
       serverToken: email.serverToken.reveal(),
       from: email.from,
@@ -503,15 +551,24 @@ export interface ProviderConfig {
   STRIPE_API_KEY?: Secret | undefined;
   STRIPE_WEBHOOK_SECRET?: readonly Secret[] | undefined;
   STRIPE_PLAN_PRODUCTS?: Record<string, string> | undefined;
-  PROVIDER_NOTIFY_SMS?: 'sim' | 'twilio' | undefined;
+  PROVIDER_NOTIFY_SMS?: 'sim' | 'twilio' | 'eum-sms' | undefined;
   TWILIO_ACCOUNT_SID?: Secret | undefined;
   TWILIO_AUTH_TOKEN?: Secret | undefined;
   TWILIO_FROM_SMS?: string | undefined;
   TWILIO_TEMPLATES?: Record<string, Record<'en' | 'he', string>> | undefined;
-  PROVIDER_NOTIFY_EMAIL?: 'sim' | 'postmark' | undefined;
+  PROVIDER_NOTIFY_EMAIL?: 'sim' | 'postmark' | 'ses' | undefined;
   POSTMARK_SERVER_TOKEN?: Secret | undefined;
   POSTMARK_FROM?: string | undefined;
   POSTMARK_TEMPLATES?: Record<string, Record<'en' | 'he', string>> | undefined;
+  /** T-1152: plain values; the configuration sets are optional and outside the all-or-refused sets. */
+  SES_REGION?: string | undefined;
+  SES_FROM?: string | undefined;
+  SES_CONFIGURATION_SET?: string | undefined;
+  SES_TEMPLATES?: SesTemplates | undefined;
+  EUM_REGION?: string | undefined;
+  EUM_ORIGINATION_IDENTITY?: string | undefined;
+  EUM_CONFIGURATION_SET?: string | undefined;
+  EUM_SMS_TEMPLATES?: Record<string, Record<'en' | 'he', string>> | undefined;
   PROVIDER_NOTIFY_PUSH?: 'sim' | 'expo' | undefined;
   EXPO_ACCESS_TOKEN?: Secret | undefined;
   EXPO_TEMPLATES?: ExpoPushOptions['templates'] | undefined;
@@ -596,6 +653,16 @@ function marketplaceOverrides(config: ProviderConfig, fetch?: typeof globalThis.
     const { POSTMARK_SERVER_TOKEN: serverToken, POSTMARK_FROM: from, POSTMARK_TEMPLATES: templates } = config;
     if (!serverToken || !from || !templates) throw new Error(needs('PROVIDER_NOTIFY_EMAIL=postmark', { POSTMARK_SERVER_TOKEN: serverToken, POSTMARK_FROM: from, POSTMARK_TEMPLATES: templates }));
     out.notifyEmail = { provider: 'postmark', serverToken, from, templates, ...transport };
+  }
+  if (config.PROVIDER_NOTIFY_SMS === 'eum-sms') {
+    const { EUM_REGION: region, EUM_ORIGINATION_IDENTITY: originationIdentity, EUM_SMS_TEMPLATES: templates, EUM_CONFIGURATION_SET: configurationSet } = config;
+    if (!region || !originationIdentity || !templates) throw new Error(needs('PROVIDER_NOTIFY_SMS=eum-sms', { EUM_REGION: region, EUM_ORIGINATION_IDENTITY: originationIdentity, EUM_SMS_TEMPLATES: templates }));
+    out.notifySms = { provider: 'eum-sms', region, originationIdentity, templates, ...(configurationSet ? { configurationSet } : {}) };
+  }
+  if (config.PROVIDER_NOTIFY_EMAIL === 'ses') {
+    const { SES_REGION: region, SES_FROM: from, SES_TEMPLATES: templates, SES_CONFIGURATION_SET: configurationSet } = config;
+    if (!region || !from || !templates) throw new Error(needs('PROVIDER_NOTIFY_EMAIL=ses', { SES_REGION: region, SES_FROM: from, SES_TEMPLATES: templates }));
+    out.notifyEmail = { provider: 'ses', region, from, templates, ...(configurationSet ? { configurationSet } : {}) };
   }
   if (config.PROVIDER_NOTIFY_PUSH === 'expo') {
     const { EXPO_ACCESS_TOKEN: accessToken, EXPO_TEMPLATES: templates } = config;

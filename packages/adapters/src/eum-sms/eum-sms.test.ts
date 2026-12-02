@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { notifyContract } from '@kesher/ports/contracts';
 import type { Notification } from '@kesher/ports';
 import { EumSmsNotifyAdapter, smsSegments, type EumSmsTemplates } from './eum-sms.ts';
-import { createEumSmsClient, wrapEumSms, type EumSmsClientLike, type EumSmsSendInput } from './client.ts';
+import { createEumSmsClient, eumSmsSdkClient, wrapEumSms, type EumSmsClientLike, type EumSmsSendInput } from './client.ts';
 
 const GOOD = '+972501234567';
 const OUTAGE = '+972509999999';
@@ -61,6 +61,14 @@ describe('EumSmsNotifyAdapter', () => {
     down = false;
     await expect(flaky.send(n(), 'key-retry-123')).resolves.toMatchObject({ messageId: 'm-ok', status: 'sent' });
     expect(sent).toHaveLength(1);
+  });
+
+  it('refuses a category that is not one of ours, including an inherited name, before anything is sent', async () => {
+    const { adapter, calls } = make();
+    for (const category of ['constructor', 'toString', '__proto__', 'nope']) {
+      await expect(adapter.send(n({ category: category as Notification['category'] }), `key-bad-cat-${category}`)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    }
+    expect(calls).toHaveLength(0);
   });
 
   it('reaches the client with the origination identity, a rendered body and the right message type per category', async () => {
@@ -188,6 +196,10 @@ describe('smsSegments', () => {
 describe('End User Messaging SMS client wrapper', () => {
   it('createEumSmsClient builds from a region alone, without a network call or credentials', () => {
     expect(typeof createEumSmsClient({ region: 'us-east-1' }).sendTextMessage).toBe('function');
+  });
+
+  it('the SDK client makes one attempt per send, so a lost response is never retried into a second SMS', async () => {
+    await expect(eumSmsSdkClient({ region: 'us-east-1' }).config.maxAttempts()).resolves.toBe(1);
   });
 
   it('wrapEumSms sends a SendTextMessage command and returns the message id, or fails when none comes back', async () => {

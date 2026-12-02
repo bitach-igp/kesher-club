@@ -93,6 +93,7 @@ export class EumSmsNotifyAdapter implements NotifyPort {
     const perLocale = Object.hasOwn(this.opts.templates, n.template) ? this.opts.templates[n.template] : undefined;
     const body = perLocale && Object.hasOwn(perLocale, n.locale) ? perLocale[n.locale] : undefined;
     if (body === undefined) throw new NotifyError('VALIDATION_FAILED', `Unknown template ${n.template}`);
+    if (!Object.hasOwn(MESSAGE_TYPE, n.category)) throw new NotifyError('VALIDATION_FAILED', 'Unknown category');
     const prior = this.attempts.get(idempotencyKey);
     if (prior) return prior;
     // Kept for good on success or a failed delivery (a replay returns it); dropped on an error so a retry sends.

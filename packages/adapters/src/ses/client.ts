@@ -36,7 +36,12 @@ export function wrapSesV2(sdk: SesV2Sender): SesClientLike {
   };
 }
 
+/** The SDK client. One attempt per send: an SDK retry after a lost response could send the email twice (SendEmail has no idempotency key). */
+export function sesV2Client(opts: { region: string }): SESv2Client {
+  return new SESv2Client({ region: opts.region, maxAttempts: 1 });
+}
+
 /** Builds the client without a network call; credentials are resolved lazily by the default chain. */
 export function createSesClient(opts: { region: string }): SesClientLike {
-  return wrapSesV2(new SESv2Client({ region: opts.region }));
+  return wrapSesV2(sesV2Client(opts));
 }
