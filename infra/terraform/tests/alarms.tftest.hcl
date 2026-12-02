@@ -107,8 +107,39 @@ run "every_alert_row_has_an_alarm_naming_its_run" {
   }
 
   assert {
+    condition     = anytrue([for d in output.alarm_descriptions : strcontains(d, "Staff SSO link written") && strcontains(d, "RUN-11")])
+    error_message = "the alert table row Staff SSO link written needs an alarm whose description names it and RUN-11"
+  }
+
+  assert {
+    condition     = anytrue([for d in output.alarm_descriptions : strcontains(d, "Staff SSO invite accepted") && strcontains(d, "RUN-11")])
+    error_message = "the alert table row Staff SSO invite accepted needs an alarm whose description names it and RUN-11"
+  }
+
+  assert {
     condition     = alltrue([for d in output.alarm_descriptions : can(regex("RUN-[0-9][0-9]", d))])
     error_message = "every alarm and rule description names a runbook"
+  }
+}
+
+run "staff_sso_link_alarms_page_on_any_occurrence" {
+  command = apply
+
+  module {
+    source = "./modules/alarms"
+  }
+
+  assert {
+    condition = alltrue([
+      for a in [aws_cloudwatch_metric_alarm.sso_link_written, aws_cloudwatch_metric_alarm.sso_invite_accepted] :
+      a.namespace == "Kesher" && a.statistic == "Sum" && a.threshold == 1 && a.comparison_operator == "GreaterThanOrEqualToThreshold" && a.period == 300 && a.evaluation_periods == 1 && a.datapoints_to_alarm == 1 && a.treat_missing_data == "notBreaching" && contains(a.alarm_actions, aws_sns_topic.this["pages"].arn)
+    ])
+    error_message = "one staff SSO link or invite acceptance in five minutes pages; missing data is quiet because no link is the normal state"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.sso_link_written.metric_name == "staff.sso_link_written" && aws_cloudwatch_metric_alarm.sso_invite_accepted.metric_name == "staff.sso_invite_accepted" && try(length(aws_cloudwatch_metric_alarm.sso_link_written.dimensions), 0) == 0 && try(length(aws_cloudwatch_metric_alarm.sso_invite_accepted.dimensions), 0) == 0
+    error_message = "the link alarms read the dimensionless staff.sso_link_written and staff.sso_invite_accepted series the API emits"
   }
 }
 

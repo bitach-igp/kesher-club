@@ -18,6 +18,7 @@ to search for one at 03:00.
 | [RUN-07 Data incident](RUN-07-data-incident.md) | Security alert, secrets exposure | Rotate the affected secrets; isolate; preserve logs | Counsel within 24 h; regulators and the bank per contract; Israeli PPA notice rules | Template approved by counsel |
 | [RUN-08 Restore from backup](RUN-08-restore-from-backup.md) | DR declared | Stop writes (maintenance flag); restore PITR to a new instance | Ledger first, then reconcile, then re-enable flags in order | Status page |
 | [RUN-09 US banking provider](RUN-09-us-banking-provider.md) | Port error or contract alert on `InstitutionBankingPort`, webhook signature failures, an ACH return, a collection paid twice | Flip `institutions.usBanking` to `degraded`; never re-send an ACH under a new key | Wait for recovery, rotate and replay, re-read from the provider, work breaks as RUN-03 | "Our US banking partner is having trouble. Payments already made are safe." |
+| [RUN-11 Staff SSO link](RUN-11-staff-sso-link.md) | A staff SSO link written, or a staff invite accepted through institution SSO (any occurrence pages during the pilot) | Confirm with the institution's admin that the person expected to link; if not, unlink the identity and close the account's sessions | Find how it was reached (a fixated IdP session, a leaked invite), review the audit, rotate what leaked | Email the staff member whose account was linked |
 
 ## Alerts that page
 
@@ -35,6 +36,8 @@ From Tab 3 §9. Each names its runbook.
 | Certificate expiry | within 14 days | RUN-07 (rotate before it bites) |
 | Port contract check | nightly suite red against the sandbox or live adapter | RUN-01 |
 | US banking provider | `InstitutionBankingPort` error rate over 5% for 5 minutes; webhook signature failures; US reconciliation unfinished at 06:00 IL | RUN-09 |
+| Staff SSO link written | one or more `staff.sso_link_written` in 5 minutes | RUN-11 |
+| Staff SSO invite accepted | one or more `staff.sso_invite_accepted` in 5 minutes | RUN-11 |
 
 Each row is an alarm in `infra/terraform/modules/alarms` whose description names the alert and its RUN
 (`apps/api/src/alarms-contract.test.ts` and `infra/terraform/tests/alarms.tftest.hcl` fail when a row has

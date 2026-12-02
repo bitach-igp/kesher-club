@@ -1,7 +1,9 @@
 // OrgIdPPort simulator. Fixtures: org "org_outage" -> PROVIDER_UNAVAILABLE; SCIM bearer is
-// `scim_<orgId>`; a callback code is `ok:<subject>:<email>[:group1,group2]`.
+// `scim_<orgId>`; a callback code is `ok:<subject>:<email>[:group1,group2]` (the person authenticated just now) or
+// `session:<subject>:<email>[:groups]` (the IdP already had a live session and did not ask again). A start that sent `prompt=login` or
+// `max_age=0` makes the IdP ask again, so a `session:` code on that state is refused (INVALID_CODE), as a real IdP would never produce it (T-1141).
 import { type Clock, fixedClock } from './base.ts';
-import { OrgIdPError, type OrgIdentity, type OrgIdPPort, type OrgSsoStart, type ScimEvent } from './org-idp.ts';
+import { OrgIdPError, type OrgIdentity, type OrgIdPPort, type OrgSsoStart, type OrgSsoStartInput, type ScimEvent } from './org-idp.ts';
 
 interface DirectoryEntry {
   subject: string;
@@ -10,8 +12,19 @@ interface DirectoryEntry {
   rawState: 'active' | 'inactive';
 }
 
+/** What one successful `startSso` was asked for; `prompt` and `maxAge` are present only when the caller sent them. */
+export interface OrgSsoStartRecord {
+  orgId: string;
+  state: string;
+  prompt?: 'login';
+  maxAge?: number;
+}
+
 export class OrgIdPSimulator implements OrgIdPPort {
+  /** Every successful start, oldest first, for tests that assert what a caller asked the IdP for. */
+  readonly starts: OrgSsoStartRecord[] = [];
   private readonly states = new Map<string, string>();
+  private readonly reauth = new Set<string>();
   private readonly directory = new Map<string, Map<string, DirectoryEntry>>();
   private readonly seenEvents = new Map<string, ScimEvent>();
 
@@ -21,11 +34,15 @@ export class OrgIdPSimulator implements OrgIdPPort {
     for (const o of orgs) this.directory.set(o, new Map());
   }
 
-  async startSso(orgId: string, input: { state: string; redirectUri: string }): Promise<OrgSsoStart> {
+  async startSso(orgId: string, input: OrgSsoStartInput): Promise<OrgSsoStart> {
     if (orgId === 'org_outage') throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'Simulated IdP outage');
     if (!this.directory.has(orgId)) throw new OrgIdPError('UNKNOWN_ORG', `No SSO connection for ${orgId}`);
     this.states.set(input.state, orgId);
+    this.starts.push({ orgId, state: input.state, ...(input.prompt ? { prompt: input.prompt } : {}), ...(input.maxAge !== undefined ? { maxAge: input.maxAge } : {}) });
+    if (input.prompt === 'login' || input.maxAge === 0) this.reauth.add(input.state);
     const q = new URLSearchParams({ state: input.state, redirect_uri: input.redirectUri });
+    if (input.prompt) q.set('prompt', input.prompt);
+    if (input.maxAge !== undefined) q.set('max_age', String(input.maxAge));
     return { url: `https://sso.sim.kesher.example/${orgId}/authorize?${q}`, state: input.state };
   }
 
@@ -33,9 +50,11 @@ export class OrgIdPSimulator implements OrgIdPPort {
     const orgId = this.states.get(input.state);
     if (!orgId) throw new OrgIdPError('STATE_MISMATCH', 'Unknown state');
     this.states.delete(input.state);
-    const m = /^ok:([\w-]+):([^:]+)(?::([\w,-]+))?$/.exec(input.code);
+    const forced = this.reauth.delete(input.state);
+    const m = /^(ok|session):([\w-]+):([^:]+)(?::([\w,-]+))?$/.exec(input.code);
     if (!m) throw new OrgIdPError('INVALID_CODE', 'Code not recognised');
-    const [, subject, email, groups] = m;
+    if (forced && m[1] === 'session') throw new OrgIdPError('INVALID_CODE', 'The IdP was asked to authenticate again');
+    const [, , subject, email, groups] = m;
     const dir = this.directory.get(orgId)!;
     if (!dir.has(subject!)) dir.set(subject!, { subject: subject!, email: email!, active: true, rawState: 'active' });
     else if (!dir.get(subject!)!.active) throw new OrgIdPError('INVALID_CODE', 'User deactivated');

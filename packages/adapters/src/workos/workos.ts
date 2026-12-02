@@ -2,7 +2,7 @@
 // behind one connection per organisation) and deprovisioning (WorkOS Directory Sync webhooks).
 // No SDK: REST through an injected fetch. Flag: auth.orgSso. REQ-AUTH-008.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { fixedClock, OrgIdPError, parseWebhookSignature, webhookTimestampFresh, type Clock, type DirectoryUser, type OrgIdentity, type OrgIdPPort, type OrgSsoStart, type ScimEvent, type ScimOp } from '@kesher/ports';
+import { fixedClock, OrgIdPError, parseWebhookSignature, webhookTimestampFresh, type Clock, type DirectoryUser, type OrgIdentity, type OrgIdPPort, type OrgSsoStart, type OrgSsoStartInput, type ScimEvent, type ScimOp } from '@kesher/ports';
 
 export interface WorkOsOrganisation {
   /** WorkOS organisation id (org_…), the SSO connection's owner. */
@@ -185,12 +185,18 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
     this.store = opts.store ?? new InMemoryWorkOsStateStore();
   }
 
-  async startSso(orgId: string, input: { state: string; redirectUri: string }): Promise<OrgSsoStart> {
+  async startSso(orgId: string, input: OrgSsoStartInput): Promise<OrgSsoStart> {
+    if (input.maxAge !== undefined && (!Number.isInteger(input.maxAge) || input.maxAge < 0)) throw new RangeError('maxAge must be a non-negative integer');
     const org = this.org(orgId);
     // WorkOS reports an unreachable or misconfigured connection at the authorize step; probe it so the
     // console can show "unavailable" instead of bouncing the admin through the IdP.
     await this.probeConnection(org);
     const q = new URLSearchParams({ response_type: 'code', client_id: this.opts.clientId, redirect_uri: input.redirectUri, state: input.state, organization: org.workosOrganizationId });
+    // OIDC authentication-request parameters (T-1141): a link start asks the IdP to authenticate again. They are passed through as plain query
+    // parameters; whether a given connection honours them is verified in the staging drill (a SAML connection needs `ForceAuthn` set on the connection,
+    // not here), and the link alarms stay on either way.
+    if (input.prompt) q.set('prompt', input.prompt);
+    if (input.maxAge !== undefined) q.set('max_age', String(input.maxAge));
     await this.store.putState(input.state, { orgId, issuedAt: this.clock.now().getTime() }, this.stateTtl);
     return { url: `${this.base}/sso/authorize?${q.toString()}`, state: input.state };
   }

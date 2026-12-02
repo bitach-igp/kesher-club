@@ -144,7 +144,10 @@ export class StaffSso {
     const binding = rand();
     let url: string;
     try {
-      url = (await this.d.port().startSso(inst, { state, redirectUri: this.d.callbackUrl })).url;
+      // A link start asks the IdP to authenticate the person again (T-1141, option A of T-1126): without it an IdP session the attacker fixated into the
+      // victim's browser would link the attacker's subject. A sign-in start never does (it would re-prompt every login). Honoured only where the IdP does.
+      const reauth = s.mode === 'link' ? ({ prompt: 'login', maxAge: 0 } as const) : {};
+      url = (await this.d.port().startSso(inst, { state, redirectUri: this.d.callbackUrl, ...reauth })).url;
     } catch (e) {
       if (e instanceof OrgIdPError && e.code === 'UNKNOWN_ORG') throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available yet');
       if (e instanceof OrgIdPError && e.code === 'PROVIDER_UNAVAILABLE') throw new DomainError('PROVIDER_UNAVAILABLE', 'The institution sign-in is unavailable; try again');
@@ -189,6 +192,19 @@ export class StaffSso {
       const errorClass = e instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(e.constructor.name) ? e.constructor.name : 'unknown';
       const line = JSON.stringify({ level: 'warn', event: 'staff.sso_callback_internal', errorClass, ...(inst ? { institutionId: inst } : {}) });
       (this.d.log ?? ((l: string) => console.warn(l)))(line);
+    } catch {
+      /* the log is best effort */
+    }
+  }
+
+  /**
+   * One metric (no dimensions) and one structured line for a staff SSO link written or an invite accepted through SSO. The line holds the event kind
+   * and the institution id and nothing else: no party, subject, email, state, code or cookie. Both sinks are best effort and never change the answer.
+   */
+  private alarm(kind: 'staff.sso_link_written' | 'staff.sso_invite_accepted', inst: string): void {
+    this.metrics.put({ [kind]: 1 });
+    try {
+      (this.d.log ?? ((l: string) => console.warn(l)))(JSON.stringify({ level: 'info', event: kind, institutionId: inst }));
     } catch {
       /* the log is best effort */
     }
@@ -263,6 +279,10 @@ export class StaffSso {
       if (isPgError(e) && typeof e.code === 'string' && e.code.startsWith('23')) return undefined;
       throw e;
     }
+    // The alarms (T-1141, option D of T-1126): every link written and every invite accepted through SSO, right after the commit and before anything
+    // that can fail. Institution id and kind only.
+    this.alarm('staff.sso_link_written', rec.inst);
+    if (!staff) this.alarm('staff.sso_invite_accepted', rec.inst);
     // After the commit: the token role and the grant of a finance or admin invite live outside SQL; both are idempotent.
     await settle?.();
     return party;

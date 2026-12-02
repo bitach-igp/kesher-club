@@ -398,6 +398,44 @@ resource "aws_cloudwatch_metric_alarm" "us_banking_errors" {
   }
 }
 
+
+# ---- RUN-11: staff SSO links (T-1126 option D, T-1141) -------------------------------------------------------------------------
+# A staff SSO link is how an IdP-account takeover or a leaked invite shows up, and during the pilot a legitimate one is rare. The API emits one
+# dimensionless count per link written and one per invite accepted through SSO (the log line beside each carries the institution id). Any
+# occurrence pages; missing data is quiet because no link is the normal state.
+
+resource "aws_cloudwatch_metric_alarm" "sso_link_written" {
+  alarm_name          = "${var.name}-sso-link-written"
+  alarm_description   = "Staff SSO link written: an institution staff account was linked to an IdP identity (1 or more in 5 minutes). Runbook RUN-11 (Staff SSO link)."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = local.namespace
+  metric_name         = "staff.sso_link_written"
+  statistic           = "Sum"
+  period              = 300
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.pages_arn]
+  tags                = var.tags
+}
+
+resource "aws_cloudwatch_metric_alarm" "sso_invite_accepted" {
+  alarm_name          = "${var.name}-sso-invite-accepted"
+  alarm_description   = "Staff SSO invite accepted: a staff invite was accepted through institution SSO (1 or more in 5 minutes). Runbook RUN-11 (Staff SSO link)."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = local.namespace
+  metric_name         = "staff.sso_invite_accepted"
+  statistic           = "Sum"
+  period              = 300
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.pages_arn]
+  tags                = var.tags
+}
+
 # ---- RUN-02: the database ----------------------------------------------------------------------------------------------
 
 resource "aws_cloudwatch_metric_alarm" "rds_cpu" {

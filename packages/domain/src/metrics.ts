@@ -56,6 +56,11 @@ export const METRIC_DEFS = {
   'staff.directory_unlinked': { unit: 'Count', dimensions: [] },
   // A staff SSO attempt refused (T-0792; reason: a closed list, see SSO_REFUSAL_REASONS). Every refusal looks the same to the caller, so this is the only place a brute force shows.
   'staff.sso_refused': { unit: 'Count', dimensions: ['reason'] },
+  // Option D of T-1126 (T-1141): every staff SSO link written, and every invite accepted through SSO. No dimensions (an institution id is never a
+  // dimension); the matching log line carries the institution id. Alarmed: any occurrence pages, because a link is what an account takeover through
+  // the IdP looks like, and a legitimate link is rare and expected.
+  'staff.sso_link_written': { unit: 'Count', dimensions: [] },
+  'staff.sso_invite_accepted': { unit: 'Count', dimensions: [] },
 } as const satisfies Record<string, MetricDef>;
 export type MetricName = keyof typeof METRIC_DEFS;
 
