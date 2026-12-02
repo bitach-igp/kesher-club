@@ -69,13 +69,14 @@ export const SSO_MARKER_RETENTION_MS = 70 * 60_000;
 
 /**
  * Deletes up to `limit` SSO markers written before `now` minus the retention, oldest first (so a link-start counter never loses a newer
- * row before an older one). Returns how many went. Another kind is never selected, and the trigger would refuse it anyway.
+ * row before an older one). The cutoff is the earlier of the caller's clock and the database clock, because the delete trigger judges by the
+ * database clock: a worker clock running ahead of it must not select a boundary row the trigger then refuses, which would abort the whole batch. Returns how many went. Another kind is never selected, and the trigger would refuse it anyway.
  */
 export async function purgeSsoMarkers(db: SqlClient, now: Date, limit: number): Promise<number> {
   const cutoff = new Date(now.getTime() - SSO_MARKER_RETENTION_MS);
   const r = await db.query(
-    `delete from ops.workflow_marker where (kind, subject_id, seq) in (select kind, subject_id, seq from ops.workflow_marker where kind = any($1::text[]) and created_at < $2 order by created_at, kind, subject_id, seq limit $3)`,
-    [[...SSO_MARKER_KINDS], cutoff, limit],
+    `delete from ops.workflow_marker where (kind, subject_id, seq) in (select kind, subject_id, seq from ops.workflow_marker where kind = any($1::text[]) and created_at < least($2::timestamptz, now() - make_interval(secs => $4::int)) order by created_at, kind, subject_id, seq limit $3)`,
+    [[...SSO_MARKER_KINDS], cutoff, limit, SSO_MARKER_RETENTION_MS / 1000],
   );
   return r.rowCount;
 }

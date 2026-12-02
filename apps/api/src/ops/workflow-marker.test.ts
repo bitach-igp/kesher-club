@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { uuidv7 } from '@kesher/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
-import { SSO_MARKER_KINDS, SSO_MARKER_RETENTION_MS, clearMarker, findByClaim, getMarker, getMarkers, putMarker } from './workflow-marker.ts';
+import { purgeSsoMarkers, SSO_MARKER_KINDS, SSO_MARKER_RETENTION_MS, clearMarker, findByClaim, getMarker, getMarkers, putMarker } from './workflow-marker.ts';
 
 // TST-WAL-003: our own workflow markers are write-once rows in ops.workflow_marker (T-0768).
 describe('ops.workflow_marker store', () => {
@@ -331,5 +331,19 @@ describe('ops.workflow_marker SSO purge guard (T-1125)', () => {
     await expect(db.asRole('club_app', (c) => c.query('delete from ops.workflow_marker where subject_id = $1', [a]))).rejects.toThrow('an SSO marker may be deleted only after it expired');
     expect(await exists('sso_code', a)).toBe(true);
     await expect(db.asRole('club_app', (c) => c.query(`update ops.workflow_marker set created_at = now() - interval '2 hours' where subject_id = $1`, [a]))).rejects.toThrow(/permission denied/);
+  });
+
+  it('purgeSsoMarkers follows the database clock when the caller clock runs ahead: a 65-minute-old row is not selected (no aborted batch), a 71-minute-old one goes', async () => {
+    const young = uuidv7();
+    const old = uuidv7();
+    await put('sso_code_used', young, 65);
+    await put('sso_code_used', old, 71);
+    const ahead = new Date(Date.now() + 2 * 60 * 60_000);
+    expect(await purgeSsoMarkers(db, ahead, 1000)).toBeGreaterThanOrEqual(1);
+    expect(await exists('sso_code_used', young)).toBe(true);
+    expect(await exists('sso_code_used', old)).toBe(false);
+    // a caller clock behind the database keeps the caller's stricter cutoff
+    const behind = new Date(Date.now() - 24 * 60 * 60_000);
+    expect(await purgeSsoMarkers(db, behind, 1000)).toBe(0);
   });
 });
