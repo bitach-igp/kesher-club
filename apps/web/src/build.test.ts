@@ -121,9 +121,12 @@ describe('builds that must fail', () => {
     expect(b.files.filter((f) => f.endsWith('.html'))).toEqual([]);
   }, 240_000);
 
-  it('a production build without the Stripe file stops, and with it the file is published as given', async () => {
+  it('a production build does not ask for the Stripe file (T-1166), and a local build with it publishes the file as given', async () => {
+    // Production here still stops, on the placeholders; the point is that the Stripe file is not among the problems.
     const missing = track(await buildFixture({ env: { WEB_ENV: 'production' } }));
-    expect(missing.output).toContain('STRIPE_APPLE_PAY_DOMAIN_FILE is required');
+    expect(missing.code).not.toBe(0);
+    expect(missing.output).toContain('app id iosBundleId');
+    expect(missing.output).not.toContain('STRIPE_APPLE_PAY_DOMAIN_FILE');
     const local = track(await buildFixture({ stripeFile: 'opaque-blob-from-stripe\n' }));
     expect(local.code, local.output).toBe(0);
     expect(local.read('.well-known/apple-developer-merchantid-domain-association')).toBe('opaque-blob-from-stripe\n');
