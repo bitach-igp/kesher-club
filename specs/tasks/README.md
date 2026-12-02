@@ -520,3 +520,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1137](T-1137.md) | GRO | Referral follow-ups: rotate or revoke a code, a 'My referral code' screen, paged admin counts | — | built, dark behind `growth.referral` · PR pending |
 | [T-1138](T-1138.md) | UX | A member with a restored session who has no recipient profile is asked once | — | built (branch `card/T-1138`, PR pending; reads `phase1.recipientProfile`, off) · no decision needed |
 | [T-1139](T-1139.md) | UX | Admin navigation entries for referrals and qualification | — | built (branch `card/T-1139`, PR pending; entries stay visible while their flags are off) · no decision needed |
+| [T-1140](T-1140.md) | OPS | Clear high and critical dependency audit advisories | — | built (branch `claude/t-1140-audit-bump`, PR pending; transitive overrides, no major bump) · no decision needed |
