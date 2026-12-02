@@ -530,7 +530,7 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1147](T-1147.md) | CRD | SCOPING (P6): Crowded card lifecycle and ingest (digital at open, freeze, lost and stolen, `<crowded-card>`) | REQ-CRD-003 | later · SCOPING, NOT BUILD-READY |
 | [T-1148](T-1148.md) | PAY | SCOPING (P7): transfer instructions, bank first, journal after | REQ-PAY-001 | later · SCOPING, NOT BUILD-READY |
 | [T-1149](T-1149.md) | SETUP | SCOPING (P8): make `wallet.mirror` and the wallet-in-our-chapter adapters unbindable in production, then remove them | — | later · SCOPING, NOT BUILD-READY |
-| [T-1150](T-1150.md) | NOT | Amazon SES adapter for the NotifyPort `email` channel (P10, 1 of 4 build cards) | — | later |
+| [T-1150](T-1150.md) | NOT | Amazon SES adapter for the NotifyPort `email` channel (P10, 1 of 4 build cards) | — | built (branch `claude/t-1150-ses-adapter`, PR pending; `@aws-sdk/client-sesv2` 3.1170.0, not bound until T-1152) |
 | [T-1151](T-1151.md) | NOT | AWS End User Messaging SMS adapter for the NotifyPort `sms` channel (P10, 2 of 4 build cards) | — | later |
 | [T-1152](T-1152.md) | SETUP | Bind the SES and End User Messaging SMS adapters by config: `PROVIDER_NOTIFY_EMAIL=ses`, `PROVIDER_NOTIFY_SMS=eum-sms`, plain values only (P10, 3 of 4 build cards) | — | later |
 | [T-1153](T-1153.md) | SETUP | Terraform for SES: domain identity, Easy DKIM, custom MAIL FROM, a configuration set and the task role's send permissions (P10, 4 of 4 build cards) | — | later |
