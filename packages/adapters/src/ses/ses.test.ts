@@ -120,6 +120,10 @@ describe('SesNotifyAdapter', () => {
     const { adapter, calls } = make();
     await expect(adapter.send(n({ template: 'nope' }), 'key-tpl-12345')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     await expect(adapter.send(n({ locale: 'fr' as 'en' }), 'key-loc-12345')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    for (const locale of ['constructor', '__proto__', 'toString']) {
+      await expect(adapter.send(n({ locale: locale as 'en' }), `key-loc-${locale}`)).rejects.toMatchObject({ name: 'NotifyError', code: 'VALIDATION_FAILED' });
+    }
+    await expect(adapter.send(n({ template: 'constructor' }), 'key-tpl-ctor-1')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     await expect(adapter.send(n({ channel: 'sms', to: '+972501234567' }), 'key-chan-1234')).rejects.toMatchObject({ code: 'UNSUPPORTED_CHANNEL' });
     await expect(adapter.send(n({ to: 'a@b.example\r\nBcc: x@y.example' }), 'key-crlf-1234')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     expect(calls).toHaveLength(0);

@@ -2,14 +2,21 @@
 // SES has no idempotency key, no message GET and no template rendering we use, so this adapter
 // renders the template (`{{var}}`), dedupes by key and remembers what it sent, as the Twilio adapter
 // does. Not bound anywhere until T-1152. Error handling keys off the SDK error `name` only: a
-// vendor message can carry the recipient, so it is never copied into ours.
+// vendor message can carry the recipient, so it is never copied into ours. The key dedupe is
+// per process and per instance, in memory only: a send SES accepted whose response was lost maps to
+// PROVIDER_UNAVAILABLE and the key is dropped, so a retry, a second ECS task or a restart can send a
+// duplicate email (SES v2 SendEmail has no idempotency key).
 import { NotifyError, type Delivery, type Notification, type NotifyPort } from '@kesher/ports';
 import type { SesClientLike, SesSendInput } from './client.ts';
 
 export interface SesTemplate {
   /** Plain text; `{{var}}` placeholders; CR and LF are stripped after rendering. */
   subject: string;
-  /** An HTML fragment, wrapped in a full document with the locale's lang and dir. */
+  /**
+   * An HTML fragment, wrapped in a full document with the locale's lang and dir. Variables are
+   * HTML-escaped, which is not enough for a URL: a variable placed in an `href` or `src` must be a
+   * validated URL, since the adapter does no scheme check.
+   */
   html: string;
   text?: string;
 }
@@ -53,7 +60,8 @@ export class SesNotifyAdapter implements NotifyPort {
   async send(n: Notification, idempotencyKey: string): Promise<Delivery> {
     if (n.channel !== 'email') throw new NotifyError('UNSUPPORTED_CHANNEL', `SES cannot send ${n.channel}`);
     if (!EMAIL.test(n.to)) throw new NotifyError('VALIDATION_FAILED', 'Recipient must be an email address');
-    const tpl = Object.hasOwn(this.opts.templates, n.template) ? this.opts.templates[n.template]?.[n.locale] : undefined;
+    const perLocale = Object.hasOwn(this.opts.templates, n.template) ? this.opts.templates[n.template] : undefined;
+    const tpl = perLocale && Object.hasOwn(perLocale, n.locale) ? perLocale[n.locale] : undefined;
     if (!tpl) throw new NotifyError('VALIDATION_FAILED', `Unknown template ${n.template}`);
     const prior = this.attempts.get(idempotencyKey);
     if (prior) return prior;
