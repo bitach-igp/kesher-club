@@ -349,6 +349,9 @@ describe('CrowdedPerDiemAccounts over the fake (T-1161)', () => {
     h.fake.loseNextResponse();
     await expect(h.adapter.move(move(h.homes[0], a.accountRef, 700n), 'move-key-0003')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
     expect(bookPosts(h.fake)).toHaveLength(3);
+    // called again with the same key: still two hits, still unavailable, and still no post
+    await expect(h.adapter.move(move(h.homes[0], a.accountRef, 700n), 'move-key-0003')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    expect(bookPosts(h.fake)).toHaveLength(3);
   });
 
   it('sends the same wire key again only after a read-back that found nothing (a request that never landed)', async () => {
@@ -378,6 +381,93 @@ describe('CrowdedPerDiemAccounts over the fake (T-1161)', () => {
     // two attempts, one wire key: the second is the first one's key, sent again only after the read-back found nothing
     expect(attempts).toEqual([wire('move-key-0001'), wire('move-key-0001')]);
     expect(h.fake.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/payments')).length).toBeGreaterThan(0);
+  });
+
+  it('a 5xx on the post where the payment LANDED is read back: pending with its paymentRef, and the payment is never posted again', async () => {
+    const h = harness();
+    const a = await openIn(h);
+    h.fake.fund(h.chapters[0], 10_000n);
+    h.fake.loseNextResponse(503); // the payment is booked, the gateway answers 503
+    const first = await h.adapter.move(move(h.homes[0], a.accountRef, 800n, 'landed then 503'), 'move-key-0001');
+    expect(first).toMatchObject({ status: 'pending' });
+    expect(h.fake.bookPaymentIds(h.chapters[0]).map((p) => p.id)).toEqual([paymentOf(first).split(':')[2]]);
+    expect(bookPosts(h.fake)).toHaveLength(1);
+    expect(await h.adapter.move(move(h.homes[0], a.accountRef, 800n, 'landed then 503'), 'move-key-0001')).toEqual({ paymentRef: paymentOf(first), status: 'sent' });
+    expect(bookPosts(h.fake)).toHaveLength(1);
+    expect(h.fake.checkingBalance(h.chapters[0])).toBe(9_200n);
+  });
+
+  // The read-back itself can fail after the post landed: the key keeps its `at` record and the NEXT call must read back before it sends anything.
+  const failFirstList = () => {
+    let failed = false;
+    return (real: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (!failed && (init?.method ?? 'GET') === 'GET' && /\/payments\?/.test(url)) {
+        failed = true;
+        return new Response(JSON.stringify({ message: 'Unavailable' }), { status: 503, headers: { 'content-type': 'application/json' } });
+      }
+      return real(input, init);
+    };
+  };
+
+  it('a call that left a record and got an unknown outcome: the next call on the key reads back FIRST and does not post when the payment landed', async () => {
+    const h = harness({ wrap: failFirstList() });
+    const a = await openIn(h);
+    h.fake.fund(h.chapters[0], 10_000n);
+    h.fake.loseNextResponse(); // landed, answer lost, and the read-back in the same call fails (503)
+    await expect(h.adapter.move(move(h.homes[0], a.accountRef, 600n), 'move-key-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    expect(bookPosts(h.fake)).toHaveLength(1);
+    expect(h.fake.bookPaymentIds(h.chapters[0])).toHaveLength(1);
+    const again = await h.adapter.move(move(h.homes[0], a.accountRef, 600n), 'move-key-0001');
+    expect(again).toMatchObject({ status: 'pending', paymentRef: `p:${h.chapters[0]}:${h.fake.bookPaymentIds(h.chapters[0])[0]!.id}` });
+    expect(bookPosts(h.fake)).toHaveLength(1); // read back, not re-sent
+    expect(h.fake.checkingBalance(h.chapters[0])).toBe(9_400n);
+  });
+
+  it('a read-back cut short by the page cap (the payment is beyond 20 pages) is PROVIDER_UNAVAILABLE on every call and never posts again', async () => {
+    const h = harness({ wrap: failFirstList() });
+    const a = await openIn(h);
+    h.fake.fund(h.chapters[0], 100_000n);
+    h.fake.loseNextResponse();
+    await expect(h.adapter.move(move(h.homes[0], a.accountRef, 600n, 'target'), 'move-key-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    // 45 newer payments push the target past the 20 pages (of 2) the read-back walks
+    const filler = (n: number) => item(h.fake.checkingId(h.chapters[0]), String(accountIdOf(a.accountRef)), 1, 'filler', bookWireKey('filler:', String(n)));
+    for (let n = 0; n < 45; n += 9) await h.client.post(`/chapters/${h.chapters[0]}/payments`, { type: 'book', payments: Array.from({ length: 9 }, (_, i) => filler(n + i)) });
+    const posted = bookPosts(h.fake).length;
+    for (let i = 0; i < 2; i++) {
+      await expect(h.adapter.move(move(h.homes[0], a.accountRef, 600n, 'target'), 'move-key-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+      expect(bookPosts(h.fake)).toHaveLength(posted);
+    }
+    expect(h.fake.bookPaymentIds(h.chapters[0]).filter((p) => p.id).length).toBe(46);
+  });
+
+  it('a vendor that ignores the page offset (a list that never advances) is a cut list: PROVIDER_UNAVAILABLE, no second post', async () => {
+    const h = harness();
+    const a = await openIn(h);
+    h.fake.fund(h.chapters[0], 10_000n);
+    for (const n of [1, 2, 3]) await h.adapter.move(move(h.homes[0], a.accountRef, 10n, 'earlier'), `earlier-key-000${n}`);
+    h.fake.bookListOrder = 'oldest';
+    h.fake.ignoreOffset = true;
+    h.fake.loseNextResponse();
+    await expect(h.adapter.move(move(h.homes[0], a.accountRef, 600n, 'target'), 'move-key-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    await expect(h.adapter.move(move(h.homes[0], a.accountRef, 600n, 'target'), 'move-key-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(bookPosts(h.fake)).toHaveLength(4);
+  });
+
+  it('a vendor id that is not a safe path segment is refused as UNKNOWN_ACCOUNT before it reaches a URL, a ref or the ledger', async () => {
+    const rewrite = (path: RegExp, from: string, to: string) => (real: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+      const res = await real(input, init);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      return path.test(new URL(url).pathname) && (init?.method ?? 'GET') === 'POST' ? new Response((await res.text()).replace(from, to), { status: res.status, headers: { 'content-type': 'application/json' } }) : res;
+    };
+    const contact = harness({ wrap: rewrite(/\/contacts$/, '"id":1,', '"id":"../1",') });
+    await expect(contact.adapter.openAccount({ subjectId: 'enrol-1', homeRef: contact.homes[0], owner: owner(1) }, keyOf(1))).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT' });
+    expect(contact.fake.calls.filter((c) => c.path.includes('..'))).toHaveLength(0);
+    const pay = harness({ wrap: rewrite(/\/payments$/, '"paymentId":"', '"paymentId":"../') });
+    const a = await openIn(pay);
+    pay.fake.fund(pay.chapters[0], 1_000n);
+    await expect(pay.adapter.move(move(pay.homes[0], a.accountRef, 100n), 'move-key-0001')).rejects.toMatchObject({ code: 'UNKNOWN_ACCOUNT' });
+    expect(pay.fake.calls.filter((c) => c.path.includes('..'))).toHaveLength(0);
   });
 
   it('transactions pages the account feed with the window, repeats the lower bound, drops the upper bound and lists each row once', async () => {

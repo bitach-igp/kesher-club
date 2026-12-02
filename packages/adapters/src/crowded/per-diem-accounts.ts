@@ -240,7 +240,7 @@ export class CrowdedPerDiemAccounts implements MemberAccountPort {
     if (!binding) {
       const owner = await this.ledger.get(mobileK);
       if (owner && owner.result !== subjectMac) return fail('DUPLICATE_MOBILE', 'The mobile number belongs to another contact');
-      const contactId = await this.call(() => findOrCreateContact({ client: this.c, chapterId: v.chapter, errors: ERRORS }, v), { refusal: true });
+      const contactId = await this.call(async () => safe(await findOrCreateContact({ client: this.c, chapterId: v.chapter, errors: ERRORS }, v)), { refusal: true });
       binding = { contactId };
       await this.ledger.put(subjectK, { body: dataMac, result: binding });
       await this.ledger.put(mobileK, { body: '', result: subjectMac });
@@ -263,7 +263,7 @@ export class CrowdedPerDiemAccounts implements MemberAccountPort {
       if (status !== 'active') return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
       let accountId = binding.accountId;
       if (!accountId) {
-        accountId = await this.call(() => createAccount(scope, binding.contactId));
+        accountId = await this.call(async () => safe(await createAccount(scope, binding.contactId)));
         binding.accountId = accountId;
         await this.ledger.put(subjectK, { body: dataMac, result: binding });
       }
@@ -350,7 +350,8 @@ export class CrowdedPerDiemAccounts implements MemberAccountPort {
   private async checking(chapter: string): Promise<string> {
     const have = this.checkingIds.get(chapter);
     if (have) return have;
-    const id = await this.call(() => checkingAccountId(this.c, chapter), { missing: 'UNKNOWN_ACCOUNT' });
+    const found = await this.call(() => checkingAccountId(this.c, chapter), { missing: 'UNKNOWN_ACCOUNT' });
+    const id = found === undefined ? undefined : safe(found);
     if (!id) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
     this.checkingIds.set(chapter, id);
     return id;
@@ -376,15 +377,16 @@ export class CrowdedPerDiemAccounts implements MemberAccountPort {
       return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
     }
     if (answer.status !== 'success' || !answer.paymentId) return this.unknown(ctx, s, save);
+    const paymentId = safe(answer.paymentId);
     const status = low(answer.paymentStatus);
-    if (status === 'sent') return this.finish(ctx, { status: 'sent', paymentId: answer.paymentId }, save, s);
-    const next = { ...s, paymentId: answer.paymentId };
+    if (status === 'sent') return this.finish(ctx, { status: 'sent', paymentId }, save, s);
+    const next = { ...s, paymentId };
     await save(next);
     if (status === 'rejected') {
       const reason = reasonOf(answer.reasonCode ?? answer.errorCode);
       return reason ? this.finish(ctx, { status: 'rejected', reason }, save, next) : fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
     }
-    return { paymentRef: perDiemRef('p', ctx.chapter, answer.paymentId), status: 'pending' };
+    return { paymentRef: perDiemRef('p', ctx.chapter, paymentId), status: 'pending' };
   }
 
   private item(ctx: MoveCtx, key: string) {
@@ -453,7 +455,7 @@ export class CrowdedPerDiemAccounts implements MemberAccountPort {
         if (fromCents(row.amount).minor !== ctx.minor) continue;
         const at = typeof row.createdAt === 'string' ? Date.parse(row.createdAt) : Number.NaN;
         if (Number.isNaN(at) || at < lower) continue;
-        hits.push(row);
+        hits.push({ ...row, id: safe(row.id) });
       }
       if (hits.length > 1 || (state.truncated && hits.length === 0)) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
       return hits[0];
@@ -532,6 +534,14 @@ export class CrowdedPerDiemAccounts implements MemberAccountPort {
 }
 
 /** A vendor id as a string that is a safe path segment, or undefined (a string or a number; anything else is not an id). */
+/**
+ * A vendor id on its way into a ref, a path or the ledger: it must be a safe path segment (`[A-Za-z0-9_-]{1,64}`, as every ref part is), or the
+ * answer is refused as unknown. Ids come from the vendor, so a `..` or a `/` in one never reaches a URL.
+ */
+function safe(id: string): string {
+  return idOf(id) ?? fail('UNKNOWN_ACCOUNT', 'Unknown account');
+}
+
 function idOf(v: unknown): string | undefined {
   const s = typeof v === 'string' ? v : typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : undefined;
   return s !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(s) ? s : undefined;
