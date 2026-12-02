@@ -1308,3 +1308,129 @@ describe('T-1125 the swallowed internal error line and the SSO marker purge', ()
     expect((await linkIn('t1125-ls', OHR)).status).toBe(200);
   });
 });
+
+describe('T-1141 forced IdP re-authentication on a link start, and the link alarms', () => {
+  const sim = () => host.simulators['org-idp'];
+  const startFor = (state: string) => sim().starts.find((s) => s.state === state);
+  const sessionCode = (subject: string) => `session:${subject}:${subject}@example.com`;
+  const metricLines = (all: string[], name: string) => all.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => name in l);
+  let k = 0;
+  async function invited(role: 'staff' = 'staff') {
+    const name = `t1141-inv-${k++}`;
+    await person(name, ['member']);
+    await app.services.team.invite(OHR, people['rivka']!.partyId, { role, email: `${name}@example.com` }, `key-${name}-invite`, NOW);
+    const token = String(host.simulators.notify.sent.filter((n) => n.to === `${name}@example.com`).at(-1)!.data['inviteUrl']).split('token=')[1]!;
+    return { name, token };
+  }
+
+  it('(A1) a link start asks the IdP to authenticate again (prompt=login, max_age=0); an ordinary sign-in start sends neither', async () => {
+    await staffer('t1141-a1', OHR, 'staff');
+    const link = await linkIn('t1141-a1', OHR);
+    expect(link.status).toBe(200);
+    const linkState = (link.body as { state: string }).state;
+    expect(startFor(linkState)).toEqual({ orgId: OHR, state: linkState, prompt: 'login', maxAge: 0 });
+    const q = new URL((link.body as { url: string }).url).searchParams;
+    expect([q.get('prompt'), q.get('max_age')]).toEqual(['login', '0']);
+    const sign = await startIn(OHR);
+    const signState = (sign.body as { state: string }).state;
+    expect(startFor(signState)).toEqual({ orgId: OHR, state: signState });
+    const sq = new URL((sign.body as { url: string }).url).searchParams;
+    expect([sq.has('prompt'), sq.has('max_age')]).toEqual([false, false]);
+  });
+
+  it('(A2) the invite holder\'s link start forces re-authentication too', async () => {
+    const { name, token } = await invited();
+    const start = await linkIn(name, OHR, pair(), { inviteToken: token });
+    expect(start.status).toBe(200);
+    const state = (start.body as { state: string }).state;
+    expect(startFor(state)).toMatchObject({ prompt: 'login', maxAge: 0 });
+  });
+
+  it('(A3) an IdP that reused its live session cannot complete a link: nothing is linked and the invite is not consumed; a fresh authentication links', async () => {
+    const staffName = 't1141-a3';
+    const party = await staffer(staffName, OHR, 'staff');
+    const stale = await linkIn(staffName, OHR);
+    const refused = await cb({ code: sessionCode('idp-t1141-a3'), state: (stale.body as { state: string }).state }, cookieOf(stale));
+    expect(frag(refused)).toBe('error=refused');
+    expect(await linkRows(party)).toBe(0);
+    expect(await links.find(OHR, 'idp-t1141-a3')).toBeUndefined();
+
+    const { name, token } = await invited();
+    const s1 = await linkIn(name, OHR, pair(), { inviteToken: token });
+    expect(frag(await cb({ code: sessionCode('idp-t1141-inv'), state: (s1.body as { state: string }).state }, cookieOf(s1)))).toBe('error=refused');
+    expect((await db.query('select 1 from org.staff where party_id = $1', [people[name]!.partyId])).rows).toHaveLength(0);
+    const p = pair();
+    const s2 = await linkIn(name, OHR, p, { inviteToken: token });
+    expect(frag(await cb({ code: idp('idp-t1141-inv'), state: (s2.body as { state: string }).state }, cookieOf(s2)))).toMatch(/^code=/);
+
+    const fresh = await linkIn(staffName, OHR);
+    expect(frag(await cb({ code: idp('idp-t1141-a3'), state: (fresh.body as { state: string }).state }, cookieOf(fresh)))).toMatch(/^code=/);
+    expect(await links.find(OHR, 'idp-t1141-a3')).toBe(party);
+  });
+
+  it('(A4) ordinary sign-in is unchanged: a live IdP session is accepted for a linked member', async () => {
+    await staffer('t1141-a4', OHR, 'staff', 'idp-t1141-a4');
+    expect((await signIn(OHR, sessionCode('idp-t1141-a4'))).f).toMatch(/^code=/);
+  });
+
+  describe('(D) every staff SSO link written and every invite acceptance raises a PII-free metric and log line', () => {
+    const complete = async (svc: StaffSso, who: string, subject: string, extra: { inviteToken?: string } = {}) => {
+      const s = await svc.startLink({ partyId: people[who]!.partyId, sessionId: people[who]!.sessionId, deviceId: 'web-t1141' }, OHR, { challenge: pair().challenge, ...extra }, NOW);
+      return { s, r: await svc.callback({ code: idp(subject), state: s.body.state }, s.setCookie.split(';')[0], NOW) };
+    };
+
+    it('(D1) a staff link emits one link-written metric and one line with the institution and the kind, and nothing else; an invite acceptance also emits the invite metric and line', async () => {
+      const mlines: string[] = [];
+      const logged: string[] = [];
+      const svc = mk({ metrics: createMetrics({ write: (l) => mlines.push(l) }), log: (l) => logged.push(l) });
+      const party = await staffer('t1141-d1', OHR, 'staff');
+      const { r } = await complete(svc, 't1141-d1', 'idp-t1141-d1');
+      expect(r.location).toMatch(/#code=/);
+      expect(metricLines(mlines, 'staff.sso_link_written')).toHaveLength(1);
+      expect(metricLines(mlines, 'staff.sso_invite_accepted')).toHaveLength(0);
+      expect(logged.map((l) => JSON.parse(l))).toEqual([{ level: 'info', event: 'staff.sso_link_written', institutionId: OHR }]);
+
+      mlines.length = 0;
+      logged.length = 0;
+      const { name, token } = await invited();
+      const out = await complete(svc, name, 'idp-t1141-d1-inv', { inviteToken: token });
+      expect(out.r.location).toMatch(/#code=/);
+      expect(metricLines(mlines, 'staff.sso_link_written')).toHaveLength(1);
+      expect(metricLines(mlines, 'staff.sso_invite_accepted')).toHaveLength(1);
+      expect(logged.map((l) => JSON.parse(l) as unknown)).toEqual([
+        { level: 'info', event: 'staff.sso_link_written', institutionId: OHR },
+        { level: 'info', event: 'staff.sso_invite_accepted', institutionId: OHR },
+      ]);
+      const text = [...mlines, ...logged].join('\n');
+      for (const secret of ['idp-t1141-d1', 'example.com', party, people[name]!.partyId, people[name]!.sessionId, out.s.body.state, out.s.setCookie, token]) expect(text, secret).not.toContain(secret);
+    });
+
+    it('(D2) no alarm line on a refusal, a sign-in, a rolled-back link or a replay', async () => {
+      const mlines: string[] = [];
+      const logged: string[] = [];
+      const svc = mk({ metrics: createMetrics({ write: (l) => mlines.push(l) }), log: (l) => logged.push(l) });
+      await staffer('t1141-d2', OHR, 'staff', 'idp-t1141-d2');
+      const si = await svc.startSignIn(OHR, { deviceId: 'd', challenge: pair().challenge }, NOW);
+      await svc.callback({ code: idp('idp-t1141-d2'), state: si.body.state }, si.setCookie.split(';')[0], NOW);
+      await staffer('t1141-d2b', OHR, 'staff');
+      const bad = await svc.startLink({ partyId: people['t1141-d2b']!.partyId, sessionId: people['t1141-d2b']!.sessionId, deviceId: 'w' }, OHR, { challenge: pair().challenge }, NOW);
+      await svc.callback({ code: sessionCode('idp-t1141-d2b'), state: bad.body.state }, bad.setCookie.split(';')[0], NOW);
+      await svc.callback({ code: idp('idp-t1141-d2b'), state: bad.body.state }, bad.setCookie.split(';')[0], NOW);
+      await svc.callback({ code: 'garbage', state: 'x'.repeat(43) }, undefined, NOW);
+      // a taken subject rolls the transaction back
+      await staffer('t1141-d2c', OHR, 'staff');
+      const taken = await complete(svc, 't1141-d2c', 'idp-t1141-d2');
+      expect(taken.r.location).toMatch(/#error=refused/);
+      for (const name of ['staff.sso_link_written', 'staff.sso_invite_accepted']) expect(metricLines(mlines, name), name).toHaveLength(0);
+      expect(logged.filter((l) => l.includes('sso_link_written') || l.includes('sso_invite_accepted'))).toEqual([]);
+    });
+
+    it('(D3) a throwing log or metric sink changes nothing: the link is written and the callback still answers with a code', async () => {
+      const svc = mk({ metrics: { ...createMetrics({ write: () => undefined }), put: () => { throw new Error('metrics down'); } }, log: () => { throw new Error('log down'); } });
+      const party = await staffer('t1141-d3', OHR, 'staff');
+      const { r } = await complete(svc, 't1141-d3', 'idp-t1141-d3');
+      expect(r.location).toMatch(/#code=/);
+      expect(await links.find(OHR, 'idp-t1141-d3')).toBe(party);
+    });
+  });
+});

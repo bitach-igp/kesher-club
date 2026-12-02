@@ -23,6 +23,7 @@ output "alarm_descriptions" {
     [aws_cloudwatch_metric_alarm.rds_cpu.alarm_description, aws_cloudwatch_metric_alarm.rds_free_storage.alarm_description],
     [aws_cloudwatch_metric_alarm.rds_connections.alarm_description, aws_cloudwatch_event_rule.backup_failed.description],
     [aws_cloudwatch_event_rule.backup_copy_failed.description],
+    [aws_cloudwatch_metric_alarm.sso_link_written.alarm_description, aws_cloudwatch_metric_alarm.sso_invite_accepted.alarm_description],
     aws_cloudwatch_metric_alarm.rds_replica_lag[*].alarm_description,
     [for a in aws_cloudwatch_metric_alarm.webhook_lag : a.alarm_description],
     [for a in aws_cloudwatch_metric_alarm.workflow_failure : a.alarm_description],

@@ -8,6 +8,11 @@ export interface OrgIdPContractOptions {
   /** Produces a callback code the sandbox accepts for a given staff subject/email. */
   codeFor: (subject: string, email: string) => string;
   outageOrgId?: string;
+  /**
+   * For an IdP with a live session: a callback code that stands for "the person was already signed in at the IdP and the IdP did not ask again".
+   * When given, the contract proves that a start with `prompt: 'login'` or `maxAge: 0` refuses such a code and a plain start accepts it (T-1141).
+   */
+  sessionCodeFor?: (subject: string, email: string) => string;
 }
 
 export function orgIdPContract(name: string, make: () => OrgIdPPort, opts: OrgIdPContractOptions): void {
@@ -20,6 +25,30 @@ export function orgIdPContract(name: string, make: () => OrgIdPPort, opts: OrgId
       expect(s.url).toMatch(/^https:\/\//);
       await expect(port.startSso('org_does_not_exist', { state: 'st2', redirectUri })).rejects.toBeInstanceOf(OrgIdPError);
     });
+
+    it('accepts the optional prompt and maxAge on a start and still returns an https URL (T-1141)', async () => {
+      const port = make();
+      const s = await port.startSso(opts.orgId, { state: 'st-reauth', redirectUri, prompt: 'login', maxAge: 0 });
+      expect(s.url).toMatch(/^https:\/\//);
+      expect(s.state).toBe('st-reauth');
+      const plain = await port.startSso(opts.orgId, { state: 'st-plain', redirectUri, prompt: undefined, maxAge: undefined });
+      expect(plain.url).toMatch(/^https:\/\//);
+    });
+
+    if (opts.sessionCodeFor) {
+      const sessionCodeFor = opts.sessionCodeFor;
+      it('an IdP with a live session is forced to re-authenticate by prompt=login or max_age=0, and not otherwise (T-1141)', async () => {
+        const port = make();
+        await port.startSso(opts.orgId, { state: 'st-a', redirectUri, prompt: 'login' });
+        await expect(port.handleCallback({ code: sessionCodeFor('staff9', 'staff9@yeshiva.example'), state: 'st-a' })).rejects.toMatchObject({ code: 'INVALID_CODE' });
+        await port.startSso(opts.orgId, { state: 'st-b', redirectUri, maxAge: 0 });
+        await expect(port.handleCallback({ code: sessionCodeFor('staff9', 'staff9@yeshiva.example'), state: 'st-b' })).rejects.toMatchObject({ code: 'INVALID_CODE' });
+        await port.startSso(opts.orgId, { state: 'st-c', redirectUri });
+        expect((await port.handleCallback({ code: sessionCodeFor('staff9', 'staff9@yeshiva.example'), state: 'st-c' })).subject).toBe('staff9');
+        await port.startSso(opts.orgId, { state: 'st-d', redirectUri, prompt: 'login', maxAge: 0 });
+        expect((await port.handleCallback({ code: opts.codeFor('staff9', 'staff9@yeshiva.example'), state: 'st-d' })).subject).toBe('staff9');
+      });
+    }
 
     it('returns an org-scoped identity from the callback and rejects a bad state', async () => {
       const port = make();

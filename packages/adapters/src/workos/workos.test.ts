@@ -45,6 +45,26 @@ describe('WorkOsOrgIdPAdapter', () => {
     expect(fake.tokenRequests[0]).toMatchObject({ client_id: 'client_test', client_secret: API_KEY, grant_type: 'authorization_code', code: 'ok:staff1:staff1@yeshiva.example:admins,finance' });
   });
 
+  it('sends prompt=login and max_age=0 on the authorize URL only when asked (T-1141); nothing else changes', async () => {
+    const { adapter } = setup();
+    const plain = new URL((await adapter.startSso('org_yeshiva_a', { state: 'st-p', redirectUri })).url).searchParams;
+    expect(plain.has('prompt')).toBe(false);
+    expect(plain.has('max_age')).toBe(false);
+    const forced = new URL((await adapter.startSso('org_yeshiva_a', { state: 'st-f', redirectUri, prompt: 'login', maxAge: 0 })).url);
+    expect(Object.fromEntries(forced.searchParams)).toEqual({ response_type: 'code', client_id: 'client_test', redirect_uri: redirectUri, state: 'st-f', organization: 'org_workos_yeshiva', prompt: 'login', max_age: '0' });
+    const onlyAge = new URL((await adapter.startSso('org_yeshiva_a', { state: 'st-a', redirectUri, maxAge: 0 })).url).searchParams;
+    expect(onlyAge.get('max_age')).toBe('0');
+    expect(onlyAge.has('prompt')).toBe(false);
+  });
+
+  it('refuses a maxAge that is not a non-negative integer before anything is stored (T-1141)', async () => {
+    const { adapter } = setup();
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(adapter.startSso('org_yeshiva_a', { state: `st-bad-${bad}`, redirectUri, maxAge: bad })).rejects.toBeInstanceOf(RangeError);
+    }
+    await expect(adapter.handleCallback({ code: 'ok:a:a@b', state: 'st-bad--1' })).rejects.toMatchObject({ code: 'STATE_MISMATCH' });
+  });
+
   it('a state is single-use and expires after 10 minutes; a bad code is INVALID_CODE', async () => {
     const { adapter, clock } = setup();
     await adapter.startSso('org_yeshiva_a', { state: 'st1', redirectUri });

@@ -6,6 +6,19 @@ export interface OrgSsoStart {
   state: string;
 }
 
+/**
+ * Input of `startSso`. `prompt` and `maxAge` are the OIDC authentication-request parameters (T-1141): `prompt: 'login'` and `maxAge: 0` ask the IdP
+ * to authenticate the person again instead of reusing a live IdP session. Callers set them on a LINK start only. They are a request, not a proof:
+ * an IdP or a connection type that ignores them still returns a profile, so the link alarms (T-1141) stay on.
+ */
+export interface OrgSsoStartInput {
+  state: string;
+  redirectUri: string;
+  prompt?: 'login' | undefined;
+  /** Seconds since the IdP last authenticated the user that the IdP may accept; 0 means authenticate again. A non-negative integer. */
+  maxAge?: number | undefined;
+}
+
 export interface OrgIdentity {
   orgId: string;
   /** IdP subject; staff accounts key on (orgId, subject). */
@@ -38,7 +51,7 @@ export interface DirectoryUser {
 }
 
 export interface OrgIdPPort {
-  startSso(orgId: string, input: { state: string; redirectUri: string }): Promise<OrgSsoStart>;
+  startSso(orgId: string, input: OrgSsoStartInput): Promise<OrgSsoStart>;
   handleCallback(input: { code: string; state: string }): Promise<OrgIdentity>;
   /** Verifies the SCIM bearer for the org and parses one event. Duplicate eventIds return the same result. */
   parseScimEvent(orgId: string, bearer: string, body: unknown): Promise<ScimEvent>;
