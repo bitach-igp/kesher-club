@@ -348,6 +348,12 @@ Timestamps are the transcript's [mm:ss]. Nothing here is in writing from Crowded
 
 **What this call does NOT change.** It was commercial. The technical questions (49 to 74 other than the parts above) and ADR-018 A to F are still unanswered, and the cards that wait on them (T-0755, T-0756, T-0709, T-0743, T-0758, T-0760) stay blocked. No question was closed.
 
+## Owner-reported, 2026-12-02 (not from Crowded in writing)
+Each line is OWNER-REPORTED: the owner said it on 2026-12-02 and Crowded has not confirmed it in writing. Used by ADR-019.
+- **Physical card (date of the event not recorded).** Ezra opened his own Crowded account and received a physical card four days later, at a US address. One observation; physical cards ship to US addresses only per the docs.
+- **Virtual card for a non-US resident (reported 2026-12-02).** Ezra issued a virtual card on Crowded for the owner, who is not a US resident. It shows a virtual card can be issued to a non-US resident. It does NOT show whether one can be issued on a member sub-account under a nonprofit through the partner API, what KYC the person went through, or whether Apple Pay or Google Pay provisioning works in Israel; those stay open (ADR-019 decision 7, Crowded question 3).
+- **Fees (WhatsApp, 2026-12-02).** Crowded's answer on how the platform takes its fees: "done via API, it's not a dashboard feature". The likely match is `POST /chapters/{chapterId}/payments/platform-charges` (documented, never called); that Crowded meant it is UNCONFIRMED until they name it (ADR-019 decision 5).
+
 ## Webhook registration
 `node tools/crowded-webhooks.mjs list | create --url … | delete --id … --yes`, with `--dry-run` to print the request
 with the token and secret redacted. Run by a person on the desktop, never from CI. It needs `CROWDED_BASE_URL`,
