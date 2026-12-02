@@ -90,16 +90,22 @@ export function parseOrgSsoDirectories(raw: string): { value: OrgSsoDirectories;
     if (!r.success) return void problems.push(`institution ${key}: a field is missing, malformed or unknown (workosOrganizationId, directoryId, scimBearer)`);
     out.push([key, { workosOrganizationId: r.data.workosOrganizationId, scimBearer: r.data.scimBearer, ...(r.data.directoryId ? { directoryId: r.data.directoryId } : {}) }]);
   });
-  for (const field of ['workosOrganizationId', 'directoryId'] as const) {
+  // Ids differing only by case count as the same id (institution ids, WorkOS organisation ids, directory ids); the bearer is compared exactly,
+  // in memory only, and a shared one is reported by field and institution ids, never by value.
+  const claims = (field: string, entries: [string, string | undefined][], fold: boolean) => {
     const seen = new Map<string, string>();
-    for (const [key, rec] of out) {
-      const v = rec[field];
+    for (const [key, v] of entries) {
       if (!v) continue;
-      const first = seen.get(v);
+      const k = fold ? v.toLowerCase() : v;
+      const first = seen.get(k);
       if (first !== undefined) problems.push(`institutions ${first} and ${key} claim the same ${field}`);
-      else seen.set(v, key);
+      else seen.set(k, key);
     }
-  }
+  };
+  claims('institution id', out.map(([key]) => [key, key]), true);
+  claims('workosOrganizationId', out.map(([key, r]) => [key, r.workosOrganizationId]), true);
+  claims('directoryId', out.map(([key, r]) => [key, r.directoryId]), true);
+  claims('scimBearer', out.map(([key, r]) => [key, r.scimBearer]), false);
   return problems.length > 0 ? { problems } : { value: Object.fromEntries(out), problems: [] };
 }
 

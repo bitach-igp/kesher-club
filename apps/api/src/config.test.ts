@@ -655,6 +655,29 @@ describe('org SSO directories and staff alert email (T-1118)', () => {
     expect(e).toEqual({ adapterOrgs: {}, orgIdp: { orgs: {}, staffAlertEmail: 'ops@kesher.example' } });
   });
 
+  it('a shared SCIM bearer and ids that differ only by case are duplicates too, reported without any value', () => {
+    for (const [bad, text] of [
+      [{ ...two, ner: rec('org_01BBB', 'directory_01BBB', BEARER_A) }, 'institutions ohr and ner claim the same scimBearer'],
+      [{ ...two, ner: rec('org_01aaa', 'directory_01BBB', BEARER_B) }, 'institutions ohr and ner claim the same workosOrganizationId'],
+      [{ ...two, ner: rec('org_01BBB', 'directory_01aaa', BEARER_B) }, 'institutions ohr and ner claim the same directoryId'],
+      [{ ohr: two.ohr, OHR: two.ner }, 'institutions ohr and OHR claim the same institution id'],
+    ] as const) {
+      for (const load of [loadApiConfig, loadWorkerConfig]) {
+        const e = thrown(() => load(withRecord(bad)));
+        const msg = `${e.message} ${e.invalid.join(' ')}`;
+        expect(msg).toContain(text);
+        for (const v of [BEARER_A, BEARER_B, 'org_01', 'irectory_01']) expect(msg).not.toContain(v);
+      }
+    }
+  });
+
+  it('wireOrgSso refuses a hand-built divergent adapter side (the check is partly structural, a guard against a future refactor)', () => {
+    const c = loadApiConfig(withRecord(one));
+    // an override that already carries an orgs of its own is replaced by the built one, so agreement holds; the check itself still fails on a divergent pair
+    expect(wireOrgSso(c, { orgIdp: { orgs: { ohr: rec('org_01ZZZ', 'directory_01ZZZ', BEARER_B) } } }).overrides.orgIdp!.orgs).toEqual(buildOrgSso(c)!.adapterOrgs);
+    expect(() => assertOrgSsoAgreement({ ohr: { directoryId: 'directory_01ZZZ', scimBearer: BEARER_A } }, buildOrgSso(c)!.orgIdp.orgs)).toThrow(/ohr: directoryId differs/);
+  });
+
   it('the agreement check refuses a divergence between the adapter and the app, naming institution and field only', () => {
     const app = { ohr: { directoryId: 'directory_01AAA', scimBearer: BEARER_A } };
     expect(() => assertOrgSsoAgreement({ ...app }, { ...app })).not.toThrow();
