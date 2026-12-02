@@ -2,7 +2,7 @@
 // `ownerfail@example.test` -> owner_rejected (no account), `frozen@example.test` -> a frozen account, `outage@example.test` ->
 // PROVIDER_UNAVAILABLE; they apply on the first create only. Refs mimic Crowded's (T-1161): `h:<chapter>` home, `o:<chapter>:<contact>`,
 // `d:<chapter>:<account>`, `p:<chapter>:<payment>`. Homes exist on first use. Every key is bound to an HMAC-SHA256 of its input under a
-// random per-instance key (as the Crowded key ledger does), so the simulator keeps no personal data and no memo, only keyed hashes.
+// random per-instance key (as the Crowded key ledger does), so the keys, mobile index and subjects hold only keyed hashes and no name, email, mobile or date of birth is kept. The memo IS kept in the rows (`transactions` returns it); the privacy rule covers errors, logs and keys.
 // Controls (the vendor's side, for tests): fundHome, credit, setStatus, losePaymentAnswer, pendingPayment, advance; read-only:
 // homeBalance, homeRows. A move is applied the moment it is accepted (a `pending` one too); the hold is always zero. Nothing here logs.
 import { createHmac, randomBytes } from 'node:crypto';

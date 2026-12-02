@@ -301,6 +301,31 @@ export function memberAccountContract(name: string, make: () => MemberAccountPor
       expect(await port.move(mv(H1, acct, 600n), 'move-key-0004')).toMatchObject({ status: 'sent' });
     });
 
+    it('binds the key of a rejected move: a replay after funding answers the same rejection and moves nothing; a new key moves', async () => {
+      const port = make();
+      const acct = await funded(port, 100n);
+      expect(await port.move(mv(H1, acct, 500n), 'move-key-0001')).toEqual({ status: 'rejected', reason: 'INSUFFICIENT_FUNDS' });
+      c.fundHome(port, H1, usd(10_000n));
+      expect(await port.move(mv(H1, acct, 500n), 'move-key-0001')).toEqual({ status: 'rejected', reason: 'INSUFFICIENT_FUNDS' });
+      expect(await balance(port, acct)).toBe(0n);
+      expect(c.homeBalance(port, H1)).toEqual(usd(10_100n));
+      expect(c.homeRows(port, H1).every((r) => r.paymentRef === undefined)).toBe(true);
+      expect(await port.move(mv(H1, acct, 500n), 'move-key-0002')).toMatchObject({ status: 'sent' });
+      expect(await balance(port, acct)).toBe(500n);
+    });
+
+    it('answers IDEMPOTENCY_CONFLICT for a rejected key reused with a different amount, moving nothing', async () => {
+      const port = make();
+      const acct = await funded(port, 100n);
+      expect(await port.move(mv(H1, acct, 500n), 'move-key-0001')).toMatchObject({ status: 'rejected' });
+      c.fundHome(port, H1, usd(10_000n));
+      const r = await attempt(port.move(mv(H1, acct, 501n), 'move-key-0001'));
+      expect(r).toBeInstanceOf(MemberAccountError);
+      expect(r).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      expect(await balance(port, acct)).toBe(0n);
+      expect(c.homeBalance(port, H1)).toEqual(usd(10_100n));
+    });
+
     it('rejects a move into or out of a frozen or closed account (ACCOUNT_FROZEN, ACCOUNT_CLOSED) and nothing changes', async () => {
       const port = make();
       const acct = await funded(port, 10_000n);

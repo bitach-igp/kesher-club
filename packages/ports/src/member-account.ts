@@ -130,7 +130,7 @@ export class MemberAccountError extends Error {
   }
 }
 
-/** True when a funding binding also implements MemberAccountPort. `account` and `transactions` exist on FundingAccountPort too, so `openAccount`, `move` and `moveStatus` decide. */
+/** True when a funding binding also implements MemberAccountPort. `account` and `transactions` exist on FundingAccountPort too, so all five methods are required and `openAccount`, `move` and `moveStatus` are what tell the two apart. */
 export function isMemberAccountPort(port: unknown): port is MemberAccountPort {
   const p = port as Partial<Record<keyof MemberAccountPort, unknown>> | null | undefined;
   return !!p && typeof p.openAccount === 'function' && typeof p.account === 'function' && typeof p.move === 'function' && typeof p.moveStatus === 'function' && typeof p.transactions === 'function';
