@@ -3,9 +3,9 @@
 import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberSubAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@kesher/adapters';
 import { generateKeyPairSync } from 'node:crypto';
 import { createMetrics, Secret } from '@kesher/domain';
-import { fixedClock, MemberAccountSimulator, NotifyError, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@kesher/ports';
+import { fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@kesher/ports';
 import { PORTS } from '@kesher/ports';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handle } from '@kesher/simulators';
 import { simulatorFlagViolations } from './config.ts';
 import type { SqlClient } from './db.ts';
@@ -1215,6 +1215,21 @@ describe('retired bindings are refused in production (T-1149, ADR-019)', () => {
     const banking = createRegistry('sandbox', systemClock(), { institutionBanking: override(), appEnv: 'prod' });
     expect(() => assertNoRetiredBindings('prod', banking.registry)).not.toThrow();
     expect(banking.registry.resolve('institution-banking', 'US')).toBeInstanceOf(CrowdedInstitutionBankingAdapter);
+  });
+
+  it('createRegistry itself enforces the check: a retired funding binding refuses in prod, and not in staging or with no env', () => {
+    const real = ProviderRegistry.prototype.resolve;
+    const spy = vi.spyOn(ProviderRegistry.prototype, 'resolve').mockImplementation(function (this: ProviderRegistry, capability: string, market: 'US' | 'IL') {
+      return (capability === 'funding' ? MEMBER_SUB_ACCOUNT : real.call(this, capability, market)) as never;
+    });
+    try {
+      expect(() => createRegistry('sim', systemClock(), { appEnv: 'prod' })).toThrow(/Production refuses to start: capability funding \(US\) is bound to isMemberSubAccountPort[\s\S]*ADR-019/);
+      expect(() => createRegistry('sim', systemClock(), { appEnv: 'staging' })).not.toThrow();
+      expect(() => createRegistry('sim', systemClock(), {})).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(() => createRegistry('sim', systemClock(), { appEnv: 'prod' })).not.toThrow();
   });
 
   it('overridesFromConfig carries APP_ENV so the process boots with the check armed, and says nothing when the config has none', () => {
