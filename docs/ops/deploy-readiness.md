@@ -38,7 +38,7 @@ today**, for four independent reasons, any one of which stops a launch:
 | 6 | Blocker | The institution console is a Next server app deployed as a static bucket, with no Dockerfile and not in `release.yml` | `apps/console/proxy.ts`, `envs/*/main.tf` `module.console` | T-0047 |
 | 7 | Blocker | The legal service has no HTTP surface: no way to show terms or record consent | `contracts/openapi.yaml` (no legal/consent operation) | T-0061, T-0062 |
 | 8 | High | Zero alarms, topics, dashboards or budgets; the apps emit no metrics; no structured logger | `grep` over `infra/` and `apps/` | T-0052, T-0053, T-0054 |
-| 9 | High | A fresh prod database has no system ledger accounts, no first admin, no legal or plan shell; the demo seed refuses prod | `apps/demo`, `docs/` | T-0046 |
+| 9 | High | A fresh prod database has no system ledger accounts; the first admin is added in the identity provider and legal text is published through the console, by decision (T-0072), so neither is seeded, and plans are entered through the console; the demo seed refuses prod | `apps/demo`, `docs/` | T-0046 |
 | 10 | High | JIT runs as `club_app`, not `club_jit` | `module.jit` uses `common_secrets` | T-0045 |
 | 11 | High | Secrets are empty containers with no generator, format or rotation guide | `infra/terraform/README.md` step 5 | T-0056 |
 | 12 | High | The app cannot ship to a store: no bundle ids, associated domains, EAS profiles; passkeys, secure store and device facts are web shims | `apps/mobile/app.json`, `apps/mobile/README.md` | T-0058, T-0059 |

@@ -26,22 +26,42 @@ prints them.
 
 ## What it will NOT do
 
-- **Create the first Kesher admin.** The card asked for an invite a second admin approves (T-0924). That cannot be built
-  without inventing a bypass: a Kesher admin has no database account. Staff sign in by SSO and the API verifies a token
-  the admin console signs (`staff-token.ts`); the identity provider decides who is an admin. T-0924's `staff_grant` approval
-  is something else: it makes a signed-up *member* staff of an *institution* (`org.staff`, `org_finance` / `org_admin`), and
-  needs an existing institution and member. So `--admin-email` is required, validated and printed masked, and nothing is
-  stored. The first Kesher admin is a person added in the identity provider (`infra/terraform/README.md` step 6); once they
-  can sign in, every later grant already needs a second admin. Whether the club wants a stored Kesher-admin record is a
-  decision for the owner and a new card.
-- **Create legal documents.** `legal.document_version` has no draft state: a row is published at once and the member app
-  would put placeholder text on its re-accept sheet. Legal text is counsel's, entered through the console.
+- **Create the first Kesher admin.** The owner decided (T-0072) that the first Kesher admin lives only in the identity provider:
+  no stored Kesher-admin record, nothing to build. A Kesher admin has no database account. Staff sign in by SSO and the API
+  verifies a token the admin console signs (`staff-token.ts`); the identity provider decides who is an admin. A stored record
+  would have the same first-admin problem (who approves the first one?). T-0924's `staff_grant` approval is something else: it
+  makes a signed-up *member* staff of an *institution* (`org.staff`). So `--admin-email` is required, validated and printed
+  masked, and nothing is stored. See "First admin" below.
+- **Create legal documents.** The owner decided (T-0072) that legal documents get no draft state and no migration. Legal text is
+  counsel's and is published only through the admin console (propose, then a second admin approves; T-0065). Nothing is seeded:
+  a fresh database has no legal versions until counsel's text is published, and the bootstrap only counts them.
 - **Create plans or prices.** An empty `billing.plan` is the catalogue the A13 propose/approve flow (two finance members)
   starts from.
 - Write an audit entry. `AuditService.record` locks `audit.entry` in `SHARE ROW EXCLUSIVE` mode, which `club_app` (select and
   insert) may not do; the task's log lines are the record of this one-off.
 - Run in `development`, `test` or `preview` (use the demo seed there). It accepts `APP_ENV` `staging` or `prod` only;
   `production` is not a value the API's config allows either.
+
+## First admin (documented step, no code)
+
+Do this once, after the first apply and before anyone needs the console:
+
+1. In the identity provider (AWS IAM Identity Center), create the person and assign them to the admin console's Identity Center
+   application, plus VPN access (`infra/terraform/README.md` step 6; the admin app is reachable only through the VPN). The API
+   treats every verified console-signed staff token as an admin; the `roles` claim only adds compliance, finance or ops. Add
+   those claims only where a person needs them. No specific IdP group is required.
+2. Have them sign in to the admin console through SSO and confirm the console loads and they can propose.
+3. Add the second admin the same way. From then on every proposal needs a second, different person to approve (legal publish,
+   flag flip), so the club needs at least two before the first legal text can be published. Plan price proposals are finance's
+   (A13): they need two members with the finance role claim.
+
+Nothing in the database changes in any of these steps.
+
+## Legal text: published via the console, nothing seeded
+
+Counsel's text for each of the seven document kinds is entered through the admin console: one admin proposes, a second approves,
+and only then does a version go live. The bootstrap creates no legal document and there is no draft state to park one in; the
+legal line it prints is a read-only count and is expected to say `0 of 7` on a fresh database.
 
 ## Run it
 
