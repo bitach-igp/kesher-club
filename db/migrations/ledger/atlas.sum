@@ -1,4 +1,4 @@
-h1:7P1X6VS2iyAc7+nqxPgos+wZaemtJREYxava54M+q+U=
+h1:lSDNwhfC9tVgS7wAocdoFkJz/Zgmu1SDxUHTz4kMbD8=
 0001_init.sql h1:ZrrdW7mXkbbIJynu5sFLd2v9tyEB7eNKAr5IFKdeREU=
 0002_ops_cases.sql h1:bRigLmpekJbcbckrtq4u+CpvpxE74ykwBAn5BYDGWXA=
 0003_transfers.sql h1:bJpjeMI+oWyJCk+436SDn0P19BEr8y5kUFEbdFsYWiU=
@@ -37,3 +37,4 @@ h1:7P1X6VS2iyAc7+nqxPgos+wZaemtJREYxava54M+q+U=
 0036_request_link.sql h1:SGxZw70HAHZl+eyC24yqAXwzJHUdbij/W0ghHx9W7h0=
 0037_transfer_recipient_context.sql h1:A0KaANvzxnCEUJX828MZFhOwkf0KUQPq/cYJU2KzDh4=
 0038_phone_opt_out.sql h1:uq5MpNWhT3lJdS4JU3v4aK8H8Mj8F0zIrgLDBMHlx9Y=
+0039_sso_marker_purge.sql h1:9A6YeiQ9qeiykY1rAowLI9sXq40KSQ28/Szwfq9mvys=

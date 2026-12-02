@@ -24,6 +24,7 @@ import { VOID_STALE_CYCLE_MS, VoidStaleConversionsJob } from './fx/void-stale.ts
 import { DepositReconcileJob } from './institutions/deposit-reconcile.ts';
 import { DirectoryDrift, DRIFT_CYCLE_MS } from './institutions/directory-drift.ts';
 import { KybRefresh, KybRescreen } from './institutions/kyb-sweeps.ts';
+import { SSO_PURGE_CYCLE_MS, SsoMarkerPurgeJob } from './institutions/sso-marker-purge.ts';
 import { BalanceProof } from './ledger/balance-proof.ts';
 import { MonitoringJob } from './monitoring/job.ts';
 import { ReconJob } from './recon/recon.ts';
@@ -163,6 +164,8 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
   const sync = new CatalogueSync(db, clock);
   // Directory drift (T-0791): resolved when it runs; a market with no `org-idp` binding, or `auth.orgSso` off, does nothing.
   const drift = new DirectoryDrift({ db, audit: s.audit, flags: s.flags, port: () => (registry.bindingFor('org-idp', market) ? registry.resolve<OrgIdPPort>('org-idp', market) : undefined), deprovision: s.deprovision, metrics, clock });
+  // Expired SSO markers (T-1125): a table sweep, no provider and no flag.
+  const ssoPurge = new SsoMarkerPurgeJob(db, clock);
   const providerOf = (capability: string): string => registry.bindingFor(capability, market)?.provider ?? 'simulator';
   const rescreen = new KybRescreen(db, s.institutionKyb, s.flags, registry.resolve<KybPort>('kyb', market), providerOf('kyb'), market, clock);
   const refresh = new KybRefresh(s.institutionKyb, clock);
@@ -214,6 +217,7 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     { name: 'monitoring', scope: 'club', everyMs: MONITORING_CYCLE_MS, run: () => monitoring.run() },
     { name: 'card-release-holds', scope: 'club', everyMs: CARD_HOLD_RELEASE_CYCLE_MS, run: () => cardHolds.run() },
     { name: 'directory-drift', scope: 'market', everyMs: DRIFT_CYCLE_MS, run: () => drift.run() },
+    { name: 'sso-marker-purge', scope: 'club', everyMs: SSO_PURGE_CYCLE_MS, run: () => ssoPurge.run() },
     { name: 'esim-usage', scope: 'market', everyMs: ESIM_USAGE_CYCLE_MS, run: () => esim.poll(clock()) },
     daily({ name: 'balance-proof', scope: 'club', at: NIGHTLY['balance-proof'], run: (now) => proof.run(now) }, runs, clock),
     daily(

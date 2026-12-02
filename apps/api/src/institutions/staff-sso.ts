@@ -1,6 +1,7 @@
 // Institution staff SSO (T-0792, REQ-AUTH-008), dark behind `auth.orgSso` and inert without an `org-idp` binding and `orgIdp.consoleUrl`.
 // Four steps: a start (sign-in for a linked identity, or the one-time link of a signed-in staff member), the IdP's callback (302 to ONE
-// fixed console URL), and an exchange of a one-time code for the normal token pair. All state lives in `ops.workflow_marker` (no migration):
+// fixed console URL), and an exchange of a one-time code for the normal token pair. All state lives in `ops.workflow_marker` (no migration; the rows
+// are purged 70 minutes after they are written by the worker's `sso-marker-purge`, T-1125, `purgeSsoMarkers`):
 //  - sso_state: SHA-256 of a 256-bit state in `claim`; value = institution, mode, party, session, invite id, device, challenge, cookie hash, expiry.
 //  - sso_state_used: write-once, claimed AFTER the cookie and expiry checks and BEFORE the IdP call: one winner, and a holder of a leaked
 //    state with no cookie cannot burn it (the IdP is then called with a decoy state, so it cannot burn the IdP's copy either).
@@ -93,6 +94,8 @@ export interface StaffSsoDeps {
   consoleUrl: string;
   callbackUrl: string;
   metrics: Metrics;
+  /** Where the one line for a swallowed internal error goes (T-1125); the process log (`console.warn`) when unset. */
+  log?: (line: string) => void;
   /** The callback never answers faster than this, so a refusal before the IdP call costs the same as one after it. */
   floorMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -160,13 +163,15 @@ export class StaffSso {
     const t0 = hr();
     let reason: SsoRefusalReason | undefined;
     let fragment: string;
+    const seen: { inst?: string } = {};
     try {
-      const r = await this.callbackInner(q, cookieHeader, now);
+      const r = await this.callbackInner(q, cookieHeader, now, seen);
       fragment = r.fragment;
       reason = r.reason;
-    } catch {
+    } catch (e) {
       fragment = 'error=unavailable';
       reason = 'internal';
+      this.logInternal(e, seen.inst);
     }
     if (reason) this.metrics.put({ 'staff.sso_refused': 1 }, { reason });
     const wait = (this.d.floorMs ?? 400) - (hr() - t0);
@@ -174,11 +179,27 @@ export class StaffSso {
     return { location: `${this.d.consoleUrl}#${fragment}`, clear: cookie(cookieName(q.state ?? ''), '', 0) };
   }
 
-  private async callbackInner(q: { code?: string | undefined; state?: string | undefined; error?: string | undefined }, cookieHeader: string | undefined, now: Date): Promise<{ fragment: string; reason?: SsoRefusalReason }> {
+  /**
+   * One structured line for an error the callback swallowed (T-1125): the error's class and the stored state's institution id, nothing
+   * else. Never the message (a driver message can carry a value), the stack, a subject, an email, a code, a state, a cookie or an IdP claim.
+   * A logger that throws must not change the answer, so it is guarded.
+   */
+  private logInternal(e: unknown, inst: string | undefined): void {
+    try {
+      const errorClass = e instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(e.constructor.name) ? e.constructor.name : 'unknown';
+      const line = JSON.stringify({ level: 'warn', event: 'staff.sso_callback_internal', errorClass, ...(inst ? { institutionId: inst } : {}) });
+      (this.d.log ?? ((l: string) => console.warn(l)))(line);
+    } catch {
+      /* the log is best effort */
+    }
+  }
+
+  private async callbackInner(q: { code?: string | undefined; state?: string | undefined; error?: string | undefined }, cookieHeader: string | undefined, now: Date, seen: { inst?: string }): Promise<{ fragment: string; reason?: SsoRefusalReason }> {
     const state = typeof q.state === 'string' && STATE.test(q.state) ? q.state : undefined;
     const code = typeof q.code === 'string' && q.code.length > 0 && q.code.length <= 2048 ? q.code : undefined;
     const row = (await this.d.db.query<{ subject_id: string; value: string }>("select subject_id, value from ops.workflow_marker where kind = 'sso_state' and claim = $1", [hex(state ?? '')])).rows[0];
     const rec = row ? (JSON.parse(row.value) as StateRec) : undefined;
+    if (rec && typeof rec.inst === 'string') seen.inst = rec.inst;
     const name = cookieName(q.state ?? '');
     const sent = (cookieHeader ?? '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
     // Constant work whether or not a cookie, a state or a binding exists: the compare always runs.

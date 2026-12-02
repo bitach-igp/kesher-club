@@ -459,7 +459,7 @@ Scoped 2026-11-25 from the founder's phase 1 rollout notes; see `docs/ops/phase-
 | [T-1122](T-1122.md) | AUTH | SSO invite path: accept and link atomic, IdP subject validated before the invite is consumed (security, independent reviewer) | REQ-AUTH-008 | done by #427 · dark/before `auth.orgSso` is turned on |
 | [T-1123](T-1123.md) | AUTH | Boot validation of `AppOptions.orgIdp` URLs (trailing `#`, localhost scheme, userinfo, callback) and refusal in production (security, independent reviewer) | REQ-AUTH-008 | done by #424 · dark/before `auth.orgSso` is turned on |
 | [T-1124](T-1124.md) | AUTH | SSO test gaps that survive mutation (O24, O26, O27, O30, A01, A02, A04, T02 to T04, D24, S9, C3, C4) and the flaky `funding-details` assertion; tests only | REQ-AUTH-008 | done by #430 · does not gate `auth.orgSso` |
-| [T-1125](T-1125.md) | AUTH | Needs owner decision, then code: purge or TTL for the SSO marker rows, and a PII-free log line when `callback()` swallows an internal error (security, independent reviewer) | REQ-AUTH-008 | needs owner decision · dark/before `auth.orgSso` is turned on |
+| [T-1125](T-1125.md) | AUTH | Purge of expired SSO marker rows (owner chose option 1: a narrow delete guard for the SSO kinds after 70 minutes, ledger 0039, worker sweep `sso-marker-purge`) and a PII-free log line when `callback()` swallows an internal error (security, independent reviewer) | REQ-AUTH-008 | built, decision recorded · dark/before `auth.orgSso` is turned on · PR pending |
 | [T-1126](T-1126.md) | AUTH | OWNER DECISION: link-flow hardening for staff SSO (forced IdP re-authentication, confirmation step with step-up, invite bound to an expected domain or subject) | REQ-AUTH-008 | needs owner decision · dark/before `auth.orgSso` is turned on |
 | [T-1127](T-1127.md) | AUTH | Durable auth-event outbox and a consumer, so `new_device_sign_in` reaches the member (security, independent reviewer; probably a migration and a desktop apply request, SCOPE ONLY) | REQ-AUTH-008 | open · dark/before `auth.orgSso` is turned on |
 | [T-1128](T-1128.md) | AUTH | SSO half-state heal: a member with a staff row and link but no `org_staff` role, and the wording that claims otherwise (security, independent reviewer) | REQ-AUTH-008 | open · dark/before `auth.orgSso` is turned on |
@@ -485,7 +485,7 @@ T-0789 (link table), T-0790 (webhook), T-0791 (drift sweep), T-1120 (SSO contrac
    - T-1121, a device row and the `new_device_sign_in` event on SSO sign-in (without it an IdP-account takeover raises no new-device alert).
    - T-1122, the invite path's accept and link made atomic, and the IdP subject validated before the invite is consumed.
    - T-1123, boot validation of the `orgIdp` URLs, refused in production when loose.
-   - T-1125, a purge or TTL for the SSO marker rows (owner decision) and a PII-free log line for a swallowed internal error in `callback()`.
+   - T-1125, a purge of the SSO marker rows (owner decided: a narrow delete guard after 70 minutes) and a PII-free log line for a swallowed internal error in `callback()`; built, PR pending.
    - T-1126, the link-flow hardening decision (owner decision).
    - T-1127, a durable auth-event outbox and consumer: `new_device_sign_in` goes to an in-memory array nobody drains, for every sign-in method.
    - T-1128, the SSO half-state heal (a staff row and link but no `org_staff` role after a failed `settle()`) and the wording that claims a repeat finishes it.
@@ -507,7 +507,7 @@ Known limits to carry into the pilot:
 - Subject identity is an assumption until proven: the link stores the SSO profile `idp_id` and the sweep compares it with the directory user's `idp_id`. Verify in the first pilot that the two are the same string for a real user (T-0792 creates the link).
 - A person hired back between the sweep's check and its role strip, a window of milliseconds, is a known race: the removal is bound to the link id the sweep read, but the check and the role strip are not one atomic step. Accepted for the pilot; recheck if staff turnover grows.
 - Residual risk until T-1126 is decided: an insider who fixates a victim's browser into the attacker's IdP session can link the attacker's IdP subject to the victim's staff account (the port cannot force re-authentication at the IdP), and an invite token proves nothing about the invitee's IdP identity (a leaked invite plus a signed-in account becomes staff with the invite's role; admin roles still need the second-admin grant).
-- Residual risk until T-1125: the SSO state, code, attempt and link-start rows are never purged, and an internal error in `callback()` shows only as the `internal` metric reason.
+- Residual risk until T-1125 merges and its desktop apply passes: the SSO state, code, attempt and link-start rows are never purged, and an internal error in `callback()` shows only as the `internal` metric reason.
 - Residual risk until T-1127: no sign-in method (passkey, social, SSO) delivers a new-device alert, because the event sink is an in-memory array nobody drains (T-1121 made SSO emit the event).
 - The link-flow residual risks above (fixation into the attacker's IdP session, an invite that proves nothing about the invitee's IdP identity) are decided in T-1126.
 
