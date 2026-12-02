@@ -230,6 +230,21 @@ describe('CrowdedMemberCards: the answer, refusals and failures (T-1169)', () =>
     }
   });
 
+  it('does not believe a read that answers another card\'s id: PROVIDER_UNAVAILABLE, no POST, nothing bound', async () => {
+    const GET = /\/cards\/\d+$/;
+    const other = async (r: Response) => json(200, { data: { ...(((await r.json()) as { data: object }).data), cardId: '999999' } });
+    const h = harness({ wrap: rewrite('GET', GET, other) });
+    const c = h.card();
+    for (const p of [h.adapter.cardStatus(c.ref), h.adapter.freezeCard(c.ref, k(1)), h.adapter.closeCard(c.ref, k(2))]) {
+      await expect(p).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    }
+    expect(h.posts()).toHaveLength(0);
+    expect(h.fake.cardStatusOf(c.id)).toBe('Active');
+    // nothing was bound: the same keys work once the read is honest
+    const honest = new CrowdedMemberCards({ client: new CrowdedClient({ baseUrl: BASE, token: TOKEN, fetch: h.fake.fetch }), hmacKey: MAC_KEY, ledger: h.ledger });
+    expect(await honest.freezeCard(c.ref, k(1))).toEqual({ status: 'frozen' });
+  });
+
   it('answers a rate limit on the read as PROVIDER_UNAVAILABLE and sends no POST', async () => {
     const h = harness();
     const c = h.card();
@@ -269,6 +284,19 @@ describe('CrowdedMemberCards: keys, the ledger and privacy (T-1169)', () => {
     expect(rs.filter((r) => r instanceof MemberCardError && r.code === 'ILLEGAL_TRANSITION')).toHaveLength(2);
     expect(h.fake.cardStatusOf(b.id)).toBe('Lost');
     expect(h.fake.cardApplied(b.id)).toBe(1);
+  });
+
+  it('makes one POST when one key is used at once on two DIFFERENT cards: the other call is IDEMPOTENCY_CONFLICT and its card is untouched', async () => {
+    const h = harness();
+    const a = h.card();
+    const b = h.card();
+    const rs = await Promise.all([h.adapter.freezeCard(a.ref, k(1)), h.adapter.freezeCard(b.ref, k(1))].map(attempt));
+    expect(rs[0]).toEqual({ status: 'frozen' });
+    expect(rs[1]).toBeInstanceOf(MemberCardError);
+    expect(rs[1]).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(h.posts()).toHaveLength(1);
+    expect([h.fake.cardStatusOf(a.id), h.fake.cardStatusOf(b.id)]).toEqual(['Frozen', 'Active']);
+    expect(h.fake.cardApplied(b.id)).toBe(0);
   });
 
   it('stores only keyed hashes and statuses: no ref, id, last four digits, expiry or name in a ledger entry', async () => {
