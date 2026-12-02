@@ -396,6 +396,15 @@ Everything below is TEAM-REPORTED: said by a team member on the call, not by Cro
 - **Crowded's own MCP.** Zvi: it is limited and mostly reads (balances, lists); Zuz's own MCP would route any money action through an approval inside our app [57:41-58:54]. The tool list the session shows also has `issue_tax_receipt`, `prepare_990ez`, `validate_990ez`, `submit_990ez`, `file_990n` and `tag_transactions`. Whether the partner REST API has them is T-1108's open lead and question N1 of the gap analysis; the REST inventory has no such endpoint.
 - **Claims about Crowded not checked against its docs:** peer to peer works as a sub-account function; Cash App and Venmo are integrated; there is no Zelle; any company, not only nonprofits, can open an account [16:38, 38:22].
 - **Next steps named.** An IT call with Kyle and Daniel's team to map the front end; Ezra to build a front-end wizard for creating the foundation's members; Zvi's front end means members never touch Crowded's own screens [36:15, 41:00].
+- **Rest of the call, from an AI-generated summary of the full recording (about 1h35; team-reported, second-hand, UNVERIFIED; the summary has garbled names, addresses and numbers).**
+  - *Soft launch.* Ezra's target is "by December 31" and "January 1" in different places; the summary lists it as needing further discussion. Nothing runs against Crowded yet, and i3 bank approval, ILS rails and counsel are open (ADR-019 consequences (e) and (h)).
+  - *White-labeling.* Zuz is to white-label Crowded so shuls and nonprofits operate under Zuz without knowing about Crowded. Ezra said Crowded agreed to protect commission payouts even if users go around the system. Not in writing; the revenue share itself is UNCONFIRMED (ADR-019 decision 3). White-label pricing is for Zvi to raise on the call with Daniel and Kyle.
+  - *Fees.* Crowded charges transaction and platform fees; a campaign can be set so the donor covers them; a platform can charge a higher custom fee. Compare question 75 and `platform-charges`.
+  - *Cards.* A digital card can be issued at once for $8 "to cover physical fulfillment"; there are non-refillable expense cards and reloadable per-diem cards. Digital cards can be loaded to a phone and frozen or closed. The $8 and who bears it are UNCONFIRMED; compare the pricing probe above.
+  - *Large nonprofits.* One processing about $1M must go through 990 e-filer integration and i3 approval. Ezra expects a $1M campaign through the platform next month.
+  - *Funding and collections.* Plaid linking of an external bank account into the Crowded balance (ACH about 1 to 3 days), Venmo linking, checks, and a collection with a QR code that worked from a phone on the call.
+  - *Compliance.* Ezra: monitoring is done by Crowded and i3, not by us.
+  - *Actions named:* Ezra to follow up with Kyle on sandbox access and IT support, delete duplicate contacts and resend invitations; Zvi to join the Daniel and Kyle call for white-label pricing.
 - Not recorded here: the personal and family conversation at the start of the call.
 
 ## Webhook registration
