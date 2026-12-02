@@ -1,15 +1,15 @@
 // T-0659 (REQ-INS-022, REQ-INS-025): the provider registry a process runs on. `sim` binds every port to the
 // simulators; a per-port override binds `institution-banking` to the Crowded adapter and nothing else.
-import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedInstitutionBankingAdapter, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@kesher/adapters';
+import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberSubAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@kesher/adapters';
 import { generateKeyPairSync } from 'node:crypto';
 import { createMetrics, Secret } from '@kesher/domain';
-import { fixedClock, NotifyError, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@kesher/ports';
+import { fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@kesher/ports';
 import { PORTS } from '@kesher/ports';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handle } from '@kesher/simulators';
 import { simulatorFlagViolations } from './config.ts';
 import type { SqlClient } from './db.ts';
-import { createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, systemClock, type CrowdedBankingOverride, type RegistryOverrides } from './registry.ts';
+import { assertNoRetiredBindings, createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, RETIRED_BINDINGS, systemClock, type CrowdedBankingOverride, type RegistryOverrides } from './registry.ts';
 
 const BASE = 'https://crowded.test/api/v1';
 const TOKEN = 'crowded-token-do-not-print';
@@ -1140,5 +1140,109 @@ describe('the panel never serialises a binding whole, and the shared secret list
     expect(crowdedWebhookSecrets(registry, 'IL')).toEqual(dup);
     const stripe = createRegistry('sandbox', systemClock(), overridesFromConfig({ ...sim, ...stripeSet, STRIPE_WEBHOOK_SECRET: dup.map((s) => new Secret(s)) }, nodb, undefined, (async () => new Response('{}')) as typeof fetch)).registry;
     for (const market of MARKETS) for (const capability of ['funding', 'billing']) expect(stripe.bindingFor(capability, market)?.webhook?.secrets).toEqual(dup);
+  });
+});
+
+// T-1149 step 1: production refuses a binding that is, or implements, anything ADR-019 retired. Nothing is deleted: outside
+// production the same objects still bind, so every sandbox and simulator test keeps working.
+describe('retired bindings are refused in production (T-1149, ADR-019)', () => {
+  const noop = () => undefined;
+  const stub = (...methods: string[]) => Object.fromEntries(methods.map((m) => [m, noop]));
+  const FUNDING_ACCOUNT = stub('ensureAccount', 'account', 'chapter', 'transactions');
+  const MEMBER_SUB_ACCOUNT = stub('ensureSubAccount', 'subAccount');
+  const MIRROR = stub('bookBatch', 'readBack', 'checkingBalance', 'accountBalance', 'payments', 'movements');
+  const PER_DIEM = stub('openAccount', 'account', 'move', 'moveStatus', 'transactions');
+  const TOKEN_T = 'crowded_test_token_not_a_secret';
+
+  /** A real adapter on a fake vendor, no network. */
+  const crowdedClient = () => {
+    const fake = new FakeCrowded({ token: TOKEN_T });
+    return { client: new CrowdedClient({ baseUrl: 'https://sandbox.fake.invalid/api/v1', token: TOKEN_T, fetch: fake.fetch }), chapterId: fake.seedChapter() };
+  };
+  const KEY = 'k'.repeat(32);
+
+  /** A registry with `bound` bound as the `funding` port in both markets, as a later binding card would. */
+  const withFunding = (bound: unknown) => {
+    const { registry } = createRegistry('sim');
+    registry.register('funding', 'retired-test', () => bound);
+    for (const market of MARKETS) registry.bind({ capability: 'funding', market, provider: 'retired-test', mode: 'sandbox' });
+    return registry;
+  };
+
+  it('the deny-list is one constant naming exactly the three guards and the three adapter classes', () => {
+    expect(RETIRED_BINDINGS.map((r) => r.name)).toEqual(['isFundingAccountPort', 'isMemberSubAccountPort', 'isMirrorPort', 'CrowdedMirror', 'CrowdedMemberAccounts', 'CrowdedMemberSubAccounts']);
+    expect(Object.isFrozen(RETIRED_BINDINGS)).toBe(true);
+  });
+
+  it.each([
+    ['isFundingAccountPort', FUNDING_ACCOUNT],
+    ['isMemberSubAccountPort', MEMBER_SUB_ACCOUNT],
+    ['isMirrorPort', MIRROR],
+  ])('a funding binding satisfying %s is refused in prod, naming the capability, the guard and ADR-019, and allowed elsewhere', (name, bound) => {
+    const registry = withFunding(bound);
+    expect(() => assertNoRetiredBindings('prod', registry)).toThrow(new RegExp(`capability funding \\(US\\) is bound to ${name}[\\s\\S]*capability funding \\(IL\\)[\\s\\S]*ADR-019`));
+    expect(() => assertNoRetiredBindings('prod', registry)).toThrow(/^Production refuses to start/);
+    for (const appEnv of ['development', 'test', 'preview', 'staging', undefined]) expect(() => assertNoRetiredBindings(appEnv, registry)).not.toThrow();
+  });
+
+  it('a composite that adds the retired methods to a working funding binding is caught too', () => {
+    const { registry: sim, simulators } = createRegistry('sim');
+    const composite = Object.assign(Object.create(simulators.simulators.funding as object) as object, FUNDING_ACCOUNT);
+    expect(() => assertNoRetiredBindings('prod', withFunding(composite))).toThrow(/isFundingAccountPort/);
+    expect(() => assertNoRetiredBindings('prod', sim)).not.toThrow();
+  });
+
+  it.each([
+    ['CrowdedMirror', () => { const { client, chapterId } = crowdedClient(); return new CrowdedMirror({ client, chapterId }); }],
+    ['CrowdedMemberAccounts', () => { const { client, chapterId } = crowdedClient(); return new CrowdedMemberAccounts({ client, chapterId, hmacKey: KEY }); }],
+    ['CrowdedMemberSubAccounts', () => { const { client, chapterId } = crowdedClient(); return new CrowdedMemberSubAccounts({ client, parentChapterId: chapterId, hmacKey: KEY }); }],
+  ])('%s, built on a FakeCrowded, is refused in prod by name and allowed elsewhere', (name, make) => {
+    const registry = withFunding(make());
+    expect(() => assertNoRetiredBindings('prod', registry)).toThrow(new RegExp(`bound to ${name} `));
+    expect(() => assertNoRetiredBindings('development', registry)).not.toThrow();
+  });
+
+  it('the per-diem MemberAccountPort is not refused, as a simulator or as a bare method set', () => {
+    expect(() => assertNoRetiredBindings('prod', withFunding(new MemberAccountSimulator()))).not.toThrow();
+    expect(() => assertNoRetiredBindings('prod', withFunding(PER_DIEM))).not.toThrow();
+  });
+
+  it('the shipped bindings pass in prod: the simulators, Stripe funding and billing, Crowded institution banking', () => {
+    expect(() => assertNoRetiredBindings('prod', createRegistry('sim').registry)).not.toThrow();
+    const stripe = createRegistry('sandbox', systemClock(), { ...overridesFromConfig({ ...sim, ...stripeSet, APP_ENV: 'prod' }, nodb), appEnv: 'prod' });
+    expect(() => assertNoRetiredBindings('prod', stripe.registry)).not.toThrow();
+    expect(stripe.registry.resolve('funding', 'US')).toBeInstanceOf(StripeFundingAdapter);
+    const banking = createRegistry('sandbox', systemClock(), { institutionBanking: override(), appEnv: 'prod' });
+    expect(() => assertNoRetiredBindings('prod', banking.registry)).not.toThrow();
+    expect(banking.registry.resolve('institution-banking', 'US')).toBeInstanceOf(CrowdedInstitutionBankingAdapter);
+  });
+
+  it('createRegistry itself enforces the check: a retired funding binding refuses in prod, and not in staging or with no env', () => {
+    const real = ProviderRegistry.prototype.resolve;
+    const spy = vi.spyOn(ProviderRegistry.prototype, 'resolve').mockImplementation(function (this: ProviderRegistry, capability: string, market: 'US' | 'IL') {
+      return (capability === 'funding' ? MEMBER_SUB_ACCOUNT : real.call(this, capability, market)) as never;
+    });
+    try {
+      expect(() => createRegistry('sim', systemClock(), { appEnv: 'prod' })).toThrow(/Production refuses to start: capability funding \(US\) is bound to isMemberSubAccountPort[\s\S]*ADR-019/);
+      expect(() => createRegistry('sim', systemClock(), { appEnv: 'staging' })).not.toThrow();
+      expect(() => createRegistry('sim', systemClock(), {})).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(() => createRegistry('sim', systemClock(), { appEnv: 'prod' })).not.toThrow();
+  });
+
+  it('overridesFromConfig carries APP_ENV so the process boots with the check armed, and says nothing when the config has none', () => {
+    expect(overridesFromConfig({ ...sim, APP_ENV: 'prod' }, nodb).appEnv).toBe('prod');
+    expect('appEnv' in overridesFromConfig({ ...sim }, nodb)).toBe(false);
+    expect(overridesFromConfig({ PROVIDER_INSTITUTION_BANKING: 'crowded', APP_ENV: 'prod', CROWDED_BASE_URL: BASE, CROWDED_API_TOKEN: new Secret(TOKEN), CROWDED_WEBHOOK_SECRETS: [new Secret(CURRENT)] }, nodb).appEnv).toBe('prod');
+  });
+
+  it('the message never carries a value from the bound object', () => {
+    const { client, chapterId } = crowdedClient();
+    const registry = withFunding(new CrowdedMemberAccounts({ client, chapterId, hmacKey: KEY }));
+    const message = (() => { try { assertNoRetiredBindings('prod', registry); } catch (e) { return (e as Error).message; } return ''; })();
+    expect(message).not.toContain(KEY);
+    expect(message).not.toContain(TOKEN_T);
   });
 });
