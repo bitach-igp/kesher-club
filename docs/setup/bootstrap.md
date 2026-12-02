@@ -46,11 +46,14 @@ prints them.
 
 Do this once, after the first apply and before anyone needs the console:
 
-1. In the identity provider (AWS IAM Identity Center, which signs staff in to the admin console), create the first admin
-   as a person with the Kesher admin role the console reads from the SSO session (roles in the staff token).
-2. Have them sign in to the admin console through SSO and confirm they are recognised as an admin.
-3. Add the second admin the same way. From then on every proposal (legal publish, plan price, flag flip) needs two different
-   admins, so the club needs at least two before the first legal text can be published.
+1. In the identity provider (AWS IAM Identity Center), create the person and assign them to the admin console's Identity Center
+   application, plus VPN access (`infra/terraform/README.md` step 6; the admin app is reachable only through the VPN). The API
+   treats every verified console-signed staff token as an admin; the `roles` claim only adds compliance, finance or ops. Add
+   those claims only where a person needs them. No specific IdP group is required.
+2. Have them sign in to the admin console through SSO and confirm the console loads and they can propose.
+3. Add the second admin the same way. From then on every proposal needs a second, different person to approve (legal publish,
+   flag flip), so the club needs at least two before the first legal text can be published. Plan price proposals are finance's
+   (A13): they need two members with the finance role claim.
 
 Nothing in the database changes in any of these steps.
 
