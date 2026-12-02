@@ -46,6 +46,26 @@ mock_provider "aws" {
   }
 }
 
+# The SES alias provider (T-1153): ses_enabled is false here, so nothing uses it, but the root declares it and an unmocked alias would
+# look for real credentials.
+mock_provider "aws" {
+  alias = "ses"
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+}
+
 mock_provider "aws" {
   alias = "dns"
   mock_data "aws_iam_policy_document" {
