@@ -98,10 +98,12 @@ locals {
       COVER_GENIUS_LICENSED_ENTITY       = module.secrets.arns["cover-genius-licensed-entity"]
       COVER_GENIUS_COMMISSION_DISCLOSURE = module.secrets.arns["cover-genius-commission-disclosure"]
     })
+    # ORG_SSO_DIRECTORIES (T-1142): JSON of institution id to WorkOS organisation and directory ids and the SCIM bearer; a human fills it.
     workos = tomap({
       WORKOS_CLIENT_ID      = module.secrets.arns["workos-client-id"]
       WORKOS_API_KEY        = module.secrets.arns["workos-api-key"]
       WORKOS_WEBHOOK_SECRET = module.secrets.arns["workos-webhook-secret"]
+      ORG_SSO_DIRECTORIES   = module.secrets.arns["workos-org-directories"]
     })
     # Sign in with Apple and Google are offered together or not at all (auth.social.enabled): one set holds both.
     oidc = tomap({
@@ -135,6 +137,8 @@ locals {
       EXPO_TEMPLATES    = module.secrets.arns["expo-templates"]
     })
   }
+  # T-1142: the one pilot mailbox for staff alerts (not a secret). Unset (null) passes no key, which the config reads as none.
+  staff_alert_env = var.staff_alert_email == null ? tomap({}) : tomap({ STAFF_ALERT_EMAIL = var.staff_alert_email })
   provider_secrets = merge(
     var.provider_esim == "airalo" ? local.adapter_secrets["airalo"] : tomap({}),
     var.provider_insurance == "cover-genius" ? local.adapter_secrets["cover-genius"] : tomap({}),
@@ -338,6 +342,7 @@ module "secrets" {
     "workos-client-id",
     "workos-api-key",
     "workos-webhook-secret",
+    "workos-org-directories",
     "apple-client-id",
     "apple-team-id",
     "apple-key-id",
@@ -477,7 +482,7 @@ module "api" {
   desired_count              = 2
   min_capacity               = 2
   max_capacity               = 8
-  environment                = merge(local.common_env, { SERVICE_ROLE = "api", MARKET = each.value.code })
+  environment                = merge(local.common_env, { SERVICE_ROLE = "api", MARKET = each.value.code }, local.staff_alert_env)
   secrets                    = merge(local.common_secrets, { PROVIDER_WEBHOOK_SECRETS = module.secrets.arns["provider-webhook-secrets"] }, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id
@@ -587,7 +592,7 @@ module "worker" {
   desired_count              = 2
   min_capacity               = 2
   max_capacity               = 6
-  environment                = merge(local.common_env, { SERVICE_ROLE = "worker", MARKET = each.value.code })
+  environment                = merge(local.common_env, { SERVICE_ROLE = "worker", MARKET = each.value.code }, local.staff_alert_env)
   secrets                    = merge(local.common_secrets, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id
@@ -1078,6 +1083,12 @@ variable "provider_insurance" {
     condition     = contains(["sim", "cover-genius"], var.provider_insurance)
     error_message = "provider_insurance must be sim or cover-genius."
   }
+}
+
+variable "staff_alert_email" {
+  description = "One mailbox for staff alerts (STAFF_ALERT_EMAIL, T-1118): a single address, not a secret. Null passes none."
+  type        = string
+  default     = null
 }
 
 variable "provider_org_idp" {
