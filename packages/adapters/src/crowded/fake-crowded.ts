@@ -106,6 +106,7 @@ export class FakeCrowded {
   private releaseFixture: string | undefined;
   private dropNextResponse = false;
   private armDrop = false;
+  private dropStatus: number | undefined;
   private readonly ledger: { id: string; chapterId: string; accountId: string; direction: 'Credit' | 'Debit'; amount: bigint; title: string; at: Date; collectPaymentId?: string; counterpartyId?: string; paymentId?: string }[] = [];
   private readonly contacts: Contact[] = [];
   private readonly wallets: Wallet[] = [];
@@ -167,6 +168,10 @@ export class FakeCrowded {
       if (this.dropNextResponse) {
         // The request was processed and the answer never arrived (a timeout, a reset connection).
         this.dropNextResponse = false;
+        const status = this.dropStatus;
+        this.dropStatus = undefined;
+        // `loseNextResponse(503)`: the request landed and the gateway answered with an error instead of the result.
+        if (status !== undefined) return err(status, 'Unavailable');
         throw new TypeError('fetch failed');
       }
       return res;
@@ -373,9 +378,10 @@ export class FakeCrowded {
   loseBookAnswer(wireKey: string): void {
     this.bookFixtures.set(wireKey, { ...this.bookFixtures.get(wireKey), lose: true });
   }
-  /** The next book or release request is processed and its answer is dropped (a transport error for the caller). */
-  loseNextResponse(): void {
+  /** The next book or release request is processed and its answer is dropped (a transport error for the caller), or, with a `status`, replaced by that error (T-1161: a 5xx where the payment landed). */
+  loseNextResponse(status?: number): void {
     this.armDrop = true;
+    this.dropStatus = status;
   }
   /** The next release of held funds is answered `Rejected` with this reasonCode (persisted for its key, nothing moves). */
   rejectNextRelease(reasonCode: string): void {

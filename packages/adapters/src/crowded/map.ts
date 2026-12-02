@@ -145,5 +145,27 @@ export function parseFundingRef(kind: FundingRefKind, r: unknown): string | unde
   return m && m[1] === kind ? m[2] : undefined;
 }
 
+/**
+ * Per-diem refs (T-1161), the grammar of `MemberAccountPort`: `h:<chapter>` the home, `o:<chapter>:<contact>` an owner, `d:<chapter>:<account>`
+ * a per-diem account, `p:<chapter>:<payment>` a book payment. Every part is `[A-Za-z0-9_-]{1,64}` (a ref becomes URL path segments and may come
+ * from storage a caller does not control), so a ref of another kind, another shape, with an empty, long or odd part is `undefined` here.
+ * The chapter is part of the ref: an id is only ever looked up under the chapter its ref names.
+ */
+export type PerDiemRefKind = 'o' | 'd' | 'p';
+const REF_PART = /^[A-Za-z0-9_-]{1,64}$/;
+export const perDiemRef = (kind: PerDiemRefKind, chapterId: string, id: string): string => `${kind}:${chapterId}:${id}`;
+/** The chapter inside `h:<chapter>`, or undefined for any other string. */
+export function parseHomeRef(r: unknown): string | undefined {
+  if (typeof r !== 'string') return undefined;
+  const p = r.split(':');
+  return p.length === 2 && p[0] === 'h' && REF_PART.test(p[1]!) ? p[1] : undefined;
+}
+/** The chapter and id inside a ref of this kind, or undefined for any other string. */
+export function parsePerDiemRef(kind: PerDiemRefKind, r: unknown): { chapterId: string; id: string } | undefined {
+  if (typeof r !== 'string') return undefined;
+  const p = r.split(':');
+  return p.length === 3 && p[0] === kind && REF_PART.test(p[1]!) && REF_PART.test(p[2]!) ? { chapterId: p[1]!, id: p[2]! } : undefined;
+}
+
 /** Member sub-account refs (T-0754) live in the port's grammar (T-0762); re-exported here under the same names. */
 export { parseSubAccountRef, subAccountRef } from '@kesher/ports';

@@ -21,6 +21,7 @@ import { CrowdedClient, SANDBOX_BASE_URL } from './crowded/client.ts';
 import { CrowdedMemberAccounts } from './crowded/member-accounts.ts';
 import { CrowdedMemberSubAccounts } from './crowded/member-sub-accounts.ts';
 import { CrowdedMirror } from './crowded/mirror.ts';
+import { CrowdedPerDiemAccounts } from './crowded/per-diem-accounts.ts';
 import { money } from '@kesher/domain';
 import { TwilioNotifyAdapter } from './twilio/twilio.ts';
 
@@ -187,6 +188,31 @@ describe.skip('Crowded member sub-accounts sandbox', () => {
     expect(posts.filter((p) => p.endsWith('/subaccounts'))).toHaveLength(1);
     const view = await adapter.subAccount(first.subAccountRef);
     expect(typeof view.balance.minor).toBe('bigint');
+  });
+});
+
+// Crowded per-diem accounts (T-1161): one per-diem account in an INSTITUTION's home chapter, a replay of the key, and one cent there and back.
+// ALWAYS SKIPPED until Crowded confirms the per-diem API IN WRITING (the `perdiem` product on the account create, that a book payment may name a
+// per-diem in an institution's chapter, what the "main account" is: T-1115, ADR-019 UNCONFIRMED labels). No env gate on purpose: the live workflow
+// already sets SANDBOX_CONTRACTS, CROWDED_SANDBOX_TOKEN and CROWDED_SANDBOX_CHAPTER_ID, and that chapter is the PLATFORM chapter, so a gate on them would
+// make real accounts there. To run it by hand, a person changes `describe.skip` to `describe` and points CROWDED_SANDBOX_CHAPTER_ID at an institution
+// chapter with checking money. The owner is made up and unique per run; it stays in the sandbox.
+const institutionChapterId = crowded.chapterId ?? 'unset';
+describe.skip('Crowded per-diem accounts sandbox', () => {
+  it('opens one per-diem account, a second key creates nothing, and one cent moves to it and back', async () => {
+    const hmacKey = randomBytes(32).toString('hex');
+    const adapter = new CrowdedPerDiemAccounts({ client: new CrowdedClient({ baseUrl: crowded.baseUrl, token: crowded.token!, fetch: globalThis.fetch }), hmacKey });
+    const unique = `${Date.now()}${randomInt(1000, 9999)}`;
+    const home = `h:${institutionChapterId}`;
+    const input = { subjectId: `sandbox-${unique}`, homeRef: home, owner: { firstName: 'Sandbox', lastName: 'Student', email: `sandbox-${unique}@example.test`, mobile: `+1202555${unique.slice(-4)}` } };
+    const first = await adapter.openAccount(input, `sandbox-open-${unique}`);
+    if (!('accountRef' in first)) throw new Error(`the owner was ${first.status}`);
+    expect(await adapter.openAccount(input, `sandbox-open-${unique}-b`)).toEqual(first);
+    const out = await adapter.move({ fromRef: home, toRef: first.accountRef, amount: money(1n, 'USD'), memo: `sandbox ${unique}` }, `sandbox-out-${unique}`);
+    expect(['sent', 'pending']).toContain(out.status);
+    const back = await adapter.move({ fromRef: first.accountRef, toRef: home, amount: money(1n, 'USD'), memo: `sandbox back ${unique}` }, `sandbox-back-${unique}`);
+    expect(['sent', 'pending']).toContain(back.status);
+    expect(typeof (await adapter.account(first.accountRef)).balance.minor).toBe('bigint');
   });
 });
 
