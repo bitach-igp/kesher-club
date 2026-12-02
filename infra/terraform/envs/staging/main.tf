@@ -198,6 +198,20 @@ provider "aws" {
   }
 }
 
+# Amazon SES is regional (T-1153): the identity lives in ses_region, the region the adapter sends from, which need not be the stack region.
+provider "aws" {
+  alias               = "ses"
+  region              = coalesce(var.ses_region, var.region)
+  allowed_account_ids = [var.account_id]
+  assume_role {
+    role_arn     = "arn:aws:iam::${var.account_id}:role/${var.assume_role_name}"
+    session_name = "terraform-${local.env}-ses"
+  }
+  default_tags {
+    tags = local.tags
+  }
+}
+
 # Route 53 lives in club-shared; the caller's own credentials (CI role or an operator's
 # Identity Center session) write records there.
 provider "aws" {
@@ -416,6 +430,25 @@ module "migrate" {
   log_kms_key_arn     = module.kms_logs.key_arn
 }
 
+# ---- Amazon SES (T-1153) -----------------------------------------------------------------------
+# The sending identity for var.domain (Easy DKIM, custom MAIL FROM mail.<domain>, a configuration set) and the inline policy that lets the
+# api and worker task roles send: ses:SendEmail on the identity and configuration set, sms-voice:SendTextMessage on eum_send_resource_arns,
+# nothing else. The authorisation service (jit) is never given it. Off until an operator sets ses_enabled; nothing applies until an
+# operator runs terraform. The DNS records live in the zone in club-shared: copy output ses_identity into envs/shared (docs/setup/notify-aws.md).
+module "ses" {
+  source            = "../../modules/ses"
+  count             = var.ses_enabled ? 1 : 0
+  providers         = { aws = aws.ses }
+  name              = local.name
+  domain            = var.domain
+  sms_resource_arns = var.eum_send_resource_arns
+}
+
+output "ses_identity" {
+  description = "Publish this in the zone: copy it into envs/shared ses_identities under the key for this environment. Null while ses_enabled is false."
+  value       = one(module.ses[*].dns)
+}
+
 # ---- compute -----------------------------------------------------------------------------------
 
 resource "aws_ecs_cluster" "this" {
@@ -507,6 +540,7 @@ module "api" {
   secrets                    = merge(local.common_secrets, { PROVIDER_WEBHOOK_SECRETS = module.secrets.arns["provider-webhook-secrets"] }, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id
+  task_policy_json           = one(module.ses[*].task_policy_json)
   log_kms_key_arn            = module.kms_logs.key_arn
   ingress = {
     listener_arn          = module.alb.https_listener_arn
@@ -617,6 +651,7 @@ module "worker" {
   secrets                    = merge(local.common_secrets, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id
+  task_policy_json           = one(module.ses[*].task_policy_json)
   log_kms_key_arn            = module.kms_logs.key_arn
 }
 
@@ -1189,4 +1224,17 @@ variable "eum_configuration_set" {
   description = "EUM_CONFIGURATION_SET: optional End User Messaging configuration set name or ARN."
   type        = string
   default     = null
+}
+
+# T-1153: Amazon SES identity and the task roles' send permission. Everything here is off by default.
+variable "ses_enabled" {
+  description = "Create the SES identity (Easy DKIM, custom MAIL FROM, configuration set) for var.domain in ses_region and grant the api and worker task roles send permission on it (never jit). Set ses_region as well."
+  type        = bool
+  default     = false
+}
+
+variable "eum_send_resource_arns" {
+  description = "ARNs that sms-voice:SendTextMessage is granted on for the api and worker task roles: the origination identity (phone number, sender ID or pool) and, when used, the configuration set and opt-out list. Full ARNs, no wildcard. Takes effect with ses_enabled, which builds the policy."
+  type        = list(string)
+  default     = []
 }

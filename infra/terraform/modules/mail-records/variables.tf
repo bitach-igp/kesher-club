@@ -9,7 +9,7 @@ variable "domain" {
 }
 
 variable "spf_includes" {
-  description = "Hostnames the apex SPF record includes: the senders allowed to send as the domain. Postmark publishes spf.mtasv.net."
+  description = "Hostnames the apex SPF record includes: the senders allowed to send as the domain. Postmark publishes spf.mtasv.net. Amazon SES does not belong here: its SPF is on the MAIL FROM subdomain (ses_identities)."
   type        = list(string)
   default     = ["spf.mtasv.net"]
 }
@@ -27,6 +27,27 @@ variable "return_path_target" {
   description = "Where the bounce (return path) CNAME points. Postmark publishes pm.mtasv.net. Null leaves the return path unset."
   type        = string
   default     = "pm.mtasv.net"
+}
+
+variable "ses_identities" {
+  description = "Amazon SES identities whose DNS this zone holds (T-1153), keyed by environment: the identity's domain, the SES region it sends from, its custom MAIL FROM domain and its three Easy DKIM tokens. Copy each environment's ses_identity output here. Empty writes no SES record."
+  type = map(object({
+    domain           = string
+    region           = string
+    mail_from_domain = string
+    dkim_tokens      = list(string)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for id in values(var.ses_identities) : length(id.dkim_tokens) == 3 && alltrue([for t in id.dkim_tokens : can(regex("^[a-z0-9]+$", t))])])
+    error_message = "Each SES identity needs exactly three Easy DKIM tokens (lowercase letters and digits)."
+  }
+
+  validation {
+    condition     = alltrue([for id in values(var.ses_identities) : endswith(id.mail_from_domain, ".${id.domain}")])
+    error_message = "A custom MAIL FROM domain must be a subdomain of its identity's domain, so SPF aligns."
+  }
 }
 
 variable "dmarc_policy" {

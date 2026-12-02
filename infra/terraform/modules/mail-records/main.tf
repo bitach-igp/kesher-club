@@ -1,11 +1,27 @@
 # Mail authentication and certificate-issuance records for the public zone (T-0057). Without SPF, DKIM and DMARC the OTP and
-# receipt e-mail (Postmark) lands in spam; CAA limits who can issue a certificate for the domain.
+# receipt e-mail (Postmark, Amazon SES) lands in spam; CAA limits who can issue a certificate for the domain.
+# Postmark's records (apex SPF, one DKIM TXT, the pm-bounces return path) stay while Postmark is selectable. SES (T-1153) adds its
+# own: three Easy DKIM CNAMEs and a custom MAIL FROM subdomain with an MX and its own SPF, per identity in `ses_identities`. SES
+# is not added to the apex SPF: its SPF lives on the MAIL FROM subdomain.
 
 locals {
   spf = "v=spf1 ${join(" ", [for h in var.spf_includes : "include:${h}"])} ~all"
   rua = "mailto:${var.dmarc_report_address}"
   # Route 53 takes a TXT value as quoted strings of at most 255 characters each; a 2048-bit DKIM key is longer than one.
   dkim_value = var.dkim == null ? null : "\"${join("\" \"", regexall(".{1,255}", var.dkim.value))}\""
+
+  # Easy DKIM: each identity publishes three CNAMEs, <token>._domainkey.<domain> -> <token>.dkim.amazonses.com.
+  ses_dkim_records = flatten([
+    for k, id in var.ses_identities : [
+      for i, token in id.dkim_tokens : {
+        key   = "${k}-${i}"
+        name  = "${token}._domainkey.${id.domain}"
+        value = "${token}.dkim.amazonses.com"
+      }
+    ]
+  ])
+  # SPF for SES sits on the MAIL FROM subdomain, where SES sets the envelope sender; the apex SPF is untouched.
+  ses_mail_from_spf = "v=spf1 include:amazonses.com ~all"
 }
 
 resource "aws_route53_record" "spf" {
@@ -21,8 +37,8 @@ resource "aws_route53_record" "dmarc" {
   name    = "_dmarc.${var.domain}"
   type    = "TXT"
   ttl     = 300
-  # Relaxed alignment (the default): Postmark's return path is pm-bounces.<domain>, a subdomain, so strict SPF alignment would fail
-  # and DMARC would pass on DKIM alone.
+  # Relaxed alignment (the default): Postmark's return path is pm-bounces.<domain> and the SES MAIL FROM is mail.<identity domain>,
+  # both subdomains, so strict SPF alignment would fail and DMARC would pass on DKIM alone.
   records = ["v=DMARC1; p=${var.dmarc_policy}; rua=${local.rua}; fo=1"]
 }
 
@@ -44,6 +60,36 @@ resource "aws_route53_record" "return_path" {
   type    = "CNAME"
   ttl     = 300
   records = [var.return_path_target]
+}
+
+resource "aws_route53_record" "ses_dkim" {
+  for_each = { for r in local.ses_dkim_records : r.key => r }
+
+  zone_id = var.zone_id
+  name    = each.value.name
+  type    = "CNAME"
+  ttl     = 300
+  records = [each.value.value]
+}
+
+resource "aws_route53_record" "ses_mail_from_mx" {
+  for_each = var.ses_identities
+
+  zone_id = var.zone_id
+  name    = each.value.mail_from_domain
+  type    = "MX"
+  ttl     = 300
+  records = ["10 feedback-smtp.${each.value.region}.amazonses.com"]
+}
+
+resource "aws_route53_record" "ses_mail_from_spf" {
+  for_each = var.ses_identities
+
+  zone_id = var.zone_id
+  name    = each.value.mail_from_domain
+  type    = "TXT"
+  ttl     = 300
+  records = [local.ses_mail_from_spf]
 }
 
 resource "aws_route53_record" "caa" {
