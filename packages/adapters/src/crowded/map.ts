@@ -149,9 +149,10 @@ export function parseFundingRef(kind: FundingRefKind, r: unknown): string | unde
  * Per-diem refs (T-1161), the grammar of `MemberAccountPort`: `h:<chapter>` the home, `o:<chapter>:<contact>` an owner, `d:<chapter>:<account>`
  * a per-diem account, `p:<chapter>:<payment>` a book payment. Every part is `[A-Za-z0-9_-]{1,64}` (a ref becomes URL path segments and may come
  * from storage a caller does not control), so a ref of another kind, another shape, with an empty, long or odd part is `undefined` here.
- * The chapter is part of the ref: an id is only ever looked up under the chapter its ref names.
+ * The chapter is part of the ref: an id is only ever looked up under the chapter its ref names. `k:<chapter>:<card>` is a card (T-1169): the
+ * ids of cards are numeric strings, a fourth id space beside contacts, accounts and payments.
  */
-export type PerDiemRefKind = 'o' | 'd' | 'p';
+export type PerDiemRefKind = 'o' | 'd' | 'p' | 'k';
 const REF_PART = /^[A-Za-z0-9_-]{1,64}$/;
 export const perDiemRef = (kind: PerDiemRefKind, chapterId: string, id: string): string => `${kind}:${chapterId}:${id}`;
 /** The chapter inside `h:<chapter>`, or undefined for any other string. */

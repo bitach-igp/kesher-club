@@ -1,0 +1,397 @@
+// CrowdedMemberCards passes memberCardContract against FakeCrowded unchanged, and pins what Crowded adds (T-1169, TST-CRD-003, REQ-CRD-003):
+// strict `k:` refs with no request for a bad one, a read before every action and a table decision (a no-op or an illegal move sends no POST), the
+// per-diem filter (a wallet or checking card is unknown), the answer checked before it is believed, a 4xx race read again, fixed error text, keys
+// bound to a keyed hash with nothing of the card in the ledger, and a binding that the T-1149 guard does not refuse. The vendor's answers carry a last four
+// digits, an expiry and a holder name on purpose: none may come out. The docs CONFIRM the five routes; what a repeat does is not documented, and the
+// fake refuses it. Nothing here calls Crowded.
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MemberCardError,
+  isFundingAccountPort,
+  isMemberAccountPort,
+  isMemberCardPort,
+  isMemberSubAccountPort,
+  isMirrorPort,
+  type MemberCardPort,
+  type MemberCardStatus,
+} from '@kesher/ports';
+import { memberCardContract } from '@kesher/ports/contracts';
+import { CrowdedClient } from './client.ts';
+import { FakeCrowded } from './fake-crowded.ts';
+import { InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
+import { CrowdedMemberAccounts } from './member-accounts.ts';
+import { CrowdedMemberCards } from './member-cards.ts';
+import { CrowdedMemberSubAccounts } from './member-sub-accounts.ts';
+import { CrowdedMirror } from './mirror.ts';
+import { CrowdedPerDiemAccounts } from './per-diem-accounts.ts';
+import { parsePerDiemRef } from './map.ts';
+
+const TOKEN = 'crowded_test_token_not_a_secret';
+const BASE = 'https://sandbox.fake.invalid/api/v1';
+const MAC_KEY = 'test-only-mac-key-not-a-secret-0123456789';
+const UNAVAILABLE = 'The card provider is not available';
+/** What the fake's card answers carry and no adapter output may ever contain. */
+const LEAKS = ['4242', '2029-08', 'Card Holder Example', '0190a0a0-0000-7000-8000-00000000c0de'];
+type Vendor = Parameters<FakeCrowded['setCardStatus']>[1];
+const VENDOR: Record<MemberCardStatus, Vendor> = { active: 'Active', frozen: 'Frozen', closed: 'ClosedByCustomer', lost: 'Lost', stolen: 'Stolen' };
+
+interface Over {
+  ledger?: KeyLedger;
+  hmacKey?: string;
+  /** Wraps the fake's fetch (to cut, rewrite or fail an answer). */
+  wrap?: (real: typeof globalThis.fetch) => typeof globalThis.fetch;
+}
+
+function harness(over: Over = {}) {
+  const fake = new FakeCrowded({ token: TOKEN, pageSize: 2 });
+  const chapter = fake.seedChapter('Home');
+  const elsewhere = fake.seedChapter('Elsewhere');
+  const client = new CrowdedClient({ baseUrl: BASE, token: TOKEN, fetch: over.wrap ? over.wrap(fake.fetch) : fake.fetch });
+  const ledger = over.ledger ?? new InMemoryKeyLedger();
+  const adapter = new CrowdedMemberCards({ client, hmacKey: over.hmacKey ?? MAC_KEY, ledger });
+  /** A card of this chapter and its ref. */
+  const card = (status: Vendor = 'Active', product: 'perdiem' | 'wallet' | 'checking' = 'perdiem', chapterId = chapter) => {
+    const id = fake.addCard(chapterId, { status, product });
+    return { id, ref: `k:${chapterId}:${id}` };
+  };
+  const posts = () => fake.calls.filter((c) => c.method === 'POST');
+  return { fake, adapter, ledger, client, chapter, elsewhere, card, posts };
+}
+type Harness = ReturnType<typeof harness>;
+
+const world = new WeakMap<object, Harness>();
+const make = (): MemberCardPort => {
+  const h = harness();
+  world.set(h.adapter, h);
+  return h.adapter;
+};
+const w = (p: object) => world.get(p)!;
+const idOf = (ref: string) => ref.split(':')[2]!;
+
+memberCardContract('crowded member cards (fake)', make, {
+  controls: {
+    addCard: (p, status = 'active') => w(p).card(VENDOR[status]).ref,
+    setStatus: (p, ref, status) => w(p).fake.setCardStatus(idOf(ref), VENDOR[status]),
+    outage: (p, ref) => w(p).fake.cardOutage(idOf(ref)),
+    loseAnswer: (p, ref) => w(p).fake.loseCardAnswer(idOf(ref)),
+    applied: (p, ref) => w(p).fake.cardApplied(idOf(ref)),
+  },
+});
+
+// ---- the adapter's own cases ------------------------------------------------------------------------------------
+
+const k = (n: number) => `card-key-${String(n).padStart(4, '0')}`;
+const attempt = (p: Promise<unknown>) => p.then((v) => v, (e: unknown) => e);
+const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+/** Rewrites the answer of requests that match (method and path regex). */
+const rewrite = (method: string, path: RegExp, make: (real: Response) => Response | Promise<Response>) => (real: typeof globalThis.fetch): typeof globalThis.fetch =>
+  async (input, init) => {
+    const res = await real(input, init);
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    return (init?.method ?? 'GET') === method && path.test(url.pathname) ? make(res) : res;
+  };
+const POST = /\/cards\/\d+\/[a-z-]+$/;
+
+describe('CrowdedMemberCards: refs, reads and the table (T-1169, TST-CRD-003)', () => {
+  it('sends NO request for a malformed ref or a bad key, and parses the k kind strictly', async () => {
+    const h = harness();
+    const { ref } = h.card();
+    const ch = h.chapter;
+    for (const bad of ['', 'k:', 'k:../x', `${ref}:x`, ` ${ref}`, `k:${ch}:%2e%2e`, `k:${ch}:${'x'.repeat(65)}`, `d:${ch}:${idOf(ref)}`, `h:${ch}`]) {
+      for (const p of [h.adapter.freezeCard(bad, k(1)), h.adapter.closeCard(bad, k(1)), h.adapter.cardStatus(bad)]) await expect(p, bad).rejects.toMatchObject({ code: 'UNKNOWN_CARD' });
+    }
+    await expect(h.adapter.freezeCard(ref, 'short')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(h.fake.calls).toHaveLength(0);
+    expect(parsePerDiemRef('k', ref)).toEqual({ chapterId: ch, id: idOf(ref) });
+    expect(parsePerDiemRef('d', ref)).toBeUndefined();
+  });
+
+  it('reads the card first: a legal move is one GET then one POST with no body; a no-op or an illegal move sends no POST', async () => {
+    const h = harness();
+    const a = h.card();
+    expect(await h.adapter.freezeCard(a.ref, k(1))).toEqual({ status: 'frozen' });
+    expect(h.fake.calls.map((c) => [c.method, c.path.replace(/\/cards\/\d+/, '/cards/ID').replace(/ch\d+/, 'CH')])).toEqual([['GET', '/chapters/CH/cards/ID'], ['POST', '/chapters/CH/cards/ID/freeze']]);
+    expect(h.fake.calls[1]!.body).toBeUndefined();
+    const before = h.fake.calls.length;
+    expect(await h.adapter.freezeCard(a.ref, k(2))).toEqual({ status: 'frozen' });
+    expect(h.fake.calls.slice(before).map((c) => c.method)).toEqual(['GET']);
+    const ended = h.card('Lost');
+    await expect(h.adapter.closeCard(ended.ref, k(3))).rejects.toMatchObject({ code: 'ILLEGAL_TRANSITION' });
+    await expect(h.adapter.unfreezeCard(ended.ref, k(4))).rejects.toMatchObject({ code: 'ILLEGAL_TRANSITION' });
+    expect(h.posts()).toHaveLength(1);
+    expect(h.fake.cardApplied(ended.id)).toBe(0);
+  });
+
+  it('uses the docs\' paths for lost and stolen', async () => {
+    const h = harness();
+    const a = h.card();
+    const b = h.card();
+    await h.adapter.reportLost(a.ref, k(1));
+    await h.adapter.reportStolen(b.ref, k(2));
+    expect(h.posts().map((c) => c.path.replace(/^.*\/cards\/\d+\//, ''))).toEqual(['report-lost', 'report-stolen']);
+    expect([h.fake.cardStatusOf(a.id), h.fake.cardStatusOf(b.id)]).toEqual(['Lost', 'Stolen']);
+  });
+
+  it('knows only per-diem cards of the chapter in the ref: a wallet or checking card, another chapter\'s card and an unknown id are UNKNOWN_CARD with no POST', async () => {
+    const h = harness();
+    const wallet = h.card('Active', 'wallet');
+    const checking = h.card('Active', 'checking');
+    const theirs = h.card('Active', 'perdiem', h.elsewhere);
+    const named = `k:${h.chapter}:${theirs.id}`;
+    for (const ref of [wallet.ref, checking.ref, named, `k:${h.chapter}:123`]) {
+      await expect(h.adapter.freezeCard(ref, k(1)), ref).rejects.toMatchObject({ code: 'UNKNOWN_CARD' });
+      await expect(h.adapter.cardStatus(ref), ref).rejects.toMatchObject({ code: 'UNKNOWN_CARD' });
+    }
+    expect(h.posts()).toHaveLength(0);
+    expect(await h.adapter.cardStatus(theirs.ref)).toEqual({ status: 'active' });
+    expect([wallet, checking, theirs].map((c) => h.fake.cardStatusOf(c.id))).toEqual(['Active', 'Active', 'Active']);
+  });
+
+  it('fails closed on a status the port does not model (Inactive, SuspectedFraud, unknown), for an action and a read, and binds no key', async () => {
+    const h = harness();
+    for (const [n, status] of (['Inactive', 'SuspectedFraud', 'Weird' as Vendor] as const).entries()) {
+      const c = h.card(status);
+      await expect(h.adapter.cardStatus(c.ref)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+      await expect(h.adapter.freezeCard(c.ref, k(n * 10 + 1))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+      await expect(h.adapter.closeCard(c.ref, k(n * 10 + 2))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      h.fake.setCardStatus(c.id, 'Active');
+      expect(await h.adapter.freezeCard(c.ref, k(n * 10 + 1))).toEqual({ status: 'frozen' });
+      h.fake.setCardStatus(c.id, 'Active');
+      expect(await h.adapter.closeCard(c.ref, k(n * 10 + 2))).toEqual({ status: 'closed' });
+    }
+    expect(h.posts()).toHaveLength(6);
+  });
+});
+
+describe('CrowdedMemberCards: the answer, refusals and failures (T-1169)', () => {
+  it('does not believe an answer that is not the card in the status the table says, and binds nothing', async () => {
+    for (const make of [
+      (r: Response) => r, // control
+      async (r: Response) => json(200, { data: { ...(((await r.json()) as { data: object }).data), status: 'Frozen' } }),
+      async (r: Response) => json(200, { data: { ...(((await r.json()) as { data: object }).data), cardId: '1' } }),
+      async (r: Response) => json(200, { data: { ...(((await r.json()) as { data: object }).data), status: 'Mystery' } }),
+      () => json(200, { data: null }),
+      async (r: Response) => new Response('<html>', { status: r.status }),
+    ] as const) {
+      const h = harness({ wrap: rewrite('POST', POST, make) });
+      const c = h.card();
+      const e = await attempt(h.adapter.closeCard(c.ref, k(1)));
+      if (e instanceof Error) {
+        expect(e).toBeInstanceOf(MemberCardError);
+        expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+        // the vendor DID close it; the same key reads that and answers it, sending nothing more
+        const before = h.posts().length;
+        expect(await h.adapter.closeCard(c.ref, k(1))).toEqual({ status: 'closed' });
+        expect(h.posts()).toHaveLength(before);
+      } else expect(e).toEqual({ status: 'closed' });
+      expect(h.fake.cardApplied(c.id)).toBe(1);
+    }
+  });
+
+  it('reads the card again after a 4xx refusal (a race): the target is success, another end is ILLEGAL_TRANSITION, anything else is PROVIDER_UNAVAILABLE', async () => {
+    const h = harness();
+    const a = h.card();
+    h.fake.cardRaceBefore(a.id, 'Frozen');
+    expect(await h.adapter.freezeCard(a.ref, k(1))).toEqual({ status: 'frozen' });
+    const b = h.card();
+    h.fake.cardRaceBefore(b.id, 'Lost');
+    await expect(h.adapter.closeCard(b.ref, k(2))).rejects.toMatchObject({ code: 'ILLEGAL_TRANSITION' });
+    expect(h.fake.cardStatusOf(b.id)).toBe('Lost');
+    const c = h.card();
+    h.fake.cardRaceBefore(c.id, 'SuspectedFraud');
+    await expect(h.adapter.freezeCard(c.ref, k(3))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    // none of them bound its key
+    h.fake.setCardStatus(c.id, 'Active');
+    expect(await h.adapter.freezeCard(c.ref, k(3))).toEqual({ status: 'frozen' });
+    expect(await h.adapter.closeCard(b.ref, k(2)).catch((e: MemberCardError) => e.code)).toBe('ILLEGAL_TRANSITION');
+  });
+
+  it('maps a 404 on the POST to UNKNOWN_CARD and 401, 403, 429, 5xx and an unreadable body to PROVIDER_UNAVAILABLE, with the vendor\'s text never passed on', async () => {
+    const echo = `card 4242424242424242 of Card Holder Example (4242)`;
+    const cases: Array<[string, (r: Response) => Response, string]> = [
+      ['404', () => json(404, { message: echo }), 'UNKNOWN_CARD'],
+      ['401', () => json(401, { message: echo }), 'PROVIDER_UNAVAILABLE'],
+      ['403', () => json(403, { message: echo }), 'PROVIDER_UNAVAILABLE'],
+      ['429', () => json(429, { message: echo }), 'PROVIDER_UNAVAILABLE'],
+      ['500', () => json(500, { message: echo }), 'PROVIDER_UNAVAILABLE'],
+      ['503', () => json(503, { message: echo }), 'PROVIDER_UNAVAILABLE'],
+      ['not json', () => new Response('<html>' + echo, { status: 200 }), 'PROVIDER_UNAVAILABLE'],
+    ];
+    for (const [what, make, code] of cases) {
+      for (const [method, path] of [['POST', POST], ['GET', /\/cards\/\d+$/]] as const) {
+        const h = harness({ wrap: rewrite(method, path, make) });
+        const c = h.card();
+        const e = await attempt(method === 'POST' ? h.adapter.freezeCard(c.ref, k(1)) : h.adapter.cardStatus(c.ref));
+        expect(e, `${what} ${method}`).toBeInstanceOf(MemberCardError);
+        expect(e, `${what} ${method}`).toMatchObject({ code });
+        const text = `${(e as Error).message} ${JSON.stringify(e)} ${String(e)}`;
+        for (const leak of [...LEAKS, '4242424242424242', c.id]) expect(text, `${what} ${method}`).not.toContain(leak);
+      }
+    }
+  });
+
+  it('does not believe a read that answers another card\'s id: PROVIDER_UNAVAILABLE, no POST, nothing bound', async () => {
+    const GET = /\/cards\/\d+$/;
+    const other = async (r: Response) => json(200, { data: { ...(((await r.json()) as { data: object }).data), cardId: '999999' } });
+    const h = harness({ wrap: rewrite('GET', GET, other) });
+    const c = h.card();
+    for (const p of [h.adapter.cardStatus(c.ref), h.adapter.freezeCard(c.ref, k(1)), h.adapter.closeCard(c.ref, k(2))]) {
+      await expect(p).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    }
+    expect(h.posts()).toHaveLength(0);
+    expect(h.fake.cardStatusOf(c.id)).toBe('Active');
+    // nothing was bound: the same keys work once the read is honest
+    const honest = new CrowdedMemberCards({ client: new CrowdedClient({ baseUrl: BASE, token: TOKEN, fetch: h.fake.fetch }), hmacKey: MAC_KEY, ledger: h.ledger });
+    expect(await honest.freezeCard(c.ref, k(1))).toEqual({ status: 'frozen' });
+  });
+
+  it('answers a rate limit on the read as PROVIDER_UNAVAILABLE and sends no POST', async () => {
+    const h = harness();
+    const c = h.card();
+    h.fake.rateLimited = true;
+    await expect(h.adapter.freezeCard(c.ref, k(1))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    expect(h.posts()).toHaveLength(0);
+    h.fake.rateLimited = false;
+    expect(await h.adapter.freezeCard(c.ref, k(1))).toEqual({ status: 'frozen' });
+  });
+});
+
+describe('CrowdedMemberCards: keys, the ledger and privacy (T-1169)', () => {
+  it('replays a bound key with NO request, also from a new adapter over the same ledger, and refuses other input under it with none', async () => {
+    const ledger = new InMemoryKeyLedger();
+    const h = harness({ ledger });
+    const c = h.card();
+    expect(await h.adapter.freezeCard(c.ref, k(1))).toEqual({ status: 'frozen' });
+    const before = h.fake.calls.length;
+    const again = new CrowdedMemberCards({ client: h.client, hmacKey: MAC_KEY, ledger });
+    expect(await again.freezeCard(c.ref, k(1))).toEqual({ status: 'frozen' });
+    await expect(again.closeCard(c.ref, k(1))).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(again.freezeCard(h.card().ref, k(1))).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(h.fake.calls.length).toBe(before + 0);
+    // a different secret does not recognise the binding (the body is a keyed hash)
+    const other = new CrowdedMemberCards({ client: h.client, hmacKey: 'another-mac-key-not-a-secret-0123456789', ledger });
+    await expect(other.freezeCard(c.ref, k(1))).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+  });
+
+  it('makes one POST for concurrent calls with one key, and one end for concurrent different ends on one card', async () => {
+    const h = harness();
+    const a = h.card();
+    const [x, y] = await Promise.all([h.adapter.closeCard(a.ref, k(1)), h.adapter.closeCard(a.ref, k(1))]);
+    expect(x).toEqual(y);
+    expect(h.posts()).toHaveLength(1);
+    const b = h.card();
+    const rs = await Promise.all([h.adapter.reportLost(b.ref, k(2)), h.adapter.reportStolen(b.ref, k(3)), h.adapter.closeCard(b.ref, k(4))].map(attempt));
+    expect(rs.filter((r) => r instanceof MemberCardError && r.code === 'ILLEGAL_TRANSITION')).toHaveLength(2);
+    expect(h.fake.cardStatusOf(b.id)).toBe('Lost');
+    expect(h.fake.cardApplied(b.id)).toBe(1);
+  });
+
+  it('makes one POST when one key is used at once on two DIFFERENT cards: the other call is IDEMPOTENCY_CONFLICT and its card is untouched', async () => {
+    const h = harness();
+    const a = h.card();
+    const b = h.card();
+    const rs = await Promise.all([h.adapter.freezeCard(a.ref, k(1)), h.adapter.freezeCard(b.ref, k(1))].map(attempt));
+    expect(rs[0]).toEqual({ status: 'frozen' });
+    expect(rs[1]).toBeInstanceOf(MemberCardError);
+    expect(rs[1]).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(h.posts()).toHaveLength(1);
+    expect([h.fake.cardStatusOf(a.id), h.fake.cardStatusOf(b.id)]).toEqual(['Frozen', 'Active']);
+    expect(h.fake.cardApplied(b.id)).toBe(0);
+  });
+
+  it('stores only keyed hashes and statuses: no ref, id, last four digits, expiry or name in a ledger entry', async () => {
+    const entries: string[] = [];
+    const inner = new InMemoryKeyLedger();
+    const ledger: KeyLedger = {
+      get: (key) => inner.get(key),
+      put: async (key, entry) => {
+        entries.push(JSON.stringify([key, entry]));
+        await inner.put(key, entry);
+      },
+      putIfAbsent: async (key, entry) => {
+        entries.push(JSON.stringify([key, entry]));
+        return inner.putIfAbsent(key, entry);
+      },
+    };
+    const h = harness({ ledger });
+    const c = h.card();
+    await h.adapter.freezeCard(c.ref, k(1));
+    await h.adapter.closeCard(c.ref, k(2));
+    expect(entries).toHaveLength(2);
+    for (const e of entries) {
+      for (const leak of [...LEAKS, c.id, c.ref, h.chapter]) expect(e).not.toContain(leak);
+      expect(e).toMatch(/"body":"[0-9a-f]{64}"/);
+    }
+    expect(JSON.parse(entries[1]!)[1].result).toEqual({ status: 'closed' });
+  });
+
+  it('refuses an hmacKey under 32 characters, and a ledger that fails is PROVIDER_UNAVAILABLE with fixed text', async () => {
+    const client = harness().client;
+    expect(() => new CrowdedMemberCards({ client, hmacKey: 'short' })).toThrow();
+    const broken: KeyLedger = { get: async () => Promise.reject(new Error('postgres://user:pw@db/secret')), put: async () => Promise.reject(new Error('x')) };
+    const h = harness({ ledger: broken });
+    const c = h.card();
+    const e = await attempt(h.adapter.freezeCard(c.ref, k(1)));
+    expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    expect(JSON.stringify(e) + String(e)).not.toContain('postgres');
+    expect(h.posts()).toHaveLength(0);
+  });
+
+  it('never returns or logs the last four digits, expiry or holder name the vendor sends', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => undefined));
+    try {
+      const h = harness();
+      const c = h.card();
+      const out: unknown[] = [await h.adapter.freezeCard(c.ref, k(1)), await h.adapter.cardStatus(c.ref), await h.adapter.unfreezeCard(c.ref, k(2)), await attempt(h.adapter.reportStolen(`k:${h.chapter}:1`, k(3)))];
+      h.fake.setCardStatus(c.id, 'Lost');
+      out.push(await attempt(h.adapter.freezeCard(c.ref, k(4))));
+      for (const o of out) {
+        const text = o instanceof Error ? `${o.message} ${JSON.stringify(o)} ${String(o)}` : JSON.stringify(o);
+        for (const leak of LEAKS) expect(text).not.toContain(leak);
+      }
+      expect(out.slice(0, 3).every((o) => Object.keys(o as object).join() === 'status')).toBe(true);
+      for (const s of spies) expect(s).not.toHaveBeenCalled();
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+  });
+
+  it('is found by isMemberCardPort and by none of the guards or classes ADR-019 retired (T-1149)', () => {
+    const h = harness();
+    expect(isMemberCardPort(h.adapter)).toBe(true);
+    expect([isFundingAccountPort(h.adapter), isMemberSubAccountPort(h.adapter), isMirrorPort(h.adapter), isMemberAccountPort(h.adapter)]).toEqual([false, false, false, false]);
+    expect([CrowdedMirror, CrowdedMemberAccounts, CrowdedMemberSubAccounts, CrowdedPerDiemAccounts].map((cls) => h.adapter instanceof cls)).toEqual([false, false, false, false]);
+  });
+});
+
+describe('FakeCrowded cards (T-1169): the routes, the lifecycle and the per-diem filter', () => {
+  const call = async (h: Harness, method: 'GET' | 'POST', path: string, query = '') => {
+    const res = await h.fake.fetch(`${BASE}/chapters/${h.chapter}${path}${query}`, { method, headers: { authorization: `Bearer ${TOKEN}` } });
+    return { status: res.status, body: (await res.json()) as { data?: unknown; code?: string } };
+  };
+
+  it('lists checking and wallet cards by default and a per-diem card only with filter[depositProduct][]=perdiem', async () => {
+    const h = harness();
+    const pd = h.card('Active', 'perdiem');
+    const wallet = h.card('Active', 'wallet');
+    const checking = h.card('Active', 'checking');
+    h.card('Active', 'perdiem', h.elsewhere);
+    const ids = async (query: string) => ((await call(h, 'GET', '/cards', query)).body.data as { cardId: string }[]).map((c) => c.cardId).sort();
+    expect(await ids('')).toEqual([wallet.id, checking.id].sort());
+    expect(await ids('?filter[depositProduct][]=perdiem')).toEqual([pd.id]);
+    expect(await ids('?filter[depositProduct][]=perdiem,wallet')).toEqual([pd.id, wallet.id].sort());
+  });
+
+  it('follows the docs\' lifecycle: freeze only from Active, unfreeze only from Frozen, the ends from Active or Frozen, a repeat is a 409', async () => {
+    const h = harness();
+    const c = h.card();
+    const act = async (a: string) => (await call(h, 'POST', `/cards/${c.id}/${a}`)).status;
+    expect([await act('unfreeze'), await act('freeze'), await act('freeze'), await act('unfreeze')]).toEqual([409, 200, 409, 200]);
+    expect(await act('freeze')).toBe(200);
+    expect([await act('close'), await act('close'), await act('report-lost'), await act('freeze')]).toEqual([200, 409, 409, 409]);
+    expect(h.fake.cardApplied(c.id)).toBe(4);
+    expect((await call(h, 'POST', '/cards/999999/freeze')).status).toBe(404);
+    expect((await call(h, 'GET', `/cards/${h.card('Active', 'perdiem', h.elsewhere).id}`)).status).toBe(404);
+    expect((await call(h, 'POST', `/cards/${c.id}/replace`)).status).toBe(404);
+  });
+});

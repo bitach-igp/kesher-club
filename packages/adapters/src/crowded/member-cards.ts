@@ -1,0 +1,186 @@
+// CrowdedMemberCards (T-1169, REQ-CRD-003, ADR-019 decision 4): MemberCardPort over Crowded's card routes. DORMANT: no registry binding, no config key,
+// no flag, no vendor call (a binding is a later card). The five actions are CONFIRMED in the docs (`POST /chapters/{c}/cards/{id}/freeze | unfreeze |
+// close | report-lost | report-stolen`, no body, no idempotency key, the answer is the card with its new `status`); what a REPEAT does is not in the docs.
+// The sandbox block is `describe.skip` (no card exists to act on until T-1147 issues one); today this runs against `FakeCrowded` only.
+//
+// How the port's promises are kept on an API that gives less:
+// - A ref is `k:<chapter>:<card>`, each part `[A-Za-z0-9_-]{1,64}` (`parsePerDiemRef('k', ...)`): any other string is `UNKNOWN_CARD` with NO request, and the id
+//   goes into a URL path only after that. A card of another chapter is the vendor's 404 (`UNKNOWN_CARD`); a card whose `depositProduct` is not `perdiem` (a wallet
+//   or a checking card) is `UNKNOWN_CARD` too, and nothing is sent for it: this port acts on a member's per-diem card only.
+// - Every action READS the card first and decides with `cardTransition` (the table the port and the simulator share): a no-op (freeze of a frozen card, close of
+//   a closed one) and an illegal move send NOTHING; a legal one sends ONE POST. So the adapter never depends on what the vendor answers to a repeat, and an
+//   irreversible action is never sent for a card that has already ended with another intent. A retry after a lost answer reads the new state and answers it.
+// - The answer of the POST must carry the card's id and the status the table says; anything else is `PROVIDER_UNAVAILABLE`. A 4xx refusal (a race: someone
+//   acted between our read and our POST) is answered by a second READ: the target is success, another end is `ILLEGAL_TRANSITION`, anything else is
+//   `PROVIDER_UNAVAILABLE`. A 404 is `UNKNOWN_CARD`. A 401, 403, 429, 5xx, a transport error, an unreadable body and a status we do not model (`Inactive`,
+//   `SuspectedFraud`, a word we do not know) are `PROVIDER_UNAVAILABLE` with FIXED text and bind no key: Crowded's own message can echo what we sent.
+// - Only `cardId`, `depositProduct` and `status` of an answer are read. `last4Digits`, `expirationDate`, `contactName` and every other field are never read,
+//   returned, stored or put in an error; the result is `{ status }`.
+// - Keys: the KeyLedger holds `card:key:<key>` bound to an HMAC-SHA256 of `(action, ref)` under a secret `hmacKey` (32+ characters, no default) and the status
+//   the key answered; nothing else. The same key and input replays with NO request; another action or card under the key is `IDEMPOTENCY_CONFLICT` with none.
+//   A refusal binds nothing. The key is recorded AFTER the vendor call: a call that dies in between is re-read by the retry, which is safe because every action
+//   is a state change the read sees. Calls with one key, and calls on one card, run one at a time in this process (key first, then card), so two calls
+//   with one key make one POST; across processes a ledger with `putIfAbsent` settles who bound a key first (as the other Crowded adapters note).
+// - Nothing is retried inside a call; retries belong to the workflow.
+import {
+  cardTransition,
+  MemberCardError,
+  type MemberCardAction,
+  type MemberCardErrorCode,
+  type MemberCardPort,
+  type MemberCardResult,
+  type MemberCardStatus,
+} from '@kesher/ports';
+import { CrowdedApiError, type CrowdedClient } from './client.ts';
+import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
+import { isRecord, low, macOf, parsePerDiemRef } from './map.ts';
+
+export interface CrowdedMemberCardsOptions {
+  client: CrowdedClient;
+  /** A secret of at least 32 characters (from configuration; there is no default) keying every hash this adapter stores. */
+  hmacKey: string;
+  /** Remembers key bindings. In memory by default; production wires one that persists (as for the other Crowded adapters). */
+  ledger?: KeyLedger;
+}
+
+const KEY = { min: 8, max: 128 };
+const UNAVAILABLE = 'The card provider is not available';
+
+function fail(code: MemberCardErrorCode, message: string): never {
+  throw new MemberCardError(code, message);
+}
+
+/** Crowded's card statuses that the port models. `Inactive` and `SuspectedFraud` are deliberately absent: they fail closed. */
+const STATUS: Record<string, MemberCardStatus> = { active: 'active', frozen: 'frozen', closedbycustomer: 'closed', lost: 'lost', stolen: 'stolen' };
+const PATH: Record<MemberCardAction, string> = { freeze: 'freeze', unfreeze: 'unfreeze', close: 'close', lost: 'report-lost', stolen: 'report-stolen' };
+const STATUSES = new Set<string>(Object.values(STATUS));
+
+interface Target {
+  chapterId: string;
+  id: string;
+}
+
+export class CrowdedMemberCards implements MemberCardPort {
+  private readonly c: CrowdedClient;
+  private readonly key: string;
+  private readonly ledger: KeyLedger;
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  constructor(opts: CrowdedMemberCardsOptions) {
+    if (typeof opts.hmacKey !== 'string' || opts.hmacKey.length < 32) throw new Error('CrowdedMemberCards needs an hmacKey of at least 32 characters');
+    this.c = opts.client;
+    this.key = opts.hmacKey;
+    this.ledger = guardLedger(opts.ledger ?? new InMemoryKeyLedger(), () => fail('PROVIDER_UNAVAILABLE', UNAVAILABLE));
+  }
+
+  freezeCard(cardRef: string, idempotencyKey: string): Promise<MemberCardResult> {
+    return this.act('freeze', cardRef, idempotencyKey);
+  }
+  unfreezeCard(cardRef: string, idempotencyKey: string): Promise<MemberCardResult> {
+    return this.act('unfreeze', cardRef, idempotencyKey);
+  }
+  closeCard(cardRef: string, idempotencyKey: string): Promise<MemberCardResult> {
+    return this.act('close', cardRef, idempotencyKey);
+  }
+  reportLost(cardRef: string, idempotencyKey: string): Promise<MemberCardResult> {
+    return this.act('lost', cardRef, idempotencyKey);
+  }
+  reportStolen(cardRef: string, idempotencyKey: string): Promise<MemberCardResult> {
+    return this.act('stolen', cardRef, idempotencyKey);
+  }
+
+  async cardStatus(cardRef: string): Promise<MemberCardResult> {
+    return { status: await this.read(this.target(cardRef)) };
+  }
+
+  // ---- plumbing -----------------------------------------------------------------------------------------------
+
+  private target(ref: unknown): Target {
+    const p = parsePerDiemRef('k', ref);
+    return p ? { chapterId: p.chapterId, id: p.id } : fail('UNKNOWN_CARD', 'Unknown card');
+  }
+
+  /** One at a time per name within this process. */
+  private async locked<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(name) ?? Promise.resolve();
+    const next = prev.then(fn);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.locks.set(name, tail);
+    try {
+      return await next;
+    } finally {
+      if (this.locks.get(name) === tail) this.locks.delete(name);
+    }
+  }
+
+  /** Order: the key's length, the ref's shape, then (one key at a time, then one card at a time) the binding, the card, the table, the vendor. */
+  private async act(action: MemberCardAction, ref: string, key: string): Promise<MemberCardResult> {
+    if (typeof key !== 'string' || key.length < KEY.min || key.length > KEY.max) fail('VALIDATION_FAILED', 'The idempotency key must be 8 to 128 characters');
+    const t = this.target(ref);
+    const mac = macOf(this.key, 'card', [action, ref]);
+    return this.locked(`key:${key}`, () => this.locked(`card:${ref}`, () => this.run(action, t, `card:key:${key}`, mac)));
+  }
+
+  private async run(action: MemberCardAction, t: Target, slot: string, mac: string): Promise<MemberCardResult> {
+    const prior = await this.ledger.get(slot);
+    if (prior) return this.replay(prior, mac);
+    const current = await this.read(t);
+    const want = cardTransition(current, action);
+    if (want === undefined) return fail('ILLEGAL_TRANSITION', 'The card cannot make that change');
+    if (want !== current) await this.send(action, t, want);
+    const entry = { body: mac, result: { status: want } };
+    const won = this.ledger.putIfAbsent ? await this.ledger.putIfAbsent(slot, entry) : (await this.ledger.put(slot, entry), true);
+    if (!won) {
+      const first = await this.ledger.get(slot);
+      return first ? this.replay(first, mac) : fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    }
+    return { status: want };
+  }
+
+  private replay(prior: { body: string; result: unknown }, mac: string): MemberCardResult {
+    if (prior.body !== mac) fail('IDEMPOTENCY_CONFLICT', 'The idempotency key was used with different input');
+    const status = isRecord(prior.result) ? prior.result['status'] : undefined;
+    return typeof status === 'string' && STATUSES.has(status) ? { status: status as MemberCardStatus } : fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+  }
+
+  /** The card's status, from `GET`. A card that is not a per-diem card of this chapter is unknown; a status we do not model is not guessed. */
+  private async read(t: Target): Promise<MemberCardStatus> {
+    try {
+      const r = await this.c.get(`/chapters/${t.chapterId}/cards/${t.id}`);
+      const card = r.data;
+      if (!isRecord(card) || String(card['cardId']) !== t.id) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      if (low(card['depositProduct']) !== 'perdiem') return fail('UNKNOWN_CARD', 'Unknown card');
+      return STATUS[low(card['status'])] ?? fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    } catch (e) {
+      throw this.failure(e);
+    }
+  }
+
+  /** One POST with no body. Its answer must be the card, in the status the table says. */
+  private async send(action: MemberCardAction, t: Target, want: MemberCardStatus): Promise<void> {
+    try {
+      const r = await this.c.post(`/chapters/${t.chapterId}/cards/${t.id}/${PATH[action]}`);
+      const card = r.data;
+      if (!isRecord(card) || String(card['cardId']) !== t.id || STATUS[low(card['status'])] !== want) fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      return;
+    } catch (e) {
+      // Only a 4xx refusal is read again: the vendor and we disagree about the card's state (a race). Everything else is `failure`.
+      if (!(e instanceof CrowdedApiError && (e.status === 400 || e.status === 409 || e.status === 422))) throw this.failure(e);
+    }
+    const now = await this.read(t);
+    if (now === want) return;
+    if (cardTransition(now, action) === undefined) fail('ILLEGAL_TRANSITION', 'The card cannot make that change');
+    fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+  }
+
+  /** Every failure in the port's closed set with FIXED text (the vendor's message can echo what we sent). */
+  private failure(e: unknown): Error {
+    if (e instanceof MemberCardError) return e;
+    if (e instanceof CrowdedApiError && e.isMissing) return new MemberCardError('UNKNOWN_CARD', 'Unknown card');
+    // Transport, auth, 429, 5xx, a malformed answer and anything unforeseen all fail secure.
+    return new MemberCardError('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+  }
+}
