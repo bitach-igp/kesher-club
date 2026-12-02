@@ -4,8 +4,11 @@
 //   WEB_ENV                       local | staging | production. Required. Outside `local` the site must carry real app ids and a real
 //                                 support address, and LEGAL_API_URL must be https and not a loopback host.
 //   LEGAL_API_URL                 The API base WITH /v1; the build fetches `${LEGAL_API_URL}/legal/documents`. Required.
-//   STRIPE_APPLE_PAY_DOMAIN_FILE  Path of the file Stripe issued for this domain (Apple Pay domain verification). Required in production,
-//                                 optional elsewhere; when set the file is published at /.well-known/apple-developer-merchantid-domain-association.
+//   STRIPE_APPLE_PAY_DOMAIN_FILE  Path of the file Stripe issued for this domain (Apple Pay domain verification). Optional in every
+//                                 environment (T-1166): Stripe is unbound and the billing flags default off (ADR-019), and a static build has
+//                                 no flags to condition on, so it cannot require a file Stripe never issued. Unset, nothing is published;
+//                                 when set it must be a readable, non-empty file, which is published at
+//                                 /.well-known/apple-developer-merchantid-domain-association.
 import { readFileSync } from 'node:fs';
 import { APP_IDS, appIdProblems, type AppIds } from './app-ids.ts';
 
@@ -76,9 +79,7 @@ export function loadBuildConfig(env: Record<string, string | undefined>, sources
 
   const stripePath = (env.STRIPE_APPLE_PAY_DOMAIN_FILE ?? '').trim();
   let stripeApplePayFile: string | undefined;
-  if (stripePath === '') {
-    if (webEnv === 'production') problems.push('STRIPE_APPLE_PAY_DOMAIN_FILE is required in production (the file Stripe issued for this domain)');
-  } else {
+  if (stripePath !== '') {
     try {
       stripeApplePayFile = readFileSync(stripePath, 'utf8');
       if (stripeApplePayFile.trim() === '') problems.push('STRIPE_APPLE_PAY_DOMAIN_FILE names an empty file');

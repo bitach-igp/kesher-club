@@ -1,8 +1,10 @@
 # Deploy the static web site (T-0048): builds apps/web (`next export`, no server) and publishes `out/` to the web bucket behind
 # CloudFront at app.<domain> (module.web in infra/terraform/envs/<env>/main.tf). Run by hand from the Actions tab, from main, and nothing
 # else starts it. The build fetches the legal documents from the environment's API (T-0061) and FAILS if any kind has no published
-# version, or if a staging or prod build still holds a placeholder (app ids, support address, and for prod the Stripe Apple Pay file);
-# see apps/web/README.md. Credentials come from GitHub OIDC (the CI role), then the environment's deploy role, as in deploy.yml: no static keys.
+# version, or if a staging or prod build still holds a placeholder (app ids, support address, join link); see apps/web/README.md. The
+# Stripe Apple Pay file is OPTIONAL (T-1166: Stripe is unbound and billing is off, ADR-019; a static build has no flags to condition on):
+# with the variable unset the file is simply not published. Credentials come from GitHub OIDC (the CI role), then the environment's
+# deploy role, as in deploy.yml: no static keys.
 #
 # Why this uploads file by file: a static host cannot set headers, so the content type and cache lifetime of every object are set here.
 # `.well-known/apple-app-site-association` has no extension and MUST be application/json. Pages are also uploaded under their extensionless
@@ -99,7 +101,7 @@ jobs:
         run: pnpm --filter @kesher/tokens build
 
       # The file Stripe issued for this domain: a secret-free blob kept as an environment variable. The build publishes it at
-      # /.well-known/apple-developer-merchantid-domain-association, and fails a prod build that has none.
+      # /.well-known/apple-developer-merchantid-domain-association. Optional (T-1166): with no variable set the file is not published.
       - name: Write the Stripe Apple Pay domain file
         run: |
           set -euo pipefail
@@ -120,7 +122,8 @@ jobs:
           for kind in terms privacy cardholder esim insurance p2p funder; do
             required+=("legal/${kind}.html")
           done
-          if [ "$ENVIRONMENT" = "prod" ]; then
+          # The Stripe file is checked only when one was given (T-1166): Stripe is unbound, so prod may have none.
+          if [ -n "$STRIPE_APPLE_PAY_DOMAIN_FILE_CONTENT" ]; then
             required+=(.well-known/apple-developer-merchantid-domain-association)
           fi
           for f in "${required[@]}"; do

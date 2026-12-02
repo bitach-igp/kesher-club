@@ -1,7 +1,8 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GET, generateStaticParams } from '../app/.well-known/[file]/route.ts';
 import { APP_IDS, appIdProblems, type AppIds } from './app-ids.ts';
 import { JOIN_APP_URL, loadBuildConfig, SiteConfigError, SUPPORT_EMAIL } from './site-config.ts';
 import { renderAppleAppSiteAssociation, renderAssetLinks } from './well-known.ts';
@@ -80,19 +81,45 @@ describe('build configuration (T-0048)', () => {
     expect(loadBuildConfig(env, { ...ok, joinUrl: 'https://store.example.test/app' }).webEnv).toBe('staging');
   });
 
-  it('staging needs real ids too, but not the Stripe file', () => {
+  it('staging needs real ids too', () => {
     expect(() => loadBuildConfig({ ...GOOD, WEB_ENV: 'staging' })).toThrow(/app id iosBundleId/);
     expect(loadBuildConfig({ ...GOOD, WEB_ENV: 'staging' }, ok).stripeApplePayFile).toBeUndefined();
   });
 
-  it('production requires the Stripe domain file, and a real one', () => {
-    expect(() => loadBuildConfig(GOOD, ok)).toThrow(/STRIPE_APPLE_PAY_DOMAIN_FILE is required/);
+  it('production does not require the Stripe domain file (T-1166), but a value that is set must be a real one', () => {
+    expect(loadBuildConfig(GOOD, ok).stripeApplePayFile).toBeUndefined();
+    expect(loadBuildConfig({ ...GOOD, STRIPE_APPLE_PAY_DOMAIN_FILE: '   ' }, ok).stripeApplePayFile).toBeUndefined();
     expect(() => loadBuildConfig({ ...GOOD, STRIPE_APPLE_PAY_DOMAIN_FILE: '/nonexistent/file' }, ok)).toThrow(/cannot be read/);
     const file = path.join(mkdtempSync(path.join(tmpdir(), 'kesher-web-')), 'blob');
     writeFileSync(file, 'opaque-domain-association-blob');
     expect(loadBuildConfig({ ...GOOD, STRIPE_APPLE_PAY_DOMAIN_FILE: file }, ok).stripeApplePayFile).toBe('opaque-domain-association-blob');
     writeFileSync(file, '  \n');
     expect(() => loadBuildConfig({ ...GOOD, STRIPE_APPLE_PAY_DOMAIN_FILE: file }, ok)).toThrow(/empty file/);
+  });
+
+  describe('the route publishes the Stripe file only when one was given (T-1166)', () => {
+    afterEach(() => vi.unstubAllEnvs());
+    const files = () => generateStaticParams().map((p) => p.file);
+    const stub = (extra: Record<string, string> = {}) => {
+      for (const [k, v] of Object.entries({ WEB_ENV: 'local', LEGAL_API_URL: 'http://127.0.0.1:1/v1', STRIPE_APPLE_PAY_DOMAIN_FILE: '', ...extra })) vi.stubEnv(k, v);
+    };
+
+    it('without the file the two association files are generated, the Stripe one is not, and asking for it is a 404', async () => {
+      stub();
+      expect(files()).toEqual(['apple-app-site-association', 'assetlinks.json']);
+      const res = await GET(new Request('http://x.test/'), { params: Promise.resolve({ file: 'apple-developer-merchantid-domain-association' }) });
+      expect(res.status).toBe(404);
+    });
+
+    it('with the file it is generated and served byte for byte', async () => {
+      const file = path.join(mkdtempSync(path.join(tmpdir(), 'kesher-web-')), 'blob');
+      writeFileSync(file, 'opaque-domain-association-blob\n');
+      stub({ STRIPE_APPLE_PAY_DOMAIN_FILE: file });
+      expect(files()).toEqual(['apple-app-site-association', 'assetlinks.json', 'apple-developer-merchantid-domain-association']);
+      const res = await GET(new Request('http://x.test/'), { params: Promise.resolve({ file: 'apple-developer-merchantid-domain-association' }) });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('opaque-domain-association-blob\n');
+    });
   });
 
   it('a missing or odd environment crashes, and so does a missing or insecure API URL', () => {
