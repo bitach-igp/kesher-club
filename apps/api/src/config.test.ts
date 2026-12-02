@@ -5,7 +5,7 @@ import { ConfigError, Secret } from '@kesher/domain';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SimulatorHost } from '@kesher/simulators';
-import { assertNoLiveFlagOnSimulator, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations } from './config.ts';
+import { assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
 
 const SIGNING_JWK = '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"super-secret-d"}';
 const DATA_KEY = randomBytes(32).toString('base64');
@@ -584,5 +584,118 @@ describe('simulators in production (T-0043)', () => {
       expect(caps).toContain(port);
       for (const f of gated) expect(flags).toContain(f);
     }
+  });
+});
+
+// T-1118 (TST-AUTH-008): the per-institution WorkOS record and the staff alert mailbox are configuration, validated at boot.
+describe('org SSO directories and staff alert email (T-1118)', () => {
+  const BEARER_A = 'scim-bearer-AAAA-do-not-print';
+  const BEARER_B = 'scim-bearer-BBBB-do-not-print';
+  const rec = (org: string, dir: string | undefined, bearer: string) => ({ workosOrganizationId: org, ...(dir ? { directoryId: dir } : {}), scimBearer: bearer });
+  const one = { ohr: rec('org_01AAA', 'directory_01AAA', BEARER_A) };
+  const two = { ohr: rec('org_01AAA', 'directory_01AAA', BEARER_A), ner: rec('org_01BBB', 'directory_01BBB', BEARER_B) };
+  const withRecord = (r: unknown) => ({ ...env, ORG_SSO_DIRECTORIES: JSON.stringify(r) });
+
+  it('no key means no record and no builder output: exactly today\'s behaviour', () => {
+    const c = loadApiConfig(env);
+    expect(c.ORG_SSO_DIRECTORIES).toBeUndefined();
+    expect(c.STAFF_ALERT_EMAIL).toBeUndefined();
+    expect(buildOrgSso(c)).toBeUndefined();
+    const overrides = { orgIdp: undefined };
+    expect(wireOrgSso(c, overrides)).toEqual({ overrides });
+  });
+
+  it('one record becomes the adapter\'s orgs and the app\'s orgIdp.orgs, from one function, and the record stays a Secret', () => {
+    const c = loadApiConfig({ ...withRecord(two), STAFF_ALERT_EMAIL: 'ops@kesher.example' });
+    expect(c.ORG_SSO_DIRECTORIES).toBeInstanceOf(Secret);
+    expect(JSON.stringify(c)).not.toContain(BEARER_A);
+    const sso = buildOrgSso(c)!;
+    expect(Object.keys(sso.adapterOrgs)).toEqual(['ohr', 'ner']);
+    expect(sso.adapterOrgs['ohr']).toEqual(two.ohr);
+    expect(sso.orgIdp).toEqual({ orgs: { ohr: { directoryId: 'directory_01AAA', scimBearer: BEARER_A }, ner: { directoryId: 'directory_01BBB', scimBearer: BEARER_B } }, staffAlertEmail: 'ops@kesher.example' });
+    const w = wireOrgSso(c, { orgIdp: { provider: 'workos', orgs: undefined } });
+    expect(w.overrides.orgIdp!.orgs).toEqual(sso.adapterOrgs);
+    expect(loadWorkerConfig(withRecord(one)).ORG_SSO_DIRECTORIES).toBeInstanceOf(Secret);
+  });
+
+  it('a directory id or a WorkOS organisation id claimed by two institutions refuses, naming the keys and never a value', () => {
+    for (const [bad, field] of [
+      [{ ...two, ner: rec('org_01BBB', 'directory_01AAA', BEARER_B) }, 'directoryId'],
+      [{ ...two, ner: rec('org_01AAA', 'directory_01BBB', BEARER_B) }, 'workosOrganizationId'],
+    ] as const) {
+      for (const load of [loadApiConfig, loadWorkerConfig]) {
+        const e = thrown(() => load(withRecord(bad)));
+        const text = `${e.message} ${e.invalid.join(' ')}`;
+        expect(text).toContain('ORG_SSO_DIRECTORIES');
+        expect(text).toContain(`institutions ohr and ner claim the same ${field}`);
+        for (const v of ['org_01AAA', 'directory_01AAA', 'org_01BBB', BEARER_A, BEARER_B]) expect(text).not.toContain(v);
+      }
+    }
+  });
+
+  it('malformed input is refused without echoing it; a record with no directory yet is allowed', () => {
+    const cases: unknown[] = [[], 'x', { ohr: { ...one.ohr, scimBearer: 'short' } }, { ohr: { ...one.ohr, extra: 1 } }, { ohr: { ...one.ohr, workosOrganizationId: 'directory_01AAA' } }, { 'bad key!': one.ohr }, { ohr: 7 }];
+    for (const bad of cases) {
+      const e = thrown(() => loadApiConfig(withRecord(bad)));
+      expect(e.invalid.join(' ')).toContain('ORG_SSO_DIRECTORIES');
+      expect(e.message).not.toContain(BEARER_A);
+      expect(e.message).not.toContain('bad key!');
+    }
+    const notJson = thrown(() => loadApiConfig({ ...env, ORG_SSO_DIRECTORIES: `{"ohr": ${BEARER_A}` }));
+    expect(notJson.message).not.toContain(BEARER_A);
+    expect(loadApiConfig(withRecord({ ohr: rec('org_01AAA', undefined, BEARER_A) })).ORG_SSO_DIRECTORIES).toBeInstanceOf(Secret);
+  });
+
+  it('STAFF_ALERT_EMAIL is one mailbox: a list, a display name, whitespace or a header injection is refused', () => {
+    expect(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'staff-alerts@kesher.example' }).STAFF_ALERT_EMAIL).toBe('staff-alerts@kesher.example');
+    for (const bad of ['a@b.co,c@d.co', 'Ops <ops@kesher.example>', 'ops@kesher.example\r\nBcc: x@y.zz', 'ops', 'ops@kesher']) {
+      expect(thrown(() => loadApiConfig({ ...env, STAFF_ALERT_EMAIL: bad })).invalid.join(' '), JSON.stringify(bad)).toContain('STAFF_ALERT_EMAIL');
+    }
+    const e = buildOrgSso(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'ops@kesher.example' }))!;
+    expect(e).toEqual({ adapterOrgs: {}, orgIdp: { orgs: {}, staffAlertEmail: 'ops@kesher.example' } });
+  });
+
+  it('a shared SCIM bearer and ids that differ only by case are duplicates too, reported without any value', () => {
+    for (const [bad, text] of [
+      [{ ...two, ner: rec('org_01BBB', 'directory_01BBB', BEARER_A) }, 'institutions ohr and ner claim the same scimBearer'],
+      [{ ...two, ner: rec('org_01aaa', 'directory_01BBB', BEARER_B) }, 'institutions ohr and ner claim the same workosOrganizationId'],
+      [{ ...two, ner: rec('org_01BBB', 'directory_01aaa', BEARER_B) }, 'institutions ohr and ner claim the same directoryId'],
+      [{ ohr: two.ohr, OHR: two.ner }, 'institutions ohr and OHR claim the same institution id'],
+    ] as const) {
+      for (const load of [loadApiConfig, loadWorkerConfig]) {
+        const e = thrown(() => load(withRecord(bad)));
+        const msg = `${e.message} ${e.invalid.join(' ')}`;
+        expect(msg).toContain(text);
+        for (const v of [BEARER_A, BEARER_B, 'org_01', 'irectory_01']) expect(msg).not.toContain(v);
+      }
+    }
+  });
+
+  it('wireOrgSso refuses a hand-built divergent adapter side (the check is partly structural, a guard against a future refactor)', () => {
+    const c = loadApiConfig(withRecord(one));
+    // an override that already carries an orgs of its own is replaced by the built one, so agreement holds; the check itself still fails on a divergent pair
+    expect(wireOrgSso(c, { orgIdp: { orgs: { ohr: rec('org_01ZZZ', 'directory_01ZZZ', BEARER_B) } } }).overrides.orgIdp!.orgs).toEqual(buildOrgSso(c)!.adapterOrgs);
+    expect(() => assertOrgSsoAgreement({ ohr: { directoryId: 'directory_01ZZZ', scimBearer: BEARER_A } }, buildOrgSso(c)!.orgIdp.orgs)).toThrow(/ohr: directoryId differs/);
+  });
+
+  it('the agreement check refuses a divergence between the adapter and the app, naming institution and field only', () => {
+    const app = { ohr: { directoryId: 'directory_01AAA', scimBearer: BEARER_A } };
+    expect(() => assertOrgSsoAgreement({ ...app }, { ...app })).not.toThrow();
+    expect(() => assertOrgSsoAgreement(undefined, undefined)).not.toThrow();
+    const bad: [Record<string, { directoryId?: string; scimBearer: string }> | undefined, RegExp][] = [
+      [{ ohr: { directoryId: 'directory_01ZZZ', scimBearer: BEARER_A } }, /ohr: directoryId differs/],
+      [{ ohr: { directoryId: 'directory_01AAA', scimBearer: BEARER_B } }, /ohr: scimBearer differs/],
+      [{}, /ohr is in orgIdp.orgs but not in the WorkOS adapter/],
+      [undefined, /PROVIDER_ORG_IDP=workos/],
+      [{ ...app, ner: { scimBearer: BEARER_B } }, /ner is in the WorkOS adapter but not in orgIdp.orgs/],
+    ];
+    for (const [adapter, re] of bad) {
+      let msg = '';
+      try { assertOrgSsoAgreement(adapter, app); } catch (e) { msg = (e as Error).message; }
+      expect(msg).toMatch(re);
+      for (const v of [BEARER_A, BEARER_B, 'directory_01']) expect(msg).not.toContain(v);
+    }
+    // a record with no WorkOS adapter bound (the simulator) is the same divergence, so the boot refuses rather than goes quietly inert
+    expect(() => wireOrgSso(loadApiConfig(withRecord(one)), {} as { orgIdp?: undefined })).toThrow(/refusing to boot/);
   });
 });
