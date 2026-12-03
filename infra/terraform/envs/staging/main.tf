@@ -29,10 +29,17 @@ locals {
   # One api, jit and worker service per market (T-0026): the same image with MARKET set, on the shared
   # database, KMS keys and secrets (party ids are unique across markets). `rule` offsets each market's
   # listener rule priorities so they never collide.
+  #
+  # Phase 1 builds only IL (var.markets, default ["il"]); US stays dormant until it is added to the set. The
+  # table keeps each market's rule offset whether or not the market is built, so priorities never shift.
   markets = {
-    il = { code = "IL", rule = 0 }
-    us = { code = "US", rule = 1 }
+    for k, v in {
+      il = { code = "IL", rule = 0 }
+      us = { code = "US", rule = 1 }
+    } : k => v if contains(tolist(var.markets), k)
   }
+  # The MARKET codes of the markets built, for the alarms module's per-market metrics and widgets.
+  market_codes = [for m in values(local.markets) : m.code]
   market_hosts = {
     for k, _ in local.markets : k => {
       api      = "api-${k}.${var.domain}"
@@ -40,6 +47,9 @@ locals {
       webhooks = "webhooks-${k}.${var.domain}"
     }
   }
+  # The admin app still requires ADMIN_API_URL_US in api mode (apps/admin/src/config.ts), so while US is not built it is pointed at
+  # the IL API rather than at a host that does not exist. A later card makes the key optional; then this falls away.
+  admin_api_host_us = try(local.market_hosts.us.api, local.market_hosts.il.api)
   # The member token issuer names the club, not a host: both markets' APIs mint and accept the same tokens.
   token_issuer = "https://api.${var.domain}"
 
@@ -698,7 +708,7 @@ module "admin" {
     ADMIN_OIDC_JWKS_URL   = var.admin_oidc_jwks_url
     ADMIN_DATA            = "api"
     ADMIN_API_URL_IL      = "https://${local.market_hosts.il.api}/v1"
-    ADMIN_API_URL_US      = "https://${local.market_hosts.us.api}/v1"
+    ADMIN_API_URL_US      = "https://${local.admin_api_host_us}/v1"
     ADMIN_API_SIGNING_KID = "zuz-${local.env}-admin-1"
   }
   secrets = {
@@ -1000,6 +1010,7 @@ module "alarms" {
   db_max_connections     = floor(0.8 * min(5000, lookup(local.db_memory_gib, var.db_instance_class, 4) * 1073741824 / 9531392))
   certificate_arns       = { platform = aws_acm_certificate_validation.this.certificate_arn }
   tags                   = local.tags
+  markets                = local.market_codes
 
   ingress_services = merge(
     { for k, m in module.api : "api-${k}" => { load_balancer_arn = module.alb.arn, target_group_arn = m.target_group_arn, run = "RUN-05" } },

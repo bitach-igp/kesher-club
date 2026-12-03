@@ -3,6 +3,11 @@ output "api_urls" {
   value       = { for k, h in local.market_hosts : k => "https://${h.api}" }
 }
 
+output "market_codes" {
+  description = "MARKET codes of the markets this environment builds (var.markets), as the alarms module receives them."
+  value       = local.market_codes
+}
+
 output "hosts" {
   value = merge(local.hosts, { markets = local.market_hosts })
 }

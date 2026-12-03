@@ -103,6 +103,25 @@ RDS PITR 35 days. AWS Backup takes a daily snapshot at 03:00 UTC, keeps it 35 da
 to `us-west-2` and to the vault-locked `zuz-locked` vault in club-shared (compliance lock,
 min 35 / max 400 days; `changeable_for_days = 3` cooling-off, after which the lock is immutable).
 
+## Markets
+
+Phase 1 launches only IL; US stays dormant. Each env root (`envs/prod`, `envs/staging`) takes
+`var.markets`, a set of lower-case codes defaulting to `["il"]`. It must contain `il` and may name
+only `il` and `us` (anything else fails the plan on the variable). One api, jit and worker service,
+three hosts, a webhook rule, a database ingress rule and the per-market alarms exist for each market
+in the set. Listener rule priorities keep each market's fixed offset, so adding `us` later moves
+nothing. `ADMIN_API_URL_US` is still required by the admin app in api mode, so with US off it names
+the IL API.
+
+To bring US back, set `markets = ["il", "us"]` in the environment's tfvars and plan: the US services,
+records, rules and alarms are created and no IL resource changes (the alarms dashboard widget is edited in place, because its
+`webhook.lag_s` metric list is built from the markets).
+
+Warning: an environment that was already applied with US services (the earlier default built both)
+will show those destroyed on its next plan: the api, jit and worker services with their task definitions, target groups, task
+roles, security groups, autoscaling and CloudWatch log groups (the US log history is lost), the webhook listener rule, the
+database ingress rules, the DNS records and the US alarms. Review that plan before applying, or set `markets = ["il", "us"]` in tfvars to keep them.
+
 ## Tests
 
 ```
