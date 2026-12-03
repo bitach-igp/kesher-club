@@ -3,6 +3,11 @@ output "api_urls" {
   value       = { for k, h in local.market_hosts : k => "https://${h.api}" }
 }
 
+output "api_host_headers" {
+  description = "The hosts each market's api listener rule matches; IL's also carries api.<domain> (T-1174)."
+  value       = local.api_host_headers
+}
+
 output "market_codes" {
   description = "MARKET codes of the markets this environment builds (var.markets), as the alarms module receives them."
   value       = local.market_codes

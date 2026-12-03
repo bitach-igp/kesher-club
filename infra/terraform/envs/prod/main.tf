@@ -13,6 +13,8 @@ locals {
   }
 
   hosts = {
+    # T-1174: the public API host of the apps and the member token issuer. Phase 1 fronts the IL API with it (see the api rule below).
+    api     = "api.${var.domain}"
     admin   = "admin.${var.domain}"
     app     = "app.${var.domain}"
     console = "console.${var.domain}"
@@ -43,6 +45,11 @@ locals {
       jit      = "jit-${k}.${var.domain}"
       webhooks = "webhooks-${k}.${var.domain}"
     }
+  }
+  # T-1174: the hosts each market's api listener rule matches. api.<domain> is an alias of the IL market for phase 1, so only IL's rule
+  # also matches it (IL is always built: var.markets must contain it). Exposed as the api_host_headers output for the tests.
+  api_host_headers = {
+    for k, h in local.market_hosts : k => compact([h.api, k == "il" ? local.hosts.api : null])
   }
   # The admin app still requires ADMIN_API_URL_US in api mode (apps/admin/src/config.ts), so while US is not built it is pointed at
   # the IL API rather than at a host that does not exist. A later card makes the key optional; then this falls away.
@@ -568,7 +575,8 @@ module "api" {
   ingress = {
     listener_arn          = module.alb.https_listener_arn
     alb_security_group_id = module.alb.security_group_id
-    host_headers          = [local.market_hosts[each.key].api]
+    # T-1174: api-<market>.<domain>, and for IL also api.<domain> (local.api_host_headers).
+    host_headers          = local.api_host_headers[each.key]
     priority              = 10 + each.value.rule
     health_check_path     = "/v1/status"
   }
@@ -828,6 +836,22 @@ resource "aws_route53_record" "alb" {
 
   zone_id = var.hosted_zone_id
   name    = each.key
+  type    = "A"
+  alias {
+    name                   = module.alb.dns_name
+    zone_id                = module.alb.zone_id
+    evaluate_target_health = true
+  }
+}
+
+# T-1174: api.<domain> resolves to the public ALB, whose IL api rule also matches it. Its own resource, so the per-market records'
+# keys stay as they are. The ACM certificate's *.<domain> SAN already covers it. The WAF large-body exemption names api-il only:
+# a roster import over 8 KB through api.<domain> is not exempt (the console uses the IL host; mobile and web do not import rosters).
+resource "aws_route53_record" "api_public" {
+  provider = aws.dns
+
+  zone_id = var.hosted_zone_id
+  name    = local.hosts.api
   type    = "A"
   alias {
     name                   = module.alb.dns_name

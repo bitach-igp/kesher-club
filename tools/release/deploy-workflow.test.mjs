@@ -217,6 +217,10 @@ test('the smoke suite runs the documented non-strict command; a failure names th
   assert.doesNotMatch(run, /--strict/);
   for (const flag of ['--base-url', '--jit-url', '--admin-url', '--web-url', '--expected-tag']) assert.ok(run.includes(flag), flag);
   assert.doesNotMatch(run, /--console-url|--openapi-url/);
+  // T-1174: after the per-market loop, the public API host (hosts.api) is smoked once, API only, before the failure message.
+  assert.match(run, /apihost="\$\(field '\.api'\)"/);
+  assert.match(run, /--base-url "https:\/\/\$\{apihost\}" --expected-tag "\$TAG"/);
+  assert.ok(run.indexOf('done') < run.indexOf('apihost=') && run.indexOf('apihost=') < run.indexOf('The smoke suite failed'));
   assert.match(s.text, /PREVIOUS: \$\{\{ steps\.previous\.outputs\.value \}\}/);
   assert.match(run, /sha-\*\) hint=.*image_tag=\$\{PREVIOUS\}/);
   assert.match(run, /nothing to roll back to/);
