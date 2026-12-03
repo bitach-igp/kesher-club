@@ -90,16 +90,16 @@ jobs:
           role-session-name: deploy-verify-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # All five images or none: the migrate task runs kesher/migrate:<tag> and the services run the other four.
+      # All five images or none: the migrate task runs zuz/migrate:<tag> and the services run the other four.
       - name: Every image exists in ECR for the tag
         run: |
           set -euo pipefail
           missing=0
           for app in api worker admin console migrate; do
-            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "kesher/${app}" --image-ids "imageTag=${TAG}" --query 'imageDetails[0].imageDigest' --output text 2>&1)"; then
-              echo "kesher/${app}:${TAG} is in ECR (${out})"
+            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageTag=${TAG}" --query 'imageDetails[0].imageDigest' --output text 2>&1)"; then
+              echo "zuz/${app}:${TAG} is in ECR (${out})"
             elif grep -q ImageNotFoundException <<<"$out"; then
-              echo "::error::kesher/${app}:${TAG} is not in ECR. Run release.yml for that commit first."
+              echo "::error::zuz/${app}:${TAG} is not in ECR. Run release.yml for that commit first."
               missing=$((missing + 1))
             else
               echo "$out"
@@ -187,7 +187,7 @@ jobs:
         with:
           node-version: 22
 
-      # Terraform's backend and its dns provider use these credentials; its aws providers assume kesher-deploy from them.
+      # Terraform's backend and its dns provider use these credentials; its aws providers assume zuz-deploy from them.
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -235,7 +235,7 @@ jobs:
           . "$GITHUB_WORKSPACE/tools/release/deploy/lib.sh"
           previous="none"
           rc=0
-          out="$(ssm_call get-parameter deploy "/kesher/${ENVIRONMENT}/deployed-image-tag")" || rc=$?
+          out="$(ssm_call get-parameter deploy "/zuz/${ENVIRONMENT}/deployed-image-tag")" || rc=$?
           if [ "$rc" -eq 0 ]; then
             previous="$(jq -r '.Parameter.Value' <<<"$out")"
             if ! [[ "$previous" =~ ^sha-[0-9a-f]{12}$ ]]; then
@@ -252,7 +252,7 @@ jobs:
       # From here to the end the environment is unsettled. A deploy that dies leaves the mark, and the prod gate refuses staging's record
       # while it stands (an earlier success's record says nothing about a later, unfinished deploy). The record step clears it.
       - name: Mark the deploy in progress
-        run: aws ssm put-parameter --profile deploy --name "/kesher/${ENVIRONMENT}/deploy-in-progress" --type String --overwrite --value "$TAG" --description "A deploy of this tag to ${ENVIRONMENT} started and has not finished (T-0050)"
+        run: aws ssm put-parameter --profile deploy --name "/zuz/${ENVIRONMENT}/deploy-in-progress" --type String --overwrite --value "$TAG" --description "A deploy of this tag to ${ENVIRONMENT} started and has not finished (T-0050)"
 
       - name: Terraform init
         run: terraform init -backend-config=backend.hcl
@@ -379,9 +379,9 @@ jobs:
         run: |
           set -euo pipefail
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          aws ssm put-parameter --profile deploy --name "/kesher/${ENVIRONMENT}/deployed-image-tag" --type String --overwrite --value "$TAG" --description "Image tag last deployed to ${ENVIRONMENT} by the deploy workflow (T-0050)"
-          aws ssm put-parameter --profile deploy --name "/kesher/${ENVIRONMENT}/deployed-at" --type String --overwrite --value "$now" --description "When ${ENVIRONMENT} last finished a deploy of the tag in deployed-image-tag (UTC)"
-          aws ssm delete-parameter --profile deploy --name "/kesher/${ENVIRONMENT}/deploy-in-progress"
+          aws ssm put-parameter --profile deploy --name "/zuz/${ENVIRONMENT}/deployed-image-tag" --type String --overwrite --value "$TAG" --description "Image tag last deployed to ${ENVIRONMENT} by the deploy workflow (T-0050)"
+          aws ssm put-parameter --profile deploy --name "/zuz/${ENVIRONMENT}/deployed-at" --type String --overwrite --value "$now" --description "When ${ENVIRONMENT} last finished a deploy of the tag in deployed-image-tag (UTC)"
+          aws ssm delete-parameter --profile deploy --name "/zuz/${ENVIRONMENT}/deploy-in-progress"
           echo "Deployed ${TAG} to ${ENVIRONMENT} at ${now}." | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Only when the whole-root apply was reached: before it, nothing rolled and there is nothing to roll back.

@@ -88,12 +88,12 @@ mock_provider "aws" {
 override_module {
   target = module.rds
   outputs = {
-    address                = "kesher.cluster-0000.il-central-1.rds.amazonaws.com"
+    address                = "zuz.cluster-0000.il-central-1.rds.amazonaws.com"
     port                   = 5432
     database_name          = "club"
     security_group_id      = "sg-0000000000000000d"
-    instance_arn           = "arn:aws:rds:il-central-1:111111111111:db:kesher"
-    instance_identifier    = "kesher"
+    instance_arn           = "arn:aws:rds:il-central-1:111111111111:db:zuz"
+    instance_identifier    = "zuz"
     master_user_secret_arn = "arn:aws:secretsmanager:il-central-1:111111111111:secret:rds-master-AbCdEf"
     replica_address        = null
   }
@@ -103,10 +103,10 @@ override_module {
 override_module {
   target = module.alarms
   outputs = {
-    pages_topic_arn    = "arn:aws:sns:il-central-1:111111111111:kesher-pages"
-    tickets_topic_arn  = "arn:aws:sns:il-central-1:111111111111:kesher-tickets"
+    pages_topic_arn    = "arn:aws:sns:il-central-1:111111111111:zuz-pages"
+    tickets_topic_arn  = "arn:aws:sns:il-central-1:111111111111:zuz-tickets"
     kms_key_arn        = "arn:aws:kms:il-central-1:111111111111:key/00000000-0000-0000-0000-000000000000"
-    dashboard_names    = ["kesher-money-path", "kesher-infrastructure"]
+    dashboard_names    = ["zuz-money-path", "zuz-infrastructure"]
     alarm_descriptions = []
   }
 }
@@ -117,12 +117,12 @@ variables {
   hosted_zone_id          = "Z0000000000000000000"
   ecr_registry            = "222222222222.dkr.ecr.il-central-1.amazonaws.com"
   image_tag               = "abc1234"
-  locked_backup_vault_arn = "arn:aws:backup:il-central-1:222222222222:backup-vault:kesher-locked"
-  temporal_address        = "temporal.kesher.internal:7233"
-  temporal_namespace      = "kesher"
+  locked_backup_vault_arn = "arn:aws:backup:il-central-1:222222222222:backup-vault:zuz-locked"
+  temporal_address        = "temporal.zuz.internal:7233"
+  temporal_namespace      = "zuz"
   webhook_provider_cidrs  = ["198.51.100.0/24"]
   admin_oidc_issuer       = "https://identitycenter.example/oidc"
-  admin_oidc_client_id    = "kesher-admin"
+  admin_oidc_client_id    = "zuz-admin"
   admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
   pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
 }
@@ -162,7 +162,7 @@ run "staging_runs_one_service_per_market" {
   }
 
   assert {
-    condition     = toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/api:abc1234"]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/api:abc1234"]) && toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/worker:abc1234"])
+    condition     = toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api:abc1234"]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api:abc1234"]) && toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/worker:abc1234"])
     error_message = "both markets run the same image and tag"
   }
 
@@ -189,8 +189,8 @@ run "staging_runs_one_service_per_market" {
   # T-0047: the console runs as a service from its own image. The ALB attachment (host, priority, health path) lives in
   # the ecs-service module's listener rule, which a root test cannot read; only the image and settings are asserted here.
   assert {
-    condition     = module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/console:abc1234" && module.console.environment["CONSOLE_ENVIRONMENT"] == "staging" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.staging.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.staging.zuz.example/v1"
-    error_message = "T-0047: staging runs the console from kesher/console:<tag> with CONSOLE_ENVIRONMENT=staging and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
+    condition     = module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/console:abc1234" && module.console.environment["CONSOLE_ENVIRONMENT"] == "staging" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.staging.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.staging.zuz.example/v1"
+    error_message = "T-0047: staging runs the console from zuz/console:<tag> with CONSOLE_ENVIRONMENT=staging and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
   }
 
   # T-0069: the host the console calls is served by the internal ALB's own rule, to the IL API service only, and the record is not one of the
@@ -249,8 +249,8 @@ run "prod_runs_one_service_per_market" {
 
   # T-0047: as staging.
   assert {
-    condition     = module.console.environment["CONSOLE_ENVIRONMENT"] == "production" && module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/console:abc1234" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.zuz.example/v1"
-    error_message = "T-0047: prod runs the console from kesher/console:<tag> with CONSOLE_ENVIRONMENT=production and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
+    condition     = module.console.environment["CONSOLE_ENVIRONMENT"] == "production" && module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/console:abc1234" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.zuz.example/v1"
+    error_message = "T-0047: prod runs the console from zuz/console:<tag> with CONSOLE_ENVIRONMENT=production and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
   }
 
   # T-0069: the host the console calls is served by the internal ALB's own rule, to the IL API service only, and the record is not one of the

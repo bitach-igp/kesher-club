@@ -5,7 +5,7 @@ variable "github_repository" {
 
 variable "role_name" {
   type    = string
-  default = "kesher-github-ci"
+  default = "zuz-github-ci"
 }
 
 variable "allowed_subjects" {

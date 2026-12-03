@@ -8,7 +8,7 @@
 #    root's state file.
 
 resource "aws_cloudwatch_log_group" "db_tool" {
-  name              = "/kesher/${local.name}-db-tool"
+  name              = "/zuz/${local.name}-db-tool"
   retention_in_days = 30
   kms_key_id        = module.kms_logs.key_arn
 }
@@ -157,7 +157,7 @@ locals {
 resource "aws_ssm_parameter" "preview" {
   for_each = local.preview_exports
 
-  name  = "/kesher/staging/preview/${each.key}"
+  name  = "/zuz/staging/preview/${each.key}"
   type  = "String"
   value = each.value
   tier  = "Standard"

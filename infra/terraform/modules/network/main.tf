@@ -179,7 +179,7 @@ resource "aws_vpc_endpoint" "interface" {
 # ---- flow logs ---------------------------------------------------------------------------------
 
 resource "aws_cloudwatch_log_group" "flow" {
-  name              = "/kesher/${var.name}/vpc-flow-logs"
+  name              = "/zuz/${var.name}/vpc-flow-logs"
   retention_in_days = var.flow_log_retention_days
   kms_key_id        = var.log_kms_key_arn
   tags              = var.tags
@@ -230,7 +230,7 @@ resource "aws_flow_log" "this" {
 resource "aws_cloudwatch_log_group" "vpn" {
   count = var.client_vpn == null ? 0 : 1
 
-  name              = "/kesher/${var.name}/client-vpn"
+  name              = "/zuz/${var.name}/client-vpn"
   retention_in_days = var.flow_log_retention_days
   kms_key_id        = var.log_kms_key_arn
   tags              = var.tags

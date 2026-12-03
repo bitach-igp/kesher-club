@@ -2,7 +2,7 @@
 
 `.github/workflows/release.yml` (T-0030) builds the `api`, `worker`, `admin`, `console` and `migrate` images (the last prepares the database, `docs/setup/database.md`) for one commit that
 is already on `main`. It pushes them to club-shared's ECR as `sha-<first 12 characters of the commit>`.
-That tag is what staging and prod deploy: their roots run `${ecr_registry}/kesher/{api,worker,admin,console}:${image_tag}`; the database task runs `kesher/migrate:${image_tag}`.
+That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{api,worker,admin,console}:${image_tag}`; the database task runs `zuz/migrate:${image_tag}`.
 
 - **Credentials.** The workflow gets them from GitHub OIDC, the way `preview.yml` does, so no access key
   exists anywhere.
@@ -11,7 +11,7 @@ That tag is what staging and prod deploy: their roots run `${ecr_registry}/keshe
 - **Scan gate, SBOM and base images (T-0049).** After each push (and on a rerun that skipped the push) the job
   generates a CycloneDX SBOM with Syft, uploads it as the run artifact `sbom-<app>` and attaches it to the ECR image as an OCI
   referrer (`application/vnd.cyclonedx+json`, `oras attach`). It then waits up to 20 minutes for the Amazon Inspector enhanced scan
-  (`envs/shared`: `aws_inspector2_enabler` and `aws_ecr_registry_scanning_configuration`, scan on push for `kesher/*`) and
+  (`envs/shared`: `aws_inspector2_enabler` and `aws_ecr_registry_scanning_configuration`, scan on push for `zuz/*`) and
   fails on any CRITICAL finding (active or suppressed) that has a full or partial fix, unless the exception list below excuses it. The images are built
   `FROM node:22.22.0-bookworm-slim@sha256:<index digest>`; a test (`tools/release/release.test.mjs`) fails if the Dockerfiles disagree.
   A run that fails the gate leaves its image in ECR (the tags are immutable) but prints no deploy line: do not deploy that tag.
@@ -53,7 +53,7 @@ Keep this root's `terraform.tfstate` in the team password manager (`infra/terraf
 
 This step creates:
 - the Organization, the staging and prod accounts and the SCP;
-- ECR with `kesher/api`, `kesher/worker`, `kesher/admin`, `kesher/console` and `kesher/migrate`, all `IMMUTABLE`;
+- ECR with `zuz/api`, `zuz/worker`, `zuz/admin`, `zuz/console` and `zuz/migrate`, all `IMMUTABLE`;
 - the hosted zone;
 - the GitHub CI role;
 - CloudTrail, Security Hub and the locked backup vault.
@@ -119,7 +119,7 @@ request, one owner who signs it.
   "entries": [
     {
       "id": "CVE-2026-12345",
-      "image": "kesher/api",
+      "image": "zuz/api",
       "reason": "Why it cannot be exploited here, and the card that removes it.",
       "owner": "@github-handle-of-the-person-who-accepts-the-risk",
       "signedOn": "2026-11-10",
@@ -129,7 +129,7 @@ request, one owner who signs it.
 }
 ```
 
-- `id` is a `CVE-YYYY-NNNN…` or `GHSA-xxxx-xxxx-xxxx` id (GHSA in its own lower case); `image` is one of `kesher/api`, `kesher/worker`, `kesher/admin`, `kesher/console`, `kesher/migrate` or `*`. A typo fails the release.
+- `id` is a `CVE-YYYY-NNNN…` or `GHSA-xxxx-xxxx-xxxx` id (GHSA in its own lower case); `image` is one of `zuz/api`, `zuz/worker`, `zuz/admin`, `zuz/console`, `zuz/migrate` or `*`. A typo fails the release.
 - `expires` is at most 30 days after `signedOn`, and `signedOn` is not in the future. An entry is in force through its
   `expires` day (UTC). To extend one, sign a new entry with a new reason; there is no renewal in place.
 - An expired entry excuses nothing: the finding blocks the release again. A malformed entry, or one that lasts
@@ -147,12 +147,12 @@ tag, resolve its digest (`docker buildx imagetools inspect node:<tag> --format '
 
 ```sh
 for app in api worker admin console migrate; do
-  aws ecr describe-images --registry-id <shared id> --repository-name "kesher/${app}" \
+  aws ecr describe-images --registry-id <shared id> --repository-name "zuz/${app}" \
     --image-ids imageTag=sha-<12 characters> --query 'imageDetails[0].imagePushedAt' --output text
 done
 ```
 
-Each line prints a push time. A referrer exists too: `oras discover --artifact-type application/vnd.cyclonedx+json <registry>/kesher/api@<digest>`
+Each line prints a push time. A referrer exists too: `oras discover --artifact-type application/vnd.cyclonedx+json <registry>/zuz/api@<digest>`
 lists the SBOM, and the finished run has `sbom-api` and the other artifacts. Run the workflow again for the same commit: each image's job reports
 "already there, skipped", and the run is green.
 

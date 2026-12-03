@@ -60,7 +60,7 @@ jobs:
           context: .
           file: apps/api/Dockerfile
           push: true
-          tags: ${{ steps.ecr.outputs.registry }}/kesher/api:${{ env.IMAGE_TAG }}
+          tags: ${{ steps.ecr.outputs.registry }}/zuz/api:${{ env.IMAGE_TAG }}
           cache-from: type=gha,scope=api
           cache-to: type=gha,scope=api,mode=max
           provenance: false
@@ -71,7 +71,7 @@ jobs:
           context: .
           file: apps/worker/Dockerfile
           push: true
-          tags: ${{ steps.ecr.outputs.registry }}/kesher/worker:${{ env.IMAGE_TAG }}
+          tags: ${{ steps.ecr.outputs.registry }}/zuz/worker:${{ env.IMAGE_TAG }}
           cache-from: type=gha,scope=worker
           cache-to: type=gha,scope=worker,mode=max
           provenance: false
@@ -83,7 +83,7 @@ jobs:
           context: .
           file: apps/admin/Dockerfile
           push: true
-          tags: ${{ steps.ecr.outputs.registry }}/kesher/admin:${{ env.IMAGE_TAG }}
+          tags: ${{ steps.ecr.outputs.registry }}/zuz/admin:${{ env.IMAGE_TAG }}
           cache-from: type=gha,scope=admin
           cache-to: type=gha,scope=admin,mode=max
           provenance: false
@@ -127,7 +127,7 @@ jobs:
           PREVIEW_URL: ${{ steps.url.outputs.url }}
         with:
           script: |
-            const marker = '<!-- kesher-preview -->';
+            const marker = '<!-- zuz-preview -->';
             const body = [
               marker,
               `**Preview environment** for \`${process.env.IMAGE_TAG}\``,
@@ -251,5 +251,5 @@ jobs:
             await github.rest.issues.createComment({
               owner, repo,
               issue_number: context.payload.pull_request.number,
-              body: '<!-- kesher-preview-destroyed -->\nPreview environment destroyed (database `preview_' + context.payload.pull_request.number + '` dropped).',
+              body: '<!-- zuz-preview-destroyed -->\nPreview environment destroyed (database `preview_' + context.payload.pull_request.number + '` dropped).',
             });

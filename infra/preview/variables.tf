@@ -29,5 +29,5 @@ variable "region" {
 variable "assume_role_name" {
   description = "Role assumed in club-staging (the deploy role created by infra/terraform/envs/staging)."
   type        = string
-  default     = "kesher-deploy"
+  default     = "zuz-deploy"
 }

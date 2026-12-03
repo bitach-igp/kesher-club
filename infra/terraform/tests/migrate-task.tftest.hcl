@@ -16,21 +16,21 @@ mock_provider "aws" {
 }
 
 variables {
-  name                  = "kesher-test-migrate"
+  name                  = "zuz-test-migrate"
   vpc_id                = "vpc-00000000000000000"
   subnet_ids            = ["subnet-0000000000000000a", "subnet-0000000000000000b"]
   vpc_cidr              = "10.10.0.0/16"
-  image                 = "111111111111.dkr.ecr.us-east-1.amazonaws.com/kesher/migrate:test"
+  image                 = "111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/migrate:test"
   rds_security_group_id = "sg-0000000000000000a"
   rds_address           = "db.test.internal"
   rds_port              = 5432
   database_name         = "club"
   master_secret_arn     = "arn:aws:secretsmanager:us-east-1:111111111111:secret:rds!db-master-AbCdEf"
   secrets = {
-    DB_APP_PASSWORD      = "arn:aws:secretsmanager:us-east-1:111111111111:secret:kesher/test/db-app-password-AbCdEf"
-    DB_JIT_PASSWORD      = "arn:aws:secretsmanager:us-east-1:111111111111:secret:kesher/test/db-jit-password-AbCdEf"
-    DB_READONLY_PASSWORD = "arn:aws:secretsmanager:us-east-1:111111111111:secret:kesher/test/db-readonly-password-AbCdEf"
-    DB_MIGRATOR_PASSWORD = "arn:aws:secretsmanager:us-east-1:111111111111:secret:kesher/test/db-migrator-password-AbCdEf"
+    DB_APP_PASSWORD      = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/test/db-app-password-AbCdEf"
+    DB_JIT_PASSWORD      = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/test/db-jit-password-AbCdEf"
+    DB_READONLY_PASSWORD = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/test/db-readonly-password-AbCdEf"
+    DB_MIGRATOR_PASSWORD = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/test/db-migrator-password-AbCdEf"
   }
   rds_kms_key_arn     = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"
   secret_kms_key_arns = ["arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000002"]

@@ -6,7 +6,7 @@
 data "aws_partition" "current" {}
 
 resource "aws_cloudwatch_log_group" "this" {
-  name              = "/kesher/${var.name}"
+  name              = "/zuz/${var.name}"
   retention_in_days = var.log_retention_days
   kms_key_id        = var.log_kms_key_arn
   tags              = var.tags

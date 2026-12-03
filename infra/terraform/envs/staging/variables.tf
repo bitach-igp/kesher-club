@@ -19,9 +19,9 @@ variable "shared_account_id" {
 }
 
 variable "assume_role_name" {
-  description = "Role assumed in the staging account. The first apply uses OrganizationAccountAccessRole; afterwards the kesher-deploy role this root creates."
+  description = "Role assumed in the staging account. The first apply uses OrganizationAccountAccessRole; afterwards the zuz-deploy role this root creates."
   type        = string
-  default     = "kesher-deploy"
+  default     = "zuz-deploy"
 }
 
 variable "domain" {

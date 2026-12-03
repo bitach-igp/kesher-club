@@ -4,8 +4,8 @@ mock_provider "aws" {}
 
 variables {
   zone_id              = "Z00000000000000000000"
-  domain               = "kesher.club"
-  dmarc_report_address = "dmarc@kesher.club"
+  domain               = "zuzime.com"
+  dmarc_report_address = "dmarc@zuzime.com"
 }
 
 run "defaults_start_dmarc_at_none" {
@@ -21,7 +21,7 @@ run "defaults_start_dmarc_at_none" {
   }
 
   assert {
-    condition     = startswith(one(aws_route53_record.dmarc.records), "v=DMARC1; p=none; rua=mailto:dmarc@kesher.club;") && aws_route53_record.dmarc.name == "_dmarc.kesher.club"
+    condition     = startswith(one(aws_route53_record.dmarc.records), "v=DMARC1; p=none; rua=mailto:dmarc@zuzime.com;") && aws_route53_record.dmarc.name == "_dmarc.zuzime.com"
     error_message = "DMARC starts at p=none with an aggregate report address"
   }
 
@@ -31,7 +31,7 @@ run "defaults_start_dmarc_at_none" {
   }
 
   assert {
-    condition     = aws_route53_record.spf.name == "kesher.club" && aws_route53_record.caa.name == "kesher.club"
+    condition     = aws_route53_record.spf.name == "zuzime.com" && aws_route53_record.caa.name == "zuzime.com"
     error_message = "SPF and CAA sit at the apex"
   }
 
@@ -41,7 +41,7 @@ run "defaults_start_dmarc_at_none" {
   }
 
   assert {
-    condition     = one(aws_route53_record.return_path).name == "pm-bounces.kesher.club" && one(one(aws_route53_record.return_path).records) == "pm.mtasv.net"
+    condition     = one(aws_route53_record.return_path).name == "pm-bounces.zuzime.com" && one(one(aws_route53_record.return_path).records) == "pm.mtasv.net"
     error_message = "the Postmark return path is a CNAME"
   }
 
@@ -66,11 +66,11 @@ run "dkim_and_stricter_policy" {
   variables {
     dkim               = { selector = "20260101pm", value = "k=rsa;p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQ" }
     dmarc_policy       = "quarantine"
-    caa_report_address = "security@kesher.club"
+    caa_report_address = "security@zuzime.com"
   }
 
   assert {
-    condition     = one(aws_route53_record.dkim).name == "20260101pm._domainkey.kesher.club"
+    condition     = one(aws_route53_record.dkim).name == "20260101pm._domainkey.zuzime.com"
     error_message = "the DKIM record sits under the selector"
   }
 
@@ -80,7 +80,7 @@ run "dkim_and_stricter_policy" {
   }
 
   assert {
-    condition     = contains(aws_route53_record.caa.records, "0 iodef \"mailto:security@kesher.club\"")
+    condition     = contains(aws_route53_record.caa.records, "0 iodef \"mailto:security@zuzime.com\"")
     error_message = "CAA violations are reported when an address is given"
   }
 }
@@ -133,31 +133,31 @@ run "an_ses_identity_publishes_three_dkim_cnames_and_a_mail_from_subdomain_and_l
   variables {
     ses_identities = {
       staging = {
-        domain           = "staging.kesher.club"
+        domain           = "staging.zuzime.com"
         region           = "il-central-1"
-        mail_from_domain = "mail.staging.kesher.club"
+        mail_from_domain = "mail.staging.zuzime.com"
         dkim_tokens      = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"]
       }
     }
   }
 
   assert {
-    condition     = length(aws_route53_record.ses_dkim) == 3 && aws_route53_record.ses_dkim["staging-1"].type == "CNAME" && aws_route53_record.ses_dkim["staging-1"].name == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb._domainkey.staging.kesher.club" && one(aws_route53_record.ses_dkim["staging-1"].records) == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.dkim.amazonses.com"
+    condition     = length(aws_route53_record.ses_dkim) == 3 && aws_route53_record.ses_dkim["staging-1"].type == "CNAME" && aws_route53_record.ses_dkim["staging-1"].name == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb._domainkey.staging.zuzime.com" && one(aws_route53_record.ses_dkim["staging-1"].records) == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.dkim.amazonses.com"
     error_message = "Easy DKIM is three CNAMEs from <token>._domainkey.<domain> to <token>.dkim.amazonses.com"
   }
 
   assert {
-    condition     = aws_route53_record.ses_mail_from_mx["staging"].name == "mail.staging.kesher.club" && one(aws_route53_record.ses_mail_from_mx["staging"].records) == "10 feedback-smtp.il-central-1.amazonses.com"
+    condition     = aws_route53_record.ses_mail_from_mx["staging"].name == "mail.staging.zuzime.com" && one(aws_route53_record.ses_mail_from_mx["staging"].records) == "10 feedback-smtp.il-central-1.amazonses.com"
     error_message = "the MAIL FROM subdomain has an MX to the SES feedback endpoint of the identity's region"
   }
 
   assert {
-    condition     = aws_route53_record.ses_mail_from_spf["staging"].name == "mail.staging.kesher.club" && one(aws_route53_record.ses_mail_from_spf["staging"].records) == "v=spf1 include:amazonses.com ~all"
+    condition     = aws_route53_record.ses_mail_from_spf["staging"].name == "mail.staging.zuzime.com" && one(aws_route53_record.ses_mail_from_spf["staging"].records) == "v=spf1 include:amazonses.com ~all"
     error_message = "SES SPF is on the MAIL FROM subdomain"
   }
 
   assert {
-    condition     = one(aws_route53_record.spf.records) == "v=spf1 include:spf.mtasv.net ~all" && one(aws_route53_record.return_path).name == "pm-bounces.kesher.club"
+    condition     = one(aws_route53_record.spf.records) == "v=spf1 include:spf.mtasv.net ~all" && one(aws_route53_record.return_path).name == "pm-bounces.zuzime.com"
     error_message = "the apex SPF and the Postmark return path are unchanged while Postmark is selectable"
   }
 }
@@ -171,7 +171,7 @@ run "refuses_an_identity_without_three_dkim_tokens" {
 
   variables {
     ses_identities = {
-      staging = { domain = "staging.kesher.club", region = "il-central-1", mail_from_domain = "mail.staging.kesher.club", dkim_tokens = ["aaaa", "bbbb"] }
+      staging = { domain = "staging.zuzime.com", region = "il-central-1", mail_from_domain = "mail.staging.zuzime.com", dkim_tokens = ["aaaa", "bbbb"] }
     }
   }
 
@@ -187,7 +187,7 @@ run "refuses_a_mail_from_domain_outside_the_identity" {
 
   variables {
     ses_identities = {
-      staging = { domain = "staging.kesher.club", region = "il-central-1", mail_from_domain = "mail.kesher.club", dkim_tokens = ["aaaa", "bbbb", "cccc"] }
+      staging = { domain = "staging.zuzime.com", region = "il-central-1", mail_from_domain = "mail.zuzime.com", dkim_tokens = ["aaaa", "bbbb", "cccc"] }
     }
   }
 

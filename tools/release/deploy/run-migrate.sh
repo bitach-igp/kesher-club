@@ -34,9 +34,9 @@ definition="$(aws ecs describe-task-definition --profile deploy --task-definitio
 definition_arn="$(jq -r '.taskDefinitionArn' <<<"$definition")"
 image="$(jq -r --arg name "$container" '.containerDefinitions[] | select(.name == $name) | .image' <<<"$definition")"
 case "$image" in
-  */kesher/migrate:"${TAG}") echo "Running ${definition_arn} (${image})." ;;
+  */zuz/migrate:"${TAG}") echo "Running ${definition_arn} (${image})." ;;
   *)
-    echo "::error::The latest migrate task definition runs ${image}, not kesher/migrate:${TAG}; refusing to migrate with another image."
+    echo "::error::The latest migrate task definition runs ${image}, not zuz/migrate:${TAG}; refusing to migrate with another image."
     exit 1
     ;;
 esac
@@ -89,7 +89,7 @@ while true; do
 done
 
 exit_code="$(jq -r --arg name "$container" '[.tasks[0].containers[] | select(.name == $name) | .exitCode][0] // "none"' <<<"$task")"
-aws logs tail "/kesher/${family}" --profile deploy --since 2h --format short 2>/dev/null | tail -n 60 || true
+aws logs tail "/zuz/${family}" --profile deploy --since 2h --format short 2>/dev/null | tail -n 60 || true
 if [ "$exit_code" != "0" ]; then
   echo "::error::The migrate task exited with ${exit_code} ($(jq -r '.tasks[0].stoppedReason // "no reason given"' <<<"$task")). No service was rolled."
   exit 1

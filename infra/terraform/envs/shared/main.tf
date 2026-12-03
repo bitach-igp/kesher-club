@@ -6,7 +6,7 @@ provider "aws" {
   allowed_account_ids = [var.shared_account_id]
   default_tags {
     tags = {
-      Project     = "kesher-club"
+      Project     = "zuz"
       Environment = "shared"
       ManagedBy   = "terraform"
     }
@@ -16,7 +16,7 @@ provider "aws" {
 data "aws_partition" "current" {}
 
 locals {
-  deploy_role_arns = { for k, a in aws_organizations_account.member : k => "arn:${data.aws_partition.current.partition}:iam::${a.id}:role/kesher-deploy" }
+  deploy_role_arns = { for k, a in aws_organizations_account.member : k => "arn:${data.aws_partition.current.partition}:iam::${a.id}:role/zuz-deploy" }
   member_ids       = [for a in aws_organizations_account.member : a.id]
 }
 
@@ -90,7 +90,7 @@ data "aws_iam_policy_document" "scp" {
 }
 
 resource "aws_organizations_policy" "guardrails" {
-  name        = "kesher-guardrails"
+  name        = "zuz-guardrails"
   description = "Region allow-list, audit-trail protection, no leaving the Organization"
   type        = "SERVICE_CONTROL_POLICY"
   content     = data.aws_iam_policy_document.scp.json
@@ -112,27 +112,27 @@ resource "aws_s3_account_public_access_block" "this" {
 
 module "logs_bucket" {
   source = "../../modules/log-bucket"
-  name   = "kesher-shared-logs-${var.shared_account_id}"
+  name   = "zuz-shared-logs-${var.shared_account_id}"
 }
 
 # ---- KMS ---------------------------------------------------------------------------------------
 
 module "kms_ecr" {
   source      = "../../modules/kms"
-  name        = "kesher-shared-ecr"
+  name        = "zuz-shared-ecr"
   description = "Container images in ECR"
 }
 
 module "kms_audit" {
   source             = "../../modules/kms"
-  name               = "kesher-shared-audit"
+  name               = "zuz-shared-audit"
   description        = "Organization CloudTrail logs in S3 and CloudWatch"
   service_principals = ["cloudtrail.amazonaws.com", "logs.${var.region}.amazonaws.com"]
 }
 
 module "kms_backup" {
   source            = "../../modules/kms"
-  name              = "kesher-shared-backup"
+  name              = "zuz-shared-backup"
   description       = "Cross-account backup copies in the locked vault"
   cross_account_ids = local.member_ids
 }
@@ -142,7 +142,7 @@ module "kms_backup" {
 resource "aws_ecr_repository" "this" {
   for_each = toset(var.ecr_repositories)
 
-  name                 = "kesher/${each.key}"
+  name                 = "zuz/${each.key}"
   image_tag_mutability = "IMMUTABLE"
   force_delete         = false
 
@@ -172,7 +172,7 @@ resource "aws_ecr_registry_scanning_configuration" "this" {
   rule {
     scan_frequency = "SCAN_ON_PUSH"
     repository_filter {
-      filter      = "kesher/*"
+      filter      = "zuz/*"
       filter_type = "WILDCARD"
     }
   }
@@ -290,7 +290,7 @@ data "aws_dynamodb_table" "lock" {
 }
 
 data "aws_kms_alias" "state" {
-  name = "alias/kesher-terraform-state"
+  name = "alias/zuz-terraform-state"
 }
 
 module "oidc" {
@@ -307,7 +307,7 @@ module "oidc" {
 # ---- Organization CloudTrail -------------------------------------------------------------------
 
 resource "aws_s3_bucket" "cloudtrail" {
-  bucket = "kesher-org-cloudtrail-${var.shared_account_id}"
+  bucket = "zuz-org-cloudtrail-${var.shared_account_id}"
 }
 
 resource "aws_s3_bucket_public_access_block" "cloudtrail" {
@@ -370,7 +370,7 @@ data "aws_iam_policy_document" "cloudtrail_bucket" {
     condition {
       test     = "StringEquals"
       variable = "aws:SourceArn"
-      values   = ["arn:${data.aws_partition.current.partition}:cloudtrail:${var.region}:${var.shared_account_id}:trail/kesher-org"]
+      values   = ["arn:${data.aws_partition.current.partition}:cloudtrail:${var.region}:${var.shared_account_id}:trail/zuz-org"]
     }
   }
 
@@ -393,7 +393,7 @@ data "aws_iam_policy_document" "cloudtrail_bucket" {
     condition {
       test     = "StringEquals"
       variable = "aws:SourceArn"
-      values   = ["arn:${data.aws_partition.current.partition}:cloudtrail:${var.region}:${var.shared_account_id}:trail/kesher-org"]
+      values   = ["arn:${data.aws_partition.current.partition}:cloudtrail:${var.region}:${var.shared_account_id}:trail/zuz-org"]
     }
   }
 
@@ -420,7 +420,7 @@ resource "aws_s3_bucket_policy" "cloudtrail" {
 }
 
 resource "aws_cloudwatch_log_group" "cloudtrail" {
-  name              = "/kesher/org-cloudtrail"
+  name              = "/zuz/org-cloudtrail"
   retention_in_days = 365
   kms_key_id        = module.kms_audit.key_arn
 }
@@ -445,7 +445,7 @@ data "aws_iam_policy_document" "cloudtrail_logs" {
 }
 
 resource "aws_iam_role" "cloudtrail_logs" {
-  name               = "kesher-org-cloudtrail-logs"
+  name               = "zuz-org-cloudtrail-logs"
   assume_role_policy = data.aws_iam_policy_document.cloudtrail_logs_trust.json
 }
 
@@ -456,7 +456,7 @@ resource "aws_iam_role_policy" "cloudtrail_logs" {
 }
 
 resource "aws_cloudtrail" "org" {
-  name                          = "kesher-org"
+  name                          = "zuz-org"
   s3_bucket_name                = aws_s3_bucket.cloudtrail.id
   is_organization_trail         = true
   is_multi_region_trail         = true
@@ -494,7 +494,7 @@ resource "aws_securityhub_standards_subscription" "fsbp" {
 # ---- Locked backup vault (DR destination) ------------------------------------------------------
 
 resource "aws_backup_vault" "locked" {
-  name        = "kesher-locked"
+  name        = "zuz-locked"
   kms_key_arn = module.kms_backup.key_arn
 }
 

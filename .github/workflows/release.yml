@@ -119,9 +119,9 @@ jobs:
         env:
           REGISTRY_ID: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
         run: |
-          if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "kesher/${APP}" --image-ids "imageTag=${TAG}" 2>&1)"; then
+          if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${APP}" --image-ids "imageTag=${TAG}" 2>&1)"; then
             echo "found=true" >> "$GITHUB_OUTPUT"
-            echo "kesher/${APP}:${TAG} is already in ECR; skipping the push."
+            echo "zuz/${APP}:${TAG} is already in ECR; skipping the push."
           elif grep -q ImageNotFoundException <<<"$out"; then
             echo "found=false" >> "$GITHUB_OUTPUT"
           else
@@ -140,7 +140,7 @@ jobs:
           context: .
           file: ${{ matrix.file }}
           push: true
-          tags: ${{ steps.ecr.outputs.registry }}/kesher/${{ matrix.app }}:${{ env.TAG }}
+          tags: ${{ steps.ecr.outputs.registry }}/zuz/${{ matrix.app }}:${{ env.TAG }}
           labels: org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
           cache-from: type=gha,scope=${{ matrix.app }}
           cache-to: type=gha,scope=${{ matrix.app }},mode=max
@@ -153,9 +153,9 @@ jobs:
         env:
           REGISTRY_ID: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
         run: |
-          digest="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "kesher/${APP}" --image-ids "imageTag=${TAG}" --query 'imageDetails[0].imageDigest' --output text)"
+          digest="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${APP}" --image-ids "imageTag=${TAG}" --query 'imageDetails[0].imageDigest' --output text)"
           if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Could not resolve the digest of kesher/${APP}:${TAG} (got: ${digest})."
+            echo "::error::Could not resolve the digest of zuz/${APP}:${TAG} (got: ${digest})."
             exit 1
           fi
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
@@ -164,7 +164,7 @@ jobs:
       - name: Generate the SBOM (CycloneDX)
         uses: anchore/sbom-action@v0.20.5
         with:
-          image: ${{ steps.ecr.outputs.registry }}/kesher/${{ matrix.app }}@${{ steps.digest.outputs.digest }}
+          image: ${{ steps.ecr.outputs.registry }}/zuz/${{ matrix.app }}@${{ steps.digest.outputs.digest }}
           format: cyclonedx-json
           output-file: sbom-${{ matrix.app }}.cdx.json
           upload-artifact: false
@@ -186,7 +186,7 @@ jobs:
       - name: Attach the SBOM to the ECR image
         id: attach
         env:
-          REF: ${{ steps.ecr.outputs.registry }}/kesher/${{ matrix.app }}@${{ steps.digest.outputs.digest }}
+          REF: ${{ steps.ecr.outputs.registry }}/zuz/${{ matrix.app }}@${{ steps.digest.outputs.digest }}
         run: |
           # The default shell has no pipefail: without it a failed `oras discover` would read as "0 referrers" or garbage.
           set -o pipefail
@@ -221,7 +221,7 @@ jobs:
         run: |
           deadline=$((SECONDS + 1200))
           while true; do
-            if out="$(aws ecr describe-image-scan-findings --registry-id "$REGISTRY_ID" --repository-name "kesher/${APP}" --image-id "imageDigest=${DIGEST}" --max-results 1 --output json 2>&1)"; then
+            if out="$(aws ecr describe-image-scan-findings --registry-id "$REGISTRY_ID" --repository-name "zuz/${APP}" --image-id "imageDigest=${DIGEST}" --max-results 1 --output json 2>&1)"; then
               status="$(jq -r '.imageScanStatus.status' <<<"$out")"
               completed="$(jq -r '.imageScanFindings.imageScanCompletedAt // empty' <<<"$out")"
               echo "scan status: ${status}"
@@ -233,7 +233,7 @@ jobs:
                   if [ -n "$completed" ]; then break; fi
                   ;;
                 FAILED | UNSUPPORTED_IMAGE | SCAN_ELIGIBILITY_EXPIRED | LIMIT_EXCEEDED | FINDINGS_UNAVAILABLE | IMAGE_ARCHIVED)
-                  echo "::error::The ECR scan of kesher/${APP} ended as ${status}."
+                  echo "::error::The ECR scan of zuz/${APP} ended as ${status}."
                   exit 1
                   ;;
               esac
@@ -242,7 +242,7 @@ jobs:
               exit 1
             fi
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::The ECR scan of kesher/${APP} did not finish within 20 minutes."
+              echo "::error::The ECR scan of zuz/${APP} did not finish within 20 minutes."
               exit 1
             fi
             sleep 15
@@ -257,7 +257,7 @@ jobs:
           FINDINGS: ${{ runner.temp }}/findings-${{ matrix.app }}.json
         run: |
           set -o pipefail
-          criteria="$(jq -nc --arg digest "$DIGEST" --arg repo "kesher/${APP}" '{
+          criteria="$(jq -nc --arg digest "$DIGEST" --arg repo "zuz/${APP}" '{
             ecrImageHash: [{comparison: "EQUALS", value: $digest}],
             ecrImageRepositoryName: [{comparison: "EQUALS", value: $repo}],
             severity: [{comparison: "EQUALS", value: "CRITICAL"}],
@@ -267,7 +267,7 @@ jobs:
           aws inspector2 list-findings --filter-criteria "$criteria" --output json \
             --query 'findings[].{id: packageVulnerabilityDetails.vulnerabilityId, package: packageVulnerabilityDetails.vulnerablePackages[0].name, fixedIn: packageVulnerabilityDetails.vulnerablePackages[0].fixedInVersion}' \
             > "$FINDINGS"
-          node tools/release/check-findings.mjs --ignore .github/security/image-scan-ignore.json --image "kesher/${APP}" --findings "$FINDINGS" | tee -a "$GITHUB_STEP_SUMMARY"
+          node tools/release/check-findings.mjs --ignore .github/security/image-scan-ignore.json --image "zuz/${APP}" --findings "$FINDINGS" | tee -a "$GITHUB_STEP_SUMMARY"
           # pipefail makes a failing check fail this step even though tee succeeds.
 
       - name: Record the result
@@ -277,7 +277,7 @@ jobs:
           SBOM: ${{ steps.attach.outputs.sbom }}
         run: |
           if [ "$FOUND" = "true" ]; then state="already there, skipped"; else state="pushed"; fi
-          echo "kesher/${APP}:${TAG}: ${state}, ${DIGEST}, scanned, SBOM ${SBOM}" >> "$GITHUB_STEP_SUMMARY"
+          echo "zuz/${APP}:${TAG}: ${state}, ${DIGEST}, scanned, SBOM ${SBOM}" >> "$GITHUB_STEP_SUMMARY"
 
   summary:
     name: tag to deploy

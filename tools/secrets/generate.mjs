@@ -4,7 +4,7 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 
 /** Per environment, the key id the services are told (infra/terraform/envs/<env>/main.tf). */
-export const kids = (env) => ({ jwt: `kesher-${env}-1`, admin: `kesher-${env}-admin-1` });
+export const kids = (env) => ({ jwt: `zuz-${env}-1`, admin: `zuz-${env}-admin-1` });
 
 /** 32 random bytes, standard base64: the PII data and index keys. */
 export const key32 = () => randomBytes(32).toString('base64');
@@ -25,7 +25,7 @@ export function publicJwks(privateJwk) {
 }
 
 /**
- * Every secret this tool can generate, by Secrets Manager name (under kesher/<env>/). `staff-jwks` is the public half of
+ * Every secret this tool can generate, by Secrets Manager name (under zuz/<env>/). `staff-jwks` is the public half of
  * `admin-api-signing-key`, so the two come from one key pair and are generated together.
  */
 export function generateAll(env) {

@@ -6,12 +6,12 @@ mock_provider "aws" {
 }
 
 variables {
-  name               = "kesher-test"
+  name               = "zuz-test"
   vpc_id             = "vpc-00000000000000000"
   vpc_cidr           = "10.0.0.0/16"
   subnet_ids         = ["subnet-0000000000000000a", "subnet-0000000000000000b"]
   certificate_arn    = "arn:aws:acm:il-central-1:111111111111:certificate/00000000-0000-0000-0000-000000000000"
-  access_logs_bucket = "kesher-test-logs"
+  access_logs_bucket = "zuz-test-logs"
   log_kms_key_arn    = "arn:aws:kms:il-central-1:111111111111:key/00000000-0000-0000-0000-000000000000"
 }
 

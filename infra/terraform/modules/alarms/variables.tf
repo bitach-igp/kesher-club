@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Prefix for every alarm, topic, rule, dashboard and budget, e.g. kesher-prod."
+  description = "Prefix for every alarm, topic, rule, dashboard and budget, e.g. zuz-prod."
   type        = string
 }
 

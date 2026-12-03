@@ -4,7 +4,7 @@ variable "zone_id" {
 }
 
 variable "domain" {
-  description = "The zone's domain, e.g. kesher.club."
+  description = "The zone's domain, e.g. zuzime.com."
   type        = string
 }
 
