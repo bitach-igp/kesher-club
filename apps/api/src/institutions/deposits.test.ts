@@ -277,13 +277,13 @@ describe('a suspense credit recorded from its case (T-0631, TST-INS-015)', () =>
 });
 
 describe('paymentReference (T-0614)', () => {
-  // Vectors from node:crypto computed outside the code: sha256 of `zuz-institution:{lower-cased id}`, the first 8 bytes mod 32 into Crockford base 32.
+  // Vectors from node:crypto computed outside the code: sha256 of `kesher-institution:{lower-cased id}`, the first 8 bytes mod 32 into Crockford base 32.
   it('is pinned for fixed institution ids', () => {
-    expect(paymentReference('0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b')).toBe('ZUZ-XFYC83XZ');
-    expect(paymentReference('inst-1')).toBe('ZUZ-VT0GAREK');
+    expect(paymentReference('0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b')).toBe('ZUZ-801R6ANQ');
+    expect(paymentReference('inst-1')).toBe('ZUZ-KT9CEQ07');
   });
 
   it('ignores the case of the id', () => {
-    expect(paymentReference('0190A1B2-C3D4-7E5F-8A6B-7C8D9E0F1A2B')).toBe('ZUZ-XFYC83XZ');
+    expect(paymentReference('0190A1B2-C3D4-7E5F-8A6B-7C8D9E0F1A2B')).toBe('ZUZ-801R6ANQ');
   });
 });
