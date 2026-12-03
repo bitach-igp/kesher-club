@@ -58,8 +58,8 @@ So the critical path for the store is **T-0058, then T-0059, then a real device 
 
 | # | Decision | Recommendation | Blocks |
 |---|---|---|---|
-| **D1** | The product name and its identifiers: display name, bundle id, Android package, domain. The call used "ZuZ"; the repo still says "Kesher Club" and `kesher.example` placeholders. **They cannot be changed after publish.** | Decide today. Use a name and domain we own | T-0058, store accounts, listing, privacy policy URL |
-| **D2** | The legal entity that publishes the app (Apple and Google organization accounts, the privacy policy, the contact address). Candidates: the foundation or an operating company | One organization account on each store, under the entity that will hold the bank relationship. **Verify:** Apple expects financial apps to be submitted by the entity providing the service | Store enrolment, the longest lead time on Track A |
+| **D1** | **DECIDED 2026-12-03.** The product is **Zuz**. The launch domain is **zuzime.com**. Proposed identifiers, to confirm before T-0058 is built because they cannot change after publish: iOS bundle id and Android package `com.zuzime.app`, URL scheme `zuz`, API at `api.zuzime.com`, legal pages and the `.well-known` files on `zuzime.com` | Confirm `com.zuzime.app` (reverse of the domain) | T-0058, store accounts, listing, privacy policy URL |
+| **D2** | **DECIDED 2026-12-03.** The publishing entity is **Zuz, LLC**. Still to confirm with counsel: that the LLC, not the foundation, should be the app publisher and the party Crowded and i3 contract with, given the foundation holds the donations. **Verify:** Apple expects financial apps to be submitted by the entity providing the service | One organization account on each store under Zuz, LLC | Store enrolment, the longest lead time on Track A |
 | **D3** | What ships (section 2) and whether the first release is closed (invite only) | Closed cohort, money flags off, manual release after approval | Review notes, the listing |
 | **D4** | How a reviewer sees the money features. Options: a review account on staging pointed at sandbox or simulator, or a per-account flag override in production. Today flags are global (`config/flags.json`) and there is no per-account override that I found | A review build against staging with the simulators on, plus plain review notes. Needs an engineering answer on overrides before we promise anything to Apple | The submission |
 | **D5** | Who has the Apple and Google accounts and the AWS and GitHub admin roles on the launch day | Named people, two for each | Everything in W1 and W3 |
@@ -73,8 +73,8 @@ Legend: **P** = agent pipeline (card, test first, review, merge). **H** = a pers
 
 | # | Item | Who | Done when |
 |---|---|---|---|
-| 0.1 | Answer D1, D2, D5 | H | Recorded in a short ADR or in `phase-1-decisions.md` |
-| 0.2 | Apple Developer Program, organization enrolment (needs the entity's legal name and a D-U-N-S number; **verify** lead time, often a week or more) | H | Team id exists, App Store Connect access for two people |
+| 0.1 | Confirm the bundle id in D1; answer D5 (D1 and D2 are decided) | H | Recorded in a short ADR or in `phase-1-decisions.md` |
+| 0.2 | Apple Developer Program, organization enrolment (needs Zuz, LLC's legal name, a D-U-N-S number that matches it, a website on zuzime.com and a zuzime.com e-mail; **verify** lead time, often a week or more) | H | Team id exists, App Store Connect access for two people |
 | 0.3 | Google Play Console, organization account (identity verification; **verify** the testing requirements for new accounts) | H | Console access for two people; developer identity verified |
 | 0.4 | Domain bought and pointed at the web bucket; real root e-mails for the staging and prod AWS accounts (T-0057 refuses `.example`) | H | `docs/setup/domain.md` steps done |
 | 0.5 | GitHub environments `staging` and `prod` with required reviewers; AWS: `bootstrap`, `envs/shared`, three repository variables | H | `docs/setup/release.md` |
