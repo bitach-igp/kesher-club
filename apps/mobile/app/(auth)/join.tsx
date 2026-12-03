@@ -39,6 +39,13 @@ export function JoinView({ model }: { model: JoinModel }) {
       </Screen>
     );
   }
+  if (s.mode === 'off') {
+    return (
+      <Screen title={t('join.title', locale)} testID="screen-join-off">
+        <EmptyState title={t('funder.off.title', locale)} body={t('join.off', locale)} />
+      </Screen>
+    );
+  }
   if (s.mode === 'expired' || s.mode === 'accepted' || s.mode === 'error') {
     const funder = s.preview?.funderName ?? '';
     return (

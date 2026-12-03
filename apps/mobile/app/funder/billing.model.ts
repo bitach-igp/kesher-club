@@ -21,7 +21,7 @@ export interface BillingRow {
 }
 
 export interface BillingState {
-  mode: 'loading' | 'ready' | 'empty' | 'error';
+  mode: 'loading' | 'ready' | 'empty' | 'error' | 'off';
   rows: BillingRow[];
   /** The membership whose Cancel was tapped once and now asks to confirm. */
   confirming?: string | undefined;
@@ -102,6 +102,7 @@ export function createBillingModel(deps: BillingDeps): BillingModel {
       try {
         await load();
       } catch (e) {
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
         store.patch({ mode: 'error', error: errorIs(e, { status: 503 }) ? 'common.error.unavailable' : 'common.error.generic' });
       }
     },
@@ -120,6 +121,7 @@ export function createBillingModel(deps: BillingDeps): BillingModel {
         keys.delete(row.id);
         store.set((st) => ({ ...st, busy: false, confirming: undefined, notice: 'billing.cancelled', rows: st.rows.map((r) => (r.id === m.id ? { ...r, status: m.status, line: lineOf(m), cancellable: false } : r)) }));
       } catch (e) {
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', busy: false, confirming: undefined, error: undefined });
         store.patch({ busy: false, error: refusal(e) });
         // Ended or no longer theirs since the list was read: read it again so the row says which.
         if (errorIs(e, { status: 409 }) || errorIs(e, { status: 403 }) || errorIs(e, { code: 'NOT_FOUND' })) {

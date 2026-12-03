@@ -29,6 +29,13 @@ export function FamilyView({ model, openBilling }: { model: FamilyModel; openBil
       </Screen>
     );
   }
+  if (s.mode === 'off') {
+    return (
+      <Screen title={t('family.title', locale)} testID="screen-family-off">
+        <EmptyState title={t('funder.off.title', locale)} body={t('family.off', locale)} />
+      </Screen>
+    );
+  }
   if (s.mode === 'error') {
     return (
       <Screen title={t('family.title', locale)} testID="screen-family-error" footer={<Button label={t('common.retry', locale)} onPress={() => void model.load()} testID="family-retry" />}>

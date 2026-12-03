@@ -27,7 +27,8 @@ export interface PlanCard {
 }
 
 export interface PlansState {
-  mode: 'loading' | 'ready' | 'error';
+  /** `off`: the billing feature is off for this build; a calm not-available state with nothing to retry. */
+  mode: 'loading' | 'ready' | 'error' | 'off';
   market: Market;
   plans: PlanCard[];
   chosen?: string | undefined;
@@ -86,7 +87,8 @@ export function createPlansModel(deps: PlansDeps, market: Market = 'US'): PlansM
         const [kyc] = await Promise.all([deps.kyc.status(), fetchPlans(store.get().market)]);
         store.patch({ mode: 'ready', verified: kyc.approvedTier === 'T1' || kyc.approvedTier === 'T2' });
       } catch (e) {
-        store.patch({ mode: 'error', error: errorIs(e, { code: 'FEATURE_OFF' }) ? 'funder.off' : 'common.error.generic' });
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
+        store.patch({ mode: 'error', error: 'common.error.generic' });
       }
     },
 
@@ -96,7 +98,8 @@ export function createPlansModel(deps: PlansDeps, market: Market = 'US'): PlansM
       try {
         await fetchPlans(m);
         store.patch({ busy: false });
-      } catch {
+      } catch (e) {
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', busy: false, error: undefined });
         store.patch({ busy: false, error: 'common.error.generic' });
       }
     },
@@ -113,7 +116,8 @@ export function createPlansModel(deps: PlansDeps, market: Market = 'US'): PlansM
         const outcome = await deps.sheet.present(clientSecret);
         store.patch(outcome === 'completed' ? { busy: false, cardSaved: true } : { busy: false, notice: 'funder.card.cancelled' });
       } catch (e) {
-        store.patch({ busy: false, error: errorIs(e, { code: 'FEATURE_OFF' }) ? 'funder.off' : 'common.error.generic' });
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', busy: false, error: undefined });
+        store.patch({ busy: false, error: 'common.error.generic' });
       }
     },
 

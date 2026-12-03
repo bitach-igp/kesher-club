@@ -41,6 +41,13 @@ export function FunderPlansView({ model }: { model: PlansModel }) {
       </Screen>
     );
   }
+  if (s.mode === 'off') {
+    return (
+      <Screen title={t('funder.plans.title', locale)} testID="screen-funder-plans-off">
+        <EmptyState title={t('funder.off.title', locale)} body={t('funder.off', locale)} />
+      </Screen>
+    );
+  }
   if (s.mode === 'error') {
     return (
       <Screen title={t('funder.plans.title', locale)} testID="screen-funder-plans-error" footer={<Button label={t('common.retry', locale)} onPress={() => void model.load()} testID="funder-plans-retry" />}>

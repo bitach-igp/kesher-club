@@ -24,7 +24,7 @@ export interface InvitedCard {
 }
 
 export interface FamilyState {
-  mode: 'loading' | 'ready' | 'empty' | 'error';
+  mode: 'loading' | 'ready' | 'empty' | 'error' | 'off';
   /** Dollars first for a funder; shekels one tap away. */
   shown: Currency;
   members: MemberCard[];
@@ -85,7 +85,8 @@ export function createFamilyModel(deps: FamilyDeps): FamilyModel {
         const invited = (h.invites ?? []).map((i) => ({ inviteId: i.inviteId, name: i.memberName, planCode: i.planCode }));
         store.patch({ mode: members.length || invited.length ? 'ready' : 'empty', members, invited });
       } catch (e) {
-        store.patch({ mode: 'error', error: errorIs(e, { code: 'FEATURE_OFF' }) ? 'family.off' : 'common.error.generic' });
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
+        store.patch({ mode: 'error', error: 'common.error.generic' });
       }
     },
 

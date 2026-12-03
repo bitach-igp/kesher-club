@@ -110,3 +110,33 @@ describe('T-0311 P13 billing in funder mode', () => {
     expect(refusal(new Error('boom'))).toBe('common.error.generic');
   });
 });
+
+describe('T-1173 billing with the feature off', () => {
+  const OFF = () => new Problem('FEATURE_OFF', 404);
+  const withFunder = (funder: Pick<FunderApi, 'memberships' | 'cancelMembership'>) => createBillingModel({ funder, newKey: () => 'cancel-1-0000' });
+
+  it('FEATURE_OFF on the list is the calm off state with no error to retry; any other failure stays an error', async () => {
+    const off = withFunder({ memberships: () => Promise.reject(OFF()), cancelMembership: () => Promise.reject(OFF()) });
+    await off.load();
+    expect(off.store.get()).toMatchObject({ mode: 'off', error: undefined });
+    const down = withFunder({ memberships: () => Promise.reject(new Problem('PROVIDER_UNAVAILABLE', 503)), cancelMembership: () => Promise.reject(OFF()) });
+    await down.load();
+    expect([down.store.get().mode, down.store.get().error]).toEqual(['error', 'common.error.unavailable']);
+    const odd = withFunder({ memberships: () => Promise.reject(new Error('boom')), cancelMembership: () => Promise.reject(OFF()) });
+    await odd.load();
+    expect([odd.store.get().mode, odd.store.get().error]).toEqual(['error', 'common.error.generic']);
+  });
+
+  it('a cancel answered FEATURE_OFF leaves the list for the off state', async () => {
+    const m = withFunder({ memberships: async () => ({ items: [DANA] }), cancelMembership: () => Promise.reject(OFF()) });
+    await m.load();
+    m.askCancel('m-dana');
+    await m.confirmCancel();
+    expect(m.store.get()).toMatchObject({ mode: 'off', busy: false, confirming: undefined, error: undefined });
+  });
+
+  it('the off copy exists in both languages', () => {
+    expect(t('funder.off.title', 'en')).not.toBe('funder.off.title');
+    expect(t('funder.off.title', 'he')).not.toBe(t('funder.off.title', 'en'));
+  });
+});

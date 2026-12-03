@@ -435,6 +435,19 @@ module "migrate" {
 # api and worker task roles send: ses:SendEmail on the identity and configuration set, sms-voice:SendTextMessage on eum_send_resource_arns,
 # nothing else. The authorisation service (jit) is never given it. Off until an operator sets ses_enabled; nothing applies until an
 # operator runs terraform. The DNS records live in the zone in club-shared: copy output ses_identity into envs/shared (docs/setup/notify-aws.md).
+# T-1172: the identity is created in the region of the `ses` provider, coalesce(var.ses_region, var.region), while the adapter's SES_REGION
+# comes from var.ses_region alone (notify_plain_env). Left unset they differ: the identity lands in the stack region and the process
+# refuses to boot naming the missing key, or sends from the wrong region. So ses_enabled refuses to plan without ses_region, which makes
+# the two the same value. Off (ses_enabled = false) it checks nothing.
+resource "terraform_data" "ses_region_required" {
+  lifecycle {
+    precondition {
+      condition     = !var.ses_enabled || try(trimspace(var.ses_region) != "", false)
+      error_message = "ses_enabled = true needs ses_region set (not null or empty): the SES identity is created in ses_region and the adapter's SES_REGION is read from it, so the two must name the same region."
+    }
+  }
+}
+
 module "ses" {
   source            = "../../modules/ses"
   count             = var.ses_enabled ? 1 : 0
@@ -1228,7 +1241,7 @@ variable "eum_configuration_set" {
 
 # T-1153: Amazon SES identity and the task roles' send permission. Everything here is off by default.
 variable "ses_enabled" {
-  description = "Create the SES identity (Easy DKIM, custom MAIL FROM, configuration set) for var.domain in ses_region and grant the api and worker task roles send permission on it (never jit). Set ses_region as well."
+  description = "Create the SES identity (Easy DKIM, custom MAIL FROM, configuration set) for var.domain in ses_region and grant the api and worker task roles send permission on it (never jit). Requires ses_region: the plan refuses without it (T-1172)."
   type        = bool
   default     = false
 }

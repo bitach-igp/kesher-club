@@ -349,6 +349,24 @@ describe('The My referral code row on Home (T-1137)', () => {
   });
 });
 
+describe('The family and funder rows on Home (T-1173)', () => {
+  const caps = (features: Record<string, boolean>) => async () => ({ features, entitlements: {} });
+  const load = async (capabilities?: () => Promise<{ features: Record<string, boolean>; entitlements: Record<string, never> }>) => {
+    const m = createHomeModel({ ...fakes(), ...(capabilities ? { capabilities } : {}), router: memoryRouter(), now: () => NOW });
+    await m.load();
+    return m.store.get();
+  };
+
+  it('shows only while billing.stripe is on in the capabilities; off, a failed read or a build with no probe hides the rows, and Home still loads', async () => {
+    expect(await load(caps({ 'billing.stripe': true }))).toMatchObject({ mode: 'ready', funderAvailable: true });
+    expect(await load(caps({ 'billing.stripe': false, 'billing.applePay': true }))).toMatchObject({ mode: 'ready', funderAvailable: false });
+    expect(await load(caps({}))).toMatchObject({ mode: 'ready', funderAvailable: false });
+    expect(await load(() => Promise.reject(problem('PROVIDER_UNAVAILABLE', 503)))).toMatchObject({ mode: 'ready', funderAvailable: false });
+    expect(await load(() => Promise.reject(new TypeError('offline')))).toMatchObject({ mode: 'ready', funderAvailable: false });
+    expect(await load()).toMatchObject({ mode: 'ready', funderAvailable: false });
+  });
+});
+
 describe('the first-time choice (T-1113)', () => {
   const gateOf = (shouldShow: () => boolean) => ({ shouldShow });
   const status = { async get() { return { capabilities: { wallet: 'ok', p2p: 'ok', fx: 'ok', card: 'ok' } } as ServiceStatus; } };
