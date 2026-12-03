@@ -114,11 +114,13 @@ nothing. `ADMIN_API_URL_US` is still required by the admin app in api mode, so w
 the IL API.
 
 To bring US back, set `markets = ["il", "us"]` in the environment's tfvars and plan: the US services,
-records, rules and alarms are created and nothing for IL changes.
+records, rules and alarms are created and no IL resource changes (the alarms dashboard widget is edited in place, because its
+`webhook.lag_s` metric list is built from the markets).
 
 Warning: an environment that was already applied with US services (the earlier default built both)
-will show those services, records, rules and alarms destroyed on its next plan. Review that plan
-before applying, or set `markets = ["il", "us"]` in tfvars to keep them.
+will show those destroyed on its next plan: the api, jit and worker services with their task definitions, target groups, task
+roles, security groups, autoscaling and CloudWatch log groups (the US log history is lost), the webhook listener rule, the
+database ingress rules, the DNS records and the US alarms. Review that plan before applying, or set `markets = ["il", "us"]` in tfvars to keep them.
 
 ## Tests
 
