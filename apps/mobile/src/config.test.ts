@@ -1,0 +1,236 @@
+// Build-time configuration and the release files it must agree with (T-0058). The first block drives `parseMobileConfig`; the rest
+// reads app.json, eas.json and the web site's app-ids.ts as files, so a profile or an id that drifts fails here and not on a store.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { ConfigError } from '@zuz/domain';
+import { parseMobileConfig, PROD_API_URL, STAGING_API_URL } from './config.ts';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const read = (rel: string) => readFileSync(path.resolve(here, rel), 'utf8');
+const json = <T>(rel: string) => JSON.parse(read(rel)) as T;
+const prod = (url?: string) => ({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: 'prod' });
+const messageOf = (f: () => unknown): string => {
+  try {
+    f();
+  } catch (e) {
+    expect(e).toBeInstanceOf(ConfigError);
+    return (e as Error).message;
+  }
+  throw new Error('expected a ConfigError');
+};
+
+describe('parseMobileConfig per environment (T-0058)', () => {
+  it('a production build takes only the production API, with or without /v1 and a trailing slash', () => {
+    expect(parseMobileConfig(prod(PROD_API_URL))).toEqual({ apiUrl: 'https://api.zuzime.com', appEnv: 'prod' });
+    expect(parseMobileConfig(prod(`${PROD_API_URL}/v1/`)).apiUrl).toBe('https://api.zuzime.com/v1');
+    expect(parseMobileConfig(prod('https://API.ZUZIME.COM')).apiUrl).toBe('https://api.zuzime.com');
+  });
+
+  it('rejects a production profile whose API URL is not the production one', () => {
+    const bad = [STAGING_API_URL, 'https://api.other.example', 'https://api.zuzime.com.evil.example', 'https://evil.example/api.zuzime.com', 'https://api.zuzime.com:8443', 'https://user:pw@api.zuzime.com', 'http://api.zuzime.com', 'http://localhost:3000'];
+    for (const url of bad) expect(() => parseMobileConfig(prod(url)), url).toThrow(ConfigError);
+  });
+
+  it('a production build with no API URL, no environment, or an empty one fails closed, naming the keys', () => {
+    expect(messageOf(() => parseMobileConfig({ EXPO_PUBLIC_APP_ENV: 'prod' }))).toMatch(/Missing configuration: EXPO_PUBLIC_API_URL/);
+    expect(messageOf(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: PROD_API_URL }))).toMatch(/Missing configuration: EXPO_PUBLIC_APP_ENV/);
+    expect(messageOf(() => parseMobileConfig(prod('')))).toMatch(/Missing configuration: EXPO_PUBLIC_API_URL/);
+    expect(() => parseMobileConfig({})).toThrow(ConfigError);
+  });
+
+  it('the production API is refused by any other environment, so a development or staging build can never talk to production', () => {
+    for (const appEnv of ['development', 'test', 'preview', 'staging']) {
+      expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: PROD_API_URL, EXPO_PUBLIC_APP_ENV: appEnv }), appEnv).toThrow(/production API/);
+    }
+  });
+
+  it('staging and preview builds take a host under zuzime.com that is not the production one', () => {
+    for (const appEnv of ['staging', 'preview']) {
+      expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: STAGING_API_URL, EXPO_PUBLIC_APP_ENV: appEnv }).apiUrl).toBe(STAGING_API_URL);
+      for (const url of ['https://api.other.example', 'http://localhost:3000', 'https://evilzuzime.com', 'https://zuzime.com.evil.example']) {
+        expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
+      }
+    }
+  });
+
+  it('staging and preview need a host UNDER staging.zuzime.com; any other zuzime.com host (market APIs, app, apex, lookalikes) is refused in every non-prod environment', () => {
+    const wrong = ['https://api-il.zuzime.com', 'https://api-us.zuzime.com', 'https://app.zuzime.com', 'https://zuzime.com', 'https://xn--pi-6kc.zuzime.com', 'https://\u0430pi.zuzime.com', 'https://evil-staging.zuzime.com'];
+    for (const appEnv of ['development', 'test', 'preview', 'staging']) {
+      for (const url of wrong) expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
+    }
+    for (const appEnv of ['staging', 'preview']) for (const url of ['https://example.test', 'https://staging.zuzime.com.evil.example']) expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
+  });
+
+  it('every environment refuses userinfo, a port, a query, a fragment, another path and a trailing-dot host, whatever the host', () => {
+    const shapes = ['https://u:p@api.staging.zuzime.com', 'https://api.staging.zuzime.com:8443', 'https://api.staging.zuzime.com/x?y=1#z', 'https://api.staging.zuzime.com/?y=1', 'https://api.staging.zuzime.com/#z', 'https://api.staging.zuzime.com/other', 'https://api.staging.zuzime.com.', 'https://api.zuzime.com@evil.example', 'https://api.zuzime.com.', 'https://api.zuzime.com\\@evil.example', 'http://localhost:3000/x', 'http://u@localhost:3000'];
+    for (const appEnv of ['development', 'preview', 'staging']) {
+      for (const url of shapes) expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
+    }
+    for (const url of ['https://api.zuzime.com/x?y=1#z', 'https://api.zuzime.com/?y=1', 'https://api.zuzime.com/#z', 'https://api.zuzime.com/other', 'https://api.zuzime.com\\@evil.example', 'https://api.zuzime.com.', 'https://evil.example@api.zuzime.com']) {
+      expect(() => parseMobileConfig(prod(url)), `prod ${url}`).toThrow(ConfigError);
+    }
+  });
+
+  it('a development build can never reach the production API, however the host is spelled', () => {
+    for (const url of ['https://api.zuzime.com.', 'https://api.zuzime.com@evil.example', 'https://API.ZUZIME.COM', 'https://api%2Ezuzime.com', 'https://api.zuzime.com:443']) {
+      expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: 'development' }), url).toThrow(ConfigError);
+    }
+    // A different registrable domain that merely starts with the prod host is not ours and is the development build's own business.
+    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'https://api.zuzime.com.evil.example', EXPO_PUBLIC_APP_ENV: 'development' }).appEnv).toBe('development');
+  });
+
+  it('a development build keeps its loopback and https freedoms (T-0033)', () => {
+    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://localhost:3000/', EXPO_PUBLIC_APP_ENV: 'development' })).toEqual({ apiUrl: 'http://localhost:3000', appEnv: 'development' });
+    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: STAGING_API_URL, EXPO_PUBLIC_APP_ENV: 'development' }).appEnv).toBe('development');
+    expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://api.example.test', EXPO_PUBLIC_APP_ENV: 'development' })).toThrow(/must be https/);
+  });
+
+  it('an error names keys and never prints a value', () => {
+    const msg = messageOf(() => parseMobileConfig(prod('https://secret-host.example/token-abc')));
+    expect(msg).toContain('EXPO_PUBLIC_API_URL');
+    expect(msg).not.toMatch(/secret-host|token-abc/);
+  });
+});
+
+interface EasProfile {
+  developmentClient?: boolean;
+  distribution?: string;
+  channel?: string;
+  env?: Record<string, string>;
+}
+interface Eas {
+  cli?: { version?: string; appVersionSource?: string };
+  build: Record<string, EasProfile>;
+}
+
+describe('eas.json (T-0058)', () => {
+  const eas = json<Eas>('../eas.json');
+  const envOf = (name: string) => ({ EXPO_PUBLIC_API_URL: eas.build[name]?.env?.EXPO_PUBLIC_API_URL, EXPO_PUBLIC_APP_ENV: eas.build[name]?.env?.EXPO_PUBLIC_APP_ENV });
+
+  it('has the profiles development, preview and production, plus review (the D4 review build)', () => {
+    expect(Object.keys(eas.build).sort()).toEqual(['development', 'preview', 'production', 'review']);
+  });
+
+  it('every profile parses under the app config rules, with its own environment and API', () => {
+    expect(parseMobileConfig(envOf('development'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'development' });
+    expect(parseMobileConfig(envOf('preview'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'preview' });
+    expect(parseMobileConfig(envOf('review'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'staging' });
+    expect(parseMobileConfig(envOf('production'))).toEqual({ apiUrl: PROD_API_URL, appEnv: 'prod' });
+  });
+
+  it('the production profile is the only one that can point at production, and it is a store build', () => {
+    for (const name of ['development', 'preview', 'review']) expect(eas.build[name]?.env?.EXPO_PUBLIC_API_URL, name).not.toContain('//api.zuzime.com');
+    expect(eas.build.production?.distribution).toBe('store');
+    expect(eas.build.production?.developmentClient).not.toBe(true);
+  });
+
+  it('development is an internal dev client; preview is internal; review is a store build against staging', () => {
+    expect(eas.build.development?.developmentClient).toBe(true);
+    expect(eas.build.development?.distribution).toBe('internal');
+    expect(eas.build.preview?.distribution).toBe('internal');
+    expect(eas.build.preview?.developmentClient).not.toBe(true);
+    expect(eas.build.review?.distribution).toBe('store');
+    expect(eas.build.review?.developmentClient).not.toBe(true);
+  });
+
+  it('each profile has its own update channel, so a JS update never crosses environments', () => {
+    const channels = Object.values(eas.build).map((p) => p.channel);
+    expect(channels.every((c) => typeof c === 'string' && c !== '')).toBe(true);
+    expect(new Set(channels).size).toBe(4);
+  });
+
+  it('holds no secret: only the two EXPO_PUBLIC_ keys, no token, key, password or credentials path', () => {
+    for (const [name, p] of Object.entries(eas.build)) expect(Object.keys(p.env ?? {}).sort(), name).toEqual(['EXPO_PUBLIC_API_URL', 'EXPO_PUBLIC_APP_ENV']);
+    expect(read('../eas.json')).not.toMatch(/token|secret|password|passwd|api[_-]?key|credentialsSource|\.p8|\.p12|\.jks|keystore|serviceAccount|ascApp|appleId/i);
+  });
+
+  it('pins the EAS CLI range and takes the build number from the store side, not from a file edit', () => {
+    expect(String(eas.cli?.version)).toMatch(/^>= \d+\.\d+\.\d+$/);
+    expect(eas.cli?.appVersionSource).toBe('remote');
+  });
+});
+
+interface AppJson {
+  expo: {
+    name: string;
+    scheme: string;
+    runtimeVersion?: { policy: string };
+    ios?: {
+      bundleIdentifier?: string;
+      associatedDomains?: string[];
+      infoPlist?: Record<string, unknown>;
+      privacyManifests?: {
+        NSPrivacyTracking?: boolean;
+        NSPrivacyCollectedDataTypes?: { NSPrivacyCollectedDataType: string; NSPrivacyCollectedDataTypeLinked: boolean; NSPrivacyCollectedDataTypeTracking: boolean; NSPrivacyCollectedDataTypePurposes: string[] }[];
+        NSPrivacyAccessedAPITypes?: { NSPrivacyAccessedAPIType: string; NSPrivacyAccessedAPITypeReasons: string[] }[];
+      };
+    };
+    android?: { package?: string; permissions?: string[]; intentFilters?: { autoVerify?: boolean; data?: { scheme: string; host: string; pathPrefix?: string }[]; category?: string[] }[] };
+  };
+}
+
+describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', () => {
+  const app = json<AppJson>('../app.json').expo;
+  const ids = read('../../web/src/app-ids.ts');
+  const webField = (name: string) => new RegExp(`${name}: '([^']*)'`).exec(ids)?.[1];
+
+  it('names the product Zuz, with the zuz scheme and the com.zuzime.app ids on both stores', () => {
+    expect(app.name).toBe('Zuz');
+    expect(app.scheme).toBe('zuz');
+    expect(app.ios?.bundleIdentifier).toBe('com.zuzime.app');
+    expect(app.android?.package).toBe('com.zuzime.app');
+  });
+
+  it('the ids equal the ones the web site renders into apple-app-site-association and assetlinks.json', () => {
+    expect(webField('iosBundleId')).toBe(app.ios?.bundleIdentifier);
+    expect(webField('androidPackage')).toBe(app.android?.package);
+  });
+
+  it('associated domains are webcredentials (passkeys) and applinks on the launch domain, nothing else', () => {
+    expect([...(app.ios?.associatedDomains ?? [])].sort()).toEqual(['applinks:zuzime.com', 'webcredentials:zuzime.com']);
+  });
+
+  it('the Android app link is verified, https only, on the launch domain, and only for the request-link path', () => {
+    const filters = app.android?.intentFilters ?? [];
+    expect(filters).toHaveLength(1);
+    expect(filters[0]?.autoVerify).toBe(true);
+    expect(filters[0]?.data).toEqual([{ scheme: 'https', host: 'zuzime.com', pathPrefix: '/r' }]);
+    expect([...(filters[0]?.category ?? [])].sort()).toEqual(['BROWSABLE', 'DEFAULT']);
+  });
+
+  it('declares the permission strings it needs and none for the camera, photos or Face ID, which no code uses (T-0059 adds Face ID only if it binds LocalAuthentication)', () => {
+    const plist = app.ios?.infoPlist ?? {};
+    for (const key of ['NSContactsUsageDescription', 'NSLocationWhenInUseUsageDescription']) expect(String(plist[key] ?? ''), key).not.toBe('');
+    expect(Object.keys(plist).filter((k) => /FaceID|Camera|PhotoLibrary|Microphone|Tracking|Bluetooth|Always/.test(k))).toEqual([]);
+    expect(app.android?.permissions).toEqual(['android.permission.POST_NOTIFICATIONS']);
+  });
+
+  it('the privacy manifest declares no tracking, and every collected type is linked and for app functionality only', () => {
+    const pm = app.ios?.privacyManifests;
+    expect(pm?.NSPrivacyTracking).toBe(false);
+    const types = pm?.NSPrivacyCollectedDataTypes ?? [];
+    expect(types.length).toBeGreaterThan(0);
+    for (const t of types) {
+      expect(t.NSPrivacyCollectedDataTypeTracking, t.NSPrivacyCollectedDataType).toBe(false);
+      expect(t.NSPrivacyCollectedDataTypeLinked, t.NSPrivacyCollectedDataType).toBe(true);
+      expect(t.NSPrivacyCollectedDataTypePurposes, t.NSPrivacyCollectedDataType).toEqual(['NSPrivacyCollectedDataTypePurposeAppFunctionality']);
+    }
+    expect((pm?.NSPrivacyAccessedAPITypes ?? []).every((a) => a.NSPrivacyAccessedAPITypeReasons.length > 0)).toBe(true);
+  });
+
+  it('every type in the manifest appears in the data-use table of the runbook, the one source for the store labels', () => {
+    const doc = read('../../../docs/setup/mobile-release.md');
+    for (const t of app.ios?.privacyManifests?.NSPrivacyCollectedDataTypes ?? []) expect(doc, t.NSPrivacyCollectedDataType).toContain(t.NSPrivacyCollectedDataType);
+  });
+
+  it('ties the runtime version to the app version, so an OTA update can only carry JavaScript for the same native build', () => {
+    expect(app.runtimeVersion).toEqual({ policy: 'appVersion' });
+  });
+
+  it('holds no secret', () => {
+    const text = read('../app.json');
+    expect(text).not.toMatch(/token|secret|password|api[_-]?key/i);
+  });
+});

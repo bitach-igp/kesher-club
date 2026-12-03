@@ -39,8 +39,10 @@ describe('the domain-association files come from the one ids module (T-0048)', (
     expect(parsed[0]?.target).toEqual({ namespace: 'android_app', package_name: APP_IDS.androidPackage, sha256_cert_fingerprints: [...APP_IDS.androidCertSha256] });
   });
 
-  it('every id in the module is still a placeholder until T-0058 sets it', () => {
-    expect(appIdProblems(APP_IDS).sort()).toEqual(['androidCertSha256', 'androidPackage', 'appleTeamId', 'iosBundleId']);
+  it('the team id and the signing fingerprint stay placeholders until a person supplies them (T-0058 set the bundle id and package)', () => {
+    expect(APP_IDS.iosBundleId).toBe('com.zuzime.app');
+    expect(APP_IDS.androidPackage).toBe('com.zuzime.app');
+    expect(appIdProblems(APP_IDS).sort()).toEqual(['androidCertSha256', 'appleTeamId']);
     expect(appIdProblems(REAL_LOOKING)).toEqual([]);
   });
 
@@ -67,7 +69,8 @@ describe('build configuration (T-0048)', () => {
       run();
     } catch (e) {
       const text = (e as SiteConfigError).problems.join('\n');
-      for (const field of ['iosBundleId', 'appleTeamId', 'androidPackage', 'androidCertSha256']) expect(text).toContain(field);
+      for (const field of ['appleTeamId', 'androidCertSha256']) expect(text).toContain(field);
+      for (const field of ['iosBundleId', 'androidPackage']) expect(text).not.toContain(field);
       expect(text).toContain('SUPPORT_EMAIL');
       expect(text).not.toContain('T0058_APPLE_TEAM_ID');
     }
@@ -82,7 +85,7 @@ describe('build configuration (T-0048)', () => {
   });
 
   it('staging needs real ids too', () => {
-    expect(() => loadBuildConfig({ ...GOOD, WEB_ENV: 'staging' })).toThrow(/app id iosBundleId/);
+    expect(() => loadBuildConfig({ ...GOOD, WEB_ENV: 'staging' })).toThrow(/app id appleTeamId/);
     expect(loadBuildConfig({ ...GOOD, WEB_ENV: 'staging' }, ok).stripeApplePayFile).toBeUndefined();
   });
 

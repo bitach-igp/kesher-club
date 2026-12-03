@@ -1,0 +1,27 @@
+{
+  "cli": { "version": ">= 16.0.0", "appVersionSource": "remote" },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "channel": "development",
+      "env": { "EXPO_PUBLIC_API_URL": "https://api-il.staging.zuzime.com", "EXPO_PUBLIC_APP_ENV": "development" }
+    },
+    "preview": {
+      "distribution": "internal",
+      "channel": "preview",
+      "env": { "EXPO_PUBLIC_API_URL": "https://api-il.staging.zuzime.com", "EXPO_PUBLIC_APP_ENV": "preview" }
+    },
+    "review": {
+      "distribution": "store",
+      "channel": "review",
+      "env": { "EXPO_PUBLIC_API_URL": "https://api-il.staging.zuzime.com", "EXPO_PUBLIC_APP_ENV": "staging" }
+    },
+    "production": {
+      "distribution": "store",
+      "channel": "production",
+      "autoIncrement": true,
+      "env": { "EXPO_PUBLIC_API_URL": "https://api.zuzime.com", "EXPO_PUBLIC_APP_ENV": "prod" }
+    }
+  }
+}

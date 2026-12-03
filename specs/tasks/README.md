@@ -57,7 +57,7 @@
 | [T-0055](T-0055.md) | SETUP | A JIT load test with the p99 under 300 ms gate | — | 16 deploy |
 | [T-0056](T-0056.md) | SETUP | Secrets: a tool that generates and loads key material without printing it, and the rotation steps | — | 16 deploy |
 | [T-0057](T-0057.md) | SETUP | Mail and domain records in Terraform: SPF, DKIM, DMARC, CAA, return path | — | 16 deploy |
-| [T-0058](T-0058.md) | SETUP | Mobile release plumbing: bundle ids, EAS profiles, associated domains and build-time config per environment | — | 16 deploy |
+| [T-0058](T-0058.md) | SETUP | Mobile release plumbing: bundle ids, EAS profiles, associated domains and build-time config per environment | — | 16 deploy · built (branch `claude/t-0058-mobile-release`, PR pending); the Apple Team ID, the Android signing fingerprint, `EXPO_TOKEN`, the protected GitHub environments and the store accounts are still a person's; a `production` build is blocked on T-1174 and T-0059 on T-1178 (`docs/setup/mobile-release.md`) |
 | [T-0059](T-0059.md) | SETUP | Mobile native bindings: passkeys, secure token store, device facts, push registration | — | 16 deploy |
 | [T-0060](T-0060.md) | SETUP | Staging acceptance: a full deploy from nothing, the sandbox end-to-end run and a restore drill | — | 16 deploy |
 | [T-0061](T-0061.md) | BIL | The legal documents over HTTP: current versions, accept, re-accept gate | — | 16 deploy |
@@ -557,3 +557,8 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1171](T-1171.md) | SETUP | Sandbox-contract guard: explicit `AWS_UNWIRED` allowlist for the six names read via `awsEnv`, so the guard is no longer blind to them and fails when AWS is wired | — | built (branch `claude/sandbox-aws-allowlist`, PR pending) |
 | [T-1172](T-1172.md) | SETUP | Refuse `ses_enabled = true` without `ses_region` in both env roots (a `terraform_data` precondition naming both variables), so the SES identity region and `SES_REGION` cannot differ | — | built (branch `claude/ses-region-precondition`, PR pending) |
 | [T-1173](T-1173.md) | MOBILE | Hide the funder and family surface when billing is off: Home rows probe `billing.stripe` in the capabilities, and plans, family, member, billing and join map FEATURE_OFF to a calm not-available state with no Retry (new copy `funder.off.title`, `join.off`, Hebrew unreviewed) | REQ-BIL-001 | built (branch `claude/mobile-funder-feature-off`, PR pending) |
+| [T-1174](T-1174.md) | INFRA | `api.<domain>` front for the per-market APIs: create the host the apps and the token issuer already name | — | later (scoping, from T-0058's review) |
+| [T-1175](T-1175.md) | AUTH | Review-account sign-in path for store review: a way for an Apple or Google reviewer to sign in without a passkey made against the simulator | — | later (scoping, from T-0058's review) |
+| [T-1176](T-1176.md) | SETUP | Production must not boot with the auth simulator | — | later (scoping, from T-0058's review) |
+| [T-1177](T-1177.md) | WEB | Narrow the apple-app-site-association applinks paths to `/r` to match the Android filter | — | later (scoping, from T-0058's review) |
+| [T-1178](T-1178.md) | INFRA | Serve `.well-known` and the app links on the apex `zuzime.com` (alias, certificate, no redirect on `/.well-known/*`) | — | later (scoping, from T-0058's review) |

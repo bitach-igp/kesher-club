@@ -2,26 +2,28 @@
 // (`src/well-known.ts`) and nothing else, and the build refuses a staging or production site that still holds a placeholder
 // (`src/site-config.ts`).
 //
-// EVERY VALUE BELOW IS A PLACEHOLDER. T-0058 (mobile release plumbing) owns the real bundle id, Android package, Apple Team ID and the
-// SHA-256 fingerprint(s) of the Android signing certificate(s); it must change this file, and only this file, on the web side. None
-// of them is guessed here: an invented Team ID or fingerprint would make passkeys and universal links fail silently on a real device.
+// The bundle id and the Android package are the owner's, confirmed 2026-12-03 (D1) and set by T-0058; they equal apps/mobile/app.json
+// (a test in apps/mobile/src/config.test.ts reads this file and checks it). The Apple Team ID and the SHA-256 fingerprint(s) of the
+// Android signing certificate(s) are STILL PLACEHOLDERS: only a person with the Apple Developer account and the Play Console can read
+// them (docs/setup/mobile-release.md), and an invented one would make passkeys and universal links fail silently on a real device.
+// A staging or production site build refuses them until they are real.
 export const PLACEHOLDER = 'PLACEHOLDER';
 
 export interface AppIds {
-  /** iOS bundle identifier, reverse-DNS (`ios.bundleIdentifier` in apps/mobile/app.json, T-0058). */
+  /** iOS bundle identifier, reverse-DNS (`expo.ios.bundleIdentifier` in apps/mobile/app.json, T-0058). */
   iosBundleId: string;
   /** Apple Developer Team ID: ten upper-case letters and digits. */
   appleTeamId: string;
-  /** Android application id (`android.package`, T-0058). */
+  /** Android application id (`expo.android.package`, T-0058). */
   androidPackage: string;
   /** SHA-256 fingerprint(s) of the signing certificate(s) (Play App Signing key, plus the upload key while testing): `AA:BB:...` x 32. */
   androidCertSha256: readonly string[];
 }
 
 export const APP_IDS: AppIds = {
-  iosBundleId: 'PLACEHOLDER.T-0058.ios-bundle-id',
+  iosBundleId: 'com.zuzime.app',
   appleTeamId: 'PLACEHOLDER_T0058_APPLE_TEAM_ID',
-  androidPackage: 'PLACEHOLDER.T-0058.android-package',
+  androidPackage: 'com.zuzime.app',
   androidCertSha256: ['PLACEHOLDER_T0058_ANDROID_CERT_SHA256'],
 };
 
