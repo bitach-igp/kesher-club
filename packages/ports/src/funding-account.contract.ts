@@ -1,7 +1,7 @@
 // FundingAccountPort contract (TST-WAL-002 at the port layer, T-0698). The member's contact and wallet account at the funding vendor.
 import { describe, expect, it, vi } from 'vitest';
-import { money } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { money } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { FundingAccountError, type EnsureAccountInput, type EnsuredAccount, type FundingAccountPort, type FundingAccountStatus, type FundingTransaction } from './funding-account.ts';
 
 export interface FundingAccountContractOptions {

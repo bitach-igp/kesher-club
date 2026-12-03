@@ -1,7 +1,7 @@
 // T-0053: a JIT decision emits one metrics line with its duration, and a failing emitter never changes the decision.
-import { createMetrics, money, type Metrics } from '@kesher/domain';
-import { type CardIssuingPort, type CardIssuingSimulator, type JitAuthorizationRequest } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { createMetrics, money, type Metrics } from '@zuz/domain';
+import { type CardIssuingPort, type CardIssuingSimulator, type JitAuthorizationRequest } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { describe, expect, it } from 'vitest';
 import type { Database } from '../db.ts';
 import { JitService, type JitDeps } from './jit.ts';

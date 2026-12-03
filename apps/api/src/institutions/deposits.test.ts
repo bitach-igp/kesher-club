@@ -13,9 +13,9 @@
 // recorded twice; the next reconciliation finds it recorded; only an open suspense case can be recorded this way.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
-import type { BankRail } from '@kesher/ports';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
+import type { BankRail } from '@zuz/ports';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -59,7 +59,7 @@ beforeAll(async () => {
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
   host = new SimulatorHost();
-  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', staffJwks: [jwk], clock: () => NOW };
+  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'institutions.deposits': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags() });
   feed = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'institutions.deposits': true, 'institutions.bankFeed': true }) });
@@ -151,7 +151,7 @@ describe('institution deposits (T-0614, TST-INS-007)', () => {
   it('lists the deposits with the institution\'s payment reference and balances; the export reads the deposit; the flag off answers FEATURE_OFF', async () => {
     const list = (await call(app, SUPPORT, 'GET', `/v1/admin/institutions/${INST}/deposits`)).body as { paymentReference: string; balances: { minor: string; currency: string }[]; items: InstitutionDeposit[] };
     expect(list.paymentReference).toBe(paymentReference(INST));
-    expect(list.paymentReference).toMatch(/^KC-[0-9A-HJKMNP-TV-Z]{8}$/);
+    expect(list.paymentReference).toMatch(/^ZUZ-[0-9A-HJKMNP-TV-Z]{8}$/);
     expect(paymentReference(OTHER)).not.toBe(list.paymentReference);
     expect(list.balances).toContainEqual({ minor: (await balance()).toString(), currency: 'ILS' });
     expect(list.items.map((i) => i.status)).toContain('rejected');
@@ -198,7 +198,7 @@ describe('the bank feed (T-0618, TST-INS-007)', () => {
     const before = { inst: await balance(), other: await balance(OTHER, 'USD') };
     const cases: [ReturnType<typeof credit>, string][] = [
       [credit(5_000n, 'tuition, see email'), 'no_reference'],
-      [credit(5_000n, 'KC-ZZZZZZZZ'), 'unknown_reference'],
+      [credit(5_000n, 'ZUZ-ZZZZZZZZ'), 'unknown_reference'],
       [credit(5_000n, `${paymentReference(INST)} ${paymentReference(OTHER)}`), 'ambiguous_reference'],
       [credit(5_000n, paymentReference(INST), { currency: 'USD' }), 'rail_currency'],
       [credit(5_000n, paymentReference(BLOCKED)), 'kyb_blocked'],
@@ -277,13 +277,13 @@ describe('a suspense credit recorded from its case (T-0631, TST-INS-015)', () =>
 });
 
 describe('paymentReference (T-0614)', () => {
-  // Vectors from node:crypto computed outside the code: sha256 of `kesher-institution:{lower-cased id}`, the first 8 bytes mod 32 into Crockford base 32.
+  // Vectors from node:crypto computed outside the code: sha256 of `zuz-institution:{lower-cased id}`, the first 8 bytes mod 32 into Crockford base 32.
   it('is pinned for fixed institution ids', () => {
-    expect(paymentReference('0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b')).toBe('KC-801R6ANQ');
-    expect(paymentReference('inst-1')).toBe('KC-KT9CEQ07');
+    expect(paymentReference('0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b')).toBe('ZUZ-XFYC83XZ');
+    expect(paymentReference('inst-1')).toBe('ZUZ-VT0GAREK');
   });
 
   it('ignores the case of the id', () => {
-    expect(paymentReference('0190A1B2-C3D4-7E5F-8A6B-7C8D9E0F1A2B')).toBe('KC-801R6ANQ');
+    expect(paymentReference('0190A1B2-C3D4-7E5F-8A6B-7C8D9E0F1A2B')).toBe('ZUZ-XFYC83XZ');
   });
 });

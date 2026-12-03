@@ -5,7 +5,7 @@
 // authorisation is one row whose state follows the card's life: pending while held, settled once a clearing names the
 // same authorisation, reversed once a release does; the clearing and the release are not rows of their own. A card
 // spend carries its merchant category and country; the ledger keeps no merchant text, so there is nothing untrusted.
-import { DomainError, isUuidShape, money, toWire, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, money, toWire, type Currency } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { ok, requirePrincipal, route, type Handler } from '../http.ts';

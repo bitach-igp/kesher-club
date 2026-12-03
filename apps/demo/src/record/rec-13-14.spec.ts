@@ -1,7 +1,7 @@
 // Recorded walkthroughs REC-13 and REC-14 (T-0927) on the institution variant of the T-0920 harness: the
 // institution console on the left, driven as the yeshiva's finance staff (Rivka asks, Shimon approves), the
 // simulator panel, the member app, and the admin console's view of the money.
-// REC-13: Kesher finance records a ₪20,000.00 Masav deposit and a second finance member approves it; Rivka
+// REC-13: Zuz finance records a ₪20,000.00 Masav deposit and a second finance member approves it; Rivka
 // withdraws ₪6,000.00 to the yeshiva's own verified account; it cools off 24 hours as the account's first payout
 // over ₪2,000, then waits for Shimon, then the rail settles it; the yeshiva holds ₪14,000.00.
 // REC-14: Rivka makes a weekly ₪2,000.00 schedule for the three students who joined from their invites, previews
@@ -16,8 +16,8 @@ const units = (minor: bigint): string => minor.toLocaleString('en-US');
 const ils = (minor: bigint) => ({ minor: minor.toString(), currency: 'ILS' as const });
 const DAY_MS = 86_400_000;
 const STUDENTS = INSTITUTION.roster.students.map((s) => s.persona);
-/** Kesher's own finance staff in the admin API (T-0614): one records a deposit, a different one approves it. */
-const KESHER_FINANCE = [{ subject: 'staff-finance-1', roles: ['finance'] }, { subject: 'staff-finance-2', roles: ['finance'] }] as const;
+/** Zuz's own finance staff in the admin API (T-0614): one records a deposit, a different one approves it. */
+const ZUZ_FINANCE = [{ subject: 'staff-finance-1', roles: ['finance'] }, { subject: 'staff-finance-2', roles: ['finance'] }] as const;
 
 test.describe.configure({ mode: 'serial' });
 
@@ -28,16 +28,16 @@ async function yeshivaId(): Promise<string> {
   return found.id;
 }
 
-/** The yeshiva's shekel balance as Kesher finance reads it. */
+/** The yeshiva's shekel balance as Zuz finance reads it. */
 async function yeshivaBalance(id: string): Promise<bigint> {
-  const r = await staffApi<{ balances: { minor: string; currency: string }[] }>('GET', `/admin/institutions/${id}/deposits`, { subject: KESHER_FINANCE[0].subject, roles: [...KESHER_FINANCE[0].roles] });
+  const r = await staffApi<{ balances: { minor: string; currency: string }[] }>('GET', `/admin/institutions/${id}/deposits`, { subject: ZUZ_FINANCE[0].subject, roles: [...ZUZ_FINANCE[0].roles] });
   return BigInt(r.balances.find((b) => b.currency === 'ILS')?.minor ?? '0');
 }
 
-/** A Masav transfer in, recorded by one Kesher finance member and approved by another (money-flows §12). */
+/** A Masav transfer in, recorded by one Zuz finance member and approved by another (money-flows §12). */
 async function deposit(id: string, minor: bigint, bankReference: string): Promise<void> {
   const valueDate = (await panel.now()).toISOString().slice(0, 10);
-  const [a, b] = KESHER_FINANCE;
+  const [a, b] = ZUZ_FINANCE;
   const recorded = await staffApi<{ id: string }>('POST', `/admin/institutions/${id}/deposits`, { subject: a.subject, roles: [...a.roles], key: `rec-deposit-${bankReference}`, body: { amount: ils(minor), rail: 'masav', bankReference, valueDate } });
   await staffApi('POST', `/admin/deposits/${recorded.id}/approve`, { subject: b.subject, roles: [...b.roles] });
 }
@@ -54,7 +54,7 @@ test('REC-13 institution withdrawal to its own account', async ({ browser }) => 
   const yeshiva = await yeshivaId();
   const start = await yeshivaBalance(yeshiva);
 
-  await rec.caption('The yeshiva pays ₪20,000.00 into Kesher by Masav, quoting its payment reference. Kesher finance records it; a second finance member approves it; only then does it post.');
+  await rec.caption('The yeshiva pays ₪20,000.00 into Zuz by Masav, quoting its payment reference. Zuz finance records it; a second finance member approves it; only then does it post.');
   await deposit(yeshiva, 2_000_000n, 'MASAV-REC13-0001');
   expect(await yeshivaBalance(yeshiva)).toBe(start + 2_000_000n);
   await rec.adminPage(`/institutions/${yeshiva}`, 'the yeshiva after the deposit', '.card:has(h2:text-is("Money"))');

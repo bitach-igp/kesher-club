@@ -1,5 +1,5 @@
 {
-  "name": "@kesher/console",
+  "name": "@zuz/console",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,11 +11,11 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@kesher/demo": "workspace:*",
-    "@kesher/domain": "workspace:*",
-    "@kesher/ports": "workspace:*",
-    "@kesher/sdk": "workspace:*",
-    "@kesher/tokens": "workspace:*",
+    "@zuz/demo": "workspace:*",
+    "@zuz/domain": "workspace:*",
+    "@zuz/ports": "workspace:*",
+    "@zuz/sdk": "workspace:*",
+    "@zuz/tokens": "workspace:*",
     "next": "16.4.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",

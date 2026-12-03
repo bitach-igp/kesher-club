@@ -39,7 +39,7 @@ export default async function Home() {
       <>
         <h1>No institution access</h1>
         <div className="card" data-testid="no-access">
-          <p>This account is not staff of an institution on Kesher Club. An institution admin, or Kesher support, can add you.</p>
+          <p>This account is not staff of an institution on Zuz. An institution admin, or Zuz support, can add you.</p>
           {apply ? (
             <p>
               <a href="/apply" data-testid="apply-link">{t(apply, locale)}</a>
@@ -111,7 +111,7 @@ export default async function Home() {
           <dt>Payment reference</dt>
           <dd>
             <code data-testid="payment-reference">{landing.paymentReference}</code>
-            <span className="muted"> · quote it on every transfer into Kesher Club, so the money reaches your account</span>
+            <span className="muted"> · quote it on every transfer into Zuz, so the money reaches your account</span>
           </dd>
         </dl>
         <p className="row">

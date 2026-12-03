@@ -2,7 +2,7 @@
 // missing or bad setting stops the process the way it stops the API and the worker: one JSON line naming
 // the keys, never their values, then exit 1. ECS restarts the task and the log says why; before this the
 // task kept answering 500 with nothing in its log.
-import { ConfigError } from '@kesher/domain';
+import { ConfigError } from '@zuz/domain';
 import { getConfig } from './config.ts';
 
 export function bootCheck(): void {

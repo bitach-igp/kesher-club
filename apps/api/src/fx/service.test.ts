@@ -7,9 +7,9 @@
 // next one is published; a manual rate holds. T-0522: a quote is a row, so one API instance converts
 // what another issued, and a quote is spent once.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { fixedClock, FxError, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FxPort } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { fixedClock, FxError, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FxPort } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { DEFAULT_FX_MARKUP_BPS } from '../billing/plans.ts';
@@ -49,7 +49,7 @@ const systemBalance = async (type: string, currency: string) => BigInt((await db
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'fx.enabled': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'fx.enabled': true }) });
   const s = app.services;
   const started = await s.otp.start({ phone: '+972506000001', locale: 'he' });
   const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
@@ -163,7 +163,7 @@ describe('TST-FX-002: the markup on the journal', () => {
     expect(t.state).toBe('submitted');
     expect((await db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [settleKey('fx-convert-outage')])).rows[0]).toEqual({ n: 0 });
 
-    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
     await expect(off.services.fx.quote(member, { from: { minor: '100', currency: 'USD' }, to: 'ILS' }, 'fx-off-1', now)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
   });
 });

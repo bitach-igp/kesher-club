@@ -2,8 +2,8 @@
 // wallet tokens; nobody reads a PAN, CVV or expiry; a Luhn scan of every response and every log line
 // finds no card number.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -48,7 +48,7 @@ beforeAll(async () => {
   for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')));
   db = await createTestDatabase();
   const host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
   noaToken = (await app.services.tokens.issue({ partyId: noa, roles: ['member'], deviceId: 'd1' })).accessToken;
   danaToken = (await app.services.tokens.issue({ partyId: dana, roles: ['member'], deviceId: 'd2' })).accessToken;
   const s = await app.services.kyc.start(noa, 'T2', 'kyc-noa', NOW);

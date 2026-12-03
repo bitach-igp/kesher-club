@@ -33,7 +33,7 @@ export function agentGatewayContract(name: string, make: () => AgentGateway, opt
     });
 
     it('rejects a token minted for another audience (REQ-AGT-002)', async () => {
-      const token = await opts.tokenFor([opts.readTool.scope], { audience: 'https://api.kesher.example' });
+      const token = await opts.tokenFor([opts.readTool.scope], { audience: 'https://api.zuz.example' });
       const r = await make().call(`Bearer ${token}`, { name: opts.readTool.name, arguments: opts.readTool.args }, { now });
       expect(r.status).toBe(401);
     });

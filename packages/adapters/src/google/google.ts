@@ -1,7 +1,7 @@
 // Google Identity adapter for FederatedIdPPort (T-0117, REQ-AUTH-004). OAuth 2.0 authorization code
 // with a static client secret; the id_token is verified against Google's JWKS; revocation hits
 // oauth2.googleapis.com/revoke. No Google SDK; everything goes through the injected fetch.
-import { type Clock, type FederatedIdentity } from '@kesher/ports';
+import { type Clock, type FederatedIdentity } from '@zuz/ports';
 import { type FetchLike, OidcFederatedIdPAdapter, readJson, truthyClaim, type VerifiedIdToken } from '../federated-idp.oidc.ts';
 
 export const GOOGLE_ENDPOINTS = {

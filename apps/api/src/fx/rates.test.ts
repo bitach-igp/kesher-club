@@ -7,8 +7,8 @@
 // checked at the door.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
@@ -37,7 +37,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', staffJwks: [jwk], clock: () => now });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => now });
   rates = app.services.rates;
   finA = await staffToken('auth0|finance-a', ['finance']);
   finB = await staffToken('auth0|finance-b', ['finance']);
@@ -156,7 +156,7 @@ describe('T-0546: a feed rate that jumps is refused, and a manual rate runs out 
 
   beforeAll(async () => {
     db2 = await createTestDatabase();
-    const a = createApp({ db: db2, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T0 });
+    const a = createApp({ db: db2, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0 });
     r = a.services.rates;
   }, 60_000);
   afterAll(async () => db2.close());

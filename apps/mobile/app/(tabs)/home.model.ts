@@ -8,7 +8,7 @@
 // M12 (requests and splits) and M33 (the receiving currency), and the identity card says only what the
 // member's tier still lacks: a T1 member is told about the card, never that payments are locked. T-0532: a
 // "Your name" row reads the name others see, or "Not set", and opens the screen that sets it.
-import { format, fromWire, money, type Currency, type Money } from '@kesher/domain';
+import { format, fromWire, money, type Currency, type Money } from '@zuz/domain';
 import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ReferralApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
 import { PROFILE_HREF, PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
 import { safeReturnTo } from '../../src/consent.ts';

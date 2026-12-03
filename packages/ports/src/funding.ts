@@ -2,7 +2,7 @@
 // or RTP, and refunds back to a load's source when a purse is emptied on closure. The port creates the
 // pull or the refund at the vendor; the ledger journal is posted by the workflow after the vendor
 // confirms (SEQ-02). ACH loads carry the bank's hold days.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 /** `hosted`: the payer picks card or bank on the vendor's payment page; a `Load` read after payment carries the method actually used. */
 export type FundingMethod = 'card' | 'apple_pay' | 'google_pay' | 'ach' | 'rtp' | 'hosted';

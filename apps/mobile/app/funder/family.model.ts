@@ -3,7 +3,7 @@
 // and their membership's state; an invited member shows "Invite sent" with Send again. Past-due reads as a sentence
 // and still shows the balance, because dunning never freezes money already loaded. From a member's card, Add money
 // (P07) opens with that member chosen. An empty household offers to invite someone (P01–P04).
-import { fromWire, type Currency, type Money } from '@kesher/domain';
+import { fromWire, type Currency, type Money } from '@zuz/domain';
 import { errorIs, type FunderApi, type Household } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

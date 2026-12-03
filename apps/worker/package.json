@@ -1,5 +1,5 @@
 {
-  "name": "@kesher/worker",
+  "name": "@zuz/worker",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,9 +13,9 @@
     "start": "node --experimental-strip-types src/index.ts"
   },
   "dependencies": {
-    "@kesher/api": "workspace:*",
-    "@kesher/domain": "workspace:*",
-    "@kesher/ports": "workspace:*",
+    "@zuz/api": "workspace:*",
+    "@zuz/domain": "workspace:*",
+    "@zuz/ports": "workspace:*",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -44,7 +44,7 @@ else was. It takes about ten minutes, most of it `next dev` compiling. Options:
 - The scenarios run in order on one stack, because state carries on: Dana's purses, the yeshiva's account, the
   clock (the payouts scenario moves it 24 hours). Dana's Home is taken first, with her seeded $500.00.
 - Persona sign-in uses the seeded passkeys (the development build's persona bar, the console's local persona
-  buttons). Data a screen needs is made through the API as the people who would make it: Kesher finance records and
+  buttons). Data a screen needs is made through the API as the people who would make it: Zuz finance records and
   approves a deposit, Rivka makes the allowance schedules and the fees, Noa pays one, Shimon decides payouts.
 - Next's development badge is hidden by an injected style; it is not part of the product. Page errors are printed.
 - The member app opens each screen with an in-app route change (no reload, so the session stays), the way the

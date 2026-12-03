@@ -2,7 +2,7 @@
 // purse is the other currency; the receipt with both amounts, the rate version and, for ACH, the hold.
 import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
-import { uuidv7, type Currency } from '@kesher/domain';
+import { uuidv7, type Currency } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { useParams, useRouter } from '../../src/navigation.ts';
 import { useNow } from '../../src/clock.ts';

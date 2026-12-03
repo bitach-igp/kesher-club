@@ -1,6 +1,6 @@
 // M32 Emergency: one button (call + share location + notify funder, both opt-in). Edge: no location permission.
 import { useMemo } from 'react';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Banner, Button, Card, Screen, TextField, Toggle, Txt } from '../../src/components/index.ts';
 import { useDevice } from '../../src/device.ts';

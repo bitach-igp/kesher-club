@@ -19,8 +19,8 @@
 // opens ONE high `ops.case` (dedupe `subaccount-quota`) whose payload is the count of refusals since it opened; a later refusal bumps that
 // count, and one that comes after ops resolved the case reopens it with a count of 1. The count is refusals, not distinct members
 // (the case holds no party id on purpose). Other port errors propagate unchanged. Nothing here logs, and no error carries personal data.
-import { DomainError, uuidv7 } from '@kesher/domain';
-import { isMemberSubAccountPort, MemberSubAccountError, type MemberSubAccountStatus, type SubAccountOwner, type SubAccountOwnerStatus } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import { isMemberSubAccountPort, MemberSubAccountError, type MemberSubAccountStatus, type SubAccountOwner, type SubAccountOwnerStatus } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { reopenableCase } from './load-cases.ts';

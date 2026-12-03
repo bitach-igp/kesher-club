@@ -3,8 +3,8 @@
 // worked monthly price is shown in both the English and the Hebrew format, the way members will read it. The proposer
 // of a version is never offered Approve or Reject; support reads and changes nothing. Versions are never edited: a
 // newer one supersedes the older for new members, so the screen groups them by plan, newest first.
-import { format, money, type Currency, type Money } from '@kesher/domain';
-import type { Market } from '@kesher/ports';
+import { format, money, type Currency, type Money } from '@zuz/domain';
+import type { Market } from '@zuz/ports';
 import type { AdminActor, PlanEntitlement, PlanVersionInput, PlanVersionRow } from '../data/types.ts';
 
 export const MARKETS: readonly { market: Market; currency: Currency; label: string }[] = [
@@ -137,7 +137,7 @@ export function errorWords(code: string | undefined): string | undefined {
     case 'CONFLICT':
       return 'You proposed this version, or it was already decided: a different finance member approves or rejects a proposal, once.';
     case 'FORBIDDEN':
-      return 'Only Kesher finance can propose, approve or reject plan versions.';
+      return 'Only Zuz finance can propose, approve or reject plan versions.';
     case 'NOT_FOUND':
       return 'That plan version was not found.';
     case 'INVALID':

@@ -2,7 +2,7 @@
 // through `format(Money, locale)`, never a Number, so a bigint stays exact. Without `purses` the hero reads as one line to a screen
 // reader. With `purses` (Home) each currency folds into the hero: its available balance, what is on hold when money is reserved, and
 // the way into that currency's activity; then the hero is not one accessible node, so those buttons stay reachable.
-import { format, type Currency, type Money } from '@kesher/domain';
+import { format, type Currency, type Money } from '@zuz/domain';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { intlLocale, useLocale } from '../i18n.ts';
 import { useTheme } from '../theme.ts';

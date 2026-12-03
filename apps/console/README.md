@@ -26,7 +26,7 @@ not a loopback host.
 With the demo stack running and the yeshiva seeded (docs/setup/demo.md, T-0034):
 
 ```sh
-CONSOLE_ENVIRONMENT=local CONSOLE_API_URL=http://localhost:3000/v1 pnpm --filter @kesher/console dev
+CONSOLE_ENVIRONMENT=local CONSOLE_API_URL=http://localhost:3000/v1 pnpm --filter @zuz/console dev
 ```
 
 Open <http://localhost:3200>. A local console lists the seeded finance staff (Rivka, Shimon) under the

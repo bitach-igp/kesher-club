@@ -1,6 +1,6 @@
 // Customer 360 view (T-0901, A01): one page that answers "what is going on with this person" with
 // nothing an ops admin should not see. Phone and email are masked; there is no PAN anywhere.
-import { format, type Money } from '@kesher/domain';
+import { format, type Money } from '@zuz/domain';
 import type { CustomerRecord } from '../data/types.ts';
 
 export interface Customer360 {

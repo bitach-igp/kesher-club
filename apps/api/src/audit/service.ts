@@ -2,7 +2,7 @@
 // reason and before/after hashes in a row whose hash includes the previous row's hash. The
 // verification job recomputes the chain; a tampered, deleted or reordered row fails it.
 import { createHash } from 'node:crypto';
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import type { Database, SqlClient } from '../db.ts';
 
 export interface AuditInput {

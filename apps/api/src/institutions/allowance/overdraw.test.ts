@@ -2,7 +2,7 @@
 // credit, even when money leaves between the run's start check and the payment. ₪10,000.00 and no credit; the run owes ₪8,000.00
 // (two members at ₪4,000.00); before the payments a ₪5,000.00 payout reserve takes its money: one member is paid, the other is refused.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { ApprovalService } from '../../approvals/service.ts';
 import { AuditService } from '../../audit/service.ts';
 import { AccountService } from '../../ledger/accounts.ts';

@@ -5,9 +5,9 @@
 // released to the purse that paid, markup and all: the member pays the conversion only on what was spent
 // (ADR-016, T-0411).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7, type Currency } from '@kesher/domain';
-import { type CardIssuingPort, type CardIssuingSimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7, type Currency } from '@zuz/domain';
+import { type CardIssuingPort, type CardIssuingSimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -70,7 +70,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   const host = new SimulatorHost();
   sim = host.registry.resolve<CardIssuingPort>('card-issuing', 'IL') as CardIssuingSimulator;
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
   noa = await member('noa');
   ari = await member('ari');
   await load(noa.wallet.ILS, 'ILS', 50_000n, 'load:noa');

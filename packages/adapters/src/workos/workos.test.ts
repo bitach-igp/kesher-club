@@ -3,8 +3,8 @@
 import { createHmac } from 'node:crypto';
 import type * as NodeCrypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { orgIdPContract } from '@kesher/ports/contracts';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { orgIdPContract } from '@zuz/ports/contracts';
 import { fakeWorkOs } from './fake-workos.ts';
 import { InMemoryWorkOsStateStore, MAX_DIRECTORY_PAGES, MAX_PENDING_SSO_STATES, normaliseEvent, WorkOsOrgIdPAdapter, type WorkOsStateStore } from './workos.ts';
 
@@ -31,7 +31,7 @@ function setup() {
 
 orgIdPContract('workos', () => setup().adapter, { orgId: 'org_yeshiva_a', scimBearer: 'scim_org_yeshiva_a', codeFor: (subject, email) => `ok:${subject}:${email}`, outageOrgId: 'org_outage' });
 
-const redirectUri = 'https://console.kesher.example/sso/callback';
+const redirectUri = 'https://console.zuz.example/sso/callback';
 
 describe('WorkOsOrgIdPAdapter', () => {
   it('builds the WorkOS authorize URL for the organisation and exchanges the code with the API key', async () => {

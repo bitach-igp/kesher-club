@@ -1,8 +1,8 @@
 // The pure helpers of a load (T-0764, split from loads.ts): the transfer's load state, the journal kind and metadata, what the purse is
 // credited, the conversion's metadata and markup, the funding-error mapping and the webhook event id. No I/O, no class state.
 // Moved verbatim apart from `export` on the names `LoadService` now imports: no behaviour change.
-import { DomainError, money, toWire, type Money } from '@kesher/domain';
-import { applyRate, FundingError } from '@kesher/ports';
+import { DomainError, money, toWire, type Money } from '@zuz/domain';
+import { applyRate, FundingError } from '@zuz/ports';
 import { rateString } from '../fx/service.ts';
 import type { Transfer, TransferConversion } from '../transfers/service.ts';
 import { INSTITUTION_DEPOSIT_JOURNAL_KIND, type LoadState } from './load-workflow.ts';

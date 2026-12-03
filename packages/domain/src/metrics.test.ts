@@ -15,7 +15,7 @@ describe('the EMF line', () => {
     metrics.jobFailure('load-sweep');
     expect(lines).toHaveLength(1);
     expect(last()).toEqual({
-      _aws: { Timestamp: Date.parse('2026-11-05T12:00:00Z'), CloudWatchMetrics: [{ Namespace: 'Kesher', Dimensions: [['job']], Metrics: [{ Name: 'job.failure', Unit: 'Count' }] }] },
+      _aws: { Timestamp: Date.parse('2026-11-05T12:00:00Z'), CloudWatchMetrics: [{ Namespace: 'Zuz', Dimensions: [['job']], Metrics: [{ Name: 'job.failure', Unit: 'Count' }] }] },
       job: 'load-sweep',
       'job.failure': 1,
     });

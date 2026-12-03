@@ -22,7 +22,7 @@
 //   account id is found once per chapter. A ref of any other shape refuses that leg NOT_FOUND without a request. Amounts the JSON wire cannot
 //   carry exactly (past 2^53 - 1 cents) refuse that leg VALIDATION_ERROR; balances past it are read as exact strings.
 // - No name, mobile or vendor text is put in an error: messages are fixed. Descriptions are untrusted and are only ever compared or returned as data.
-import { money, type Money } from '@kesher/domain';
+import { money, type Money } from '@zuz/domain';
 import {
   MirrorError,
   isMirrorMemo,
@@ -38,7 +38,7 @@ import {
   type MirrorPort,
   type MirrorReadBack,
   type MirrorStoredLeg,
-} from '@kesher/ports';
+} from '@zuz/ports';
 import { bookWireKey, BookShapeError, checkingAccountId, getBookPayment, listBookPayments, postBookPayments, type BookAnswer, type BookItem, type BookRow } from './book.ts';
 import { CrowdedApiError, type CrowdedClient } from './client.ts';
 import { date, fromCents, fundingRef, isRecord, low, parseFundingRef, str } from './map.ts';

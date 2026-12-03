@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { notifyContract } from '@kesher/ports/contracts';
-import type { Notification } from '@kesher/ports';
+import { notifyContract } from '@zuz/ports/contracts';
+import type { Notification } from '@zuz/ports';
 import { SesNotifyAdapter, type SesTemplates } from './ses.ts';
 import type { SesClientLike, SesSendInput } from './client.ts';
 import { createSesClient, sesV2Client, wrapSesV2 } from './client.ts';
@@ -32,7 +32,7 @@ const templates: SesTemplates = {
 };
 const make = (opts: { configurationSet?: string } = {}) => {
   const f = fakeSes();
-  return { ...f, adapter: new SesNotifyAdapter({ client: f.client, from: 'Kesher <club@kesher.example>', templates, ...opts }) };
+  return { ...f, adapter: new SesNotifyAdapter({ client: f.client, from: 'Zuz <club@zuz.example>', templates, ...opts }) };
 };
 const n = (over: Partial<Notification> = {}): Notification => ({ channel: 'email', to: 'noa@example.com', template: 'money.received', locale: 'en', data: { amount: '₪50', from: 'Dani' }, category: 'money', ...over });
 const simple = (i: SesSendInput) => i.Content.Simple;
@@ -67,7 +67,7 @@ describe('SesNotifyAdapter', () => {
         return { messageId: 'm-ok' };
       },
     };
-    const adapter = new SesNotifyAdapter({ client, from: 'club@kesher.example', templates });
+    const adapter = new SesNotifyAdapter({ client, from: 'club@zuz.example', templates });
     await expect(adapter.send(n(), 'key-retry-123')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
     down = false;
     await expect(adapter.send(n(), 'key-retry-123')).resolves.toMatchObject({ messageId: 'm-ok', status: 'sent' });
@@ -110,10 +110,10 @@ describe('SesNotifyAdapter', () => {
     const without = make();
     await without.adapter.send(n({ category: 'security' }), 'key-noconf-12');
     expect('ConfigurationSetName' in without.calls[0]!).toBe(false);
-    expect(without.calls[0]).toMatchObject({ FromEmailAddress: 'Kesher <club@kesher.example>', Destination: { ToAddresses: ['noa@example.com'] }, EmailTags: [{ Name: 'category', Value: 'security' }] });
-    const withSet = make({ configurationSet: 'kesher-events' });
+    expect(without.calls[0]).toMatchObject({ FromEmailAddress: 'Zuz <club@zuz.example>', Destination: { ToAddresses: ['noa@example.com'] }, EmailTags: [{ Name: 'category', Value: 'security' }] });
+    const withSet = make({ configurationSet: 'zuz-events' });
     await withSet.adapter.send(n(), 'key-conf-12345');
-    expect(withSet.calls[0]!.ConfigurationSetName).toBe('kesher-events');
+    expect(withSet.calls[0]!.ConfigurationSetName).toBe('zuz-events');
   });
 
   it('rejects an unknown template, an unknown locale and a non-email channel with typed errors', async () => {
@@ -142,7 +142,7 @@ describe('SesNotifyAdapter', () => {
     ['MessageRejected', 'VALIDATION_FAILED'],
   ])('maps the SES error %s to %s and never echoes the recipient', async (name, code) => {
     const f = fakeSes({ 'noa@example.com': named(name, 'Email address is not verified: noa@example.com') });
-    const adapter = new SesNotifyAdapter({ client: f.client, from: 'club@kesher.example', templates });
+    const adapter = new SesNotifyAdapter({ client: f.client, from: 'club@zuz.example', templates });
     const err = await adapter.send(n(), 'key-err-123456').catch((e: unknown) => e as Error);
     expect(err).toMatchObject({ name: 'NotifyError', code });
     expect((err as Error).message).not.toContain('noa@example.com');

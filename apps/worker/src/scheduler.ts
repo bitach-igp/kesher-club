@@ -7,7 +7,7 @@
 // runs finish and schedules nothing more. The job bodies are the same ones Temporal will host. Nightly
 // jobs ride the same loop through `daily()` below.
 
-import { guarded, stdoutMetrics, type Metrics } from '@kesher/domain';
+import { guarded, stdoutMetrics, type Metrics } from '@zuz/domain';
 
 /**
  * Who may run a job at once (T-0028). A `market` job sweeps rows that carry its worker's market and

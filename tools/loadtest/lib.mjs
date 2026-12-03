@@ -8,7 +8,7 @@ export const SIGNATURE_HEADER = 'x-sim-signature';
 export const JIT_PATH = '/v1/jit/card-authorizations';
 
 /** The staging zone (infra/terraform/envs/staging/variables.tf, `domain`). A host is accepted only inside it, or as a local address. */
-export const STAGING_ZONE = 'staging.kesher.example';
+export const STAGING_ZONE = 'staging.zuz.example';
 const PROD_WORDS = /(^|[.\-_])(prod|production|prd|live)([.\-_]|$)/i;
 
 /** Parses the pieces of a URL the guard needs without the URL global (older k6 builds lack it). */

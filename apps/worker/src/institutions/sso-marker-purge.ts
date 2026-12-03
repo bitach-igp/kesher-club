@@ -5,8 +5,8 @@
 // a used marker always outlives its code: a purged state or code is unknown, never redeemable again. Idempotent; a repeat finds nothing
 // left. Not gated by `auth.orgSso`: rows written while it was on are still purged after it is turned off. The scheduler emits the usual
 // T-0053 series (`job.age_s`, `job.failure`); the count of rows removed is the run's result.
-import type { Database } from '@kesher/api/db';
-import { purgeSsoMarkers } from '@kesher/api/ops/workflow-marker';
+import type { Database } from '@zuz/api/db';
+import { purgeSsoMarkers } from '@zuz/api/ops/workflow-marker';
 
 export const SSO_PURGE_CYCLE_MS = 15 * 60_000;
 export const SSO_PURGE_BATCH = 1000;

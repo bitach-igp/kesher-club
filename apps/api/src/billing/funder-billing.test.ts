@@ -3,8 +3,8 @@
 // membership stays active with that date, and a retry is the same cancel. Dana's $500.00 is untouched. Dana cannot
 // cancel what Ben pays for (403); Tal, a stranger, gets 404; cancelling an ended membership answers 409.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -22,7 +22,7 @@ type Listed = { id: string; role: string; memberName?: string; status: string; c
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   for (const who of ['ben', 'dana', 'tal']) {
     const partyId = uuidv7(NOW);
     people[who] = { partyId, token: (await app.services.tokens.issue({ partyId, deviceId: 'phone', roles: ['member'] })).accessToken };

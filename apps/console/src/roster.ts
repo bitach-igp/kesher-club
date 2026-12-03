@@ -2,8 +2,8 @@
 // paging; selected rows can be placed in a cohort in one call (all or none). Each row opens I06. The selection
 // survives paging, so staff can pick students across pages. Names are roster text, shown as written; balances
 // render from bigint per locale; there is no spend in a row.
-import { isUuidShape } from '@kesher/domain';
-import type { Schemas } from '@kesher/sdk';
+import { isUuidShape } from '@zuz/domain';
+import type { Schemas } from '@zuz/sdk';
 import { fmt } from './allowances.ts';
 import type { CopyKey, Locale } from './i18n.ts';
 

@@ -1,5 +1,5 @@
 /* Institution console shell (T-0608, restyled T-0675). Colour, spacing, radius and type come from the generated token
-   variables (@kesher/tokens/css, light and dark); nothing here is a colour literal. Logical properties keep the
+   variables (@zuz/tokens/css, light and dark); nothing here is a colour literal. Logical properties keep the
    layout right in Hebrew, where <html dir="rtl">. */
 :root {
   --radius: var(--radius-md);

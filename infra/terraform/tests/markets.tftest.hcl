@@ -172,12 +172,12 @@ run "staging_runs_one_service_per_market" {
   }
 
   assert {
-    condition     = toset(keys(aws_route53_record.alb)) == toset(["api-il.staging.kesher.example", "api-us.staging.kesher.example", "jit-il.staging.kesher.example", "jit-us.staging.kesher.example", "webhooks-il.staging.kesher.example", "webhooks-us.staging.kesher.example"])
+    condition     = toset(keys(aws_route53_record.alb)) == toset(["api-il.staging.zuz.example", "api-us.staging.zuz.example", "jit-il.staging.zuz.example", "jit-us.staging.zuz.example", "webhooks-il.staging.zuz.example", "webhooks-us.staging.zuz.example"])
     error_message = "the API, JIT and webhook hosts are per market"
   }
 
   assert {
-    condition     = flatten([for c in aws_lb_listener_rule.webhooks["us"].condition : [for h in c.host_header : tolist(h.values)]]) == ["webhooks-us.staging.kesher.example"] && aws_lb_listener_rule.webhooks["us"].priority != aws_lb_listener_rule.webhooks["il"].priority
+    condition     = flatten([for c in aws_lb_listener_rule.webhooks["us"].condition : [for h in c.host_header : tolist(h.values)]]) == ["webhooks-us.staging.zuz.example"] && aws_lb_listener_rule.webhooks["us"].priority != aws_lb_listener_rule.webhooks["il"].priority
     error_message = "the US providers' webhooks land on the US host"
   }
 
@@ -189,14 +189,14 @@ run "staging_runs_one_service_per_market" {
   # T-0047: the console runs as a service from its own image. The ALB attachment (host, priority, health path) lives in
   # the ecs-service module's listener rule, which a root test cannot read; only the image and settings are asserted here.
   assert {
-    condition     = module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/console:abc1234" && module.console.environment["CONSOLE_ENVIRONMENT"] == "staging" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.staging.kesher.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.staging.kesher.example/v1"
+    condition     = module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/console:abc1234" && module.console.environment["CONSOLE_ENVIRONMENT"] == "staging" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.staging.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.staging.zuz.example/v1"
     error_message = "T-0047: staging runs the console from kesher/console:<tag> with CONSOLE_ENVIRONMENT=staging and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
   }
 
   # T-0069: the host the console calls is served by the internal ALB's own rule, to the IL API service only, and the record is not one of the
   # public API hosts (which resolve to the internet-facing ALB).
   assert {
-    condition     = flatten([for c in aws_lb_listener_rule.api_internal.condition : [for h in c.host_header : tolist(h.values)]]) == ["api-il-internal.staging.kesher.example"] && !contains(keys(aws_route53_record.alb), "api-il-internal.staging.kesher.example") && aws_route53_record.api_internal.name == "api-il-internal.staging.kesher.example"
+    condition     = flatten([for c in aws_lb_listener_rule.api_internal.condition : [for h in c.host_header : tolist(h.values)]]) == ["api-il-internal.staging.zuz.example"] && !contains(keys(aws_route53_record.alb), "api-il-internal.staging.zuz.example") && aws_route53_record.api_internal.name == "api-il-internal.staging.zuz.example"
     error_message = "T-0069: the internal API host has its own listener rule and DNS record, apart from the public API hosts"
   }
 
@@ -249,14 +249,14 @@ run "prod_runs_one_service_per_market" {
 
   # T-0047: as staging.
   assert {
-    condition     = module.console.environment["CONSOLE_ENVIRONMENT"] == "production" && module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/console:abc1234" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.kesher.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.kesher.example/v1"
+    condition     = module.console.environment["CONSOLE_ENVIRONMENT"] == "production" && module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/kesher/console:abc1234" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.zuz.example/v1"
     error_message = "T-0047: prod runs the console from kesher/console:<tag> with CONSOLE_ENVIRONMENT=production and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
   }
 
   # T-0069: the host the console calls is served by the internal ALB's own rule, to the IL API service only, and the record is not one of the
   # public API hosts (which resolve to the internet-facing ALB).
   assert {
-    condition     = flatten([for c in aws_lb_listener_rule.api_internal.condition : [for h in c.host_header : tolist(h.values)]]) == ["api-il-internal.kesher.example"] && !contains(keys(aws_route53_record.alb), "api-il-internal.kesher.example") && aws_route53_record.api_internal.name == "api-il-internal.kesher.example"
+    condition     = flatten([for c in aws_lb_listener_rule.api_internal.condition : [for h in c.host_header : tolist(h.values)]]) == ["api-il-internal.zuz.example"] && !contains(keys(aws_route53_record.alb), "api-il-internal.zuz.example") && aws_route53_record.api_internal.name == "api-il-internal.zuz.example"
     error_message = "T-0069: the internal API host has its own listener rule and DNS record, apart from the public API hosts"
   }
 

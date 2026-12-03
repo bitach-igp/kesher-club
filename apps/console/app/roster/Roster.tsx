@@ -7,7 +7,7 @@ import { t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { attemptFor, balanceText, cardKey, cardTone, errorKey, placedText, statusTone, toggle, type Attempt, type RosterMember } from '../../src/roster.ts';
 import { placeInCohort } from './actions.ts';
 
-const STORE = 'kesher-roster-selection';
+const STORE = 'zuz-roster-selection';
 const load = (): Set<string> => {
   try {
     return new Set(JSON.parse(sessionStorage.getItem(STORE) ?? '[]') as string[]);

@@ -5,7 +5,7 @@
 // M12 and M33, and a T1 member's identity card names only the card, never payments. T-0532: the "Your name" row
 // reads the name others see, or nothing when it is unset or unknown, and the balances never wait on it.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { Account, CapabilityState, Card, CardsApi, KycApi, KycStatus, ServiceStatus, Transaction, WalletApi } from '../../src/api.ts';
 import { t } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';

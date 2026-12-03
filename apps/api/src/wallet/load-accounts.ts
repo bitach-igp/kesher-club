@@ -1,8 +1,8 @@
 // The hosted-load funding account (T-0740, ADR-018 A1/A2), split from loads.ts (T-0767): the payer's contact and wallet account at the vendor,
 // made once and read back through ops.external_ref. Moved from LoadService with the SQL, the keys, the order of the checks and the error text
 // unchanged; the functions take the narrow slice of `Deps` they read. The funding details are personal data: never logged, thrown or stored here.
-import { DomainError } from '@kesher/domain';
-import { FundingAccountError, type FundingAccountPort } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { FundingAccountError, type FundingAccountPort } from '@zuz/ports';
 import type { Database } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';

@@ -1,10 +1,10 @@
 // T-0020: the API and worker configuration. Missing or bad values crash with every problem named;
 // a secret never reaches an error message or a log line.
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { ConfigError, Secret } from '@kesher/domain';
+import { ConfigError, Secret } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { SimulatorHost } from '@kesher/simulators';
+import { SimulatorHost } from '@zuz/simulators';
 import { assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
 
 const SIGNING_JWK = '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"super-secret-d"}';
@@ -16,7 +16,7 @@ const env = {
   PROVIDER_MODE_DEFAULT: 'sim',
   JWT_SIGNING_KEY: SIGNING_JWK,
   JWT_SIGNING_KID: 'k-2026-10',
-  TOKEN_ISSUER: 'https://api.preview.kesher.club',
+  TOKEN_ISSUER: 'https://api.preview.zuz.club',
   MARKET: 'IL',
   STAFF_JWKS: '{"keys":[{"kty":"EC","crv":"P-256","x":"x","y":"y","kid":"staff-1"}]}',
   PORT: '8080',
@@ -311,12 +311,12 @@ const SETS: Record<string, { choose: Record<string, string>; keys: Record<string
     choose: { PROVIDER_INSURANCE: 'cover-genius' },
     keys: {
       COVER_GENIUS_BASE_URL: 'https://api.sandbox.xcover.com',
-      COVER_GENIUS_PARTNER_CODE: 'KESHER',
+      COVER_GENIUS_PARTNER_CODE: 'ZUZ',
       COVER_GENIUS_API_KEY: 'xcover-key',
       COVER_GENIUS_API_SECRET: 'xcover-secret-do-not-print',
       COVER_GENIUS_PRODUCTS: '{"gadget":{"policyType":"gadget_protection","commissionBps":2000}}',
       COVER_GENIUS_LICENSED_ENTITY: 'XCover (Cover Genius Ltd), licensed insurance intermediary',
-      COVER_GENIUS_COMMISSION_DISCLOSURE: 'Kesher earns a commission on this policy.',
+      COVER_GENIUS_COMMISSION_DISCLOSURE: 'Zuz earns a commission on this policy.',
     },
   },
   workos: {
@@ -326,7 +326,7 @@ const SETS: Record<string, { choose: Record<string, string>; keys: Record<string
   oidc: {
     choose: { PROVIDER_FEDERATED_IDP: 'oidc' },
     keys: {
-      APPLE_CLIENT_ID: 'club.kesher.signin',
+      APPLE_CLIENT_ID: 'club.zuz.signin',
       APPLE_TEAM_ID: 'TEAM123456',
       APPLE_KEY_ID: 'KEY1234567',
       APPLE_PRIVATE_KEY: APPLE_KEY,
@@ -345,12 +345,12 @@ const SETS: Record<string, { choose: Record<string, string>; keys: Record<string
   },
   postmark: {
     choose: { PROVIDER_NOTIFY_EMAIL: 'postmark' },
-    keys: { POSTMARK_SERVER_TOKEN: 'postmark-token-do-not-print', POSTMARK_FROM: 'club@kesher.example', POSTMARK_TEMPLATES: '{"auth.otp":{"en":"otp-en","he":"otp-he"}}' },
+    keys: { POSTMARK_SERVER_TOKEN: 'postmark-token-do-not-print', POSTMARK_FROM: 'club@zuz.example', POSTMARK_TEMPLATES: '{"auth.otp":{"en":"otp-en","he":"otp-he"}}' },
   },
   // T-1152: AWS adapters. Plain values only (the task IAM role signs); the configuration-set keys are optional and not in these sets.
   ses: {
     choose: { PROVIDER_NOTIFY_EMAIL: 'ses' },
-    keys: { SES_REGION: 'il-central-1', SES_FROM: 'Kesher <club@kesher.example>', SES_TEMPLATES: SES_COPY },
+    keys: { SES_REGION: 'il-central-1', SES_FROM: 'Zuz <club@zuz.example>', SES_TEMPLATES: SES_COPY },
   },
   'eum-sms': {
     choose: { PROVIDER_NOTIFY_SMS: 'eum-sms' },
@@ -578,7 +578,7 @@ describe('AWS notification adapters: plain values, SES and End User Messaging SM
   });
 
   it('the configuration set is optional: never reported missing, accepted alone and while the port stays on sim', () => {
-    for (const [name, key, value] of [['ses', 'SES_CONFIGURATION_SET', 'kesher-email'], ['eum-sms', 'EUM_CONFIGURATION_SET', 'kesher-sms']] as const) {
+    for (const [name, key, value] of [['ses', 'SES_CONFIGURATION_SET', 'zuz-email'], ['eum-sms', 'EUM_CONFIGURATION_SET', 'zuz-sms']] as const) {
       const { choose, keys } = SETS[name]!;
       expect(loadApiConfig({ ...env, ...choose, ...keys })[key]).toBeUndefined();
       expect(loadApiConfig({ ...env, ...choose, ...keys, [key]: value })[key]).toBe(value);
@@ -622,7 +622,7 @@ describe('AWS notification adapters: plain values, SES and End User Messaging SM
       expect(e.invalid.join(), `${name} ${key}`).toMatch(new RegExp(`${key}:`));
       expect(`${e.message} ${e.invalid.join()}`).not.toContain('do-not-print');
     }
-    expect(() => loadApiConfig({ ...env, ...SETS['ses']!.choose, ...SETS['ses']!.keys, SES_FROM: 'club@kesher.example' })).not.toThrow();
+    expect(() => loadApiConfig({ ...env, ...SETS['ses']!.choose, ...SETS['ses']!.keys, SES_FROM: 'club@zuz.example' })).not.toThrow();
   });
 
   it('refuses a template map over about 8 KB at boot, naming the key and never the copy', () => {
@@ -708,13 +708,13 @@ describe('org SSO directories and staff alert email (T-1118)', () => {
   });
 
   it('one record becomes the adapter\'s orgs and the app\'s orgIdp.orgs, from one function, and the record stays a Secret', () => {
-    const c = loadApiConfig({ ...withRecord(two), STAFF_ALERT_EMAIL: 'ops@kesher.example' });
+    const c = loadApiConfig({ ...withRecord(two), STAFF_ALERT_EMAIL: 'ops@zuz.example' });
     expect(c.ORG_SSO_DIRECTORIES).toBeInstanceOf(Secret);
     expect(JSON.stringify(c)).not.toContain(BEARER_A);
     const sso = buildOrgSso(c)!;
     expect(Object.keys(sso.adapterOrgs)).toEqual(['ohr', 'ner']);
     expect(sso.adapterOrgs['ohr']).toEqual(two.ohr);
-    expect(sso.orgIdp).toEqual({ orgs: { ohr: { directoryId: 'directory_01AAA', scimBearer: BEARER_A }, ner: { directoryId: 'directory_01BBB', scimBearer: BEARER_B } }, staffAlertEmail: 'ops@kesher.example' });
+    expect(sso.orgIdp).toEqual({ orgs: { ohr: { directoryId: 'directory_01AAA', scimBearer: BEARER_A }, ner: { directoryId: 'directory_01BBB', scimBearer: BEARER_B } }, staffAlertEmail: 'ops@zuz.example' });
     const w = wireOrgSso(c, { orgIdp: { provider: 'workos', orgs: undefined } });
     expect(w.overrides.orgIdp!.orgs).toEqual(sso.adapterOrgs);
     expect(loadWorkerConfig(withRecord(one)).ORG_SSO_DIRECTORIES).toBeInstanceOf(Secret);
@@ -749,12 +749,12 @@ describe('org SSO directories and staff alert email (T-1118)', () => {
   });
 
   it('STAFF_ALERT_EMAIL is one mailbox: a list, a display name, whitespace or a header injection is refused', () => {
-    expect(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'staff-alerts@kesher.example' }).STAFF_ALERT_EMAIL).toBe('staff-alerts@kesher.example');
-    for (const bad of ['a@b.co,c@d.co', 'Ops <ops@kesher.example>', 'ops@kesher.example\r\nBcc: x@y.zz', 'ops', 'ops@kesher']) {
+    expect(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'staff-alerts@zuz.example' }).STAFF_ALERT_EMAIL).toBe('staff-alerts@zuz.example');
+    for (const bad of ['a@b.co,c@d.co', 'Ops <ops@zuz.example>', 'ops@zuz.example\r\nBcc: x@y.zz', 'ops', 'ops@zuz']) {
       expect(thrown(() => loadApiConfig({ ...env, STAFF_ALERT_EMAIL: bad })).invalid.join(' '), JSON.stringify(bad)).toContain('STAFF_ALERT_EMAIL');
     }
-    const e = buildOrgSso(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'ops@kesher.example' }))!;
-    expect(e).toEqual({ adapterOrgs: {}, orgIdp: { orgs: {}, staffAlertEmail: 'ops@kesher.example' } });
+    const e = buildOrgSso(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'ops@zuz.example' }))!;
+    expect(e).toEqual({ adapterOrgs: {}, orgIdp: { orgs: {}, staffAlertEmail: 'ops@zuz.example' } });
   });
 
   it('a shared SCIM bearer and ids that differ only by case are duplicates too, reported without any value', () => {

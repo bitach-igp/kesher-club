@@ -2,9 +2,9 @@
 // approval issues a virtual card through the workflow keyed card-issue:{partyId}, once, within the SLA;
 // TST-CRD-002: the record, the views and the details-token path never hold or return PAN, CVV or expiry.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { CardIssuingError, type CardIssuingPort, type CardIssuingSimulator, type KycPort, type KycSimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { CardIssuingError, type CardIssuingPort, type CardIssuingSimulator, type KycPort, type KycSimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -28,7 +28,7 @@ async function approveT2(partyId: string, now = NOW): Promise<string> {
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
 }, 60_000);
 afterAll(async () => db.close());
 
@@ -71,7 +71,7 @@ describe('issue on T2 approval (TST-CRD-001)', () => {
   });
 
   it('a T2 approval while the flag is off issues nothing and leaves the webhook processed', async () => {
-    const offApp = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags() });
+    const offApp = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags() });
     const party = uuidv7(NOW);
     const s = await offApp.services.kyc.start(party, 'T2', `kyc:${party}`, NOW);
     const r = await dispatch(offApp, { method: 'POST', url: '/v1/hooks/kyc', headers: { 'x-sim-signature': 'sim' }, rawBody: JSON.stringify({ eventId: `evt:${party}`, sessionId: s.sessionId, status: 'approved' }), now: NOW });
@@ -155,7 +155,7 @@ describe('freeze cascades to tokens (TST-CRD-004) and funder controls override (
     cardId = (await app.services.cards.forParty(member))[0]!.id;
     memberToken = (await app.services.tokens.issue({ partyId: member, roles: ['member'], deviceId: 'd1' })).accessToken;
     funderToken = (await app.services.tokens.issue({ partyId: funder, roles: ['member'], deviceId: 'd2' })).accessToken;
-    await app.services.plans.ensurePlan('club', 'Kesher Club');
+    await app.services.plans.ensurePlan('club', 'Zuz');
     await app.services.plans.createVersion({ planCode: 'club', price: { minor: 4_900n, currency: 'USD' }, termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') }).catch(() => undefined);
     await app.services.memberships.create({ idempotencyKey: `m:${member}`, memberPartyId: member, funderPartyId: funder, funderEmail: 'f@example.com', planCode: 'club' }, NOW);
     await db.query(`insert into cards.card_token (token_id, card_id, wallet, device_id, status) values ('tok_a', $1, 'apple', 'iphone-1', 'active'), ('tok_g', $1, 'google', 'pixel-1', 'active'), ('tok_old', $1, 'apple', 'ipad-1', 'suspended')`, [cardId]);

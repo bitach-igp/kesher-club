@@ -36,8 +36,8 @@ describe('identity provider location (T-0919)', () => {
     ADMIN_BASE_URL: 'http://localhost:3100',
     ADMIN_VPN_CIDRS: '127.0.0.0/8',
     ADMIN_OIDC_ISSUER: 'http://localhost:4010/oidc',
-    ADMIN_OIDC_AUDIENCE: 'kesher-admin-local',
-    ADMIN_OIDC_CLIENT_ID: 'kesher-admin-local',
+    ADMIN_OIDC_AUDIENCE: 'zuz-admin-local',
+    ADMIN_OIDC_CLIENT_ID: 'zuz-admin-local',
     ADMIN_OIDC_CLIENT_SECRET: 'local-simulator-client',
     ADMIN_OIDC_JWKS_URL: 'http://localhost:4010/oidc/jwks',
     ADMIN_DATA: 'memory',
@@ -69,7 +69,7 @@ describe('identity provider location (T-0919)', () => {
   });
 
   it('a shared clock is for local only: preview with ADMIN_CLOCK_URL exits 1 naming it (T-0923)', async () => {
-    const { exit, lines } = await boot({ ...local, ADMIN_ENVIRONMENT: 'preview', NODE_ENV: 'preview', ADMIN_OIDC_ISSUER: 'https://idp.kesher.example', ADMIN_OIDC_JWKS_URL: 'https://idp.kesher.example/jwks', ADMIN_CLOCK_URL: 'http://localhost:4010/health' });
+    const { exit, lines } = await boot({ ...local, ADMIN_ENVIRONMENT: 'preview', NODE_ENV: 'preview', ADMIN_OIDC_ISSUER: 'https://idp.zuz.example', ADMIN_OIDC_JWKS_URL: 'https://idp.zuz.example/jwks', ADMIN_CLOCK_URL: 'http://localhost:4010/health' });
     expect(exit).toHaveBeenCalledWith(1);
     expect(JSON.parse(lines[0]!)).toMatchObject({ event: 'boot_failed', message: expect.stringMatching(/ADMIN_CLOCK_URL: a shared clock is for ADMIN_ENVIRONMENT=local only/) });
   });

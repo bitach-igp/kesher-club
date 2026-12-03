@@ -4,8 +4,8 @@
 // never makes it twice. A person shows as the last four digits of their party id; names are data, never copy. The
 // signed-in person's party id comes from their access token's sub claim, read without verifying: the API enforces
 // every rule; the console only hides the buttons the API would refuse.
-import { isUuidShape } from '@kesher/domain';
-import type { Schemas } from '@kesher/sdk';
+import { isUuidShape } from '@zuz/domain';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from './api.ts';
 import { t, type CopyKey, type Locale } from './i18n.ts';
 import { withStepUp } from './step-up.ts';

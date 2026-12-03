@@ -1,8 +1,8 @@
 // TST-LED-001, TST-LED-002, TST-LED-003 against real Postgres (PGlite + db/migrations/ledger).
-// The in-memory reference Ledger (@kesher/domain) is the oracle for the property test.
+// The in-memory reference Ledger (@zuz/domain) is the oracle for the property test.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { DomainError, Ledger, uuidv7, type Currency, type Posting } from '@kesher/domain';
+import { DomainError, Ledger, uuidv7, type Currency, type Posting } from '@zuz/domain';
 import { PostgresLedger } from './post.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 

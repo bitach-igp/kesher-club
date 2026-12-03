@@ -4,25 +4,25 @@
 // received in the other currency (T-0515, REQ-PAY-006) is priced once, when it begins, and the sweep moves
 // that amount even after the rate has changed or run out.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator, KycSimulator, NotifySimulator, fixedClock } from '@kesher/ports';
-import { InMemoryIdentityRepository } from '@kesher/api/auth/repository';
-import { ApprovalService } from '@kesher/api/approvals/service';
-import { AuditService } from '@kesher/api/audit/service';
-import { DEFAULT_FX_MARKUP_BPS } from '@kesher/api/billing/plans';
-import { RateService } from '@kesher/api/fx/rates';
-import { PreferenceService } from '@kesher/api/me/preferences';
-import { EntitlementService } from '@kesher/api/billing/entitlements';
-import { MembershipService } from '@kesher/api/billing/memberships';
-import { PlanService } from '@kesher/api/billing/plans';
-import { KycService } from '@kesher/api/kyc/service';
-import { AccountService } from '@kesher/api/ledger/accounts';
-import { PostgresLedger } from '@kesher/api/ledger/post';
-import { P2pHoldService } from '@kesher/api/p2p/holds';
-import { P2pLimitService } from '@kesher/api/p2p/limits';
-import { P2pSendService, settleKey, type SendActivities, type SendInput } from '@kesher/api/p2p/send';
-import { TransferService } from '@kesher/api/transfers/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator, KycSimulator, NotifySimulator, fixedClock } from '@zuz/ports';
+import { InMemoryIdentityRepository } from '@zuz/api/auth/repository';
+import { ApprovalService } from '@zuz/api/approvals/service';
+import { AuditService } from '@zuz/api/audit/service';
+import { DEFAULT_FX_MARKUP_BPS } from '@zuz/api/billing/plans';
+import { RateService } from '@zuz/api/fx/rates';
+import { PreferenceService } from '@zuz/api/me/preferences';
+import { EntitlementService } from '@zuz/api/billing/entitlements';
+import { MembershipService } from '@zuz/api/billing/memberships';
+import { PlanService } from '@zuz/api/billing/plans';
+import { KycService } from '@zuz/api/kyc/service';
+import { AccountService } from '@zuz/api/ledger/accounts';
+import { PostgresLedger } from '@zuz/api/ledger/post';
+import { P2pHoldService } from '@zuz/api/p2p/holds';
+import { P2pLimitService } from '@zuz/api/p2p/limits';
+import { P2pSendService, settleKey, type SendActivities, type SendInput } from '@zuz/api/p2p/send';
+import { TransferService } from '@zuz/api/transfers/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { SendWorkflow, STALE_AFTER_MS } from './send-workflow.ts';
 
 let db: TestDatabase;
@@ -108,7 +108,7 @@ describe('the run (TST-PAY-001, TST-PAY-005)', () => {
       hold: (t, w, n) => send.hold(t, w, n),
       release: (t, w, n) => send.release(t, w, n),
     };
-    const { runSend } = await import('@kesher/api/p2p/send');
+    const { runSend } = await import('@zuz/api/p2p/send');
     await expect(runSend(flaky, input(a, b, 4_000n), key, now)).rejects.toThrow('process died');
     const stuck = (await transfers.byKey(key))!;
     expect(stuck.state).toBe('submitted');
@@ -159,7 +159,7 @@ describe('a converted run (TST-PAY-006)', () => {
       hold: (t, w, n) => send.hold(t, w, n),
       release: (t, w, n) => send.release(t, w, n),
     };
-    const { runSend } = await import('@kesher/api/p2p/send');
+    const { runSend } = await import('@zuz/api/p2p/send');
     // $100 → ₪370.00 at 3.70 less 75 bps → ₪367.22, fixed on the transfer before the journal.
     await expect(runSend(flaky, { fromPartyId: a, toPartyId: b, amount: money(10_000n, 'USD') }, key, now)).rejects.toThrow('process died');
     const stuck = (await transfers.byKey(key))!;

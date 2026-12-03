@@ -1,6 +1,6 @@
 // PayoutPort contract (TST-PO-001/002 at the port layer).
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { PayoutError, type Payee, type PayoutPort } from './payout.ts';
 
 export interface PayoutContractOptions {

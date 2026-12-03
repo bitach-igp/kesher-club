@@ -98,7 +98,7 @@ jobs:
 
       # The design tokens' CSS is a build output of its own package, not committed.
       - name: Build the design tokens
-        run: pnpm --filter @kesher/tokens build
+        run: pnpm --filter @zuz/tokens build
 
       # The file Stripe issued for this domain: a secret-free blob kept as an environment variable. The build publishes it at
       # /.well-known/apple-developer-merchantid-domain-association. Optional (T-1166): with no variable set the file is not published.
@@ -112,7 +112,7 @@ jobs:
 
       # Fails here, naming the keys, when the legal API has a kind with no published version or a placeholder is still in place.
       - name: Build the static site
-        run: pnpm --filter @kesher/web build
+        run: pnpm --filter @zuz/web build
 
       - name: The build has what the stores, passkeys and Stripe need
         working-directory: apps/web/out

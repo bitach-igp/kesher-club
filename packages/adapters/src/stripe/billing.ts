@@ -4,8 +4,8 @@
 // `pause_collection`, and webhooks verified with the Stripe-Signature scheme and deduped by event id.
 // Idempotency: Stripe's Idempotency-Key header plus a local IdempotencyStore (same key, same result).
 // Vendor ids only leave this adapter as `customerId` / `subscriptionId` for ops.external_ref.
-import { money, type Currency, type Money } from '@kesher/domain';
-import { BillingError, type BillingCustomer, type BillingEvent, type BillingPort, type Clock, IdempotencyStore, type PaymentSheet, type Subscription, type SubscriptionStatus, type WalletButtons } from '@kesher/ports';
+import { money, type Currency, type Money } from '@zuz/domain';
+import { BillingError, type BillingCustomer, type BillingEvent, type BillingPort, type Clock, IdempotencyStore, type PaymentSheet, type Subscription, type SubscriptionStatus, type WalletButtons } from '@zuz/ports';
 import { isRecord, str } from '../json.ts';
 import { int, isoToUnix, StripeApiError, StripeClient, StripeTransportError, unixToIso } from './client.ts';
 import { DEFAULT_TOLERANCE_SECONDS, headerValue, STRIPE_SIGNATURE_HEADER, verifyStripeSignature } from './signature.ts';

@@ -2,7 +2,7 @@
 // authorization server, scope tiers, and the grant's live status (revocation effective within
 // 60 s because this reads the grant row on every call, never a cache older than that).
 import { jwtVerify, type CryptoKey, type JWK, type JWTPayload, createLocalJWKSet } from 'jose';
-import { SCOPES, type ScopeTier } from '@kesher/ports';
+import { SCOPES, type ScopeTier } from '@zuz/ports';
 import type { Database } from '../db.ts';
 
 export interface AgentPrincipal {

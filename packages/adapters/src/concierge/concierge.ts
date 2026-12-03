@@ -1,7 +1,7 @@
 // Concierge adapters (T-0730): a partner case API (flag concierge.partner) and the day-one email
 // bridge that opens cases by email through a NotifyPort. Case text is untrusted data either way.
 import { createHash } from 'node:crypto';
-import { ConciergeError, IdempotencyStore, type CaseKind, type CaseMessage, type ConciergeCase, type ConciergePort, type NotifyPort } from '@kesher/ports';
+import { ConciergeError, IdempotencyStore, type CaseKind, type CaseMessage, type ConciergeCase, type ConciergePort, type NotifyPort } from '@zuz/ports';
 
 const SLA: Record<CaseKind, number> = { emergency: 5, medical: 5, lost_card: 15, travel: 60, help: 60 };
 

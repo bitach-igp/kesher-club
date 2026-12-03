@@ -3,8 +3,8 @@
 // reason. The funder may hand a key back by patching it again (a funder patch always owns the keys it
 // names; a key the funder stops naming stays locked until released explicitly). Pure functions; the
 // service persists the result and tells the processor.
-import { DomainError, fromWire, type Money } from '@kesher/domain';
-import type { CardControls } from '@kesher/ports';
+import { DomainError, fromWire, type Money } from '@zuz/domain';
+import type { CardControls } from '@zuz/ports';
 
 export const CONTROL_KEYS = ['dailyLimit', 'monthlyLimit', 'blockedMccs', 'allowedCountries', 'atm', 'online', 'agentPurchases'] as const;
 export type ControlKey = (typeof CONTROL_KEYS)[number];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { NotifySimulator } from '@kesher/ports';
-import { conciergeContract } from '@kesher/ports/contracts';
+import { NotifySimulator } from '@zuz/ports';
+import { conciergeContract } from '@zuz/ports/contracts';
 import { EmailBridgeConciergeAdapter, PartnerConciergeAdapter } from './concierge.ts';
 
 function fakePartner() {
@@ -41,15 +41,15 @@ const outageNotify = () => {
   const sim = new NotifySimulator();
   return sim;
 };
-conciergeContract('email-bridge', () => new EmailBridgeConciergeAdapter(outageNotify(), 'help@kesher.example'), {});
+conciergeContract('email-bridge', () => new EmailBridgeConciergeAdapter(outageNotify(), 'help@zuz.example'), {});
 
 describe('concierge adapters', () => {
   it('the email bridge sends one email per case to the help desk, flagged emergency for medical/emergency kinds', async () => {
     const sim = new NotifySimulator();
-    const a = new EmailBridgeConciergeAdapter(sim, 'help@kesher.example', () => new Date('2026-11-01T10:00:00Z'));
+    const a = new EmailBridgeConciergeAdapter(sim, 'help@zuz.example', () => new Date('2026-11-01T10:00:00Z'));
     const c = await a.openCase({ kind: 'medical', memberId: 'm1', summary: 'Hospital in Jerusalem', locale: 'he', phone: '+972501234567' }, 'c-1');
     expect(c.callbackSlaMinutes).toBe(5);
-    expect(sim.sent[0]).toMatchObject({ channel: 'email', to: 'help@kesher.example', template: 'concierge.emergency', category: 'emergency', data: expect.objectContaining({ summary: 'Hospital in Jerusalem', phone: '+972501234567' }) });
+    expect(sim.sent[0]).toMatchObject({ channel: 'email', to: 'help@zuz.example', template: 'concierge.emergency', category: 'emergency', data: expect.objectContaining({ summary: 'Hospital in Jerusalem', phone: '+972501234567' }) });
     await a.addMessage(c.caseId, 'Room 4', 'm-1');
     expect(sim.sent.length).toBe(2);
     expect((await a.getCase(c.caseId)).status).toBe('in_progress');

@@ -5,9 +5,9 @@
 // A platform institution gets a sub-account (own number, or sharing a pooled account). Only admins link, finance and admins read; the
 // flag off answers 404. The provider's own application event maps its id back to OUR institution and ignores one it does not know.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -77,7 +77,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
   pooledHost = new SimulatorHost();
-  const base = { db, market: 'IL' as const, issuer: 'https://api.kesher.example', clock: () => NOW };
+  const base = { db, market: 'IL' as const, issuer: 'https://api.zuz.example', clock: () => NOW };
   const on = new StaticFlags(undefined, { [FLAG]: true });
   main = createApp({ ...base, registry: host.registry, signingKey: await generateSigningKey(), flags: on, usBankingPlatformEntityRef: await platformEntity(host, 'holder_platform_subaccounts Israel Global Pay, LLC') });
   const pooledPlatform = await platformEntity(pooledHost, 'holder_platform_pooled Israel Global Pay, LLC');

@@ -1,7 +1,7 @@
 // A ledger correction (T-0685, REQ-LED-001, REQ-ADM-002): finance proposes reversing one journal, two OTHER finance
 // users approve it (the proposer's own approval never counts), and the second approval posts ONE reversing journal under
 // the key `{approvalId}:reverse`. The ledger stays insert-only: the reversal is a new journal linked by reverses_id.
-import { DomainError, isUuidShape, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, type Currency } from '@zuz/domain';
 import { requireStaff } from '../admin/staff-token.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { Database } from '../db.ts';

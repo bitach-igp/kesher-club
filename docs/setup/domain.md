@@ -6,7 +6,7 @@ is written by the environment roots; the mail and certificate records below are 
 ## Order
 
 1. **Choose and buy the domain.** Nothing in Terraform can do this. Until you pass it, `envs/shared` refuses the
-   `kesher.example` placeholder (and the `.example` root e-mails of the member accounts).
+   `zuz.example` placeholder (and the `.example` root e-mails of the member accounts).
 2. **Apply `envs/shared`** with `-var root_domain=<domain>`, `-var dmarc_report_address=<mailbox>` (see `docs/setup/release.md` step 3).
    It creates the zone and, in it: an SPF record that allows Postmark (`include:spf.mtasv.net`), a DMARC record at `p=none` with
    aggregate reports to your mailbox, the Postmark return-path CNAME (`pm-bounces.<domain>` to `pm.mtasv.net`), and CAA records that

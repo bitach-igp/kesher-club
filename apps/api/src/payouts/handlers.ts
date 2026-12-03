@@ -4,7 +4,7 @@
 // Institution payouts (T-0527, REQ-INS-004): the institution's finance staff pay out of its own account
 // (T-0613), list its payouts, and a second finance member approves or rejects one waiting for them.
 // Another institution's payouts are not found; staff appear by display name only.
-import { DomainError, toWire } from '@kesher/domain';
+import { DomainError, toWire } from '@zuz/domain';
 import { assertNotRestricted } from '../auth/recovery.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';

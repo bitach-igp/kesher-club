@@ -2,16 +2,16 @@
 // ref and opens a case for any break before 06:00 IL. Given a 1-cent difference, an ops case with
 // both amounts exists.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { AccountService } from '@kesher/api/ledger/accounts';
-import { PostgresLedger } from '@kesher/api/ledger/post';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { createApp, type App } from '@kesher/api/app';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { createRegistry } from '@kesher/api/registry';
-import { runLoad } from '@kesher/api/wallet/loads';
-import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingPort, type FundingStatementPort } from '@kesher/ports';
+import { money, uuidv7 } from '@zuz/domain';
+import { AccountService } from '@zuz/api/ledger/accounts';
+import { PostgresLedger } from '@zuz/api/ledger/post';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { createApp, type App } from '@zuz/api/app';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { createRegistry } from '@zuz/api/registry';
+import { runLoad } from '@zuz/api/wallet/loads';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingPort, type FundingStatementPort } from '@zuz/ports';
 import { reportReconBreaks } from '../jobs.ts';
 import { deadlineFor, ReconJob, type PartnerTransaction } from './recon.ts';
 import { FundingStatementSource } from './statement-source.ts';
@@ -119,7 +119,7 @@ describe('ReconJob over the funding flow (T-0684, REQ-LED-004)', () => {
     fdb = await createTestDatabase();
     const { registry, simulators } = createRegistry('sim', fixedClock(NOW.toISOString()) as AdvanceableClock);
     funding = simulators.simulators.funding;
-    app = createApp({ db: fdb, registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+    app = createApp({ db: fdb, registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
   }, 60_000);
   afterAll(async () => fdb.close());
 

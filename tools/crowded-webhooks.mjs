@@ -68,7 +68,7 @@ else if (cmd === 'create') {
   const url = value('url') ?? '';
   if (!receiverOk(url)) die('--url must be https and end in /webhooks/crowded (or /v1/webhooks/crowded); an http://localhost receiver only with --simulator and an http://localhost CROWDED_BASE_URL');
   if (!/^[A-Za-z0-9_\-+/=]{32,128}$/.test(secret)) die('CROWDED_WEBHOOK_SECRET must be 32-128 characters of A-Za-z0-9_-+/=');
-  request = { method: 'POST', path: '/webhooks', body: { url, events: EVENTS, deliveryMode: 'at_least_once', description: 'Kesher receiver', secret } };
+  request = { method: 'POST', path: '/webhooks', body: { url, events: EVENTS, deliveryMode: 'at_least_once', description: 'Zuz receiver', secret } };
 } else {
   const id = value('id') ?? '';
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) die('--id must be a webhook id');

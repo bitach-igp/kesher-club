@@ -76,9 +76,9 @@ in `JOB_EXCLUSIONS` with its reason.
 ## Commands
 
 ```
-pnpm --filter @kesher/worker typecheck
-pnpm --filter @kesher/worker test
-pnpm --filter @kesher/worker start        # needs the environment above
+pnpm --filter @zuz/worker typecheck
+pnpm --filter @zuz/worker test
+pnpm --filter @zuz/worker start        # needs the environment above
 docker build -f apps/worker/Dockerfile .  # from the repository root
 ```
 

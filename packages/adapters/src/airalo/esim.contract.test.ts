@@ -1,9 +1,9 @@
 // AiraloEsimAdapter passes esimContract against the fake Airalo (TST-ESIM-001 / REQ-ESIM-001, T-0710).
 // The same file runs nightly against the Airalo sandbox with AIRALO_SANDBOX_CLIENT_ID/_SECRET.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { esimContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { esimContract } from '@zuz/ports/contracts';
 import { AiraloEsimAdapter } from './esim.ts';
 import { FAKE_AIRALO_FAILING_SKU, FakeAiralo } from './fake-airalo.ts';
 import { decimalToMinor } from './money.ts';

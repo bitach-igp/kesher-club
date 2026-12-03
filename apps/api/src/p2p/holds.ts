@@ -3,7 +3,7 @@
 // money: wallet → pending on the sender's side under `{key}:hold`, so it cannot be spent twice while it
 // waits. A cancel reverses that journal; the release, by the worker when the two hours pass, posts
 // pending(sender) → wallet(recipient) under `{key}:release` and the send settles as any other.
-import { DomainError, type Currency, type Money } from '@kesher/domain';
+import { DomainError, type Currency, type Money } from '@zuz/domain';
 import type { Database, SqlClient } from '../db.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';

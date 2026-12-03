@@ -224,7 +224,7 @@ resource "aws_ecr_repository_policy" "pull" {
 
 resource "aws_route53_zone" "root" {
   name    = var.root_domain
-  comment = "Kesher Club public zone; records are written by env roots through the CI role"
+  comment = "Zuz public zone; records are written by env roots through the CI role"
 }
 
 module "mail_records" {

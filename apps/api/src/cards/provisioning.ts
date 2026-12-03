@@ -4,8 +4,8 @@
 // processor's token.created / token.suspended / token.deleted webhooks keep cards.card_token current,
 // applied at receipt and swept by the worker within its cycle (apps/worker/src/cards/token-events.ts),
 // deduped by event id. The PAN never appears: the payload is opaque material for the processor's SDK.
-import { DomainError } from '@kesher/domain';
-import type { CardIssuingPort } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import type { CardIssuingPort } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { sha256Url } from '../crypto/hash.ts';

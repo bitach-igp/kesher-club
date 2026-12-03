@@ -4,8 +4,8 @@
 // `s:<chapter>` and `s:<chapter>:<account>`. Each key is bound to a hash of its input; personal data is kept only as hashes,
 // never in clear or in an error. Fixtures apply on the first create only; a repeated owner mobile is never refused here. Controls (the vendor's side, for tests): setQuota, credit, setHold, setStatus. Nothing here logs.
 import { createHash } from 'node:crypto';
-import { money } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { money } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { Sequence } from './base.ts';
 import {
   MemberSubAccountError,

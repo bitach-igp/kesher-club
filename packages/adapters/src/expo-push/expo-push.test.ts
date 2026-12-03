@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { notifyContract } from '@kesher/ports/contracts';
+import { notifyContract } from '@zuz/ports/contracts';
 import { ExpoPushNotifyAdapter, render } from './expo-push.ts';
 
 /** In-memory Expo Push API: tickets by token, receipts on request. */

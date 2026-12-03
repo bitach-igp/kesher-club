@@ -1,6 +1,6 @@
 // M04 for a funder's invite (T-0309): who pays, the plan and its price, Accept. Read signed in; a signed-out member
 // signs in or up first and comes back here. Extra states: expired (or cancelled) and already accepted.
-import { format } from '@kesher/domain';
+import { format } from '@zuz/domain';
 import { useEffect, useMemo } from 'react';
 import { useApi } from '../../src/api.ts';
 import { Banner, Button, Card, EmptyState, Screen, Skeleton, Txt } from '../../src/components/index.ts';

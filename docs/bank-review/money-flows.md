@@ -1,6 +1,6 @@
 # Money flows
 
-Every way money moves in Kesher Club, as the code at commit `fb4c6de` books it. Each flow names its
+Every way money moves in Zuz, as the code at commit `fb4c6de` books it. Each flow names its
 sequence diagram (SEQ id, live spec Tab 3 §7), its requirements (REQ ids, Tab 3 §2-3), its ledger
 postings, its idempotency key, the tests that prove it, and the screen recording the desktop request
 `handoff/desktop/T-0912-flow-recordings.md` captures.
@@ -516,7 +516,7 @@ Decided (ADR-014, decision 10): the shekel purse pays first for a merchant in Is
 
 ## 13. Institution withdrawal to its own bank account
 
-An institution's finance staff withdraw shekels from the institution's account at Kesher to the institution's own
+An institution's finance staff withdraw shekels from the institution's account at Zuz to the institution's own
 bank account, verified as held in its registered name. Members have no payout screen; the same rules sit behind
 the API's member payout, which no recording shows.
 
@@ -550,7 +550,7 @@ the API's member payout, which no recording shows.
 
 Source: `apps/api/src/payouts/service.ts:239-252`, `:288`; `apps/api/src/ledger/accounts.ts:69-76`.
 
-Worked example (REC-13, in agorot): Kesher finance records a ₪20,000.00 Masav deposit and a second finance member
+Worked example (REC-13, in agorot): Zuz finance records a ₪20,000.00 Masav deposit and a second finance member
 approves it: +2,000,000. The yeshiva's finance lead withdraws ₪6,000.00 (600,000): it is the account's first payout
 and above 200,000, so it cools off 24 hours with the balance still 2,000,000; it is above 500,000, so a second
 finance member approves it; the `payout` journal posts Dr the yeshiva 600,000, Cr `partner_settlement` 600,000;

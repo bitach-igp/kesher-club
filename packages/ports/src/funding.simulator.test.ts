@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { money, type Money } from '@kesher/domain';
+import { money, type Money } from '@zuz/domain';
 import { type AdvanceableClock, fixedClock } from './base.ts';
 import { FundingError, isFundingCreditPort, isHttpsUrl, isPublicIp } from './funding.ts';
 import { fundingContract, fundingStatementContract } from './funding.contract.ts';

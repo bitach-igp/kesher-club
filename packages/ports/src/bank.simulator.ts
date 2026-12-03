@@ -1,9 +1,9 @@
-// BankPort simulator (T-0618). Kesher's collection account in memory: the panel's `credit` hook lands a credit
+// BankPort simulator (T-0618). Zuz's collection account in memory: the panel's `credit` hook lands a credit
 // (with the remitter text it is given) and answers the bank's signed notification for it; `statement` lists the
 // credits of a value date. Fixtures: a statement for value date 2000-01-01 → PROVIDER_UNAVAILABLE; the
 // signature header `x-sim-signature: sim` is the only valid one. `withhold` lands a credit without its
 // notification, the lost webhook the daily reconciliation is there to catch.
-import { fromWire, toWire, type Money } from '@kesher/domain';
+import { fromWire, toWire, type Money } from '@zuz/domain';
 import { type Clock, fixedClock, Sequence } from './base.ts';
 import { BankError, REMITTER_MAX, type BankPort, type BankRail, type IncomingCredit } from './bank.ts';
 

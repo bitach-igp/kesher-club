@@ -24,7 +24,7 @@ variables {
   ingress = {
     listener_arn          = "arn:aws:elasticloadbalancing:us-east-1:111111111111:listener/app/kesher-test/0000000000000000/0000000000000000"
     alb_security_group_id = "sg-0000000000000000a"
-    host_headers          = ["api.test.kesher.example"]
+    host_headers          = ["api.test.zuz.example"]
     priority              = 10
   }
 }

@@ -1,11 +1,11 @@
-// Institution deposits (T-0614, REQ-INS-007): an institution pays into Kesher's bank account by Masav, wire
-// or ACH, quoting its payment reference. Kesher finance reads the statement and records each transfer
+// Institution deposits (T-0614, REQ-INS-007): an institution pays into Zuz's bank account by Masav, wire
+// or ACH, quoting its payment reference. Zuz finance reads the statement and records each transfer
 // against the institution; a second, different finance member approves it; only then does it post, as a
 // `deposit` transfer settled by its journal: Dr partner_settlement, Cr the institution's own account
 // (T-0613). One statement line is one deposit: the rail and the bank reference are unique among deposits
 // not rejected, so the same line cannot post twice, whoever records it and for whichever institution.
 //
-// The bank feed (T-0618): when Kesher's bank reports an incoming credit (BankPort), a credit quoting exactly one
+// The bank feed (T-0618): when Zuz's bank reports an incoming credit (BankPort), a credit quoting exactly one
 // payment reference that names an institution is recorded here by the feed and posted through the same `post()`,
 // so it is the same transfer and journal keys, and the same uniqueness: a statement line already recorded by hand
 // never posts twice. A bank-verified credit needs no second person; the two-person rule is for lines people type.
@@ -17,8 +17,8 @@
 // naming its `caseId`. The rail, bank reference, amount and value date come from the case, so nothing is retyped
 // (a field given anyway must agree); the credit id is linked through `ops.external_ref`, so the daily statement finds
 // the line recorded; and when the second approver posts it, the case resolves naming the deposit.
-import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
-import { BankError, type BankPort, type IncomingCredit } from '@kesher/ports';
+import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@zuz/domain';
+import { BankError, type BankPort, type IncomingCredit } from '@zuz/ports';
 import type { Approver, ApprovalService } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import { requireStaff, staffActor } from '../admin/staff-token.ts';
@@ -50,20 +50,20 @@ const RAIL_CURRENCIES: Record<Rail, readonly Currency[]> = { masav: ['ILS'], wir
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 /**
- * "KC-7M4QX2HD": what an institution quotes on its transfer so finance can tell whose money arrived. Derived
+ * "ZUZ-7M4QX2HD": what an institution quotes on its transfer so finance can tell whose money arrived. Derived
  * from a hash of the whole id (a UUIDv7's leading digits are its timestamp, shared by ids minted together),
  * in Crockford base 32: no I, L, O or U to misread on a statement.
  */
 export function paymentReference(institutionId: string): string {
-  const h = sha256Buf(`kesher-institution:${institutionId.toLowerCase()}`);
+  const h = sha256Buf(`zuz-institution:${institutionId.toLowerCase()}`);
   let out = '';
   for (let i = 0; i < 8; i++) out += CROCKFORD[h[i]! % 32];
-  return `KC-${out}`;
+  return `ZUZ-${out}`;
 }
 
 /** Every payment reference a remitter's text quotes, normalised and without repeats; a reference is never guessed from a near miss. */
 export function referencesIn(text: string): string[] {
-  const found = text.toUpperCase().match(/KC-[0-9A-HJKMNP-TV-Z]{8}(?![0-9A-Z])/g) ?? [];
+  const found = text.toUpperCase().match(/ZUZ-[0-9A-HJKMNP-TV-Z]{8}(?![0-9A-Z])/g) ?? [];
   return [...new Set(found)];
 }
 
@@ -155,9 +155,9 @@ export class InstitutionDeposits {
   }
 
   /**
-   * A deposit that money already inside Kesher's accounts is behind (T-0653): an institution's US funding by book transfer, or from a pooled
+   * A deposit that money already inside Zuz's accounts is behind (T-0653): an institution's US funding by book transfer, or from a pooled
    * platform account, has no bank credit to wait for. It is recorded pending by the system and goes straight to the deposit path's approval,
-   * where Kesher finance and a second approver post it. Keyed, so a repeat finds the same deposit.
+   * where Zuz finance and a second approver post it. Keyed, so a repeat finds the same deposit.
    */
   async recordSystem(institutionId: string, input: { amount: Money; bankReference: string; note: string }, key: string, now: Date): Promise<InstitutionDeposit> {
     await this.requireOn();
@@ -482,7 +482,7 @@ export class InstitutionDeposits {
   }
 }
 
-/** Kesher finance only: the staff token's `finance` role, acting as a finance approver. */
+/** Zuz finance only: the staff token's `finance` role, acting as a finance approver. */
 const financeActor = (req: Parameters<typeof requireStaff>[0]): Approver => ({ ...staffActor(requireStaff(req, 'finance')), role: 'finance' });
 
 /** /admin/institutions/{id}/deposits and /admin/deposits/{id}/approve|reject (T-0614). */

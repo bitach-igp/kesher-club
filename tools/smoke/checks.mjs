@@ -9,7 +9,7 @@ import { fail, skip, targetUrl } from './lib.mjs';
 export const STATUS_CAPABILITIES = ['wallet', 'card', 'p2p', 'fx', 'payouts'];
 export const CAPABILITY_STATES = ['ok', 'degraded', 'off'];
 /** The header or body field a deployed API may carry its image tag in. The API exposes none today (see docs/setup/deploy.md). */
-export const VERSION_HEADER = 'x-kesher-version';
+export const VERSION_HEADER = 'x-zuz-version';
 
 const join = (origin, path) => `${origin}${path}`;
 

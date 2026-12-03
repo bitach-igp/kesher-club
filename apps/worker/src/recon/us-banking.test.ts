@@ -3,14 +3,14 @@
 // mismatch, an outbound debit with no funding request, a payment for a page we never made); a rerun opens none; a provider page boundary
 // mid-day loses nothing; an outage is retried with back-off and then costs one case for the institution; the flag off asks the provider nothing.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { fixedClock, InstitutionBankingError, type AdvanceableClock, type InstitutionBankingPort } from '@kesher/ports';
-import { createApp, type App } from '@kesher/api/app';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { createRegistry } from '@kesher/api/registry';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { decideKyb } from '@kesher/api/test-institution';
+import { money, uuidv7 } from '@zuz/domain';
+import { fixedClock, InstitutionBankingError, type AdvanceableClock, type InstitutionBankingPort } from '@zuz/ports';
+import { createApp, type App } from '@zuz/api/app';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { createRegistry } from '@zuz/api/registry';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { decideKyb } from '@zuz/api/test-institution';
 import { israelDayStart, previousIsraelDay, UsBankingRecon } from './us-banking.ts';
 
 let db: TestDatabase;
@@ -33,7 +33,7 @@ const job = (flagOn = true, clock = () => RUN, sleep: (ms: number) => Promise<vo
 beforeAll(async () => {
   db = await createTestDatabase();
   host = createRegistry('sim', fixedClock('2026-11-01T09:00:00Z') as AdvanceableClock).simulators;
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => RUN, flags: new StaticFlags(undefined, { 'institutions.usBanking': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => RUN, flags: new StaticFlags(undefined, { 'institutions.usBanking': true }) });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Reconciled School', 'IL')`, [INST]);
   await decideKyb(db, INST);
   await app.services.usBanking.link(INST, ACTOR, { holder: 'institution', usEntity: { legalName: 'American Friends of Reconciled School', ein: '12-3456789' } }, 'recon-link-0001', '198.51.100.4', RUN);
@@ -88,12 +88,12 @@ describe('the nightly US banking reconciliation (TST-INS-026, T-0654)', () => {
     sim().post(entityRef, 'debit', money(7_700n, 'USD'), 'ACH to a stranger');
     const quote = uuidv7(RUN);
     await db.query(`insert into org.us_funding_quote (id, institution_id, amount_minor, fee_minor, currency, expires_at, created_by, created_at) values ($1, $2, 90000, 0, 'USD', $3, $4, $3)`, [quote, INST, RUN, ACTOR]);
-    await db.query(`insert into org.us_funding_request (id, institution_id, idempotency_key, quote_id, holder, amount_minor, currency, reference, requested_by, created_at) values ($1, $2, 'recon-fund-01', $3, 'institution', 90000, 'USD', 'KC-RECON001', $4, $5)`, [uuidv7(RUN), INST, quote, ACTOR, RUN]);
-    await db.query(`insert into org.us_funding_event (id, request_id, kind, payload, at) select $1, id, 'sending', '{}', $2 from org.us_funding_request where reference = 'KC-RECON001'`, [uuidv7(RUN), RUN]);
-    sim().post(entityRef, 'debit', money(90_000n, 'USD'), 'ACH KC-RECON001 funding');
-    // The KC- reference is public: the same text on a debit of another amount, or a second debit of the same amount, is not explained by that one request.
-    sim().post(entityRef, 'debit', money(5_000_000n, 'USD'), 'memo KC-RECON001');
-    sim().post(entityRef, 'debit', money(90_000n, 'USD'), 'again KC-RECON001');
+    await db.query(`insert into org.us_funding_request (id, institution_id, idempotency_key, quote_id, holder, amount_minor, currency, reference, requested_by, created_at) values ($1, $2, 'recon-fund-01', $3, 'institution', 90000, 'USD', 'ZUZ-RECON001', $4, $5)`, [uuidv7(RUN), INST, quote, ACTOR, RUN]);
+    await db.query(`insert into org.us_funding_event (id, request_id, kind, payload, at) select $1, id, 'sending', '{}', $2 from org.us_funding_request where reference = 'ZUZ-RECON001'`, [uuidv7(RUN), RUN]);
+    sim().post(entityRef, 'debit', money(90_000n, 'USD'), 'ACH ZUZ-RECON001 funding');
+    // The ZUZ- reference is public: the same text on a debit of another amount, or a second debit of the same amount, is not explained by that one request.
+    sim().post(entityRef, 'debit', money(5_000_000n, 'USD'), 'memo ZUZ-RECON001');
+    sim().post(entityRef, 'debit', money(90_000n, 'USD'), 'again ZUZ-RECON001');
 
     const first = await job().run(RUN);
     expect(first).toMatchObject({ institutions: 1, clean: 0, breaks: 6 });

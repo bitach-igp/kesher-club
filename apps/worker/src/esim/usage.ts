@@ -1,9 +1,9 @@
 // eSIM usage polling (T-0712, REQ-ESIM-003): low data (under 20% left) and expiry (3 days)
 // trigger one notification each per eSIM, through the NotifyPort with the member's push token.
 // Given usage 81%, one push. Polling is per fulfilled order; each threshold fires once.
-import { uuidv7 } from '@kesher/domain';
-import type { EsimPort, Market, NotifyPort } from '@kesher/ports';
-import type { Database } from '@kesher/api/db';
+import { uuidv7 } from '@zuz/domain';
+import type { EsimPort, Market, NotifyPort } from '@zuz/ports';
+import type { Database } from '@zuz/api/db';
 
 export const LOW_DATA_THRESHOLD_PCT = 20;
 export const EXPIRY_WARNING_DAYS = 3;

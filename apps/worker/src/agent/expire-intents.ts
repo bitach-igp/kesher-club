@@ -3,7 +3,7 @@
 // agree. An intent whose money already started under `intent:{id}` (an approval that crashed before its
 // status write) is the member's approval and is marked so, never expired. A repeat finds nothing left to
 // do; the API also hides and refuses intents past their time, so a lost cycle only delays the record.
-import type { IntentService } from '@kesher/api/intents/service';
+import type { IntentService } from '@zuz/api/intents/service';
 
 export const EXPIRE_INTENTS_CYCLE_MS = 15 * 60_000;
 

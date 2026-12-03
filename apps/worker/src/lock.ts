@@ -8,12 +8,12 @@
 // never money. A `market` job's lock is scoped by market: the IL and US workers share one database, and
 // the IL load sweep must not make the US one skip. A `club` job's lock is one for the whole club.
 import { createHash } from 'node:crypto';
-import type { SqlClient } from '@kesher/api/db';
+import type { SqlClient } from '@zuz/api/db';
 import type { JobLock } from './scheduler.ts';
 
 /** A signed 64-bit key from the scope and job name, so the lock space is ours and not Postgres's `hashtext`. */
 export function lockKey(scope: string, name: string): bigint {
-  return createHash('sha256').update(`kesher-job:${scope}:${name}`).digest().readBigInt64BE(0);
+  return createHash('sha256').update(`zuz-job:${scope}:${name}`).digest().readBigInt64BE(0);
 }
 
 /** One runner per `market` job per market, and one per `club` job in the whole club. */

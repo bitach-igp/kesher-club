@@ -1,7 +1,7 @@
 // eSIM view model for M26 plans, M27 install and M28 usage (T-0713, REQ-ESIM-001). Buying is an
 // add-on order (T-0711) charged to the wallet or covered by the monthly credit (REQ-ESIM-002).
-import { fromWire, zero, type Money } from '@kesher/domain';
-import type { EsimUsage } from '@kesher/ports';
+import { fromWire, zero, type Money } from '@zuz/domain';
+import type { EsimUsage } from '@zuz/ports';
 import { errorIs, type AddonOrder, type CatalogueItem, type ClubApi, type EsimUsageApi } from '../../src/api.ts';
 import { supportsOneTapInstall, type Device } from '../../src/device.ts';
 import type { CopyKey } from '../../src/i18n.ts';

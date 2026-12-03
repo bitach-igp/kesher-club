@@ -6,8 +6,8 @@
 // Controls (the vendor's side, for tests): fundHome, credit, setStatus, losePaymentAnswer, pendingPayment, advance; read-only:
 // homeBalance, homeRows. A move is applied the moment it is accepted (a `pending` one too); the hold is always zero. Nothing here logs.
 import { createHmac, randomBytes } from 'node:crypto';
-import { money } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { money } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { type AdvanceableClock, type Clock, fixedClock, Sequence } from './base.ts';
 import {
   MemberAccountError,

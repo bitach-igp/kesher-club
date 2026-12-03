@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { notifyContract } from '@kesher/ports/contracts';
-import type { Notification } from '@kesher/ports';
+import { notifyContract } from '@zuz/ports/contracts';
+import type { Notification } from '@zuz/ports';
 import { EumSmsNotifyAdapter, smsSegments, type EumSmsTemplates } from './eum-sms.ts';
 import { createEumSmsClient, eumSmsSdkClient, wrapEumSms, type EumSmsClientLike, type EumSmsSendInput } from './client.ts';
 
@@ -87,9 +87,9 @@ describe('EumSmsNotifyAdapter', () => {
     const without = make();
     await without.adapter.send(n(), 'key-noconf-12');
     expect('ConfigurationSetName' in without.calls[0]!).toBe(false);
-    const withSet = make({ configurationSet: 'kesher-sms-events' });
+    const withSet = make({ configurationSet: 'zuz-sms-events' });
     await withSet.adapter.send(n(), 'key-conf-12345');
-    expect(withSet.calls[0]!.ConfigurationSetName).toBe('kesher-sms-events');
+    expect(withSet.calls[0]!.ConfigurationSetName).toBe('zuz-sms-events');
   });
 
   it('delivers a Hebrew body to the client unmodified, and leaves untrusted data as plain text', async () => {

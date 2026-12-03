@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PORTS } from '@kesher/ports';
+import { PORTS } from '@zuz/ports';
 import { memoryAdminData } from '../data/memory.ts';
 import { AdminDataError } from '../data/types.ts';
 import { providerRows } from './bindings.ts';

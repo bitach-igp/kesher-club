@@ -1,7 +1,7 @@
 // Compliance alerts (T-0908, REQ-CMP-001): ops.case rows of the monitoring kinds, read as a queue and
 // decided with a disposition. The rules that open them are T-0909 (worker); the recon job already
 // opens recon_break cases. A payload may quote member or merchant text: it is returned as text.
-import { DomainError, isUuidShape } from '@kesher/domain';
+import { DomainError, isUuidShape } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { iso } from '../dates.ts';

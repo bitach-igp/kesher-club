@@ -3,8 +3,8 @@
 // reserved 555-01xx range. A persona's key derives everything else (device id, passkey, idempotency keys),
 // so a second seed run finds the first run's people instead of making new ones.
 // Browser-safe (the member app's development build imports it for its persona picker, T-0033): no
-// `node:` imports, and the passkey comes from @kesher/ports/seeded, which is WebCrypto only.
-import { SeededPasskey } from '@kesher/ports/seeded';
+// `node:` imports, and the passkey comes from @zuz/ports/seeded, which is WebCrypto only.
+import { SeededPasskey } from '@zuz/ports/seeded';
 
 export type Market = 'US' | 'IL';
 export type Currency = 'USD' | 'ILS';
@@ -48,7 +48,7 @@ export const PERSONAS: readonly Persona[] = [
  */
 export const INSTITUTION = {
   key: 'yeshiva',
-  name: 'Yeshivat Kesher (demo)',
+  name: 'Yeshivat Zuz (demo)',
   market: 'IL' as Market,
   /** Simulator identity-provider subjects (apps/simulators/src/oidc.ts): Ada proposes, Abe approves. */
   admins: ['staff-admin-1', 'staff-admin-2'] as const,
@@ -77,9 +77,9 @@ export const INSTITUTION = {
 } as const;
 
 /**
- * The demo's add-on price rule (T-0929), set through the admin API by two Kesher finance staff, as production would:
+ * The demo's add-on price rule (T-0929), set through the admin API by two Zuz finance staff, as production would:
  * 25% on the eSIM vendor's cost for the simulator's Israel plans, rounded up to .99. Illustrative only; the real
- * margin is Kesher finance's to set in A05.
+ * margin is Zuz finance's to set in A05.
  */
 export const DEMO_PRICE_RULE = {
   kind: 'esim',
@@ -90,15 +90,15 @@ export const DEMO_PRICE_RULE = {
   roundTo99: true,
   priority: 100,
   reason: 'Demo: 25% on cost for the simulator\'s Israel eSIM plans (illustrative; not a real margin)',
-  /** Kesher's two finance staff in the simulator identity provider (apps/simulators/src/oidc.ts). */
+  /** Zuz's two finance staff in the simulator identity provider (apps/simulators/src/oidc.ts). */
   proposer: 'staff-finance-1',
   approver: 'staff-finance-2',
 } as const;
 
 /**
  * The demo's plans (T-0933), one per market in its own currency, proposed and approved through the admin API by two
- * Kesher finance staff as production would (T-0932). The codes and names say demo and the prices are placeholders:
- * the real prices are Kesher finance's to enter in A13 (decision 5). No P2P limit is named, so members keep the
+ * Zuz finance staff as production would (T-0932). The codes and names say demo and the prices are placeholders:
+ * the real prices are Zuz finance's to enter in A13 (decision 5). No P2P limit is named, so members keep the
  * platform's own.
  */
 export const DEMO_PLANS = [

@@ -6,7 +6,7 @@
 //   sit in two institutions. A repeat of the same link is a no-op.
 // - Insert-only: unlink sets `unlinked_at`; a later link is a new row. The grants allow nothing else.
 // - Every link and unlink writes an audit row. The subject is not copied into it, only the party and institution.
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { Database } from '../db.ts';
 import { iso } from '../dates.ts';

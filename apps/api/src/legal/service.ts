@@ -2,7 +2,7 @@
 // rule. Versions and consents are insert-only (grants); a material version published after a
 // party's last consent puts that document on the re-accept sheet (Tab 2 legal pages).
 import { createHash } from 'node:crypto';
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
 
 export type DocKey = 'terms' | 'privacy' | 'cardholder' | 'esim' | 'insurance' | 'p2p' | 'funder';

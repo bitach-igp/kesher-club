@@ -23,8 +23,8 @@
 // `runLoad` is the deterministic workflow body, pure over `LoadActivities`, so Temporal (ADR-002) can
 // host it unchanged; `LoadService` is both the activities and the HTTP-facing entry. The vendor's
 // client secret leaves in the response and is never stored or logged.
-import { DomainError, fromWire, toWire, type Currency, type Posting } from '@kesher/domain';
-import { FundingError, type FundingAccountPort, type FundingCreditPort, type FundingPort, type Load as VendorLoad } from '@kesher/ports';
+import { DomainError, fromWire, toWire, type Currency, type Posting } from '@zuz/domain';
+import { FundingError, type FundingAccountPort, type FundingCreditPort, type FundingPort, type Load as VendorLoad } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import type { Database } from '../db.ts';
@@ -47,7 +47,7 @@ import {
 } from './load-workflow.ts';
 
 // The public surface of this file is unchanged (T-0764): what moved to load-workflow.ts and load-model.ts is re-exported by name, so every
-// importer, the worker through `@kesher/api/wallet/loads` included, keeps importing from here.
+// importer, the worker through `@zuz/api/wallet/loads` included, keeps importing from here.
 export { ACH_FLAG, applyVendorState, FUNDING_PROVIDER, HELD_RECHECK_MS, HOLD_JOURNAL_KIND, INSTITUTION_DEPOSIT_JOURNAL_KIND, LOAD_JOURNAL_KIND, LOAD_METHODS, PURSE_CURRENCIES, RELEASE_JOURNAL_KIND, runLoad, WALLET_FLAG };
 export type { LoadActivities, LoadInput, LoadRun, LoadState, LoadView };
 export { loadState };

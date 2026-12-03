@@ -1,5 +1,5 @@
 import type { SqlClient } from '../db.ts';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 
 export interface NewCase {
   kind: string;

@@ -1,4 +1,4 @@
-// @kesher/adapters: vendor adapters behind the ports of @kesher/ports (constitution art. 1).
+// @zuz/adapters: vendor adapters behind the ports of @zuz/ports (constitution art. 1).
 // One folder per vendor; each adapter passes its port's contract suite against an in-memory fake
 // of the vendor API on every PR and against the vendor sandbox nightly.
 export * from './stripe/index.ts';

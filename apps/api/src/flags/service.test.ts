@@ -1,7 +1,7 @@
 // TST-ADM-002: flipping a money flag or provider binding needs two distinct admins. Given one
 // approval, the flag is unchanged.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { ApprovalService } from '../approvals/service.ts';
 import { AuditService } from '../audit/service.ts';
 import { simulatorFlagViolations } from '../config.ts';

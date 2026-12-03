@@ -3,7 +3,7 @@
 // the member keeps their money; a retry keeps its key; a cancelled one reads "Ends on {date}" in both languages;
 // refusals read as sentences.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { FunderApi, MembershipRow } from '../../src/api.ts';
 import { COPY, t } from '../../src/i18n.ts';
 import { createBillingModel, dateText, lineOf, refusal } from './billing.model.ts';

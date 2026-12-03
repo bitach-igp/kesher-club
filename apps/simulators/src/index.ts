@@ -1,6 +1,6 @@
-// @kesher/simulators entry point (T-0009): `node --experimental-strip-types apps/simulators/src/index.ts`
-// (or `pnpm --filter @kesher/simulators start`). Refuses to boot outside local/preview/test.
-import { loadConfig, defineConfig } from '@kesher/domain';
+// @zuz/simulators entry point (T-0009): `node --experimental-strip-types apps/simulators/src/index.ts`
+// (or `pnpm --filter @zuz/simulators start`). Refuses to boot outside local/preview/test.
+import { loadConfig, defineConfig } from '@zuz/domain';
 import { z } from 'zod';
 import { SimulatorHost } from './host.ts';
 import { createServer } from './server.ts';

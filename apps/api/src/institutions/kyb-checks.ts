@@ -4,8 +4,8 @@
 // so an outage halfway through records nothing. Behind `institutions.kyb.checks`: a simulator's "clear" must
 // never count as evidence in production, so until a vendor is bound and the flag is on, compliance records
 // checks by hand (T-0620).
-import { DomainError } from '@kesher/domain';
-import { KybError, type EntityLookup, type ExemptStatus, type KybMarket, type KybPort, type ScreeningResult } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { KybError, type EntityLookup, type ExemptStatus, type KybMarket, type KybPort, type ScreeningResult } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import type { CheckKind, CheckResult, InstitutionKyb, KybRecord } from './kyb.ts';

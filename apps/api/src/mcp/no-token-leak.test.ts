@@ -7,9 +7,9 @@
 // own service credential; and nothing may reach the real network.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SignJWT, exportJWK, generateKeyPair, type CryptoKey } from 'jose';
-import { money, uuidv7 } from '@kesher/domain';
-import { AuthSimulator, CardIssuingSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type NotifyPort } from '@kesher/ports';
-import { AiraloEsimAdapter, ExpoPushNotifyAdapter, FakeAiralo, PostmarkNotifyAdapter, TwilioNotifyAdapter } from '@kesher/adapters';
+import { money, uuidv7 } from '@zuz/domain';
+import { AuthSimulator, CardIssuingSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type NotifyPort } from '@zuz/ports';
+import { AiraloEsimAdapter, ExpoPushNotifyAdapter, FakeAiralo, PostmarkNotifyAdapter, TwilioNotifyAdapter } from '@zuz/adapters';
 import { InMemoryIdentityRepository } from '../auth/repository.ts';
 import { OtpService } from '../auth/otp.ts';
 import { PasskeyService } from '../auth/passkeys.ts';
@@ -26,8 +26,8 @@ import { McpTokenValidator } from './auth.ts';
 import { McpGateway } from './gateway.ts';
 import { TOOLS, type ToolContext } from './tools/registry.ts';
 
-const RESOURCE = 'https://api.kesher.example/mcp';
-const AS = 'https://auth.kesher.example';
+const RESOURCE = 'https://api.zuz.example/mcp';
+const AS = 'https://auth.zuz.example';
 const CLIENT = 'https://assistant.example/.well-known/oauth-client';
 const PHONE = '+972501234567';
 const CREDENTIALS = {
@@ -101,7 +101,7 @@ beforeAll(async () => {
   const repo = new InMemoryIdentityRepository();
   const authPort = new AuthSimulator(clock);
   const otp = new OtpService(authPort, repo, clock);
-  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
   const passkeys = new PasskeyService(authPort, repo, tokens, clock, otp);
   const stepUp = new StepUpService(authPort, repo, clock);
   const started = await otp.start({ phone: PHONE, locale: 'he' });
@@ -136,7 +136,7 @@ beforeAll(async () => {
   const esim = new AiraloEsimAdapter({ ...CREDENTIALS.airalo, fetch: recording('airalo', fakeAiralo.fetch, log), clock });
   const sms: NotifyPort = new TwilioNotifyAdapter({ ...CREDENTIALS.twilio, from: { sms: '+12025550100' }, templates: { 'agent.intent': { en: 'Your assistant proposed {{kind}}; approve in the app', he: 'העוזר הציע {{kind}}; אשרו באפליקציה' } }, fetch: recording('twilio', fakeTwilio(), log) });
   const push: NotifyPort = new ExpoPushNotifyAdapter({ ...CREDENTIALS.expo, templates: { 'agent.intent': { title: { en: 'Approval needed', he: 'נדרש אישור' }, body: { en: '{{kind}} waits for you', he: '{{kind}} מחכה לאישור' } } }, fetch: recording('expo', fakeExpo(), log) });
-  const email: NotifyPort = new PostmarkNotifyAdapter({ ...CREDENTIALS.postmark, from: 'club@kesher.example', templates: { 'agent.intent': { en: 'agent-intent-en', he: 'agent-intent-he' } }, fetch: recording('postmark', fakePostmark(), log) });
+  const email: NotifyPort = new PostmarkNotifyAdapter({ ...CREDENTIALS.postmark, from: 'club@zuz.example', templates: { 'agent.intent': { en: 'agent-intent-en', he: 'agent-intent-he' } }, fetch: recording('postmark', fakePostmark(), log) });
   const cards = new CardIssuingSimulator(clock);
   const { cardholderId } = await cards.createCardholder({ partyId: member, kycSessionId: 'kyc_ok' }, `ch:${member}`);
   const card = await cards.issueCard({ cardholderId, type: 'virtual', controls: { blockedMccs: [], atm: false, online: true, agentPurchases: 'off' } }, `card:${member}`);

@@ -32,8 +32,8 @@
 //   money on hold is never credited. `CrowdedFunding.getLoad` reads an ACH `succeeded` once its hold date has passed (T-0745), so
 //   the caller (T-0705) credits it after that date and not before.
 // - Errors: fixed text, never vendor text, a name, a mobile or an url.
-import { money, type Money } from '@kesher/domain';
-import { FundingError, MirrorError, type CreditResult, type LoadStatus, type MirrorLeg, type MirrorLegResult, type MirrorPort } from '@kesher/ports';
+import { money, type Money } from '@zuz/domain';
+import { FundingError, MirrorError, type CreditResult, type LoadStatus, type MirrorLeg, type MirrorLegResult, type MirrorPort } from '@zuz/ports';
 import { bookWireKey } from './book.ts';
 import { CrowdedApiError, CrowdedTransportError, type CrowdedClient } from './client.ts';
 import type { KeyLedger } from './institution-banking.ts';

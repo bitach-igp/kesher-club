@@ -3,7 +3,7 @@
 // nothing here knows about sockets. Secrets arrive through the config loader (T-0004).
 import { validateOrgIdpConfig } from './institutions/org-idp-config.ts';
 import type { Database } from './db.ts';
-import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market } from '@kesher/ports';
+import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market } from '@zuz/ports';
 import { ok, requireIdempotencyKey, requirePrincipal, requireRole, route, type Handler, type HttpRequest } from './http.ts';
 import { authHandlers, bearerMiddleware } from './auth/handlers.ts';
 import { adminHandlers } from './admin/handlers.ts';
@@ -122,7 +122,7 @@ import { simulatorVerifier } from './webhooks/verify.ts';
 import { OutboundEventsService, webhookHandlers } from './events/outbound.ts';
 import { ROUTES, type HandlerTable } from './routes.ts';
 import { randomBytes } from 'node:crypto';
-import { toWire, DomainError, Secret, stdoutMetrics, type Currency } from '@kesher/domain';
+import { toWire, DomainError, Secret, stdoutMetrics, type Currency } from '@zuz/domain';
 import { createPiiCipher, type PiiCipher } from './crypto/pii.ts';
 
 export interface AppOptions {
@@ -147,7 +147,7 @@ export interface AppOptions {
   crowdedMemberChapterId?: string;
   /** The platform company's provider entity for institutions that bank under it (T-0650), set up and approved by ops. */
   usBankingPlatformEntityRef?: string;
-  /** The provider's saved counterparty for Kesher's US collection account, for an institution's ACH funding (T-0653); set up by ops. */
+  /** The provider's saved counterparty for Zuz's US collection account, for an institution's ACH funding (T-0653); set up by ops. */
   usCollectionCounterpartyRef?: string;
   /** The one web origin that may read the public request-link preview from a browser (T-1109, CORS). Unset: no CORS header. */
   requestLinkWebOrigin?: string;
@@ -157,14 +157,14 @@ export interface AppOptions {
   qualificationBases?: readonly string[];
   /** Per currency, the send amount (minor units) from which `recipientContext` is required while `phase1.recipientContext` is on (T-1105). Unset: always optional. */
   recipientContextThresholds?: Partial<Record<Currency, bigint>>;
-  /** The provider's id of Kesher's US collection account, for a book transfer from a platform sub-account (T-0653). */
+  /** The provider's id of Zuz's US collection account, for a book transfer from a platform sub-account (T-0653). */
   usCollectionAccountRef?: string;
   /**
    * The process's PII cipher (T-0024): main.ts and the demo pass theirs, so what one process seals another opens.
    * Defaults to one with throwaway keys, which suits a test: nothing it seals outlives the process.
    */
   pii?: PiiCipher;
-  /** The MCP authorization server (T-1014, ADR-009). The resource defaults to {issuer}/mcp, consent to the app's kesher://connect link. */
+  /** The MCP authorization server (T-1014, ADR-009). The resource defaults to {issuer}/mcp, consent to the app's zuz://connect link. */
   oauth?: { resource?: string; consentUrl?: string };
   /** The client-metadata fetch (T-1003): DNS and fetch. Tests inject both; the defaults are the network's. */
   cimd?: { resolve: Resolver; fetch: Fetcher };
@@ -326,7 +326,7 @@ function buildServices(o: AppOptions) {
   const recipientProfile = new RecipientProfileService({ db: o.db, pii, flags });
   const qualification = new QualificationService({ db: o.db, pii, flags, audit, profiles: recipientProfile, ...(o.qualificationBases ? { bases: o.qualificationBases } : {}) });
   const recipients = new RecipientLookup({ identity, kyc, names: displayNames });
-  const oauthConfig: OAuthConfig = { issuer: o.issuer, resource: o.oauth?.resource ?? `${o.issuer.replace(/\/$/, '')}/mcp`, consentUrl: o.oauth?.consentUrl ?? 'kesher://connect' };
+  const oauthConfig: OAuthConfig = { issuer: o.issuer, resource: o.oauth?.resource ?? `${o.issuer.replace(/\/$/, '')}/mcp`, consentUrl: o.oauth?.consentUrl ?? 'zuz://connect' };
   const cimd = new CimdRegistry(o.db, o.cimd?.resolve ?? (async (host) => (await lookup(host, { all: true })).map((a) => a.address)), o.cimd?.fetch ?? ((url, init) => fetch(url, init)), clock.now);
   const authorize = new AuthorizeService(o.db, cimd, oauthConfig);
   const consent = new ConsentService(o.db, audit, oauthConfig);
@@ -408,7 +408,7 @@ export function createApp(o: AppOptions): App {
       await requireStepUp(s.stepUp, req);
       if (!(await s.flags.isOn('billing.stripe'))) throw new DomainError('FEATURE_OFF', 'Memberships are not on sale yet');
       const b = req.body as { memberPartyId: string; planCode: string; termMonths?: number; funderEmail?: string };
-      const m = await s.memberships.createForCaller({ idempotencyKey: requireIdempotencyKey(req), callerPartyId: p.partyId, memberPartyId: b.memberPartyId, funderEmail: b.funderEmail ?? `party:${p.partyId}@members.kesher.example`, planCode: b.planCode, ...(b.termMonths !== undefined ? { termMonths: b.termMonths } : {}) }, req.now);
+      const m = await s.memberships.createForCaller({ idempotencyKey: requireIdempotencyKey(req), callerPartyId: p.partyId, memberPartyId: b.memberPartyId, funderEmail: b.funderEmail ?? `party:${p.partyId}@members.zuz.example`, planCode: b.planCode, ...(b.termMonths !== undefined ? { termMonths: b.termMonths } : {}) }, req.now);
       return { status: 201, body: membershipBody(m) };
     }),
     listMemberships: route(async (req) => {

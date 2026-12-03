@@ -1,7 +1,7 @@
 // The member app's build-time configuration (T-0033). Expo inlines each `process.env.EXPO_PUBLIC_*` it
 // finds spelled out in full, so `buildEnv()` names both keys literally and nothing else reads them.
 // A bad value fails the bundle's start with a ConfigError that names the key, never the value.
-import { APP_ENVS, ConfigError } from '@kesher/domain';
+import { APP_ENVS, ConfigError } from '@zuz/domain';
 
 export type AppEnv = (typeof APP_ENVS)[number];
 

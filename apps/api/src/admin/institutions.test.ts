@@ -5,8 +5,8 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { Secret, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { Secret, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
@@ -41,7 +41,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', staffJwks: [jwk], clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW });
   await app.services.identity.createUser({ partyId: MIRIAM, phone: '+972501110001', status: 'active', roles: ['member'], createdAt: NOW.toISOString() });
   await app.services.identity.createUser({ partyId: YOSEF, phone: '+972501110002', status: 'active', roles: ['member'], createdAt: NOW.toISOString() });
 }, 60_000);
@@ -52,11 +52,11 @@ describe('admins onboard institutions and staff (T-0924, TST-ADM-004)', () => {
 
   it('creates an institution once per key, audited; a member token is refused', async () => {
     const a = await staffToken('admin-a');
-    const body = { name: 'Yeshivat Har Kesher', market: 'IL', reason: 'Signed the pilot agreement' };
+    const body = { name: 'Yeshivat Har Zuz', market: 'IL', reason: 'Signed the pilot agreement' };
     const r = await call('POST', '/v1/admin/institutions', { body, token: a, key: 'onboard-yeshiva-1' });
     expect(r.status).toBe(201);
     yeshiva = (r.body as { id: string }).id;
-    expect(r.body).toMatchObject({ name: 'Yeshivat Har Kesher', market: 'IL', activeStaff: 0 });
+    expect(r.body).toMatchObject({ name: 'Yeshivat Har Zuz', market: 'IL', activeStaff: 0 });
     const again = await call('POST', '/v1/admin/institutions', { body, token: a, key: 'onboard-yeshiva-1' });
     expect((again.body as { id: string }).id).toBe(yeshiva);
     expect((await call('POST', '/v1/admin/institutions', { body: { ...body, name: 'Other' }, token: a, key: 'onboard-yeshiva-1' })).status).toBe(409);
@@ -102,7 +102,7 @@ describe('admins onboard institutions and staff (T-0924, TST-ADM-004)', () => {
     // The institution console's landing (T-0608): her institution and role, only once her token carries it.
     expect((await call('GET', '/v1/me/institution', { token: before })).status).toBe(403);
     const mine = await call('GET', '/v1/me/institution', { token: await signIn(MIRIAM) });
-    expect(mine.body).toEqual({ institution: { id: yeshiva, name: 'Yeshivat Har Kesher', market: 'IL' }, role: 'finance', paymentReference: paymentReference(yeshiva) });
+    expect(mine.body).toEqual({ institution: { id: yeshiva, name: 'Yeshivat Har Zuz', market: 'IL' }, role: 'finance', paymentReference: paymentReference(yeshiva) });
     // The token from before the grant still carries only `member`; the next sign-in carries the role.
     expect((await call('GET', `/v1/institutions/${yeshiva}/collections?month=2026-11`, { token: before })).status).toBe(403);
     expect((await call('GET', `/v1/institutions/${yeshiva}/collections?month=2026-11`, { token: await signIn(MIRIAM) })).status).toBe(200);

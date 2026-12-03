@@ -43,7 +43,7 @@ export class Secret {
   }
 }
 
-const SECRET_MARK = Symbol('kesher.secret');
+const SECRET_MARK = Symbol('zuz.secret');
 
 /** A required secret: non-empty string, wrapped so it cannot leak through logs. Never has a default. */
 export function secret() {

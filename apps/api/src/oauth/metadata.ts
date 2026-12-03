@@ -1,6 +1,6 @@
 // Authorization server metadata (T-1014, RFC 8414, ADR-009): what an assistant reads to find the endpoints.
 // S256 only, public clients only (no secret), clients identified by their metadata document (REQ-AGT-003).
-import { SCOPES } from '@kesher/ports';
+import { SCOPES } from '@zuz/ports';
 import type { OAuthConfig } from './authorize.ts';
 
 export function authorizationServerMetadata(cfg: Pick<OAuthConfig, 'issuer'>): Record<string, unknown> {

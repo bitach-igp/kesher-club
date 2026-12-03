@@ -1,5 +1,5 @@
 // Institution credit limits (T-0616, REQ-INS-008): an institution may pay allowances on credit, down to minus
-// the limit Kesher set on purpose for that currency, and no further. A limit is ₪0 / $0 until one admin
+// the limit Zuz set on purpose for that currency, and no further. A limit is ₪0 / $0 until one admin
 // proposes one and a second, different admin approves it (approval kind `credit_limit`); each approved limit
 // is a new row in ops.institution_credit_limit, audited, never an update.
 //
@@ -9,7 +9,7 @@
 // unpaid remainder reserved. Payouts (T-0527) never use the limit: credit pays students, not suppliers.
 // Credit also waits on the institution's KYB (T-0621): a limit is set, and drawn, only while the decision is
 // `approved`; under `approved_with_limits` the drawable limit is zero.
-import { DomainError, format, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
+import { DomainError, format, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@zuz/domain';
 import type { ApprovalRequest, ApprovalService, Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import { approvalBody } from '../admin/handlers.ts';

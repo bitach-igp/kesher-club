@@ -5,9 +5,9 @@
 // access_denied with the state; with mcp.enabled off, 404.
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -19,7 +19,7 @@ import { codeHash } from './consent.ts';
 let db: TestDatabase;
 let app: App;
 const NOW = new Date('2026-11-10T09:00:00Z');
-const ISSUER = 'https://api.kesher.example';
+const ISSUER = 'https://api.zuz.example';
 const CLIENT = 'https://assistant.example/oauth/client.json';
 const REDIRECT = 'https://assistant.example/oauth/callback';
 const challenge = createHash('sha256').update(randomBytes(32).toString('base64url')).digest('base64url');
@@ -55,7 +55,7 @@ const call = (who: { access: string; stepUp?: string }, method: string, url: str
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: ISSUER, clock: () => NOW, oauth: { consentUrl: 'https://app.kesher.example/connect' }, cimd: { resolve, fetch: fetchDoc }, flags: new StaticFlags(undefined, { 'mcp.enabled': true }) });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: ISSUER, clock: () => NOW, oauth: { consentUrl: 'https://app.zuz.example/connect' }, cimd: { resolve, fetch: fetchDoc }, flags: new StaticFlags(undefined, { 'mcp.enabled': true }) });
   people.dana = await person('+972501250001');
   people.avi = await person('+972501250002');
 }, 60_000);

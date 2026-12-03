@@ -66,7 +66,7 @@ jobs:
             echo "|---|---|---|---|"
             jq -r '.metrics | "| \(.http_req_duration["p(95)"]) | \(.http_req_duration["p(99)"]) | \(.http_req_failed.value) | \(.http_reqs.count) |"' loadtest-summary.json
             echo
-            echo "Cross-check the server side: CloudWatch namespace Kesher, metric jit.decision_ms (p99) and jit.error (average) for this window."
+            echo "Cross-check the server side: CloudWatch namespace Zuz, metric jit.decision_ms (p99) and jit.error (average) for this window."
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()

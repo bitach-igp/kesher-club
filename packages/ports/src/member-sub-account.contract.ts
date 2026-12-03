@@ -1,7 +1,7 @@
 // MemberSubAccountPort contract (TST-WAL-002 at the port layer, T-0750). A member's sub-account under the nonprofit.
 import { describe, expect, it, vi } from 'vitest';
-import { money } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { money } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { MemberSubAccountError, type EnsureSubAccountInput, type MemberSubAccountPort, type MemberSubAccountStatus, type SubAccountOwner } from './member-sub-account.ts';
 
 // Fixtures (`ownerFailEmail`, `frozenEmail`, `outageEmail`) apply on the FIRST create only: a replay or a second key for an existing

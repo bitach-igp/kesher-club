@@ -2,7 +2,7 @@
 // activation (T-0408). One store over the member's cards; every action is idempotent by a fresh key,
 // never retried blindly, and a STEP_UP_REQUIRED answer surfaces as `needsStepUp` for the passkey
 // sheet. Nothing here ever holds card data: the details token opens the processor's component.
-import { format } from '@kesher/domain';
+import { format } from '@zuz/domain';
 import { errorIs, type Card, type CardControlsPatch, type CardsApi, type ProvisioningPayload, type ShipTo } from '../../src/api.ts';
 import type { CopyKey, Locale } from '../../src/i18n.ts';
 import { intlLocale } from '../../src/i18n.ts';

@@ -9,8 +9,8 @@
 // club rate with the plan markup. One purse pays the whole amount. The hold always lands in the pending purse
 // of the authorisation's currency, which is what the processor settles; the rate is looked up only when a
 // conversion is the way to approve, so the common path costs nothing extra.
-import { applyBps, DomainError, guarded, money, stdoutMetrics, toWire, type Currency, type Metrics, type Money, type Posting } from '@kesher/domain';
-import { applyRate, CardIssuingError, type CardIssuingPort, type JitAuthorizationRequest, type JitDecision } from '@kesher/ports';
+import { applyBps, DomainError, guarded, money, stdoutMetrics, toWire, type Currency, type Metrics, type Money, type Posting } from '@zuz/domain';
+import { applyRate, CardIssuingError, type CardIssuingPort, type JitAuthorizationRequest, type JitDecision } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { EntitlementService } from '../billing/entitlements.ts';
 import type { MembershipService } from '../billing/memberships.ts';

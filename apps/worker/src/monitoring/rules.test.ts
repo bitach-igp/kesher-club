@@ -3,7 +3,7 @@
 // and fan-in / fan-out thresholds; the same data gives the same keys in any order, so a re-run can
 // open no duplicate; a summary is built from numbers and ids only.
 import { describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { evaluate, fanIn, fanOut, lookbackMs, structuring, THRESHOLDS, velocity, type Movement } from './rules.ts';
 
 const T0 = new Date('2026-11-10T09:00:00Z');

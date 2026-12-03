@@ -3,8 +3,8 @@
 // currency (the market's own currency always, the other only when it holds money); the next allowance runs with
 // their dates; fees still due. An institution with nobody on its roster reads as a sentence that points at the
 // roster import. Amounts are bigint all the way to the formatter.
-import { fromWire, type Money } from '@kesher/domain';
-import type { Schemas } from '@kesher/sdk';
+import { fromWire, type Money } from '@zuz/domain';
+import type { Schemas } from '@zuz/sdk';
 import { fmt } from './allowances.ts';
 import type { CopyKey, Locale } from './i18n.ts';
 

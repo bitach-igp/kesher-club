@@ -1,7 +1,7 @@
 // T-1125 the SSO marker purge sweep (REQ-AUTH-008): expired SSO markers go, live ones and every other kind stay, bounded per run, idempotent.
-import { uuidv7 } from '@kesher/domain';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { SSO_MARKER_KINDS } from '@kesher/api/ops/workflow-marker';
+import { uuidv7 } from '@zuz/domain';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { SSO_MARKER_KINDS } from '@zuz/api/ops/workflow-marker';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SSO_PURGE_CYCLE_MS, SsoMarkerPurgeJob } from './sso-marker-purge.ts';
 

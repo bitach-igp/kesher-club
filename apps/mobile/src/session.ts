@@ -51,7 +51,7 @@ export interface InstallIdStore {
   setItem(key: string, value: string): void;
 }
 
-const INSTALL_ID_KEY = 'kesher.installId';
+const INSTALL_ID_KEY = 'zuz.installId';
 
 /**
  * This install's id (T-0033): read from the store, else made once and kept there. A store that throws

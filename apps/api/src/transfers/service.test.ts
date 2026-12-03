@@ -2,7 +2,7 @@
 // never creates two transfers) at the service layer; the HTTP layer is TST-PAY-005.
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { isPgError } from '../db.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { OutboxPublisher, type OutboxMessage } from './outbox.ts';

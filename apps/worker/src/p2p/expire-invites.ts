@@ -10,8 +10,8 @@
 // overlap is harmless. Each run is bounded: at most MAX_BATCHES batches of `batch` rows per kind, and what is left waits for the next
 // cycle. The API still ends a sender's own rows when they look, so a lost cycle only delays the clean-up. The scheduler emits the
 // usual T-0053 series for this job (`job.age_s` after a run, `job.failure` when it throws); the run's counts are in its log line.
-import type { RecipientInviteService } from '@kesher/api/p2p/recipient-invite';
-import type { RequestLinkService } from '@kesher/api/p2p/request-link';
+import type { RecipientInviteService } from '@zuz/api/p2p/recipient-invite';
+import type { RequestLinkService } from '@zuz/api/p2p/request-link';
 
 export const EXPIRE_INVITES_CYCLE_MS = 15 * 60_000;
 export const EXPIRE_BATCH = 500;

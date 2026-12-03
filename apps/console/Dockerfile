@@ -9,9 +9,9 @@ WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@10.28.0 --activate
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN pnpm install --frozen-lockfile --filter @kesher/console... \
- && pnpm --filter @kesher/tokens build \
- && pnpm --filter @kesher/console build
+RUN pnpm install --frozen-lockfile --filter @zuz/console... \
+ && pnpm --filter @zuz/tokens build \
+ && pnpm --filter @zuz/console build
 
 FROM node:22.22.0-bookworm-slim@sha256:dd9d21971ec4395903fa6143c2b9267d048ae01ca6d3ea96f16cb30df6187d94
 WORKDIR /app

@@ -8,9 +8,9 @@
 //   node --experimental-strip-types src/record/stack.ts   (started by playwright.config.ts, not by hand)
 import http from 'node:http';
 import type { JWK } from 'jose';
-import { loadConfig, uuidv7 } from '@kesher/domain';
-import { createTestDatabase } from '@kesher/api/test-db';
-import { BalanceProof } from '@kesher/worker/ledger/balance-proof';
+import { loadConfig, uuidv7 } from '@zuz/domain';
+import { createTestDatabase } from '@zuz/api/test-db';
+import { BalanceProof } from '@zuz/worker/ledger/balance-proof';
 import { z } from 'zod';
 import { log, startDev } from '../dev.ts';
 import { formatTable, seed } from '../seed.ts';

@@ -3,7 +3,7 @@
 // off, `degraded` when an admin switched it off with an incident (the kill switch, RUN-01), and `ok` when
 // its flag is on and its provider is bound for the market. The incident text is member-facing copy an
 // admin wrote on the two-person flag flip; it is shown as text, never as a link.
-import type { Market, ProviderRegistry } from '@kesher/ports';
+import type { Market, ProviderRegistry } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Incident } from '../flags/service.ts';
 import { ok, route, type Handler } from '../http.ts';

@@ -1,6 +1,6 @@
 // FundingPort contract (TST-WAL-002/003 at the port layer).
 import { describe, expect, it } from 'vitest';
-import { money, type Money } from '@kesher/domain';
+import { money, type Money } from '@zuz/domain';
 import { FundingError, isFundingCreditPort, isHttpsUrl, type FundingCreditPort, type FundingPort, type FundingStatementPort, type SettledEntry } from './funding.ts';
 import type { AdvanceableClock } from './base.ts';
 

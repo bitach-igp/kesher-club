@@ -6,7 +6,7 @@
 //
 // Deterministic over an `activities` interface so Temporal (ADR-002) can host it unchanged; the API's
 // CardService implements the interface (apps/api/src/cards/service.ts).
-import type { Card } from '@kesher/ports';
+import type { Card } from '@zuz/ports';
 
 export interface IssuedCard {
   id: string;

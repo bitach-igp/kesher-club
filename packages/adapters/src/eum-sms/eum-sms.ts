@@ -15,7 +15,7 @@
 //
 // UNCONFIRMED, gating production use and not this card: Israeli sender ID rules and registration, US 10DLC
 // and toll-free verification for US numbers, Hebrew deliverability, and availability in `il-central-1`.
-import { NotifyError, type Category, type Delivery, type Notification, type NotifyPort } from '@kesher/ports';
+import { NotifyError, type Category, type Delivery, type Notification, type NotifyPort } from '@zuz/ports';
 import type { EumSmsClientLike, EumSmsSendInput } from './client.ts';
 
 /** Our template name to one body per locale, with `{{var}}` placeholders. Plain text: no escaping. */

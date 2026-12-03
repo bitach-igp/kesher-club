@@ -16,7 +16,7 @@ JIT_URL=https://<staging jit host>/v1/jit/card-authorizations JIT_SIGNATURE=sim 
   k6 run --summary-export loadtest-summary.json tools/loadtest/jit.js
 ```
 
-Then fill the table from the k6 summary and from CloudWatch (`Kesher / jit.decision_ms` p99 and `jit.error` Average over the same window), and commit it.
+Then fill the table from the k6 summary and from CloudWatch (`Zuz / jit.decision_ms` p99 and `jit.error` Average over the same window), and commit it.
 
 | Date | Commit | Rate | Duration | k6 p99 (ms) | k6 failed rate | `jit.decision_ms` p99 (ms) | `jit.error` avg | Result | Run by |
 |---|---|---|---|---|---|---|---|---|---|

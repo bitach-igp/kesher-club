@@ -3,7 +3,7 @@
 // includes), save a card on the billing vendor's sheet, then invite the member (P04). Paying needs the funder's
 // identity verified at T1: before that the screen sends them to verification first. The card stays with the vendor;
 // the app only learns whether the sheet completed.
-import { format, fromWire, type Money } from '@kesher/domain';
+import { format, fromWire, type Money } from '@zuz/domain';
 import { errorIs, type FunderApi, type KycApi, type OfferedPlan } from '../../src/api.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

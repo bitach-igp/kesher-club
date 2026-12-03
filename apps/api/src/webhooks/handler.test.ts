@@ -4,8 +4,8 @@
 // so the provider's genuine delivery of the same event id is still verified and processed once.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createMetrics, uuidv7 } from '@kesher/domain';
-import { BankError, type BankPort } from '@kesher/ports';
+import { createMetrics, uuidv7 } from '@zuz/domain';
+import { BankError, type BankPort } from '@zuz/ports';
 import { bankCreditVerifier } from '../institutions/deposits.ts';
 import { isPgError } from '../db.ts';
 import { makeRequest } from '../test-http.ts';

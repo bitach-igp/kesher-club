@@ -2,8 +2,8 @@
 // another purse is priced at when it begins, the postings of its settle and hold journals, where a load lands, and the POST /loads body
 // checks. Moved from LoadService with the SQL, the ordering, the account lookups and the error text unchanged; each function takes the
 // narrow slice of `Deps` it reads and returns a plain value.
-import { applyBps, DomainError, fromWire, money, sub, type Currency, type Money, type Posting } from '@kesher/domain';
-import { applyRate, type FundingAccountPort, type FundingMethod } from '@kesher/ports';
+import { applyBps, DomainError, fromWire, money, sub, type Currency, type Money, type Posting } from '@zuz/domain';
+import { applyRate, type FundingAccountPort, type FundingMethod } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import type { RateService } from '../fx/rates.ts';

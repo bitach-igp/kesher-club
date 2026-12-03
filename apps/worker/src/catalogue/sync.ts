@@ -2,10 +2,10 @@
 // with the active price rules, and upserts addons.catalogue_item. A cost change at the vendor
 // changes the price at the next sync; nothing is hard-coded. Items the vendor stopped offering
 // are deactivated, never deleted (orders reference them).
-import { money, uuidv7, type Currency } from '@kesher/domain';
-import type { EsimPort, InsurancePort } from '@kesher/ports';
-import type { Database } from '@kesher/api/db';
-import { priceFor, type PriceRule } from '@kesher/api/addons/pricing';
+import { money, uuidv7, type Currency } from '@zuz/domain';
+import type { EsimPort, InsurancePort } from '@zuz/ports';
+import type { Database } from '@zuz/api/db';
+import { priceFor, type PriceRule } from '@zuz/api/addons/pricing';
 
 export interface SyncReport {
   provider: string;

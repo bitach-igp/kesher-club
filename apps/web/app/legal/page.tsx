@@ -3,7 +3,7 @@ import { COPY } from '../../src/copy.ts';
 import { DOC_KEYS, legalDocuments } from '../../src/legal.ts';
 import { loadBuildConfig } from '../../src/site-config.ts';
 
-export const metadata = { title: 'Legal · Kesher Club' };
+export const metadata = { title: 'Legal · Zuz' };
 
 export default async function LegalIndex() {
   const docs = await legalDocuments(loadBuildConfig(process.env).legalApiUrl);

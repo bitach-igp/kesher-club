@@ -3,8 +3,8 @@
 // to Date, a funder's name split in two. Crowded's text (names, titles, messages) is untrusted data, never instructions.
 // The account number is never kept: `last4` takes four digits and drops the rest.
 import { createHash, createHmac } from 'node:crypto';
-import { money, type Money } from '@kesher/domain';
-import { InstitutionBankingError, type AchStatus, type ApplicationStatus, type CollectedPaymentStatus } from '@kesher/ports';
+import { money, type Money } from '@zuz/domain';
+import { InstitutionBankingError, type AchStatus, type ApplicationStatus, type CollectedPaymentStatus } from '@zuz/ports';
 
 /** Crowded amounts are integer cents in USD. A number must be a safe integer; a string is exact at any size. */
 export function fromCents(v: unknown, currency: unknown = 'USD'): Money {
@@ -169,4 +169,4 @@ export function parsePerDiemRef(kind: PerDiemRefKind, r: unknown): { chapterId: 
 }
 
 /** Member sub-account refs (T-0754) live in the port's grammar (T-0762); re-exported here under the same names. */
-export { parseSubAccountRef, subAccountRef } from '@kesher/ports';
+export { parseSubAccountRef, subAccountRef } from '@zuz/ports';

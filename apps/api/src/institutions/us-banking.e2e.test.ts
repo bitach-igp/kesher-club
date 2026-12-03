@@ -16,11 +16,11 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { CROWDED_SIGNATURE_HEADER, FakeCrowded } from '@kesher/adapters';
-import { money, uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type InstitutionBankingPort } from '@kesher/ports';
-import { SimulatorHost, createServer as createPanel } from '@kesher/simulators';
-import { CrowdedHttpSimulator } from '@kesher/simulators/crowded-http';
+import { CROWDED_SIGNATURE_HEADER, FakeCrowded } from '@zuz/adapters';
+import { money, uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type InstitutionBankingPort } from '@zuz/ports';
+import { SimulatorHost, createServer as createPanel } from '@zuz/simulators';
+import { CrowdedHttpSimulator } from '@zuz/simulators/crowded-http';
 import { createApp, type App } from '../app.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -125,7 +125,7 @@ const env = {
   PROVIDER_MODE_DEFAULT: 'sim',
   JWT_SIGNING_KEY: '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"d"}',
   JWT_SIGNING_KID: 'k-e2e',
-  TOKEN_ISSUER: 'https://api.kesher.example',
+  TOKEN_ISSUER: 'https://api.zuz.example',
   MARKET: 'IL',
   STAFF_JWKS: '{"keys":[{"kty":"EC","crv":"P-256","x":"x","y":"y","kid":"staff-1"}]}',
   PORT: '8080',
@@ -170,8 +170,8 @@ beforeAll(async () => {
     institutionBanking: {
       ...overridesFromConfig(config, db).institutionBanking!,
       fetch: toSimulator,
-      subAccountEmail: 'ops@kesher.example',
-      collectionCounterpartyRef: 'cp_kesher',
+      subAccountEmail: 'ops@zuz.example',
+      collectionCounterpartyRef: 'cp_zuz',
       payer: { ip: '198.51.100.7', consented: true },
     },
   });
@@ -189,14 +189,14 @@ beforeAll(async () => {
   app = createApp({
     db,
     market: 'IL',
-    issuer: 'https://api.kesher.example',
+    issuer: 'https://api.zuz.example',
     clock: () => NOW,
     flags,
     registry,
     signingKey: await generateSigningKey(),
     crowdedWebhookSecrets: crowdedWebhookSecrets(registry, 'US'),
     usBankingPlatformEntityRef: platformRef,
-    usCollectionCounterpartyRef: 'cp_kesher',
+    usCollectionCounterpartyRef: 'cp_zuz',
   });
   apiServer = createApiServer(app);
   apiOrigin = `http://localhost:${await listen(apiServer)}`;
@@ -363,7 +363,7 @@ describe.sequential('2. fee: billed in the US, paid on the simulator, delivered 
 });
 
 describe.sequential('3. fund: the master account by ACH, linked to the deposit; a returned ACH opens a case (REQ-INS-024)', { timeout: 60_000 }, () => {
-  it('a quote prices the ACH, a second approver sends it with the KC- reference, and the simulator moves it on', async () => {
+  it('a quote prices the ACH, a second approver sends it with the ZUZ- reference, and the simulator moves it on', async () => {
     fake.fund(await refOf(OHR), 10_000_000n);
     const q = await quote('ohrFin1', OHR, 200_000n);
     expect(q.status).toBe(200);
@@ -372,7 +372,7 @@ describe.sequential('3. fund: the master account by ACH, linked to the deposit; 
     const { view, paymentRef } = await sent(200_000n, 'fund-key-0001');
     const ohrRef = await refOf(OHR);
     const originated = fake.calls.filter((c) => c.method === 'POST' && c.path === `/chapters/${ohrRef}/payments`).at(-1)!;
-    expect((originated.body as { data: { payments: { counterpartyId: string; addenda: string }[] } }).data.payments[0]).toMatchObject({ counterpartyId: 'cp_kesher', addenda: paymentReference(OHR) });
+    expect((originated.body as { data: { payments: { counterpartyId: string; addenda: string }[] } }).data.payments[0]).toMatchObject({ counterpartyId: 'cp_zuz', addenda: paymentReference(OHR) });
     expect(view.reference).toBe(paymentReference(OHR));
 
     const moved = await crowded.settleAch(paymentRef);
@@ -382,7 +382,7 @@ describe.sequential('3. fund: the master account by ACH, linked to the deposit; 
     // Nothing is posted by the bank moving it on.
     expect(await app.services.accounts.institutionBalance(OHR, 'USD')).toEqual(money(0n, 'USD'));
 
-    // The money arrives with the KC- reference and the deposit path posts it: the request is linked to the deposit.
+    // The money arrives with the ZUZ- reference and the deposit path posts it: the request is linked to the deposit.
     const credit = { creditId: 'bcr-e2e-1', rail: 'ach' as const, amount: money(200_000n, 'USD'), bankReference: 'FT2611-E2E1', remitterReference: `ACH CREDIT ${view.reference}`, valueDate: '2026-11-03' };
     expect(await app.services.deposits.applyBankCredit(credit, 'bank', LATER)).toMatchObject({ kind: 'posted' });
     expect(await funding('ohrFin1', OHR, view.id)).toMatchObject({ status: 'received', depositId: expect.any(String) });

@@ -12,8 +12,8 @@
 // the quote with no journal; an outage keeps it submitted for a retry with the same key while the quote lives;
 // a retry after the quote is gone fails it; and voidStale (the worker's sweep) fails whatever is still
 // submitted once its quote can no longer be alive. Nothing stays submitted for ever.
-import { add, applyBps, DomainError, fromWire, money, sub, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
-import { applyRate, FxError, RATE_SCALE, type FxPort, type FxQuote } from '@kesher/ports';
+import { add, applyBps, DomainError, fromWire, money, sub, toWire, uuidv7, type Currency, type Money } from '@zuz/domain';
+import { applyRate, FxError, RATE_SCALE, type FxPort, type FxQuote } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import { DEFAULT_FX_MARKUP_BPS, type PlanService } from '../billing/plans.ts';

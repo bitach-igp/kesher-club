@@ -3,9 +3,9 @@
 // zero or over-10,000.00 amount, a past due date or a listed member who is not active answers 422; a batch makes
 // one due item per member, which the member lists and pays; a retried key makes nothing new.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -45,7 +45,7 @@ async function signUp(phone: string): Promise<{ partyId: string; access: string;
 beforeAll(async () => {
   db = await createTestDatabase();
   const host = new SimulatorHost();
-  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW };
+  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'institutions.money': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags() });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL'), ($2, 'Other', 'IL')`, [INST, OTHER]);

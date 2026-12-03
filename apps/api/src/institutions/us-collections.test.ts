@@ -3,9 +3,9 @@
 // only when the provider says so (a re-read, never an event body), exactly once however often it is told; a payment of another amount, one for a
 // fee the purse already paid, and a refund open a case and do not mark the fee paid. The flag off and an unapproved link answer 404 and 422.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type InstitutionBankingPort } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type InstitutionBankingPort } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -58,7 +58,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost(fixedClock('2026-11-03T09:00:00Z') as AdvanceableClock); // the provider's clock is the test's
   (sim() as unknown as { pageSize: number }).pageSize = 2; // a provider page of two payments, so a re-read crosses page boundaries
-  const base = { db, market: 'IL' as const, issuer: 'https://api.kesher.example', clock: () => NOW };
+  const base = { db, market: 'IL' as const, issuer: 'https://api.zuz.example', clock: () => NOW };
   const flagsOn = new StaticFlags(undefined, { 'institutions.usBanking': true, 'institutions.money': true });
   main = createApp({ ...base, flags: flagsOn, registry: host.registry, signingKey: await generateSigningKey() });
   off = createApp({ ...base, flags: new StaticFlags(), registry: host.registry, signingKey: await generateSigningKey() });

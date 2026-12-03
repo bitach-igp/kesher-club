@@ -61,8 +61,8 @@ async function staffApi(method, pathname, { subject = 'staff-support-1', roles =
   const at = Math.floor((await panel.now()).getTime() / 1000);
   const token = await new SignJWT({ roles, sid: `screenshots:${subject}` })
     .setProtectedHeader({ alg: 'ES256', kid: staffKey.kid })
-    .setIssuer('kesher-admin')
-    .setAudience('kesher-api:admin')
+    .setIssuer('zuz-admin')
+    .setAudience('zuz-api:admin')
     .setSubject(subject)
     .setIssuedAt(at)
     .setExpirationTime(at + 300)
@@ -109,12 +109,12 @@ const phoneOf = (key) => PERSONAS.find((p) => p.key === key).phone;
 
 async function yeshivaId() {
   const { items } = await staffApi('GET', '/admin/institutions');
-  const found = items.find((i) => i.name === 'Yeshivat Kesher (demo)');
+  const found = items.find((i) => i.name === 'Yeshivat Zuz (demo)');
   if (!found) throw new Error('No demo yeshiva: did the seed run with the staff key?');
   return found.id;
 }
 
-/** A Masav deposit recorded by one Kesher finance member and approved by another, as production would (money-flows 12). */
+/** A Masav deposit recorded by one Zuz finance member and approved by another, as production would (money-flows 12). */
 async function deposit(id, minor, bankReference) {
   const valueDate = (await panel.now()).toISOString().slice(0, 10);
   const recorded = await staffApi('POST', `/admin/institutions/${id}/deposits`, { subject: 'staff-finance-1', roles: ['finance'], key: `shots-deposit-${bankReference}`, body: { amount: { minor: String(minor), currency: 'ILS' }, rail: 'masav', bankReference, valueDate } });

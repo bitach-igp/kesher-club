@@ -16,13 +16,13 @@
 // - A link younger than 24 hours is not removed for ABSENCE (SCIM sync lags); a positive inactive is never graced. The port
 //   exposes the raw directory state (`rawState`), so a suspect state is told apart from a positive inactive.
 // - Audit payloads carry ids and the closed `drift_missing` flag only: no email, no subject.
-import type { AuditService } from '@kesher/api/audit/service';
-import type { FeatureFlags } from '@kesher/api/billing/capabilities';
-import type { Database } from '@kesher/api/db';
-import { putMarker } from '@kesher/api/ops/workflow-marker';
-import { ORG_SSO_FLAG, removalKey, type StaffDeprovisioner } from '@kesher/api/institutions/staff-deprovision';
-import { guarded, type Metrics } from '@kesher/domain';
-import { OrgIdPError, type OrgIdPPort } from '@kesher/ports';
+import type { AuditService } from '@zuz/api/audit/service';
+import type { FeatureFlags } from '@zuz/api/billing/capabilities';
+import type { Database } from '@zuz/api/db';
+import { putMarker } from '@zuz/api/ops/workflow-marker';
+import { ORG_SSO_FLAG, removalKey, type StaffDeprovisioner } from '@zuz/api/institutions/staff-deprovision';
+import { guarded, type Metrics } from '@zuz/domain';
+import { OrgIdPError, type OrgIdPPort } from '@zuz/ports';
 
 export const DRIFT_CYCLE_MS = 10 * 60_000;
 /** A link younger than this is not removed for ABSENCE: SCIM sync can lag the link by tens of minutes. A positive inactive is never graced. */

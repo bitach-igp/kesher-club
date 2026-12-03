@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { applyLayoutDirection, LocaleProvider, onward, type LayoutDirection, type Locale } from '../i18n.ts';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { Badge } from './Badge.tsx';
 import { BalanceHero } from './BalanceHero.tsx';
 import { ListRow } from './ListRow.tsx';

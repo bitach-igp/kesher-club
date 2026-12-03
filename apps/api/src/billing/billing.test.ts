@@ -1,8 +1,8 @@
 // T-0302: plans, immutable versions, entitlement templates, can()/consume(), createMembership
 // through the BillingPort, and /me/capabilities.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator } from '@kesher/ports';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator } from '@zuz/ports';
 import { makeRequest } from '../test-http.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { capabilitiesHandler, StaticFlags } from './capabilities.ts';
@@ -24,7 +24,7 @@ beforeAll(async () => {
   entitlements = new EntitlementService(db, plans);
   billingSim = new BillingSimulator();
   memberships = new MembershipService(db, plans, billingSim);
-  await plans.ensurePlan('club', 'Kesher Club');
+  await plans.ensurePlan('club', 'Zuz');
   await plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: CLUB, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
 }, 60_000);
 afterAll(async () => db.close());

@@ -1,7 +1,7 @@
 // /kyc/* (T-0401): start a verification session for the signed-in member and read where it stands.
 // The client token leaves in the start response and nowhere else (never in status, never logged).
-import { DomainError } from '@kesher/domain';
-import type { KycTier } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import type { KycTier } from '@zuz/ports';
 import { created, ok, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
 import type { KycService } from './service.ts';
 

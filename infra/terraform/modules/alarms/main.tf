@@ -8,7 +8,7 @@ data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}
 
 locals {
-  namespace   = "Kesher"
+  namespace   = "Zuz"
   pages_arn   = aws_sns_topic.this["pages"].arn
   tickets_arn = aws_sns_topic.this["tickets"].arn
   region      = data.aws_region.current.name
@@ -191,11 +191,11 @@ resource "aws_cloudwatch_metric_alarm" "webhook_lag" {
 }
 
 # Temporal Cloud publishes its task-queue backlog to Prometheus, not to CloudWatch, and the apps emit no such series yet
-# (T-0053 left it for this card). The alarm listens for a series a metrics forwarder publishes as Kesher/Temporal
+# (T-0053 left it for this card). The alarm listens for a series a metrics forwarder publishes as Zuz/Temporal
 # task_queue_backlog; until one does, missing data is not breaching, so it stays quiet and the gap is on record in T-0054.
 resource "aws_cloudwatch_metric_alarm" "temporal_backlog" {
   alarm_name          = "${var.name}-temporal-backlog"
-  alarm_description   = "Temporal backlog: more than 1,000 tasks waiting on a task queue. Runbook RUN-05 (Webhook backlog). Needs the Kesher/Temporal task_queue_backlog series."
+  alarm_description   = "Temporal backlog: more than 1,000 tasks waiting on a task queue. Runbook RUN-05 (Webhook backlog). Needs the Zuz/Temporal task_queue_backlog series."
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 3
   datapoints_to_alarm = 3

@@ -3,7 +3,7 @@
 // currency and plan. A row type with no spend field at all: merchant-level spend reaches staff only through the
 // student's live consent (REQ-INS-005, T-0641), never here. Balances are read from the ledger's postings and never
 // create accounts, so a GET writes nothing.
-import { DomainError, isUuidShape, money, toWire, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, money, toWire, type Currency } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import { ok, requireRole, route, type Handler } from '../http.ts';
 import type { StaffOf } from './ach.ts';

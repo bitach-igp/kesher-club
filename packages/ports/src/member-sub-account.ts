@@ -11,7 +11,7 @@
 // The simulator's fixtures (ownerfail, frozen, outage) apply on the first create only, and it never models a vendor-side refusal of a
 // repeated owner mobile: a real refusal arrives as `ownerStatus: 'failed'`. Refs are exactly `s:<chapter>` and `s:<chapter>:<account>`.
 // Personal data (name, email, mobile, date of birth) is passed through and never logged or put in an error message.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 /** Mapped directly from the vendor's Open, Frozen and Closed. Only `open` is usable. */
 export type MemberSubAccountStatus = 'open' | 'frozen' | 'closed';

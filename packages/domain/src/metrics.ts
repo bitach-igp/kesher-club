@@ -18,7 +18,7 @@ export type MetricDimension = (typeof METRIC_DIMENSIONS)[number];
 /** CloudWatch StandardUnit values only: an unknown unit makes CloudWatch drop the metric. `recon.break_oldest_h` is hours but declared `None` (CloudWatch has no hour unit); the name carries the unit. */
 export type MetricUnit = 'Count' | 'Milliseconds' | 'Seconds' | 'None';
 
-export const METRICS_NAMESPACE = 'Kesher';
+export const METRICS_NAMESPACE = 'Zuz';
 
 export interface MetricDef {
   unit: MetricUnit;

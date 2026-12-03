@@ -1,6 +1,6 @@
 // Airalo Partner API transport: client-credentials token (cached until shortly before expiry),
 // Bearer auth, JSON replies, no retries. Credentials live in a closure; errors never carry them.
-import type { Clock } from '@kesher/ports';
+import type { Clock } from '@zuz/ports';
 import { isRecord } from '../json.ts';
 
 export interface AiraloClientOptions {

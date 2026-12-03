@@ -2,7 +2,7 @@
 //   sku "IL-FAIL" -> PROVIDER_UNAVAILABLE (exercise degraded banners)
 //   setUsage() lets the control panel push usage to trigger low-data alerts.
 
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { EsimError, type EsimOrder, type EsimPackage, type EsimPort, type EsimUsage } from './esim.ts';
 
 const CATALOGUE: EsimPackage[] = [
@@ -34,7 +34,7 @@ export class EsimSimulator implements EsimPort {
     if (sku === 'IL-FAIL') throw new EsimError('PROVIDER_UNAVAILABLE', 'Simulated outage');
     const n = ++this.seq;
     const iccid = `8997200000000${String(n).padStart(6, '0')}`;
-    const lpa = `LPA:1$sim.kesher.example$ACT-${n}`;
+    const lpa = `LPA:1$sim.zuz.example$ACT-${n}`;
     const order: EsimOrder = {
       orderId: `sim_order_${n}`,
       sku,

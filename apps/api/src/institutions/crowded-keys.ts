@@ -11,8 +11,8 @@
 // Known limit: get-then-put is not atomic, so two identical concurrent calls (same key, same body) can both miss `get` and both
 // reach Crowded. KeyLedger returns no "who won", the loser's put is a no-op and its caller keeps its own result. The workflow id
 // serialises retries, so this does not arise for retries that run one after another.
-import type { KeyLedger } from '@kesher/adapters';
-import { InstitutionBankingError } from '@kesher/ports';
+import type { KeyLedger } from '@zuz/adapters';
+import { InstitutionBankingError } from '@zuz/ports';
 import type { SqlClient } from '../db.ts';
 
 /** JSON.stringify that writes a bigint as {"$bigint":"<digits>"}. */

@@ -3,7 +3,7 @@
 // One call is one batch, written in one transaction: all of its items or none. The batch keeps the call's
 // Idempotency-Key and the body's fingerprint, so a retry answers the batch it made and the same key with another
 // body is a conflict. The description is staff-entered text the member sees; it is stored and shown as text.
-import { DomainError, isUuidShape, money, toWire, uuidv7, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, money, toWire, uuidv7, type Currency } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import { isPgError, PG, type Database } from '../db.ts';
 import { sha256Url } from '../crypto/hash.ts';

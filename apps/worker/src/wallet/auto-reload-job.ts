@@ -2,7 +2,7 @@
 // evaluated against the member's available balance; below the threshold, one load to the target runs
 // through the LoadWorkflow. The service claims the attempt before the pull, so two overlapping runs, or
 // a rerun after a crash, never charge a member twice in a window, and a failed load waits the window out.
-import type { AttemptOutcome, AutoReloadService } from '@kesher/api/wallet/auto-reload';
+import type { AttemptOutcome, AutoReloadService } from '@zuz/api/wallet/auto-reload';
 
 export const AUTO_RELOAD_CYCLE_MS = 15 * 60_000;
 

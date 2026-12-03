@@ -9,9 +9,9 @@
 // T-0933: a demo plan per market is proposed and approved by two finance staff, and Ben funds Dana's membership.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, type JWK } from 'jose';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import type { PasskeyAuthenticationOptions } from '@kesher/ports';
-import { createClient } from '@kesher/sdk';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import type { PasskeyAuthenticationOptions } from '@zuz/ports';
+import { createClient } from '@zuz/sdk';
 import { startDev, type RunningDev } from './dev.ts';
 import { deviceIdOf, INSTITUTION, passkeyOf, PERSONAS } from './personas.ts';
 import { formatTable, seed, type SeededPersona, type SeedTarget } from './seed.ts';

@@ -6,7 +6,7 @@ import { Banner, Button, Card, ListRow, Screen, Skeleton, Toggle, Txt } from '..
 import { t, useLocale, type Locale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
 import { useParams } from '../../src/navigation.ts';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { BLOCKABLE_ORDER, COUNTRIES, createControlsModel, isBlocked, type ControlsModel, type FunderKey } from './controls.model.ts';
 
 export default function FunderControlsScreen() {

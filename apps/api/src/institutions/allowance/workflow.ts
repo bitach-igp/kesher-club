@@ -4,7 +4,7 @@
 //
 // The workflow logic is deterministic over an `activities` interface so it can be hosted by
 // Temporal (ADR-002) unchanged: Temporal's proxyActivities() supplies the same shape.
-import { DomainError, money, type Money } from '@kesher/domain';
+import { DomainError, money, type Money } from '@zuz/domain';
 
 export interface AllowanceMember {
   memberPartyId: string;

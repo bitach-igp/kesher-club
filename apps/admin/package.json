@@ -1,5 +1,5 @@
 {
-  "name": "@kesher/admin",
+  "name": "@zuz/admin",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,10 +11,10 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@kesher/domain": "workspace:*",
-    "@kesher/ports": "workspace:*",
-    "@kesher/sdk": "workspace:*",
-    "@kesher/tokens": "workspace:*",
+    "@zuz/domain": "workspace:*",
+    "@zuz/ports": "workspace:*",
+    "@zuz/sdk": "workspace:*",
+    "@zuz/tokens": "workspace:*",
     "jose": "6.2.12",
     "next": "16.4.5",
     "react": "19.3.1",

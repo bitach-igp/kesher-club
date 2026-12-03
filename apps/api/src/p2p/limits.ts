@@ -3,7 +3,7 @@
 // risk tier (ops.risk_tier, 'new' when unset, with limits per tier and currency in ops.risk_limit).
 // Risk usage is the sum of this month's P2P sends that did not fail, read from ops.transfer, so nothing
 // drifts. LIMIT_EXCEEDED carries the remaining amount and which cap bound it.
-import { DomainError, money, type Currency, type Money } from '@kesher/domain';
+import { DomainError, money, type Currency, type Money } from '@zuz/domain';
 import type { EntitlementService } from '../billing/entitlements.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import type { PlanService } from '../billing/plans.ts';

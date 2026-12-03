@@ -32,7 +32,7 @@
 //   IDEMPOTENCY_CONFLICT   -> IDEMPOTENCY_CONFLICT (409, a fixed message)
 //   VALIDATION_FAILED      -> VALIDATION_FAILED (422)
 //   PROVIDER_UNAVAILABLE   -> PROVIDER_UNAVAILABLE (503)
-import type { ErrorCode } from '@kesher/domain';
+import type { ErrorCode } from '@zuz/domain';
 
 /** Crowded's Active, Frozen, ClosedByCustomer, Lost and Stolen. Only `active` can spend; `closed`, `lost` and `stolen` are final. */
 export type MemberCardStatus = 'active' | 'frozen' | 'closed' | 'lost' | 'stolen';

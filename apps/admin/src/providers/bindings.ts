@@ -2,7 +2,7 @@
 // and kill switch state, built from the port catalogue plus the stored bindings and flags. Bindings are
 // per market (T-0913); flags are club-wide, so both markets' rows show the same flags. A row is live only
 // where a vendor is bound: a flag on over the simulator is that market still on the simulator (T-0916).
-import { PORTS, type Market, type PortDescriptor } from '@kesher/ports';
+import { PORTS, type Market, type PortDescriptor } from '@zuz/ports';
 import type { FlagState, ProviderBinding } from '../data/types.ts';
 import { evaluateFlip, gatesFor } from './release-gates.ts';
 

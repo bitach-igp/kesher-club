@@ -2,7 +2,7 @@
 // tap is one transfer. A held first payment shows the hold banner with cancel. When the recipient
 // receives another currency, the sheet shows what they receive from the server's preview, and the sent
 // sheet shows both amounts from the transfer itself (T-0516). T-0530: the sheet names the recipient as the API
-// resolved them ("Avi E.", or "a Kesher member"), never by id.
+// resolved them ("Avi E.", or "a Zuz member"), never by id.
 import { useEffect } from 'react';
 import { Banner, Button, Card, ListRow, Screen, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';

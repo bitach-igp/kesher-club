@@ -6,9 +6,9 @@
 // the link's. The org IdP is the simulator, except the signature checks, which run the WorkOS adapter's own verifier.
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createMetrics, DomainError, Secret, uuidv7, webhookRejectReason } from '@kesher/domain';
-import { fixedClock, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { createMetrics, DomainError, Secret, uuidv7, webhookRejectReason } from '@zuz/domain';
+import { fixedClock, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { AuditService } from '../audit/service.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
@@ -85,7 +85,7 @@ const flaky = { audit: new FlakyAudit(undefined as never), revoke: false, role: 
 const make = (over: Partial<StaffDeprovisionDeps> = {}) =>
   new StaffDeprovisioner({
     db, audit: app.services.audit, links, team: app.services.team, tokens: app.services.tokens, flags, port: () => host.simulators['org-idp'], mode: () => 'sim',
-    directories: directoryResolver(ORGS), notify: host.simulators.notify, alertTo: 'ops@kesher.example', metrics, now: () => NOW, ...over,
+    directories: directoryResolver(ORGS), notify: host.simulators.notify, alertTo: 'ops@zuz.example', metrics, now: () => NOW, ...over,
   });
 const crashy = (): Partial<StaffDeprovisionDeps> => ({
   tokens: { revokeAll: async (p, r) => { if (flaky.revoke) { flaky.revoke = false; throw new Error('simulated crash'); } return app.services.tokens.revokeAll(p, r); } },
@@ -96,7 +96,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
   host.simulators['org-idp'] = new OrgIdPSimulator(host.clock, [OHR, NER, SOLO, NOADM, NA2]);
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS, staffAlertEmail: 'ops@kesher.example' } });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS, staffAlertEmail: 'ops@zuz.example' } });
   links = new StaffIdpLinks({ db, audit: app.services.audit });
   flaky.audit = new FlakyAudit(db);
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Beit Ner', 'IL'), ($3, 'Solo School', 'IL'), ($4, 'No Admin School', 'IL'), ($5, 'Two School', 'IL')`, [OHR, NER, SOLO, NOADM, NA2]);
@@ -153,7 +153,7 @@ describe('directory deprovisioning (TST-AUTH-008, T-0790)', () => {
     expect((await db.query<{ n: number }>('select count(*)::int as n from audit.entry')).rows[0]!.n).toBe(before);
   });
 
-  it('(5) the last active admin is deprovisioned anyway; the alert row exists and Kesher staff are told once', async () => {
+  it('(5) the last active admin is deprovisioned anyway; the alert row exists and Zuz staff are told once', async () => {
     const sole = await staffer('sole', SOLO, 'admin');
     await links.link(SOLO, 'idp-sole', sole, SYSTEM, NOW);
     expect((await hook(body('evt-sole', 'idp-sole', { directoryId: 'dir_solo' }))).status).toBe(200);
@@ -162,7 +162,7 @@ describe('directory deprovisioning (TST-AUTH-008, T-0790)', () => {
     const none = await audits('institution.admin.none', SOLO);
     expect(none).toHaveLength(1);
     expect(none[0]!.payload).toMatchObject({ institutionId: SOLO, eventId: 'evt-sole' });
-    const sent = host.simulators.notify.sent.filter((n) => n.to === 'ops@kesher.example' && n.template === 'institution.admin_none');
+    const sent = host.simulators.notify.sent.filter((n) => n.to === 'ops@zuz.example' && n.template === 'institution.admin_none');
     expect(sent).toHaveLength(1);
     expect(JSON.stringify(sent[0]!.data)).not.toContain('idp-sole');
     // an admin who is not the last raises no alert
@@ -445,7 +445,7 @@ describe('directory deprovisioning with the WorkOS verifier (TST-AUTH-008, T-079
     clock = fixedClock(NOW.toISOString()) as AdvanceableClock;
     const { registry } = (({ registry }) => ({ registry }))(createRegistry('sandbox', clock, { orgIdp: { provider: 'workos', clientId: new Secret('client_woh'), apiKey: new Secret('sk_woh'), webhookSecret: new Secret(SECRET), orgs: { [WOH]: { workosOrganizationId: 'org_workos_woh', directoryId: 'directory_woh', scimBearer: 'bearer-woh' } } } }));
     wreg = registry;
-    wapp = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags, orgIdp: { orgs: { [WOH]: { directoryId: 'directory_woh', scimBearer: 'bearer-woh' } } } });
+    wapp = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: { [WOH]: { directoryId: 'directory_woh', scimBearer: 'bearer-woh' } } } });
     await db.query(`insert into org.institution (id, name, market) values ($1, 'WorkOS School', 'IL')`, [WOH]);
   }, 60_000);
 

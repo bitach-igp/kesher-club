@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import { HttpError, ok, requireIdempotencyKey, requireRole, route } from './http.ts';
 import { makeRequest } from './test-http.ts';
 

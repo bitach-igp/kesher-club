@@ -3,9 +3,9 @@
 // crash is caught up on the next read and the next pay; the institution's month lists it with the roster
 // name as data; the export over HTTP carries the same totals; staff of another institution are refused.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -36,7 +36,7 @@ const available = async () => (await app.services.accounts.purses(member)).find(
 beforeAll(async () => {
   db = await createTestDatabase();
   const host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'institutions.money': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'institutions.money': true }) });
   const s = app.services;
   const started = await s.otp.start({ phone: '+972509000001', locale: 'he' });
   const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
@@ -79,7 +79,7 @@ describe('TST-INS-006', () => {
     const receipt = r.body as Receipt;
     const journal = (await db.query<{ id: string; kind: string; effective_at: string | Date; metadata: Record<string, unknown> }>(`select id, kind, effective_at, metadata from ledger.journal where idempotency_key = $1`, [feeKey(feeId)])).rows[0]!;
     expect(receipt).toEqual({ receiptNumber: receiptNumber(journal.id, NOW), feeItemId: feeId, institutionId: INST, institutionName: 'Yeshivat Example', memberPartyId: member, description: 'Tuition, term 1 <b>', amount: { minor: '12000', currency: 'ILS' }, paidAt: NOW.toISOString(), journalId: journal.id });
-    expect(receipt.receiptNumber).toMatch(/^KC-202611-[0-9A-F]{12}$/);
+    expect(receipt.receiptNumber).toMatch(/^ZUZ-202611-[0-9A-F]{12}$/);
     expect(receipt.receiptNumber.slice(-12)).toBe(journal.id.replaceAll('-', '').slice(-12).toUpperCase()); // the random tail, never the shared timestamp
     expect(journal.kind).toBe('fee');
     // The payment is a transfer like any other movement: kind fee, settled, carrying the journal.
@@ -145,7 +145,7 @@ describe('TST-INS-006', () => {
     const csv = await dispatch(app, { method: 'GET', url: `/v1/institutions/${INST}/collections/export?month=2026-11&format=csv`, headers: { authorization: `Bearer ${staffToken}` }, rawBody: '', now: NOW });
     expect(csv.status).toBe(200);
     const f = csv.body as ExportFile;
-    expect(f).toMatchObject({ filename: `kesher-${INST.slice(0, 8)}-2026-11-ILS.csv`, rows: 1, totals: { allowancesOut: { minor: '0' }, feesIn: { minor: '12000' }, net: { minor: '12000' } } });
+    expect(f).toMatchObject({ filename: `zuz-${INST.slice(0, 8)}-2026-11-ILS.csv`, rows: 1, totals: { allowancesOut: { minor: '0' }, feesIn: { minor: '12000' }, net: { minor: '12000' } } });
     const text = Buffer.from(f.base64, 'base64').toString('utf8');
     expect(text).toContain('fee,Noa Example,');
     expect(text).toContain('"Tuition, term 1 <b>"');

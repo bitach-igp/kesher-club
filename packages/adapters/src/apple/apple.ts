@@ -3,7 +3,7 @@
 // verified against Apple's JWKS; "Hide my email" relay addresses are accepted as first-class; account
 // deletion calls /auth/revoke. No Apple SDK; everything goes through the injected fetch.
 import { importPKCS8, SignJWT, type CryptoKey } from 'jose';
-import { type Clock, type FederatedIdentity } from '@kesher/ports';
+import { type Clock, type FederatedIdentity } from '@zuz/ports';
 import { type FetchLike, OidcFederatedIdPAdapter, readJson, truthyClaim, type VerifiedIdToken } from '../federated-idp.oidc.ts';
 
 export const APPLE_ENDPOINTS = {

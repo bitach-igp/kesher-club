@@ -1,6 +1,6 @@
 ---
 name: club-requirements
-description: Write or change Kesher Club requirements (REQ rows) in the build-ready spec format, with RFC 2119 wording, a Given/When/Then acceptance and a flag column. Use when adding a requirement, changing one, or turning a product ask into REQs. Refuses rows without an acceptance or a flag column.
+description: Write or change Zuz requirements (REQ rows) in the build-ready spec format, with RFC 2119 wording, a Given/When/Then acceptance and a flag column. Use when adding a requirement, changing one, or turning a product ask into REQs. Refuses rows without an acceptance or a flag column.
 ---
 
 # Club requirements

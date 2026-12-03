@@ -4,9 +4,9 @@
 // during the hold reverses it with the spendable balance never touched; another institution's staff get 404; with
 // `funding.ach` or `institutions.deposits` off it is FEATURE_OFF.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingSimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingSimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey, type SigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -51,7 +51,7 @@ async function person(phone: string, roles: string[]): Promise<Staff> {
 }
 
 /** The first app's identity store rides along, so a second app knows the same people and sessions. */
-const appWith = (flags: Record<string, boolean>) => createApp({ db, registry: host.registry, market: 'US', signingKey, issuer: 'https://api.kesher.example', clock: () => MONDAY, flags: new StaticFlags(undefined, flags), ...(app ? { identity: app.services.identity } : {}) });
+const appWith = (flags: Record<string, boolean>) => createApp({ db, registry: host.registry, market: 'US', signingKey, issuer: 'https://api.zuz.example', clock: () => MONDAY, flags: new StaticFlags(undefined, flags), ...(app ? { identity: app.services.identity } : {}) });
 
 beforeAll(async () => {
   db = await createTestDatabase();

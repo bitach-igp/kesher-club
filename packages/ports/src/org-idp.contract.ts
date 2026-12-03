@@ -17,7 +17,7 @@ export interface OrgIdPContractOptions {
 
 export function orgIdPContract(name: string, make: () => OrgIdPPort, opts: OrgIdPContractOptions): void {
   describe(`OrgIdPPort contract: ${name}`, () => {
-    const redirectUri = 'https://console.kesher.example/sso/callback';
+    const redirectUri = 'https://console.zuz.example/sso/callback';
 
     it('starts SSO for a known org and rejects an unknown one', async () => {
       const port = make();

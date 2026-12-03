@@ -8,7 +8,7 @@
 // - a high-risk approval waits for a second compliance reviewer, never the proposer;
 // - decisions, checks and dispositions are insert-only, and a replayed key answers the same decision.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import { ApprovalService } from '../approvals/service.ts';
 import { AuditService } from '../audit/service.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';

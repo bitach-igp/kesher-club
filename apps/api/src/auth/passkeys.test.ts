@@ -1,9 +1,9 @@
 // TST-AUTH-001 (passkey half) and TST-AUTH-002: enrol a passkey right after OTP; passkeys are the
 // default sign-in with device binding; OTP is offered only for recovery.
 import { createHash, randomBytes } from 'node:crypto';
-import { Secret } from '@kesher/domain';
+import { Secret } from '@zuz/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@kesher/ports';
+import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresIdentityRepository } from './pg-repository.ts';
@@ -17,7 +17,7 @@ async function setup() {
   const repo = new InMemoryIdentityRepository();
   const port = new AuthSimulator(clock);
   const otp = new OtpService(port, repo, clock);
-  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
   const passkeys = new PasskeyService(port, repo, tokens, clock, otp);
   return { clock, repo, port, otp, tokens, passkeys };
 }
@@ -142,7 +142,7 @@ describe('PasskeyService ceremonies across two instances (T-0682)', () => {
     const make = () => {
       const repo = new PostgresIdentityRepository(db, pii);
       const otp = new OtpService(port, repo, clock);
-      const tokens = new TokenService(repo, key, { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+      const tokens = new TokenService(repo, key, { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
       return { repo, otp, tokens, passkeys: new PasskeyService(port, repo, tokens, clock, otp) };
     };
     return { clock, a: make(), b: make() };

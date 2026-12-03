@@ -11,7 +11,7 @@
 //   any other "pm_card_*" / "pm_us_bank_*"    -> succeeded / processing; unknown pm -> 400 resource_missing
 //   GET /v1/balance_transactions             -> settled charges and refunds (created filter, starting_after, has_more)
 // Control hooks: failInvoice(), payInvoice(), settlePaymentIntent() return signed webhooks.
-import type { Clock } from '@kesher/ports';
+import type { Clock } from '@zuz/ports';
 import { signStripePayload } from './signature.ts';
 
 export interface FakeStripeOptions {

@@ -2,8 +2,8 @@
 // birth (or an invitation email only) are asked once and kept sealed; only the caller reads them back; the reader gives SubAccountService
 // `{ owner }` (the mobile unsealed from the account row) or `{ inviteEmail }`, and nothing when no row exists. Fixture data only.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -30,7 +30,7 @@ const bytes = (row: Record<string, Uint8Array | null>) => Object.values(row).map
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   for (const [k, id] of [['sarah', sarah], ['dana', dana], ['lone', lone]] as const) {
     tokens[k] = (await app.services.tokens.issue({ partyId: id, deviceId: `phone-${k}`, roles: ['member'] })).accessToken;
   }

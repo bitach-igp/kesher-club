@@ -1,7 +1,7 @@
 // Tests only: what compliance would leave behind, so a test of deposits, allowances, credit or payouts starts
 // from an institution the gates let through. T-0621 needs the KYB decision (ADR-017); T-0623 needs the
 // approved own-name payout account.
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import type { SqlClient } from './db.ts';
 import type { KybStatus, Risk } from './institutions/kyb.ts';
 

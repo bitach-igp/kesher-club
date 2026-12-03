@@ -3,7 +3,7 @@
 // vendor's sheet, and a cancelled sheet saves nothing; Continue goes to identity verification while T1 is not
 // approved, asks for a plan and a card first, and only then opens the invite with the chosen plan.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { FunderApi, KycApi, OfferedPlan } from '../../src/api.ts';
 import { createPlansModel, planCard, type CardSheet } from './plans.model.ts';
 

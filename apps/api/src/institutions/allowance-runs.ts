@@ -10,7 +10,7 @@
 // POST /institutions/{id}/allowance-schedules (T-0627) is how finance makes a schedule: an amount per member in
 // the institution's currency, a cadence, and every active member or a listed few. Its Idempotency-Key is kept
 // in org.allowance_schedule_request with the body's fingerprint, so a retry answers the schedule it made.
-import { DomainError, isUuidShape, toWire, uuidv7, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, toWire, uuidv7, type Currency } from '@zuz/domain';
 import type { IdentityRepository } from '../auth/repository.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import { staffNames } from './staff-names.ts';

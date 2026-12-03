@@ -3,7 +3,7 @@
 // lands, at which rate version) and asks again once it expires. ACH appears only while `funding.ach` is
 // on, and says the money is held until a date. One Idempotency-Key per attempt, kept through the passkey
 // step-up and a retry after a network error, so a double tap or a flaky link is one load.
-import { format, fromWire, money, toWire, type Currency, type Money } from '@kesher/domain';
+import { format, fromWire, money, toWire, type Currency, type Money } from '@zuz/domain';
 import { errorIs, type FundApi, type FundMember, type FxApi, type Load } from '../../src/api.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

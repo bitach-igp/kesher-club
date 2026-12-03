@@ -1,13 +1,13 @@
 // Fund the master account from the linked US account (T-0653, REQ-INS-024), behind institutions.usBanking.
 //
 // A finance user asks for a QUOTE (the fee and, where the bank says, the date); a REQUEST spends the quote (so a late approval cannot fail on
-// an expired one) and carries the institution's KC- payment reference; a SECOND finance user or admin APPROVES it, never the person who asked.
+// an expired one) and carries the institution's ZUZ- payment reference; a SECOND finance user or admin APPROVES it, never the person who asked.
 // On approval the money moves one of three ways, by how the institution's US account is held (T-0650):
-// - its own entity: an ACH credit to Kesher's US collection account, the KC- reference in `addenda`, the provider's idempotency key `us-fund:<institution>:<key>`;
-// - a platform sub-account with its own number: a book transfer to Kesher's collection account, the reference in the memo, the same key;
+// - its own entity: an ACH credit to Zuz's US collection account, the ZUZ- reference in `addenda`, the provider's idempotency key `us-fund:<institution>:<key>`;
+// - a platform sub-account with its own number: a book transfer to Zuz's collection account, the reference in the memo, the same key;
 // - a pooled platform account: no bank movement at all.
 // Nothing here posts money. The master account is credited only by the existing deposit path (T-0614, T-0618), when the ACH arrives with the
-// KC- reference (the bank feed posts it) or, for the two book-keeping paths, when Kesher finance approves the deposit this card records
+// ZUZ- reference (the bank feed posts it) or, for the two book-keeping paths, when Zuz finance approves the deposit this card records
 // for them. The deposit path tells this card when a deposit posts, and the request is linked to it (`received`): by deposit id for the
 // recorded ones, by amount for an ACH that arrived (the credit is already tied to the institution by its reference).
 //
@@ -17,8 +17,8 @@
 // already hold the payment, is `OUTCOME_UNKNOWN`: the request stops (`needs_review`), a case opens, and nothing is resent until a person has
 // read the payment back. So does a request still unsent after a day, well inside the bank's dedupe window. A refusal, a rejection or a return
 // opens a case and the status says so.
-import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Money } from '@kesher/domain';
-import { InstitutionBankingError, isAddenda, type AchStatus, type InstitutionBankingPort, type ProviderRegistry } from '@kesher/ports';
+import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Money } from '@zuz/domain';
+import { InstitutionBankingError, isAddenda, type AchStatus, type InstitutionBankingPort, type ProviderRegistry } from '@zuz/ports';
 import type { AuditService } from '../audit/service.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
@@ -66,9 +66,9 @@ export interface UsFundingDeps {
   registry: ProviderRegistry;
   deposits: InstitutionDeposits;
   usBanking: InstitutionUsBanking;
-  /** The provider's saved counterparty for Kesher's US collection account (set up by ops), for an ACH. */
+  /** The provider's saved counterparty for Zuz's US collection account (set up by ops), for an ACH. */
   collectionCounterpartyRef: () => string | undefined;
-  /** The provider's id of Kesher's collection account, for a book transfer from a platform sub-account. */
+  /** The provider's id of Zuz's collection account, for a book transfer from a platform sub-account. */
   collectionAccountRef: () => string | undefined;
 }
 
@@ -115,7 +115,7 @@ function fold(events: readonly Event[]): { status: FundingStatus; paymentRef?: s
         status = out.achStatus === 'returned' ? 'returned' : out.achStatus === 'rejected' ? 'rejected' : out.achStatus === 'cancelled' ? 'cancelled' : 'in_transit';
         break;
       }
-      // The money has moved inside Kesher but the deposit is not recorded yet: not a state to cancel from.
+      // The money has moved inside Zuz but the deposit is not recorded yet: not a state to cancel from.
       case 'book_transferred':
         status = 'sending';
         out.booked = true;
@@ -210,10 +210,10 @@ export class InstitutionUsFunding {
     const quoteId = (body as { quoteId?: unknown } | null)?.quoteId;
     if (typeof quoteId !== 'string' || !isUuidShape(quoteId)) throw new DomainError('VALIDATION_FAILED', 'quoteId is required');
     const acct = await this.open(institutionId);
-    if (acct.holder === 'institution' && !this.d.collectionCounterpartyRef()) throw new DomainError('VALIDATION_FAILED', 'Kesher\'s US collection account is not set up yet');
+    if (acct.holder === 'institution' && !this.d.collectionCounterpartyRef()) throw new DomainError('VALIDATION_FAILED', 'Zuz\'s US collection account is not set up yet');
     // A platform institution's funding ends in a deposit for finance to approve, so the deposit path must be on before money moves.
     if (acct.holder === 'platform' && !(await this.d.flags.isOn(DEPOSITS_FLAG))) throw new DomainError('FEATURE_OFF', 'Deposits are not available');
-    if (acct.holder === 'platform' && !acct.sharesPlatformAccount && !this.d.collectionAccountRef()) throw new DomainError('VALIDATION_FAILED', 'Kesher\'s US collection account is not set up yet');
+    if (acct.holder === 'platform' && !acct.sharesPlatformAccount && !this.d.collectionAccountRef()) throw new DomainError('VALIDATION_FAILED', 'Zuz\'s US collection account is not set up yet');
     const id = await this.d.db.transaction(async (tx) => {
       await tx.query('select 1 from org.institution where id = $1 for update', [institutionId]);
       const prior = (await tx.query<RequestRow>('select * from org.us_funding_request where institution_id = $1 and idempotency_key = $2', [institutionId, key])).rows[0];
@@ -275,7 +275,7 @@ export class InstitutionUsFunding {
       const s = fold(await this.events(requestId, tx));
       const abandoned = s.status === 'sending' && s.sendingAt !== undefined && now.getTime() - s.sendingAt.getTime() > SENDING_STALE_MS;
       if (s.status !== 'approved' && !abandoned) return undefined;
-      // A transfer already booked inside Kesher is never called unsent: the deposit still has to be recorded, however late.
+      // A transfer already booked inside Zuz is never called unsent: the deposit still has to be recorded, however late.
       if (!s.booked && s.approvedAt && now.getTime() - s.approvedAt.getTime() > RESEND_WINDOW_MS) {
         await this.append(tx, requestId, 'send_unknown', null, { reason: 'unsent after a day' }, now);
         return 'stale' as const;
@@ -309,7 +309,7 @@ export class InstitutionUsFunding {
         await port.bookTransfer({ fromRef: acct.ref, toRef: to, amount, memo: req.reference, idempotencyKey: key });
         if (!claimed.booked) await this.append(this.d.db, requestId, 'book_transferred', null, {}, now);
       }
-      // No bank credit comes for money that never left Kesher's accounts: the deposit is recorded for finance to approve.
+      // No bank credit comes for money that never left Zuz's accounts: the deposit is recorded for finance to approve.
       const dep = await this.d.deposits.recordSystem(req.institution_id, { amount, bankReference: `USFUND-${requestId.slice(-12).toUpperCase()}`, note: 'US funding' }, `us-fund-deposit:${requestId}`, now);
       await this.append(this.d.db, requestId, 'deposit_recorded', null, { depositId: dep.id }, now);
     } catch (e) {

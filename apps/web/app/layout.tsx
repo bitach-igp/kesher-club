@@ -1,11 +1,11 @@
 // The static site's shell (T-0048): no cookies, no analytics, no third-party scripts, no web fonts. The one script is /lang.js, same origin.
 import type { ReactNode } from 'react';
-import '@kesher/tokens/css';
+import '@zuz/tokens/css';
 import './styles.css';
 import { COPY } from '../src/copy.ts';
 
 export const metadata = {
-  title: 'Kesher Club',
+  title: 'Zuz',
   description: COPY.en.tagline,
   referrer: 'strict-origin-when-cross-origin' as const,
 };

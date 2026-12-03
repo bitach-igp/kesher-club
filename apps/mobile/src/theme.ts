@@ -1,8 +1,8 @@
-// Theme access for screens: light/dark from @kesher/tokens, following the system unless Settings
+// Theme access for screens: light/dark from @zuz/tokens, following the system unless Settings
 // overrides it (Tab 2, "Dark mode follows the system setting, with a manual override").
 import { createContext, useContext } from 'react';
 import { useColorScheme } from 'react-native';
-import { theme as tokens, type Theme, type ThemeMode } from '@kesher/tokens';
+import { theme as tokens, type Theme, type ThemeMode } from '@zuz/tokens';
 
 export type { Theme, ThemeMode };
 

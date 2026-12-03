@@ -8,8 +8,8 @@
 //   own JSON errors; with mcp.enabled off, 404.
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -24,7 +24,7 @@ let off: App;
 let validator: McpTokenValidator;
 let member: { partyId: string; access: string; stepUp: string };
 const NOW = new Date('2026-11-10T09:00:00Z');
-const ISSUER = 'https://api.kesher.example';
+const ISSUER = 'https://api.zuz.example';
 const RESOURCE = `${ISSUER}/mcp`;
 const CLIENT = 'https://assistant.example/oauth/client.json';
 const REDIRECT = 'https://assistant.example/oauth/callback';
@@ -66,7 +66,7 @@ const trade = (c: { code: string; verifier: string }, over: Record<string, strin
 beforeAll(async () => {
   db = await createTestDatabase();
   const signingKey = await generateSigningKey();
-  const opts = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey, issuer: ISSUER, clock: () => NOW, oauth: { consentUrl: 'https://app.kesher.example/connect' }, cimd: { resolve, fetch: fetchDoc } };
+  const opts = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey, issuer: ISSUER, clock: () => NOW, oauth: { consentUrl: 'https://app.zuz.example/connect' }, cimd: { resolve, fetch: fetchDoc } };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'mcp.enabled': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'mcp.enabled': false }) });
   validator = new McpTokenValidator(db, { jwks: (await app.services.tokens.jwks()) as never, issuer: ISSUER }, RESOURCE);

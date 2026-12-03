@@ -7,7 +7,7 @@
 // that club_app cannot take; since T-0071 it uses an advisory lock, so that is no longer the reason.)
 //
 // What it does NOT do, and why (docs/setup/bootstrap.md):
-//   - the first Kesher admin: a Kesher admin has no database account (staff sign in by SSO and the API verifies a console token),
+//   - the first Zuz admin: a Zuz admin has no database account (staff sign in by SSO and the API verifies a console token),
 //     and the T-0924 staff_grant approval grants a signed-up member a role at an institution. Nothing in the code can hold an
 //     "admin invite", so none is created. The address is validated and reported masked, nothing is stored.
 //   - legal documents: legal.document_version has no draft state, a row is published at once; placeholder text would go live.
@@ -76,7 +76,7 @@ export async function run(db: Database, opts: BootstrapOptions): Promise<Bootstr
     }
   }
   if (opts.adminEmail !== undefined) {
-    report.notes.push(`first admin ${maskEmail(opts.adminEmail)}: NOT created. A Kesher admin signs in by SSO and has no database account to invite; see docs/setup/bootstrap.md`);
+    report.notes.push(`first admin ${maskEmail(opts.adminEmail)}: NOT created. A Zuz admin signs in by SSO and has no database account to invite; see docs/setup/bootstrap.md`);
   }
   const docs = await db.query<{ doc_key: string }>('select distinct doc_key from legal.document_version');
   report.notes.push(`legal: ${docs.rows.length} of 7 document kinds have a version; nothing created (no draft state), enter the text in the console`);

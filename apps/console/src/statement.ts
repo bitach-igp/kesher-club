@@ -3,8 +3,8 @@
 // month, the allowance run history). The statement is checked before it renders: opening plus every row must equal
 // the closing balance in bigint, and each row's balance must follow from the one before; a statement that does not
 // add up shows an error, never numbers. The month picker never offers a month that has not started.
-import { fromWire } from '@kesher/domain';
-import type { Schemas } from '@kesher/sdk';
+import { fromWire } from '@zuz/domain';
+import type { Schemas } from '@zuz/sdk';
 import { shiftMonth } from './collections.ts';
 
 export type Statement = Schemas['InstitutionStatement'];

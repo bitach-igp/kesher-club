@@ -2,7 +2,7 @@
 // and each a share of the largest, in bigint; shekels one tap away; transactions in words, signed from the member's
 // side, a P2P saying which way and never who; a card opens P09; a member no longer funded reads as a sentence.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { FunderApi, MemberActivity } from '../../src/api.ts';
 import { barsFor, createMemberModel, rowFor } from './member.model.ts';
 

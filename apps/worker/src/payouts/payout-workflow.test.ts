@@ -1,20 +1,20 @@
 // PayoutWorkflow (T-0510, REQ-PO-001/002): the sweep resumes a payout whose 24 h cooling-off ended, or
 // whose second approval landed, exactly once; what is still waiting stays; reruns are replays.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { fixedClock, NotifySimulator, PayoutError, PayoutSimulator, type AdvanceableClock, type PayoutPort } from '@kesher/ports';
-import { ApprovalService } from '@kesher/api/approvals/service';
-import { AuditService } from '@kesher/api/audit/service';
-import { InstitutionKyb } from '@kesher/api/institutions/kyb';
-import { KybGate } from '@kesher/api/institutions/kyb-gate';
-import { PayoutAccounts } from '@kesher/api/institutions/payout-account';
-import { InMemoryIdentityRepository } from '@kesher/api/auth/repository';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { AccountService } from '@kesher/api/ledger/accounts';
-import { PostgresLedger } from '@kesher/api/ledger/post';
-import { COOL_OFF_MS, PayoutService, settleKey } from '@kesher/api/payouts/service';
-import { TransferService } from '@kesher/api/transfers/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { uuidv7 } from '@zuz/domain';
+import { fixedClock, NotifySimulator, PayoutError, PayoutSimulator, type AdvanceableClock, type PayoutPort } from '@zuz/ports';
+import { ApprovalService } from '@zuz/api/approvals/service';
+import { AuditService } from '@zuz/api/audit/service';
+import { InstitutionKyb } from '@zuz/api/institutions/kyb';
+import { KybGate } from '@zuz/api/institutions/kyb-gate';
+import { PayoutAccounts } from '@zuz/api/institutions/payout-account';
+import { InMemoryIdentityRepository } from '@zuz/api/auth/repository';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { AccountService } from '@zuz/api/ledger/accounts';
+import { PostgresLedger } from '@zuz/api/ledger/post';
+import { COOL_OFF_MS, PayoutService, settleKey } from '@zuz/api/payouts/service';
+import { TransferService } from '@zuz/api/transfers/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { PayoutWorkflow } from './payout-workflow.ts';
 
 let db: TestDatabase;

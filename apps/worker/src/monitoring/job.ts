@@ -7,10 +7,10 @@
 // undecided case for the same party and rule suppresses a new one until compliance records a
 // disposition. The job never moves money and never reads a note: a case payload is ids, counts,
 // amounts and times.
-import { money, type Currency } from '@kesher/domain';
-import type { FeatureFlags } from '@kesher/api/billing/capabilities';
-import type { Database } from '@kesher/api/db';
-import { openCase } from '@kesher/api/ops/cases';
+import { money, type Currency } from '@zuz/domain';
+import type { FeatureFlags } from '@zuz/api/billing/capabilities';
+import type { Database } from '@zuz/api/db';
+import { openCase } from '@zuz/api/ops/cases';
 import { evaluate, lookbackMs, THRESHOLDS, type Finding, type Movement, type MovementKind, type Thresholds } from './rules.ts';
 
 export const MONITORING_FLAG = 'monitoring.rules';

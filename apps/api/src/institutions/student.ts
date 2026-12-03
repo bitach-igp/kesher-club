@@ -4,7 +4,7 @@
 // "spent nothing". Two layers guard it: the code reads the consent first, and the spend read runs with
 // `app.institution_id` set for that transaction, so Postgres's row-level security on org.member_spend (T-0603) agrees
 // when the API runs as club_app. Merchant names are untrusted text and travel as data.
-import { DomainError, money, toWire, type Currency } from '@kesher/domain';
+import { DomainError, money, toWire, type Currency } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import { ok, requireRole, route, type Handler } from '../http.ts';
 import type { StaffOf } from './ach.ts';
