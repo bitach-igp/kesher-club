@@ -2,7 +2,9 @@
 # admin images, apply infra/preview with -var pr_number, post the URL on the PR, then run the
 # Schemathesis contract job against it, then the OWASP ZAP baseline scan (T-0014), which fails on any
 # High alert. On close: destroy. Credentials come from GitHub OIDC
-# through aws-actions/configure-aws-credentials; there are no static keys anywhere.
+# through aws-actions/configure-aws-credentials; there are no static keys anywhere. T-0070: this workflow runs on `pull_request`, so it
+# holds the NON-PROD CI role only (vars.AWS_CI_ROLE_ARN): ECR push, the previews' state and staging's deploy role. That role is not
+# trusted by, and cannot assume, any prod role; prod has its own CI role, which this file never names.
 name: preview
 on:
   pull_request:

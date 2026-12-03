@@ -51,6 +51,9 @@ jobs:
       WEB_DISTRIBUTION_ID: ${{ vars.WEB_DISTRIBUTION_ID }}
       STRIPE_APPLE_PAY_DOMAIN_FILE_CONTENT: ${{ vars.STRIPE_APPLE_PAY_DOMAIN_FILE_CONTENT }}
       CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
+      CI_ROLE_PROD: ${{ vars.AWS_CI_ROLE_PROD_ARN }}
+      # T-0070: prod's CI role trusts only the subject `environment:prod`; staging uses the non-prod role, which reaches no prod role.
+      DEPLOY_CI_ROLE: ${{ inputs.environment == 'prod' && vars.AWS_CI_ROLE_PROD_ARN || vars.AWS_CI_ROLE_ARN }}
       STAGING_ACCOUNT: ${{ vars.AWS_STAGING_ACCOUNT_ID }}
       PROD_ACCOUNT: ${{ vars.AWS_PROD_ACCOUNT_ID }}
     steps:
@@ -74,6 +77,10 @@ jobs:
           fi
           if [ "$ENVIRONMENT" = "prod" ] && [ -z "$PROD_ACCOUNT" ]; then
             echo "::error::Set the repository variable AWS_PROD_ACCOUNT_ID; see docs/setup/deploy.md."
+            exit 1
+          fi
+          if [ "$ENVIRONMENT" = "prod" ] && { [ -z "$CI_ROLE_PROD" ] || [ "$CI_ROLE_PROD" = "$CI_ROLE" ]; }; then
+            echo "::error::Set the repository variable AWS_CI_ROLE_PROD_ARN to the prod CI role (envs/shared output ci_prod_role_arn), not the non-prod role; see docs/setup/release.md."
             exit 1
           fi
           for name in LEGAL_API_URL WEB_BUCKET WEB_DISTRIBUTION_ID; do
@@ -133,11 +140,11 @@ jobs:
             fi
           done
 
-      # The CI role through OIDC, then (below) the environment's deploy role: one profile each, as deploy.yml does.
+      # The environment's CI role (prod's for prod) through OIDC, then (below) the environment's deploy role: one profile each, as deploy.yml does.
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-web-${{ inputs.environment }}-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 

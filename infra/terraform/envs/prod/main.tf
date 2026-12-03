@@ -1,10 +1,11 @@
-# club-prod: the full stack at pilot sizing (Tab 3 §9). Humans do not deploy here; the CI role
-# assumes kesher-deploy, and the only interactive path is the break-glass role below.
+# club-prod: the full stack at pilot sizing (Tab 3 §9). Humans do not deploy here; the prod CI role
+# (prod's own role) assumes kesher-deploy, and the only interactive path is the break-glass role below.
 
 locals {
-  env         = "prod"
-  name        = "kesher-${local.env}"
-  ci_role_arn = "arn:aws:iam::${var.shared_account_id}:role/kesher-github-ci"
+  # T-0070: only the prod CI role (kesher-github-ci-prod, assumable from the prod GitHub environment alone) may assume kesher-deploy here.
+  env              = "prod"
+  name             = "kesher-${local.env}"
+  ci_prod_role_arn = "arn:aws:iam::${var.shared_account_id}:role/kesher-github-ci-prod"
   tags = {
     Project     = "kesher-club"
     Environment = local.env
@@ -1013,14 +1014,14 @@ module "alarms" {
   )
 }
 
-# ---- deploy role (assumed by the CI role in club-shared) ---------------------------------------
+# ---- deploy role (assumed by the CI roles in club-shared, T-0070) ---------------------------------------
 
 data "aws_iam_policy_document" "deploy_trust" {
   statement {
     actions = ["sts:AssumeRole", "sts:TagSession"]
     principals {
       type        = "AWS"
-      identifiers = [local.ci_role_arn]
+      identifiers = [local.ci_prod_role_arn]
     }
   }
 }
