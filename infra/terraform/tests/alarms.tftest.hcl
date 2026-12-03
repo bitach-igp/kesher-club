@@ -132,7 +132,7 @@ run "staff_sso_link_alarms_page_on_any_occurrence" {
   assert {
     condition = alltrue([
       for a in [aws_cloudwatch_metric_alarm.sso_link_written, aws_cloudwatch_metric_alarm.sso_invite_accepted] :
-      a.namespace == "Kesher" && a.statistic == "Sum" && a.threshold == 1 && a.comparison_operator == "GreaterThanOrEqualToThreshold" && a.period == 300 && a.evaluation_periods == 1 && a.datapoints_to_alarm == 1 && a.treat_missing_data == "notBreaching" && contains(a.alarm_actions, aws_sns_topic.this["pages"].arn)
+      a.namespace == "Zuz" && a.statistic == "Sum" && a.threshold == 1 && a.comparison_operator == "GreaterThanOrEqualToThreshold" && a.period == 300 && a.evaluation_periods == 1 && a.datapoints_to_alarm == 1 && a.treat_missing_data == "notBreaching" && contains(a.alarm_actions, aws_sns_topic.this["pages"].arn)
     ])
     error_message = "one staff SSO link or invite acceptance in five minutes pages; missing data is quiet because no link is the normal state"
   }
@@ -151,7 +151,7 @@ run "dead_worker_pages" {
   }
 
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.job_stale) == 30 && alltrue([for a in values(aws_cloudwatch_metric_alarm.job_stale) : a.treat_missing_data == "breaching" && a.metric_name == "job.age_s" && a.namespace == "Kesher"])
+    condition     = length(aws_cloudwatch_metric_alarm.job_stale) == 30 && alltrue([for a in values(aws_cloudwatch_metric_alarm.job_stale) : a.treat_missing_data == "breaching" && a.metric_name == "job.age_s" && a.namespace == "Zuz"])
     error_message = "job.age_s is emitted only when a run finishes, so every job's alarm must treat missing data as breaching"
   }
 

@@ -1,7 +1,7 @@
 // Entitlements (T-0302): can() answers "may this member use N units of key now?" from the plan
 // version's template and the usage row for the current period; consume() records usage
 // idempotently so a retried checkout never double-spends a credit (REQ-ESIM-002 relies on it).
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { Database, SqlClient } from '../db.ts';
 import type { EntitlementTemplate, PlanService } from './plans.ts';
 

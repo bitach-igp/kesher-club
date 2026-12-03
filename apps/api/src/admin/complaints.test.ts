@@ -3,8 +3,8 @@
 // SLA clocks run from openedAt (which a back-dated log keeps honest), and the export rows are the table.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -30,7 +30,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', staffJwks: [jwk], clock: () => NOW });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW });
 }, 60_000);
 afterAll(async () => db.close());
 

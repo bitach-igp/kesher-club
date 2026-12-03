@@ -1,7 +1,7 @@
 // PayoutPort (REQ-PO-001/002): ILS payouts via Nium (Masav). Payee validation covers the Israeli
 // IBAN checksum and the account-holder name; the 24 h cooling-off for new payees over ₪2,000 is
 // enforced by the PayoutWorkflow, not the vendor. Failures auto-reverse the journal (SEQ-09).
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 export type PayoutStatus = 'submitted' | 'processing' | 'settled' | 'failed';
 

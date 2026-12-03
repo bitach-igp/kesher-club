@@ -29,7 +29,7 @@ import {
   type FundingAccountView,
   type FundingChapterView,
   type FundingTransaction,
-} from '@kesher/ports';
+} from '@zuz/ports';
 import type { CrowdedClient } from './client.ts';
 import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
 import { callCrowded, chapterPath, createAccount, findOrCreateContact, readAccount, type AccountScope, type ContactErrors, type ContactFailureCode } from './contact-accounts.ts';

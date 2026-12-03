@@ -1,15 +1,15 @@
 // Staff identity for /admin/* (T-0906, ADR-013). The admin console's server side signs a 5-minute
-// ES256 JWT with its own key: iss kesher-admin, aud kesher-api:admin, sub = the Identity Center
+// ES256 JWT with its own key: iss zuz-admin, aud zuz-api:admin, sub = the Identity Center
 // subject, roles from the SSO session. The API verifies it against the console's public JWKS and
 // never accepts a member or agent token on an admin route (nor a staff token elsewhere).
 import { createHash } from 'node:crypto';
 import { createLocalJWKSet, decodeJwt, jwtVerify, type JWK } from 'jose';
-import { DomainError } from '@kesher/domain';
-import type { Clock } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import type { Clock } from '@zuz/ports';
 import type { HttpRequest, Principal } from '../http.ts';
 
-export const STAFF_AUDIENCE = 'kesher-api:admin';
-export const STAFF_ISSUER = 'kesher-admin';
+export const STAFF_AUDIENCE = 'zuz-api:admin';
+export const STAFF_ISSUER = 'zuz-admin';
 export const STAFF_TOKEN_TTL_MS = 5 * 60_000;
 
 /**

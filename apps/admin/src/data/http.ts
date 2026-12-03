@@ -4,10 +4,10 @@
 // One API runs per market on one shared database (T-0026, T-0913): club-wide data comes from the
 // HOME_MARKET API, provider bindings from each market's own, and `apiFor(market)` is the route a
 // provider-calling staff action takes to the member's market.
-import { fromWire } from '@kesher/domain';
-import { ApiError, createClient, type Client, type Schemas } from '@kesher/sdk';
+import { fromWire } from '@zuz/domain';
+import { ApiError, createClient, type Client, type Schemas } from '@zuz/sdk';
 import type { StaffSigner } from '../auth/staff-token.ts';
-import type { Market } from '@kesher/ports';
+import type { Market } from '@zuz/ports';
 import { gatesFor } from '../providers/release-gates.ts';
 import { AdminDataError, type AdminActor, type AdminData, type Alert, type Complaint, type CustomerRecord, type CustomerSummary, type Deposit, type FlagState, type InstitutionDetail, type InstitutionRow, type KybStatus, type KybView, type OpsCase, type PlanVersionRow, type PriceRuleRow, type ProviderBinding, type Risk } from './types.ts';
 

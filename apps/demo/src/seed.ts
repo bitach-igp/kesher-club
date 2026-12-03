@@ -10,12 +10,12 @@
 // the other approves), and imports its roster as the first finance persona (T-0034). T-0933: two finance staff
 // propose and approve a demo plan per market, and Ben then funds Dana's membership on the US one.
 //
-//   pnpm --filter @kesher/demo seed     (DEMO_API_URL and DEMO_PANEL_URL default to the dev ports)
+//   pnpm --filter @zuz/demo seed     (DEMO_API_URL and DEMO_PANEL_URL default to the dev ports)
 import { pathToFileURL } from 'node:url';
 import { importJWK, SignJWT, type JWK } from 'jose';
-import { loadConfig, toDecimal } from '@kesher/domain';
-import { SIM_OTP_CODE, type PasskeyAuthenticationOptions, type PasskeyRegistrationOptions } from '@kesher/ports';
-import { ApiError, createClient, type Schemas } from '@kesher/sdk';
+import { loadConfig, toDecimal } from '@zuz/domain';
+import { SIM_OTP_CODE, type PasskeyAuthenticationOptions, type PasskeyRegistrationOptions } from '@zuz/ports';
+import { ApiError, createClient, type Schemas } from '@zuz/sdk';
 import { z } from 'zod';
 import { DEFAULT_PORT, DEFAULT_SIMULATOR_PORT } from './dev.ts';
 import { DEMO_PLANS, DEMO_PRICE_RULE, deviceIdOf, FUNDING, INSTITUTION, MISSING, passkeyOf, PERSONAS, rosterCsv, type Persona } from './personas.ts';
@@ -80,7 +80,7 @@ export async function seed(target: SeedTarget): Promise<SeedResult> {
 }
 
 /**
- * The demo plans (T-0933) the way Kesher finance makes a plan version (T-0932): proposed by one finance member through
+ * The demo plans (T-0933) the way Zuz finance makes a plan version (T-0932): proposed by one finance member through
  * the admin API and approved by another, so a member can join on it. A rerun finds each version active and proposes
  * nothing; a version someone rejected is passed over and proposed again.
  */
@@ -129,7 +129,7 @@ async function seedFunding(target: SeedTarget, personas: readonly SeededPersona[
 }
 
 /**
- * The demo's eSIM price rule (T-0929), the way Kesher finance sets one: proposed by one finance member through the
+ * The demo's eSIM price rule (T-0929), the way Zuz finance sets one: proposed by one finance member through the
  * admin API, approved by another. A rerun finds the active rule and proposes nothing. Then the nightly catalogue
  * sync runs now from the panel, so the club lists the plans at the rule's prices.
  */
@@ -251,7 +251,7 @@ async function staffClient(target: SeedTarget, key: { jwk: JWK; kid: string }, s
     baseUrl: apiBase(target),
     getAccessToken: async () => {
       const now = Math.floor(Date.now() / 1000);
-      return new SignJWT({ roles: [...roles], sid: `seed:${subject}` }).setProtectedHeader({ alg: 'ES256', kid: key.kid }).setIssuer('kesher-admin').setAudience('kesher-api:admin').setSubject(subject).setIssuedAt(now).setExpirationTime(now + 300).sign(signer);
+      return new SignJWT({ roles: [...roles], sid: `seed:${subject}` }).setProtectedHeader({ alg: 'ES256', kid: key.kid }).setIssuer('zuz-admin').setAudience('zuz-api:admin').setSubject(subject).setIssuedAt(now).setExpirationTime(now + 300).sign(signer);
     },
     newIdempotencyKey: () => {
       throw new Error('Every seed call names its idempotency key, so a rerun replays it');

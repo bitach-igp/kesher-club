@@ -57,7 +57,7 @@
 | [T-0055](T-0055.md) | SETUP | A JIT load test with the p99 under 300 ms gate | — | 16 deploy |
 | [T-0056](T-0056.md) | SETUP | Secrets: a tool that generates and loads key material without printing it, and the rotation steps | — | 16 deploy |
 | [T-0057](T-0057.md) | SETUP | Mail and domain records in Terraform: SPF, DKIM, DMARC, CAA, return path | — | 16 deploy |
-| [T-0058](T-0058.md) | SETUP | Mobile release plumbing: bundle ids, EAS profiles, associated domains and build-time config per environment | — | 16 deploy · built (branch `claude/t-0058-mobile-release`, PR pending); the Apple Team ID, the Android signing fingerprint, `EXPO_TOKEN` and the store accounts are still a person's (`docs/setup/mobile-release.md`) |
+| [T-0058](T-0058.md) | SETUP | Mobile release plumbing: bundle ids, EAS profiles, associated domains and build-time config per environment | — | 16 deploy · built (branch `claude/t-0058-mobile-release`, PR pending); the Apple Team ID, the Android signing fingerprint, `EXPO_TOKEN`, the protected GitHub environments and the store accounts are still a person's; a `production` build is blocked on T-1174 and T-0059 on T-1178 (`docs/setup/mobile-release.md`) |
 | [T-0059](T-0059.md) | SETUP | Mobile native bindings: passkeys, secure token store, device facts, push registration | — | 16 deploy |
 | [T-0060](T-0060.md) | SETUP | Staging acceptance: a full deploy from nothing, the sandbox end-to-end run and a restore drill | — | 16 deploy |
 | [T-0061](T-0061.md) | BIL | The legal documents over HTTP: current versions, accept, re-accept gate | — | 16 deploy |
@@ -70,7 +70,7 @@
 | [T-0069](T-0069.md) | SETUP | The console-to-API hop does not record the NAT gateway as the client address | — | 16 deploy |
 | [T-0070](T-0070.md) | SETUP | Prod is reachable only from the prod environment job: per-environment CI roles or deploy-role trust on the OIDC subject | — | 16 deploy |
 | [T-0071](T-0071.md) | SETUP | AuditService.record is refused under club_app on a real Postgres: serialise the hash chain with an advisory lock, not a table lock | — | 16 deploy |
-| [T-0072](T-0072.md) | SETUP | Decided: first Kesher admin only in the identity provider (documented step); legal documents get no draft state, published only through the console | — | 16 deploy |
+| [T-0072](T-0072.md) | SETUP | Decided: first Zuz admin only in the identity provider (documented step); legal documents get no draft state, published only through the console | — | 16 deploy |
 | [T-0062](T-0062.md) | BIL | The app shows the terms at sign-up and re-accept, and links them from settings | — | 16 deploy |
 | [T-0073](T-0073.md) | SETUP | Re-record the committed screenshots after the navy and sky redesign | — | 16 deploy |
 | [T-0110](T-0110.md) | AUTH | OTP start/verify + passkey register | REQ-AUTH-001 | 1 |
@@ -287,7 +287,7 @@
 | [T-0925](T-0925.md) | ADM | Customer 360 tells the truth: KYC, cards, balances as the member sees them | REQ-ADM-001 | 11 |
 | [T-0926](T-0926.md) | ADM | Admin console: an institution's KYB review | REQ-INS-011, REQ-INS-010 | 12 |
 | [T-0927](T-0927.md) | CMP | Recordings REC-13 (withdrawal) and REC-14 (allowance run) on the institution console | — | 13 |
-| [T-0928](T-0928.md) | ADM | Kesher finance sets add-on price rules, two-person approved (API) | REQ-MKT-002 | 13 |
+| [T-0928](T-0928.md) | ADM | Zuz finance sets add-on price rules, two-person approved (API) | REQ-MKT-002 | 13 |
 | [T-0929](T-0929.md) | ADM | A05 price rules in the admin console, and the demo's eSIM rule | REQ-MKT-002 | 13 |
 | [T-0930](T-0930.md) | ADM | Ops cases form one queue: filter, assign, resolve or dismiss with a note, audited | REQ-ADM-005 | 12 |
 | [T-0931](T-0931.md) | ADM | The admin console's ops queue, and a suspense credit recorded from its case | REQ-ADM-005 | 12 |
@@ -349,7 +349,7 @@
 | [T-0724](T-0724.md) | WAL | The unmirrored-exposure cap: per member and total, no default, fail closed with PROVIDER_UNAVAILABLE for journals that start a movement | REQ-LED-004, REQ-WAL-002 | later · RETIRED by ADR-019 |
 | [T-0725](T-0725.md) | CRD | A card clearing is mirrored as one leg to checking; a stand-in overdraw is a case; the cap declines an authorisation | REQ-CRD-003, REQ-CRD-004 | later · option 2: blocked on D3 and Crowded, held · RETIRED by ADR-019 |
 | [T-0726](T-0726.md) | CRD | BLOCKED on D3 and ADR-006: if Crowded issues the cards, ingest their authorisations and transactions into the ledger | REQ-CRD-003, REQ-CRD-004 | later · RESCOPED by ADR-019 |
-| [T-0727](T-0727.md) | INS | A linked institution's fee and allowance legs go through the member chapter's checking account, because Kesher's collection counterparty points at it | REQ-INS-003, REQ-INS-006 | later · option 2: re-scope (child counterparty), waits · RETIRED by ADR-019 |
+| [T-0727](T-0727.md) | INS | A linked institution's fee and allowance legs go through the member chapter's checking account, because Zuz's collection counterparty points at it | REQ-INS-003, REQ-INS-006 | later · option 2: re-scope (child counterparty), waits · RETIRED by ADR-019 |
 | [T-0728](T-0728.md) | WAL | The mirror drain books up to ten independent legs in one Crowded request, never a pair together | REQ-LED-004, REQ-WAL-002 | later · RETIRED by ADR-019 |
 | [T-0729](T-0729.md) | WAL | The checking-account float: expected balance from the ledger, an intraday check against Crowded, a case when it runs short | REQ-LED-004, REQ-WAL-003 | later · option 2: re-scope (nonprofit float), held · RETIRED by ADR-019 |
 | [T-0732](T-0732.md) | LED | The same-day coverage proof: every journal touching a mirrored account has its legs settled at Crowded by the cutoff, or a case opens | REQ-LED-004 | later · RETIRED by ADR-019 |
@@ -367,7 +367,7 @@
 | [T-0744](T-0744.md) | INS | Make the roster-import console test robust under CI load (5000ms timeout on one case) | REQ-INS-001 | later (built, merged) |
 | [T-0745](T-0745.md) | WAL | An ACH load reads `succeeded` once its hold date has passed, so the credit and the release sweep can finish it (fix to T-0741) | REQ-WAL-003 | fix (built, PR open) · RETIRE UNLESS fund holding is required (ADR-019, UNCONFIRMED) |
 | [T-0746](T-0746.md) | WAL | Runbook for the `load_credit_refused` case and the stuck-submitted load alert | REQ-WAL-002, REQ-WAL-003 | later · RESCOPED by ADR-019 |
-| [T-0747](T-0747.md) | SETUP | Rename scope: the product name Kesher becomes Zuz (Züz), customer-facing copy and docs first; identifiers are a separate owner decision (scoping card, not build-ready) | — | later |
+| [T-0747](T-0747.md) | SETUP | Rename scope: the product name Zuz becomes Zuz (Züz), customer-facing copy and docs first; identifiers are a separate owner decision (scoping card, not build-ready) | — | later |
 | [T-0748](T-0748.md) | INS | An `updateContact` verb (Crowded contact PATCH) on the member-accounts adapter and FundingAccountPort so a rejected member can re-apply (scoping card, not build-ready) | REQ-INS-022 | later · option 2: re-scope (owner), scoping |
 | [T-0749](T-0749.md) | SETUP | Research Crowded's API fields and the direct-debit authorization for the platform's own fees (research, scoping card, not build-ready) | — | later · RESCOPED by ADR-019 |
 | [T-0750](T-0750.md) | WAL | MemberSubAccountPort: ensure a member's sub-account under the nonprofit, with simulator and contract suite | REQ-WAL-002 | RETIRED 2026-12-02 (owner, after ADR-019: per-diem model; code dormant, T-1149) · was: later (option 2, built, PR open) |
@@ -392,7 +392,7 @@
 | [T-0769](T-0769.md) | WAL | The credit markers move from `ops.external_ref` to `ops.workflow_marker` (A4) | — | later (done by #390) · after T-0761, T-0768 PASS |
 | [T-0770](T-0770.md) | WAL | The sub-account, lost-key and payee markers move to `ops.workflow_marker` (A4) | — | later (done by #392; old lost-key and payee rows still read) · after T-0762, T-0768 PASS |
 | [T-0771](T-0771.md) | SETUP | DESIGN: capability properties on port bindings replace provider-name branching in registry.ts; first slice scoped (A6) | — | later (scoped 2026-11-19) · design accepted; slices 1 to 3 done (#405, #411, #412), slices 4-5 open (see the card) |
-| [T-0772](T-0772.md) | SETUP | One `isUuidShape` in `@kesher/domain` replaces 28 loose UUID regex copies in apps/api (A7) | — | done by #371 (`isUuidShape`) |
+| [T-0772](T-0772.md) | SETUP | One `isUuidShape` in `@zuz/domain` replaces 28 loose UUID regex copies in apps/api (A7) | — | done by #371 (`isUuidShape`) |
 | [T-0773](T-0773.md) | SETUP | The mobile and console UUID regex copies use `isUuidShape` (A7) | — | done by #371 (`isUuidShape`) |
 | [T-0774](T-0774.md) | CRD | Card authorisation: daily and monthly held-sum reads become one read-only query (A8) | — | done by #383: one read-only held-sum query (`firstSpendLimitHit`), daily first |
 | [T-0775](T-0775.md) | INS | Identity `findUsers(ids)`: staff lists and customer lists read users in one query (A8) | — | done by #388 2026-11-22 (built, merged) · independent |
@@ -416,7 +416,7 @@
 | [T-0793](T-0793.md) | BIL | `DunningService` pre-wire fixes: markers not counted as pending webhooks, real notice recipient (independent reviewer) | — | later · first of T-0793 to T-0795 |
 | [T-0794](T-0794.md) | BIL | Mount `/hooks/stripe` behind `billing.stripe`: adapter verifies and stores; turning on blocked on T-0736 W1-W4 and T-0737 (independent reviewer) | — | later · after T-0793, T-0736 |
 | [T-0795](T-0795.md) | BIL | Worker job `billing-events` feeds `DunningService` from stored Stripe events (independent reviewer) | — | later · after T-0794 |
-| [T-1019](T-1019.md) | UX | Night Market palette in `@kesher/tokens`: per-mode values, new `color.facet.*` group, contrast gate; ships first (independent reviewer: contrast is the gate) | REQ-UX-001 | done by #407 · independent; scoped 2026-11-23 |
+| [T-1019](T-1019.md) | UX | Night Market palette in `@zuz/tokens`: per-mode values, new `color.facet.*` group, contrast gate; ships first (independent reviewer: contrast is the gate) | REQ-UX-001 | done by #407 · independent; scoped 2026-11-23 |
 | [T-1020](T-1020.md) | UX | Account appearance preference: `theme` on `/me/preferences`, `identity.member_preference.theme`, desktop apply, `PreferencesApi.set` takes an object (migration + contract, independent reviewer) | REQ-UX-002 | done by #406 (desktop apply PASS) |
 | [T-1021](T-1021.md) | UX | Mobile Appearance screen (System / Light / Dark), override mounted above every themed screen, no launch flash | REQ-UX-003 | done by #409 |
 | [T-1022](T-1022.md) | UX | Institution console renders the member's appearance on the server (`data-theme` on `<html>`, explicit `light`), with a control; `apps/web` and admin stay system-only | REQ-UX-003 | done by #408 |
@@ -554,3 +554,8 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1171](T-1171.md) | SETUP | Sandbox-contract guard: explicit `AWS_UNWIRED` allowlist for the six names read via `awsEnv`, so the guard is no longer blind to them and fails when AWS is wired | — | built (branch `claude/sandbox-aws-allowlist`, PR pending) |
 | [T-1172](T-1172.md) | SETUP | Refuse `ses_enabled = true` without `ses_region` in both env roots (a `terraform_data` precondition naming both variables), so the SES identity region and `SES_REGION` cannot differ | — | built (branch `claude/ses-region-precondition`, PR pending) |
 | [T-1173](T-1173.md) | MOBILE | Hide the funder and family surface when billing is off: Home rows probe `billing.stripe` in the capabilities, and plans, family, member, billing and join map FEATURE_OFF to a calm not-available state with no Retry (new copy `funder.off.title`, `join.off`, Hebrew unreviewed) | REQ-BIL-001 | built (branch `claude/mobile-funder-feature-off`, PR pending) |
+| [T-1174](T-1174.md) | INFRA | `api.<domain>` front for the per-market APIs: create the host the apps and the token issuer already name | — | later (scoping, from T-0058's review) |
+| [T-1175](T-1175.md) | AUTH | Review-account sign-in path for store review: a way for an Apple or Google reviewer to sign in without a passkey made against the simulator | — | later (scoping, from T-0058's review) |
+| [T-1176](T-1176.md) | SETUP | Production must not boot with the auth simulator | — | later (scoping, from T-0058's review) |
+| [T-1177](T-1177.md) | WEB | Narrow the apple-app-site-association applinks paths to `/r` to match the Android filter | — | later (scoping, from T-0058's review) |
+| [T-1178](T-1178.md) | INFRA | Serve `.well-known` and the app links on the apex `zuzime.com` (alias, certificate, no redirect on `/.well-known/*`) | — | later (scoping, from T-0058's review) |

@@ -3,7 +3,7 @@
 // apart from what the institution can spend, and says plainly when the bank returned a pull. A retry of the same
 // amount keeps its Idempotency-Key, so a pull whose answer was lost is never made twice; a new amount is a new
 // pull. IL institutions fund by recorded transfer (T-0614) and have no Deposits screen.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from './api.ts';
 import type { CopyKey } from './i18n.ts';
 import type { Landing } from './session.ts';

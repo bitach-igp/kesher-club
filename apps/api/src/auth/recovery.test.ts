@@ -2,7 +2,7 @@
 // payees, no agent grants) and notifies all bound devices. Within the hold, P2P send is refused
 // with RECOVERY_HOLD.
 import { describe, expect, it } from 'vitest';
-import { AuthSimulator, NotifySimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@kesher/ports';
+import { AuthSimulator, NotifySimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { InMemoryIdentityRepository } from './repository.ts';
 import { OtpService } from './otp.ts';
 import { PasskeyService } from './passkeys.ts';
@@ -15,7 +15,7 @@ async function setup() {
   const port = new AuthSimulator(clock);
   const notify = new NotifySimulator();
   const otp = new OtpService(port, repo, clock);
-  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
   const passkeys = new PasskeyService(port, repo, tokens, clock, otp);
   const recovery = new RecoveryService(repo, otp, passkeys, tokens, notify, clock);
   // An existing member with one passkey on iphone-1 and a push token for that device.

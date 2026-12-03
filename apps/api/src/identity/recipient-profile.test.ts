@@ -3,8 +3,8 @@
 // row per member; every real change appends a history row that is never updated or deleted; an unchanged PATCH adds nothing. The two
 // free-text fields are sealed at rest and never logged. Fixture data only.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Secret, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { Secret, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -34,7 +34,7 @@ const cats = async (who: string) => (await history(who)).map((r) => r.category);
 beforeAll(async () => {
   db = await createTestDatabase();
   const signingKey = await generateSigningKey();
-  const base = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey, issuer: 'https://api.kesher.example', clock: () => T0 };
+  const base = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey, issuer: 'https://api.zuz.example', clock: () => T0 };
   app = createApp({ ...base, flags: new StaticFlags(undefined, { 'phase1.recipientProfile': true }) });
   appOff = createApp({ ...base, flags: new StaticFlags() });
   for (const [k, id] of Object.entries(ids)) {

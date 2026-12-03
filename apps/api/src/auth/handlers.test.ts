@@ -1,7 +1,7 @@
 // End-to-end over the HTTP handlers: TST-AUTH-001 sign-up, TST-AUTH-002 sign-in, TST-AUTH-007
 // refresh, TST-AUTH-006 step-up, TST-AUTH-003 recovery, all through the operationId handlers.
 import { describe, expect, it } from 'vitest';
-import { AuthSimulator, NotifySimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type PasskeyRegistrationOptions, type PasskeyAuthenticationOptions } from '@kesher/ports';
+import { AuthSimulator, NotifySimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type PasskeyRegistrationOptions, type PasskeyAuthenticationOptions } from '@zuz/ports';
 import { type HttpRequest, type HttpResponse } from '../http.ts';
 import { makeRequest } from '../test-http.ts';
 import { authHandlers, bearerMiddleware } from './handlers.ts';
@@ -17,7 +17,7 @@ async function app() {
   const repo = new InMemoryIdentityRepository();
   const port = new AuthSimulator(clock);
   const otp = new OtpService(port, repo, clock);
-  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
   const passkeys = new PasskeyService(port, repo, tokens, clock, otp);
   const stepUp = new StepUpService(port, repo, clock);
   const recovery = new RecoveryService(repo, otp, passkeys, tokens, new NotifySimulator(), clock);

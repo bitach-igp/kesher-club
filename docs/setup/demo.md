@@ -14,11 +14,11 @@ From the repository root, with Docker and the Atlas CLI (or `--docker` to run At
 docker compose -f apps/demo/compose.yaml up -d --wait
 docker compose -f apps/demo/compose.yaml exec -T postgres psql -U postgres -d club -v ON_ERROR_STOP=1 < db/roles.sql
 node db/migrate.mjs --url "postgres://postgres:postgres@localhost:5433/club?sslmode=disable"
-APP_ENV=development DATABASE_URL="postgres://postgres:postgres@localhost:5433/club" pnpm --filter @kesher/demo dev
+APP_ENV=development DATABASE_URL="postgres://postgres:postgres@localhost:5433/club" pnpm --filter @zuz/demo dev
 ```
 
 On Windows PowerShell, set the two variables first (`$env:APP_ENV="development"` and
-`$env:DATABASE_URL="postgres://postgres:postgres@localhost:5433/club"`), then run `pnpm --filter @kesher/demo dev`.
+`$env:DATABASE_URL="postgres://postgres:postgres@localhost:5433/club"`), then run `pnpm --filter @zuz/demo dev`.
 
 ## Where it answers
 
@@ -42,7 +42,7 @@ On Windows PowerShell, set the two variables first (`$env:APP_ENV="development"`
 With the stack running, from the repository root:
 
 ```sh
-pnpm --filter @kesher/demo seed
+pnpm --filter @zuz/demo seed
 ```
 
 `DEMO_API_URL` and `DEMO_PANEL_URL` point it elsewhere; they default to the ports above. The seed makes
@@ -82,7 +82,7 @@ With the console's staff key in the environment, the seed also stands up the ins
 institution console (T-0608 onward) starts from. It goes through `/admin/*` the way two staff admins
 would (REQ-ADM-004):
 
-1. Ada Admin (`staff-admin-1`) onboards "Yeshivat Kesher (demo)", market IL.
+1. Ada Admin (`staff-admin-1`) onboards "Yeshivat Zuz (demo)", market IL.
 2. Ada proposes `rivka` and `shimon` as finance, and Abe Admin (`staff-admin-2`) approves each grant.
 3. Cleo Compliance (`staff-compliance-1`) approves the yeshiva's KYB at low risk (T-0621, T-0622, ADR-017):
    - she names `rivka` (T2) its control person and signatory;
@@ -101,21 +101,21 @@ would (REQ-ADM-004):
    address on their row), signs in and accepts it (`POST /invites/{token}/accept`). All three already
    passed KYC, so they are active members at once; one who had not would stay verified until their T1
    approval lands.
-7. Kesher finance sets the demo's eSIM price rule the way production would (T-0929): Finn Finance
+7. Zuz finance sets the demo's eSIM price rule the way production would (T-0929): Finn Finance
    (`staff-finance-1`) proposes 25% on the vendor's cost for the simulator's Israel plans, rounded up to .99,
    through `/admin/price-rules`, and Fern Finance (`staff-finance-2`) approves it. The seed then runs the nightly
    catalogue sync from the panel, so the club lists the plans ($11.99, $20.99, $32.99). The margin is illustrative;
    the real one is set in the admin console's A05 Catalogue and pricing.
-8. Kesher finance makes a demo plan per market the way production would (T-0932, T-0933): Finn Finance
+8. Zuz finance makes a demo plan per market the way production would (T-0932, T-0933): Finn Finance
    proposes `demo-club-il` (₪180.00 for 10 months) and `demo-club-us` ($49.00 for 10 months) through
    `/admin/plans`, and Fern Finance approves each, so members can join on them. The names say demo and the prices
-   are placeholders; the real ones are Kesher finance's to enter in the admin console's A13 Plans (decision 5).
+   are placeholders; the real ones are Zuz finance's to enter in the admin console's A13 Plans (decision 5).
 9. Ben, signed in, starts Dana's membership on `demo-club-us` and pays for it (`POST /memberships`, key
    `seed-ben-funds-dana`), so REC-01 and REC-04 have a funder linked to a member.
 
 ```sh
 set -a; . ./.env.local-staff; set +a   # ADMIN_API_SIGNING_KEY; the stack must run with the matching STAFF_JWKS
-pnpm --filter @kesher/demo seed
+pnpm --filter @zuz/demo seed
 ```
 
 `ADMIN_API_SIGNING_KID` defaults to `local-staff-1`. Without `ADMIN_API_SIGNING_KEY`, the seed makes the
@@ -199,17 +199,17 @@ Start the demo stack with `STAFF_JWKS` from that file, then the console against 
 
 ```sh
 set -a; . ./.env.local-staff; set +a
-APP_ENV=development DATABASE_URL="postgres://postgres:postgres@localhost:5433/club" pnpm --filter @kesher/demo dev
+APP_ENV=development DATABASE_URL="postgres://postgres:postgres@localhost:5433/club" pnpm --filter @zuz/demo dev
 # in a second terminal, after `set -a; . ./.env.local-staff; set +a`
 NODE_ENV=development ADMIN_ENVIRONMENT=local ADMIN_BASE_URL=http://localhost:3100 ADMIN_VPN_CIDRS=127.0.0.0/8,::1/128 \
 ADMIN_OIDC_ISSUER=http://localhost:4010/oidc ADMIN_OIDC_JWKS_URL=http://localhost:4010/oidc/jwks \
-ADMIN_OIDC_CLIENT_ID=kesher-admin-local ADMIN_OIDC_AUDIENCE=kesher-admin-local ADMIN_OIDC_CLIENT_SECRET=local-simulator-client \
+ADMIN_OIDC_CLIENT_ID=zuz-admin-local ADMIN_OIDC_AUDIENCE=zuz-admin-local ADMIN_OIDC_CLIENT_SECRET=local-simulator-client \
 ADMIN_DATA=api ADMIN_API_URL_IL=http://localhost:3000/v1 ADMIN_API_URL_US=http://localhost:3000/v1 ADMIN_API_SIGNING_KID=local-staff-1 \
-pnpm --filter @kesher/admin exec next dev -p 3100
+pnpm --filter @zuz/admin exec next dev -p 3100
 ```
 
 Open <http://localhost:3100>, choose "Sign in with Identity Center", and pick the staff member.
-`kesher-admin-local` / `local-simulator-client` is the simulator issuer's client. It is not a secret: the
+`zuz-admin-local` / `local-simulator-client` is the simulator issuer's client. It is not a secret: the
 issuer answers only to a request addressed to this machine (`localhost`, `127.0.0.0/8` or `::1`) and
 redirects only back to it.
 
@@ -229,7 +229,7 @@ the page is captured. One command starts its own stack, the member app's web bui
 the personas, and records:
 
 ```sh
-pnpm --filter @kesher/demo record --grep "REC-0[1-5]"
+pnpm --filter @zuz/demo record --grep "REC-0[1-5]"
 ```
 
 Each recording is one page with three panes: the member app, the simulator panel (the vendor's side and the

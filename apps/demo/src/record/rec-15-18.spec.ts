@@ -14,7 +14,7 @@ const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
 
 test.describe.configure({ mode: 'serial' });
 
-/** The yeshiva's shekel balance as Kesher finance reads it. */
+/** The yeshiva's shekel balance as Zuz finance reads it. */
 async function yeshivaBalance(): Promise<bigint> {
   const { items } = await staffApi<{ items: { id: string; name: string }[] }>('GET', '/admin/institutions');
   const id = items.find((i) => i.name === INSTITUTION.name)!.id;
@@ -51,7 +51,7 @@ test('REC-15 institution collections', async ({ browser }) => {
   if (!fee) throw new Error('Noa has no tuition fee due');
   const receipt = await api.post('/fee-items/{id}/pay', { path: { id: fee.id }, idempotencyKey: `rec15-pay-${fee.id}` });
   expect(BigInt(receipt.amount.minor)).toBe(120_000n);
-  expect(receipt.receiptNumber).toMatch(/^KC-\d{6}-[0-9A-F]{12}$/);
+  expect(receipt.receiptNumber).toMatch(/^ZUZ-\d{6}-[0-9A-F]{12}$/);
   await rec.caption(`API: POST /fee-items/{id}/pay with Noa's passkey step-up (no member fee screen in Tab 2). Receipt ${receipt.receiptNumber}. Journal fee: Dr Noa's wallet ILS 120,000; Cr the yeshiva's account ILS 120,000.`);
 
   await openInstitution(rec, `/collections?month=${receipt.paidAt.slice(0, 7)}`);
@@ -80,7 +80,7 @@ test('REC-16 add-on purchase', async ({ browser }) => {
   rec.page.on('response', async (r) => {
     if (r.request().method() === 'POST' && r.url().endsWith('/addon-orders') && r.ok()) seen.order = await r.json();
   });
-  await rec.caption('Dana signs in and opens the club\'s eSIM plans (M26). Their prices come from the rule Kesher finance set in A05 (two finance members): 25% on the vendor\'s cost, rounded up to .99.');
+  await rec.caption('Dana signs in and opens the club\'s eSIM plans (M26). Their prices come from the rule Zuz finance set in A05 (two finance members): 25% on the vendor\'s cost, rounded up to .99.');
   await signInMember(rec);
   const before = await rec.console360(dana, 'Dana before');
   await openPath(rec, '/club/esim');

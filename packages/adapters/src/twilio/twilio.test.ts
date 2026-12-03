@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { notifyContract } from '@kesher/ports/contracts';
+import { notifyContract } from '@zuz/ports/contracts';
 import { TwilioNotifyAdapter } from './twilio.ts';
 
 function fakeTwilio() {
@@ -28,7 +28,7 @@ function fakeTwilio() {
 }
 
 const templates = {
-  'auth.otp': { en: 'Your Kesher code is {{code}}', he: 'הקוד שלך: {{code}}' },
+  'auth.otp': { en: 'Your Zuz code is {{code}}', he: 'הקוד שלך: {{code}}' },
   'money.received': { en: '{{from}} sent you {{amount}}', he: '{{from}} שלח/ה לך {{amount}}' },
 };
 const make = () => new TwilioNotifyAdapter({ accountSid: 'ACxxx', authToken: 'tok', from: { sms: '+12025550100', whatsapp: 'whatsapp:+12025550100' }, templates, fetch: fakeTwilio().fetch });

@@ -2,9 +2,9 @@
 // authorisation needs. PGlite has no roles, so only a real server shows it. Runs only when TEST_PG_URL (owner) and TEST_PG_JIT_URL
 // (connecting as club_jit) name a migrated Postgres 16; see handoff/desktop/T-0064-jit-grants.md.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { type CardIssuingPort, type CardIssuingSimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { type CardIssuingPort, type CardIssuingSimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -46,7 +46,7 @@ run('club_jit on real Postgres', () => {
     expect((await jit.query<{ u: string }>(`select current_user as u`)).rows[0]!.u).toBe('club_jit');
     const host = new SimulatorHost();
     sim = host.registry.resolve<CardIssuingPort>('card-issuing', 'IL') as CardIssuingSimulator;
-    const common = { registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) };
+    const common = { registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) };
     // Seed as the owner: a T2 member with a virtual card and a funded wallet, as the full app does.
     const seed = createApp({ ...common, db: owner });
     const s = await seed.services.kyc.start(party, 'T2', `kyc-${party}`, NOW);

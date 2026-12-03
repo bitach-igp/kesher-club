@@ -2,11 +2,11 @@
 // (invoice.payment_failed / invoice.paid) with retries at days 3, 5, 7 then pause; resume after a
 // successful payment; the term ends after 10 monthly invoices (cancel at period end).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator, NotifySimulator } from '@kesher/ports';
-import { MembershipService } from '@kesher/api/billing/memberships';
-import { PlanService } from '@kesher/api/billing/plans';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator, NotifySimulator } from '@zuz/ports';
+import { MembershipService } from '@zuz/api/billing/memberships';
+import { PlanService } from '@zuz/api/billing/plans';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { DUNNING_SCHEDULE_DAYS, DunningService, termEnd } from './dunning.ts';
 
 let db: TestDatabase;

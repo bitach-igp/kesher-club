@@ -154,7 +154,7 @@ export default async function KybPage({ params, searchParams }: { params: Promis
               </button>
             </form>
           ) : (
-            <p className="muted">{k.pendingApproval.proposedByMe ? 'You proposed it, so a different compliance member approves it.' : 'Only Kesher compliance approves it.'}</p>
+            <p className="muted">{k.pendingApproval.proposedByMe ? 'You proposed it, so a different compliance member approves it.' : 'Only Zuz compliance approves it.'}</p>
           )}
         </div>
       ) : null}
@@ -222,7 +222,7 @@ export default async function KybPage({ params, searchParams }: { params: Promis
           </p>
         </form>
       ) : (
-        <p className="muted">Only Kesher compliance disposes of hits and decides KYB.</p>
+        <p className="muted">Only Zuz compliance disposes of hits and decides KYB.</p>
       )}
     </>
   );

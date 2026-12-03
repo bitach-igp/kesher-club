@@ -2,7 +2,7 @@
 // `PayoutService.reserveInstitution` passes to `postNoOverdraft` (master balance re-read under the master's advisory lock). Runs only
 // when TEST_PG_URL names a migrated Postgres 16 (see handoff/desktop/T-0550-institution-payout-reserve.md); elsewhere it is skipped.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7, DomainError, type Posting } from '@kesher/domain';
+import { uuidv7, DomainError, type Posting } from '@zuz/domain';
 import { PostgresLedger } from '../ledger/post.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 

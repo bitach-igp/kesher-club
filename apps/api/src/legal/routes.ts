@@ -5,7 +5,7 @@
 // Acceptance is recorded against the device the token is bound to and the locale the member read it in. No IP address is
 // collected: the consent records none (the column is nullable since T-0067; rows written before it hold 0.0.0.0, which meant the
 // same). Recording the same (document, version) again is a no-op.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import { ok, requirePrincipal, route, type Handler } from '../http.ts';
 import type { Consent, DocKey, DocumentVersion, LegalService } from './service.ts';
 

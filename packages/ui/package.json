@@ -1,5 +1,5 @@
 {
-  "name": "@kesher/ui",
+  "name": "@zuz/ui",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,8 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@kesher/domain": "workspace:*",
-    "@kesher/tokens": "workspace:*",
+    "@zuz/domain": "workspace:*",
+    "@zuz/tokens": "workspace:*",
     "react": "19.3.1"
   },
   "devDependencies": {

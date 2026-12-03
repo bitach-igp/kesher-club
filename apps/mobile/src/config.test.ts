@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ConfigError } from '@kesher/domain';
+import { ConfigError } from '@zuz/domain';
 import { parseMobileConfig, PROD_API_URL, STAGING_API_URL } from './config.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,10 +25,11 @@ describe('parseMobileConfig per environment (T-0058)', () => {
   it('a production build takes only the production API, with or without /v1 and a trailing slash', () => {
     expect(parseMobileConfig(prod(PROD_API_URL))).toEqual({ apiUrl: 'https://api.zuzime.com', appEnv: 'prod' });
     expect(parseMobileConfig(prod(`${PROD_API_URL}/v1/`)).apiUrl).toBe('https://api.zuzime.com/v1');
+    expect(parseMobileConfig(prod('https://API.ZUZIME.COM')).apiUrl).toBe('https://api.zuzime.com');
   });
 
   it('rejects a production profile whose API URL is not the production one', () => {
-    const bad = [STAGING_API_URL, 'https://api.kesher.example', 'https://api.zuzime.com.evil.example', 'https://evil.example/api.zuzime.com', 'https://api.zuzime.com:8443', 'https://user:pw@api.zuzime.com', 'http://api.zuzime.com', 'http://localhost:3000'];
+    const bad = [STAGING_API_URL, 'https://api.other.example', 'https://api.zuzime.com.evil.example', 'https://evil.example/api.zuzime.com', 'https://api.zuzime.com:8443', 'https://user:pw@api.zuzime.com', 'http://api.zuzime.com', 'http://localhost:3000'];
     for (const url of bad) expect(() => parseMobileConfig(prod(url)), url).toThrow(ConfigError);
   });
 
@@ -47,11 +48,37 @@ describe('parseMobileConfig per environment (T-0058)', () => {
 
   it('staging and preview builds take a host under zuzime.com that is not the production one', () => {
     for (const appEnv of ['staging', 'preview']) {
-      expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: STAGING_API_URL, EXPO_PUBLIC_APP_ENV: appEnv }).apiUrl).toBe('https://api.staging.zuzime.com');
-      for (const url of ['https://api.kesher.example', 'http://localhost:3000', 'https://evilzuzime.com', 'https://zuzime.com.evil.example']) {
+      expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: STAGING_API_URL, EXPO_PUBLIC_APP_ENV: appEnv }).apiUrl).toBe(STAGING_API_URL);
+      for (const url of ['https://api.other.example', 'http://localhost:3000', 'https://evilzuzime.com', 'https://zuzime.com.evil.example']) {
         expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
       }
     }
+  });
+
+  it('staging and preview need a host UNDER staging.zuzime.com; any other zuzime.com host (market APIs, app, apex, lookalikes) is refused in every non-prod environment', () => {
+    const wrong = ['https://api-il.zuzime.com', 'https://api-us.zuzime.com', 'https://app.zuzime.com', 'https://zuzime.com', 'https://xn--pi-6kc.zuzime.com', 'https://\u0430pi.zuzime.com', 'https://evil-staging.zuzime.com'];
+    for (const appEnv of ['development', 'test', 'preview', 'staging']) {
+      for (const url of wrong) expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
+    }
+    for (const appEnv of ['staging', 'preview']) for (const url of ['https://example.test', 'https://staging.zuzime.com.evil.example']) expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
+  });
+
+  it('every environment refuses userinfo, a port, a query, a fragment, another path and a trailing-dot host, whatever the host', () => {
+    const shapes = ['https://u:p@api.staging.zuzime.com', 'https://api.staging.zuzime.com:8443', 'https://api.staging.zuzime.com/x?y=1#z', 'https://api.staging.zuzime.com/?y=1', 'https://api.staging.zuzime.com/#z', 'https://api.staging.zuzime.com/other', 'https://api.staging.zuzime.com.', 'https://api.zuzime.com@evil.example', 'https://api.zuzime.com.', 'https://api.zuzime.com\\@evil.example', 'http://localhost:3000/x', 'http://u@localhost:3000'];
+    for (const appEnv of ['development', 'preview', 'staging']) {
+      for (const url of shapes) expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
+    }
+    for (const url of ['https://api.zuzime.com/x?y=1#z', 'https://api.zuzime.com/?y=1', 'https://api.zuzime.com/#z', 'https://api.zuzime.com/other', 'https://api.zuzime.com\\@evil.example', 'https://api.zuzime.com.', 'https://evil.example@api.zuzime.com']) {
+      expect(() => parseMobileConfig(prod(url)), `prod ${url}`).toThrow(ConfigError);
+    }
+  });
+
+  it('a development build can never reach the production API, however the host is spelled', () => {
+    for (const url of ['https://api.zuzime.com.', 'https://api.zuzime.com@evil.example', 'https://API.ZUZIME.COM', 'https://api%2Ezuzime.com', 'https://api.zuzime.com:443']) {
+      expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: 'development' }), url).toThrow(ConfigError);
+    }
+    // A different registrable domain that merely starts with the prod host is not ours and is the development build's own business.
+    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'https://api.zuzime.com.evil.example', EXPO_PUBLIC_APP_ENV: 'development' }).appEnv).toBe('development');
   });
 
   it('a development build keeps its loopback and https freedoms (T-0033)', () => {
@@ -173,11 +200,11 @@ describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', 
     expect([...(filters[0]?.category ?? [])].sort()).toEqual(['BROWSABLE', 'DEFAULT']);
   });
 
-  it('declares the permission strings it needs and none for the camera or photos, which no screen uses', () => {
+  it('declares the permission strings it needs and none for the camera, photos or Face ID, which no code uses (T-0059 adds Face ID only if it binds LocalAuthentication)', () => {
     const plist = app.ios?.infoPlist ?? {};
-    for (const key of ['NSFaceIDUsageDescription', 'NSContactsUsageDescription', 'NSLocationWhenInUseUsageDescription']) expect(String(plist[key] ?? ''), key).not.toBe('');
-    expect(Object.keys(plist).filter((k) => /Camera|PhotoLibrary|Microphone|Tracking|Bluetooth|Always/.test(k))).toEqual([]);
-    expect(app.android?.permissions).toEqual(['android.permission.POST_NOTIFICATIONS', 'android.permission.USE_BIOMETRIC']);
+    for (const key of ['NSContactsUsageDescription', 'NSLocationWhenInUseUsageDescription']) expect(String(plist[key] ?? ''), key).not.toBe('');
+    expect(Object.keys(plist).filter((k) => /FaceID|Camera|PhotoLibrary|Microphone|Tracking|Bluetooth|Always/.test(k))).toEqual([]);
+    expect(app.android?.permissions).toEqual(['android.permission.POST_NOTIFICATIONS']);
   });
 
   it('the privacy manifest declares no tracking, and every collected type is linked and for app functionality only', () => {
@@ -202,9 +229,8 @@ describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', 
     expect(app.runtimeVersion).toEqual({ policy: 'appVersion' });
   });
 
-  it('holds no secret and none of the old identifiers', () => {
+  it('holds no secret', () => {
     const text = read('../app.json');
     expect(text).not.toMatch(/token|secret|password|api[_-]?key/i);
-    expect(text).not.toMatch(/"scheme": "kesher"|com\.kesher/);
   });
 });

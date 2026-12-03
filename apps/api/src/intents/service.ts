@@ -9,7 +9,7 @@
 // swept to expired, unless its money already started under its key (an approval that crashed before its
 // status write): that one is the member's approval, finished as such by a late approval or by the sweep.
 import { createHash } from 'node:crypto';
-import { DomainError, fromWire, isUuidShape, uuidv7, type Money } from '@kesher/domain';
+import { DomainError, fromWire, isUuidShape, uuidv7, type Money } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import type { HttpRequest, Principal } from '../http.ts';
 import { assertNotRestricted } from '../auth/recovery.ts';

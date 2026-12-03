@@ -4,10 +4,10 @@
 // A finding names the party, the rule, the window and the transfer ids and carries a dedupe key
 // anchored on the first transfer of the pattern, so the same data always yields the same key and a
 // re-run opens nothing twice. Member notes never reach a rule: a movement is ids, kind, amount, time.
-import { format, money, type Currency, type Money } from '@kesher/domain';
-import { DAY, HOUR } from '@kesher/ports';
-import type { Severity } from '@kesher/api/admin/alerts';
-import { HOLD_THRESHOLD_MINOR } from '@kesher/api/p2p/holds';
+import { format, money, type Currency, type Money } from '@zuz/domain';
+import { DAY, HOUR } from '@zuz/ports';
+import type { Severity } from '@zuz/api/admin/alerts';
+import { HOLD_THRESHOLD_MINOR } from '@zuz/api/p2p/holds';
 
 export type RuleKind = 'structuring' | 'velocity' | 'fan_in' | 'fan_out';
 /** The ops.case kind the console lists a finding under (ALERT_KINDS): fan-in and fan-out are velocity cases with the rule in the payload. */

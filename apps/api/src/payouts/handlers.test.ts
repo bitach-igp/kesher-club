@@ -3,9 +3,9 @@
 // never the requester; a rejected payout ends with no journal; replaying an approve is a no-op; another
 // institution's staff get 404; the account never goes below zero; the export reads the payout.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type PayoutSimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type PayoutSimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -55,7 +55,7 @@ async function person(phone: string, roles: string[]): Promise<{ partyId: string
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'payouts.nium': true, 'institutions.money': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'payouts.nium': true, 'institutions.money': true }) });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL'), ($2, 'Other', 'IL')`, [INST, OTHER]);
   for (const i of [INST, OTHER]) {
     await decideKyb(db, i);

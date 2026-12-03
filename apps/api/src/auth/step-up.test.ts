@@ -1,9 +1,9 @@
 // TST-AUTH-006: money actions need a step-up (passkey/biometric) younger than 5 minutes. A 6-minute
 // old session confirming a P2P send sees STEP_UP_REQUIRED first.
 import { randomBytes } from 'node:crypto';
-import { Secret } from '@kesher/domain';
+import { Secret } from '@zuz/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@kesher/ports';
+import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { makeRequest } from '../test-http.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
@@ -19,7 +19,7 @@ async function setup() {
   const repo = new InMemoryIdentityRepository();
   const port = new AuthSimulator(clock);
   const otp = new OtpService(port, repo, clock);
-  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+  const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
   const passkeys = new PasskeyService(port, repo, tokens, clock, otp);
   const stepUp = new StepUpService(port, repo, clock);
   const { otpId } = await otp.start({ phone: '+972501234567', locale: 'en' });
@@ -101,7 +101,7 @@ describe('StepUpService across two instances (T-0682)', () => {
     const b = make();
     // Sign up through A's services; the account, passkey and session are rows both instances see.
     const otp = new OtpService(port, a.repo, clock);
-    const tokens = new TokenService(a.repo, await generateSigningKey(), { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+    const tokens = new TokenService(a.repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
     const passkeys = new PasskeyService(port, a.repo, tokens, clock, otp);
     const { otpId } = await otp.start({ phone: `+97250${String(2_000_000 + Math.floor(Math.random() * 999_999))}`, locale: 'en' });
     const v = await otp.verify({ otpId, code: SIM_OTP_CODE, purpose: 'register' });

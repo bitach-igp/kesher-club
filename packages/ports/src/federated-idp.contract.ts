@@ -14,7 +14,7 @@ export interface FederatedIdPContractOptions {
 
 export function federatedIdPContract(name: string, make: () => FederatedIdPPort, opts: FederatedIdPContractOptions): void {
   describe(`FederatedIdPPort contract: ${name}`, () => {
-    const redirectUri = 'https://app.kesher.example/auth/callback';
+    const redirectUri = 'https://app.zuz.example/auth/callback';
 
     it('builds authorization URLs for both providers with state and nonce', async () => {
       const port = make();

@@ -4,9 +4,9 @@
 // persisted in clear or as an unsalted hash. All names, emails and mobiles are made up (example.test, 555 numbers).
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { FundingAccountError, type EnsureAccountInput, type EnsuredAccount, type FundingTransaction } from '@kesher/ports';
-import { fundingAccountContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { FundingAccountError, type EnsureAccountInput, type EnsuredAccount, type FundingTransaction } from '@zuz/ports';
+import { fundingAccountContract } from '@zuz/ports/contracts';
 import { CrowdedClient } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';
 import { CrowdedMemberAccounts } from './member-accounts.ts';

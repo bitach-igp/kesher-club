@@ -33,8 +33,8 @@
 // Personal data: nothing is persisted in clear. The ledger holds vendor ids and HMAC-SHA256 values under a required secret
 // `hmacKey` (a keyed hash: an IP address has too few possibilities for a bare one to hide it). Never put in an error or a log
 // line: the payer's address, an url, the token. Messages are fixed text; Crowded's own are not passed on.
-import { money, type Money } from '@kesher/domain';
-import { addBusinessDays, assertHttps, FundingError, isPublicIp, type FundingCreditPort, type FundingErrorCode, type FundingMethod, type FundingPort, type Load, type LoadStatus, type MirrorPort } from '@kesher/ports';
+import { money, type Money } from '@zuz/domain';
+import { addBusinessDays, assertHttps, FundingError, isPublicIp, type FundingCreditPort, type FundingErrorCode, type FundingMethod, type FundingPort, type Load, type LoadStatus, type MirrorPort } from '@zuz/ports';
 import { creditWallet, type CreditLoadView } from './credit.ts';
 import { CrowdedApiError, type CrowdedClient } from './client.ts';
 import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';

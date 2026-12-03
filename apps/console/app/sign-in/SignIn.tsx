@@ -9,7 +9,7 @@ import { beginSignIn, finishSignIn } from './actions.ts';
 type Persona = { key: string; name: string };
 type Assert = (options: unknown) => Promise<unknown>;
 
-const MESSAGES = { rejected: 'That passkey was not accepted.', unavailable: 'Kesher Club is not reachable right now. Try again shortly.', cancelled: 'Sign-in was cancelled.' } as const;
+const MESSAGES = { rejected: 'That passkey was not accepted.', unavailable: 'Zuz is not reachable right now. Try again shortly.', cancelled: 'Sign-in was cancelled.' } as const;
 
 export function SignIn({ demo }: { demo: boolean }) {
   const [busy, setBusy] = useState(false);

@@ -2,9 +2,9 @@
 // POST /jit/card-authorizations, every decline reason, the hold journal on approval, replay, the
 // plan's card entitlement, the velocity rule, and the fail-closed paths (a throw, a slow dependency).
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DomainError, money, uuidv7, type Money } from '@kesher/domain';
-import { type CardIssuingPort, type CardIssuingSimulator, type JitAuthorizationRequest } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { DomainError, money, uuidv7, type Money } from '@zuz/domain';
+import { type CardIssuingPort, type CardIssuingSimulator, type JitAuthorizationRequest } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import type { Database } from '../db.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -42,7 +42,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
   sim = host.registry.resolve<CardIssuingPort>('card-issuing', 'IL') as CardIssuingSimulator;
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true, 'card.agentic': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true, 'card.agentic': true }) });
   const s = await app.services.kyc.start(noa, 'T2', 'kyc-noa', NOW);
   await dispatch(app, { method: 'POST', url: '/v1/hooks/kyc', headers: { 'x-sim-signature': 'sim' }, rawBody: JSON.stringify({ eventId: 'evt-noa', sessionId: s.sessionId, status: 'approved' }), now: NOW });
   const row = (await db.query<{ id: string; processor_card_id: string }>(`select id, processor_card_id from cards.card where party_id = $1`, [noa])).rows[0]!;
@@ -147,7 +147,7 @@ describe('declines', () => {
   });
 
   it('LIMIT_EXCEEDED when the plan caps card spend and the cap is reached; the entitlement is consumed on approval', async () => {
-    await app.services.plans.ensurePlan('club', 'Kesher Club');
+    await app.services.plans.ensurePlan('club', 'Zuz');
     await app.services.plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: { [CARD_SPEND_ENTITLEMENT]: { limit: '1000', unit: 'minor', period: 'month' } }, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
     const m = await app.services.memberships.create({ idempotencyKey: 'm-noa', memberPartyId: noa, funderPartyId: uuidv7(NOW), funderEmail: 'f@example.com', planCode: 'club' }, NOW);
     await app.services.memberships.setStatus(m.id, 'active', NOW);

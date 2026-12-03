@@ -4,10 +4,10 @@
 // awaiting_second_approval; a settled webhook settles once; a failed webhook reverses the journal once
 // and queues a push to the payer.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { decideKyb, verifiedPayoutAccount } from '../test-institution.ts';
-import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type NotifySimulator, type PayoutSimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type NotifySimulator, type PayoutSimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -58,7 +58,7 @@ const notifySim = () => host.simulators.notify as NotifySimulator;
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'payouts.nium': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'payouts.nium': true }) });
   const s = app.services;
   const started = await s.otp.start({ phone: '+972507000001', locale: 'he' });
   const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
@@ -198,7 +198,7 @@ describe('TST-PO-002: cooling off, approval, settlement and reversal', () => {
     expect(await journals(settleKey('po-outage-1'))).toBe(1);
     expect(await available()).toBe(750_000n);
     expect(await vendorPayoutOf(t.id)).toBeUndefined();
-    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
     await expect(off.services.payouts.request(member, {}, 'po-off-1', now)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
   });
 

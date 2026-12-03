@@ -3,7 +3,7 @@
 // minor units (bigint). The proposer of a rule is never offered Approve or Reject; support reads and changes
 // nothing. The worked price is the API's own formula (apps/api/src/addons/pricing.ts), shown so a reviewer sees
 // what a rule does to a real cost before approving it; view.test.ts pins it to the API's example.
-import { applyBps, money, roundUpTo99, type Currency, type Money } from '@kesher/domain';
+import { applyBps, money, roundUpTo99, type Currency, type Money } from '@zuz/domain';
 import type { AdminActor, PriceRuleInput, PriceRuleKind, PriceRuleRow } from '../data/types.ts';
 
 export const KINDS: readonly { kind: PriceRuleKind; label: string }[] = [
@@ -94,7 +94,7 @@ export function errorWords(code: string | undefined): string | undefined {
     case 'CONFLICT':
       return 'You proposed this rule, or it was already decided: a different finance member approves or rejects a proposal, once.';
     case 'FORBIDDEN':
-      return 'Only Kesher finance can propose, approve or reject price rules.';
+      return 'Only Zuz finance can propose, approve or reject price rules.';
     case 'NOT_FOUND':
       return 'That rule was not found.';
     case 'INVALID':

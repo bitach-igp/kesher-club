@@ -35,7 +35,7 @@
 // - Calls with one key (and the same key's open) run one at a time in this process; the ledger has no compare-and-swap beyond insert-if-absent.
 //   Two different keys for one enrolment at once converge at the vendor (find by mobile, a keyed account create), not in our ledger.
 // - USD only, amounts are safe-integer cents on the wire (a larger amount is refused before any request). USD `Money` in and out.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 import {
   MemberAccountError,
   type MemberAccountErrorCode,
@@ -48,7 +48,7 @@ import {
   type MoveStatusView,
   type OpenMemberAccountInput,
   type OpenedMemberAccount,
-} from '@kesher/ports';
+} from '@zuz/ports';
 import { bookWireKey, checkingAccountId, getBookPayment, listBookPayments, postBookPayments, type BookAnswer, type BookRow } from './book.ts';
 import { CrowdedApiError, type CrowdedClient } from './client.ts';
 import { callCrowded, chapterPath, createAccount, findOrCreateContact, readAccount, type AccountScope, type ContactErrors, type ContactFailureCode } from './contact-accounts.ts';

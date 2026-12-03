@@ -1,6 +1,6 @@
 // InsurancePort simulator. Products: "gadget" ($4.99/30 d), "travel-il" ($12.00/30 d). Fixture:
 // product "outage" -> PROVIDER_UNAVAILABLE. Quotes lock for 15 minutes.
-import { applyBps, money } from '@kesher/domain';
+import { applyBps, money } from '@zuz/domain';
 import { addMs, type Clock, DAY, fixedClock, IdempotencyStore, Sequence } from './base.ts';
 import { InsuranceError, type InsurancePort, type InsuranceQuote, type Policy } from './insurance.ts';
 
@@ -12,7 +12,7 @@ const PRODUCTS: Record<string, { premiumPer30d: bigint; commissionBps: bigint; s
 export const SIM_DISCLOSURES = {
   licensedEntity: 'XCover (Cover Genius Ltd), licensed insurance intermediary',
   policyWordingUrl: 'https://www.xcover.com/en/pds/sim-policy-wording',
-  commissionDisclosure: 'Kesher Club receives a commission from the insurer, included in the premium shown.',
+  commissionDisclosure: 'Zuz receives a commission from the insurer, included in the premium shown.',
 };
 
 export class InsuranceSimulator implements InsurancePort {

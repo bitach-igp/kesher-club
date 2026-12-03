@@ -1,8 +1,8 @@
 // MemberAccountPort contract (TST-WAL-002 at the port layer, T-1159). A student's per-diem account in an institution's home, and ONE-leg
 // moves between the home and the account. Run against the simulator here and the Crowded adapter on the fake in T-1161.
 import { describe, expect, it, vi } from 'vitest';
-import { money } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { money } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import {
   MemberAccountError,
   type MemberAccountOwner,

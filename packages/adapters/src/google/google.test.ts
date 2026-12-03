@@ -1,11 +1,11 @@
 // TST-AUTH-004 at the adapter layer: Google sign-in over a fake IdP.
 import { beforeAll, describe, expect, it } from 'vitest';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { federatedIdPContract } from '@kesher/ports/contracts';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { federatedIdPContract } from '@zuz/ports/contracts';
 import { fakedProviders, GOOGLE_TEST_CLIENT } from '../federated-idp.fake.ts';
 import { GoogleFederatedIdPAdapter } from './google.ts';
 
-const redirectUri = 'https://app.kesher.example/auth/callback';
+const redirectUri = 'https://app.zuz.example/auth/callback';
 let clock: AdvanceableClock;
 let env: Awaited<ReturnType<typeof fakedProviders>>;
 

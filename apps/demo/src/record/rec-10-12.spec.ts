@@ -3,7 +3,7 @@
 // a card authorisation at a till with the hold it leaves and a decline that leaves none. Each asserts that the
 // amounts on the member's screen and in Customer 360 equal docs/bank-review/money-flows.md, in minor units. The
 // FX simulator's mid rate is 3.71 ILS per USD, the worked example's rate.
-import { applyBps, money as m } from '@kesher/domain';
+import { applyBps, money as m } from '@zuz/domain';
 import { expect, test } from '@playwright/test';
 import { PERSONAS } from '../personas.ts';
 import { backToHome, cardSpend, homeAvailable, minorOf, money, openPath, openRecording, panel, partyByPhone, reopenMember, signInMember, staffApi, type Recording } from './flows.ts';

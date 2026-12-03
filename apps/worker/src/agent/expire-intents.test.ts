@@ -2,14 +2,14 @@
 // one whose money already started under `intent:{id}` is marked approved instead; decided and young ones
 // are left alone; a repeat finds nothing.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { AuthSimulator } from '@kesher/ports';
-import { InMemoryIdentityRepository } from '@kesher/api/auth/repository';
-import { StepUpService } from '@kesher/api/auth/step-up';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { INTENT_TTL_MS, IntentService, intentKey } from '@kesher/api/intents/service';
-import { TransferService } from '@kesher/api/transfers/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money, uuidv7 } from '@zuz/domain';
+import { AuthSimulator } from '@zuz/ports';
+import { InMemoryIdentityRepository } from '@zuz/api/auth/repository';
+import { StepUpService } from '@zuz/api/auth/step-up';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { INTENT_TTL_MS, IntentService, intentKey } from '@zuz/api/intents/service';
+import { TransferService } from '@zuz/api/transfers/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { EXPIRE_INTENTS_CYCLE_MS, ExpireIntentsJob } from './expire-intents.ts';
 
 let db: TestDatabase;

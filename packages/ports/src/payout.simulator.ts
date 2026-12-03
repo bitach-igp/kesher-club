@@ -1,7 +1,7 @@
 // PayoutPort simulator. Fixtures: payee name "FAIL" -> the payout fails on the next status webhook;
 // name "OUTAGE" -> PROVIDER_UNAVAILABLE at create; name "WRONG NAME" -> NAME_MISMATCH on validation.
-import { toWire } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { toWire } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
 import { ibanChecksumOk, isIsraeliIban, PayoutError, type Payee, type PayeeValidation, type Payout, type PayoutPort, type PayoutStatus } from './payout.ts';
 

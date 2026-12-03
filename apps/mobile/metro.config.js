@@ -1,5 +1,5 @@
 // Metro for the member app (T-0033): Expo's defaults, plus the monorepo root so the workspace packages
-// (@kesher/sdk, @kesher/domain, @kesher/ports/seeded, …) resolve through pnpm's links. They ship TypeScript
+// (@zuz/sdk, @zuz/domain, @zuz/ports/seeded, …) resolve through pnpm's links. They ship TypeScript
 // sources with explicit `.ts` imports, which Metro transforms like the app's own files.
 import { createRequire } from 'node:module';
 import path from 'node:path';

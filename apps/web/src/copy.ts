@@ -5,7 +5,7 @@ export type { Lang };
 
 export const COPY = {
   en: {
-    brand: 'Kesher Club',
+    brand: 'Zuz',
     tagline: 'A membership for students in Israel, funded by their families: a dollar and shekel wallet and card, and a help line at any hour.',
     support: 'Contact support',
     legal: 'Legal documents',
@@ -27,7 +27,7 @@ export const COPY = {
     reqJoin: 'Join the app',
   },
   he: {
-    brand: 'Kesher Club',
+    brand: 'Zuz',
     tagline: 'חברות לתלמידים בישראל, במימון המשפחה: ארנק וכרטיס בדולר ובשקל, וקו עזרה בכל שעה.',
     support: 'פנייה לתמיכה',
     legal: 'מסמכים משפטיים',

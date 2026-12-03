@@ -1,7 +1,7 @@
 // XCover prices arrive as JSON decimals (e.g. 12.0) in the quote currency. We never do float
 // arithmetic on money: the value is rendered to a decimal string and split into minor units exactly,
 // refusing anything with more precision than the currency carries (fail secure, constitution art. 3/6).
-import { money, type Currency, type Money } from '@kesher/domain';
+import { money, type Currency, type Money } from '@zuz/domain';
 
 export function decimalToMinor(value: unknown, currency: Currency): Money {
   const text = typeof value === 'number' && Number.isFinite(value) ? String(value) : typeof value === 'string' ? value.trim() : undefined;

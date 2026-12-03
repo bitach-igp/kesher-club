@@ -2,7 +2,7 @@
 // (or "Close account" when there is nothing to refund), with a passkey. While refunds are on their way it
 // shows them; a block says why. Reached by its link until Settings (M33) lists it.
 import { useEffect, useMemo } from 'react';
-import { fromWire, uuidv7 } from '@kesher/domain';
+import { fromWire, uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Banner, Button, Card, Screen, Skeleton, Txt } from '../../src/components/index.ts';
 import { t, useLocale, type CopyKey } from '../../src/i18n.ts';

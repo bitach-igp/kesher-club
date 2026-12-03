@@ -6,7 +6,7 @@
 // environment may take it, so a store build cannot reach staging and a development or review build cannot reach production. A
 // `staging` or `preview` build takes a host under the launch domain. `eas.json` sets one pair of keys per profile; a missing or wrong
 // value is refused here, at the bundle's start, rather than shipped.
-import { APP_ENVS, ConfigError } from '@kesher/domain';
+import { APP_ENVS, ConfigError } from '@zuz/domain';
 
 export type AppEnv = (typeof APP_ENVS)[number];
 
@@ -25,8 +25,14 @@ export interface MobileEnv {
 export const LAUNCH_DOMAIN = 'zuzime.com';
 export const PROD_API_HOST = `api.${LAUNCH_DOMAIN}`;
 export const PROD_API_URL = `https://${PROD_API_HOST}`;
-/** The staging API the development, preview and review profiles use. Staging is not deployed yet (T-0060): confirm the host there. */
-export const STAGING_API_URL = `https://api.staging.${LAUNCH_DOMAIN}`;
+export const STAGING_DOMAIN = `staging.${LAUNCH_DOMAIN}`;
+/**
+ * The staging API the development, preview and review profiles use: the market API of the staging environment, which is the host
+ * infra creates (`api-<market>.<domain>`, `docs/setup/deploy.md`). DEPENDENT on staging's domain being `staging.zuzime.com` and on
+ * the market chosen: confirm when staging is deployed (T-0060). `https://api.zuzime.com` itself does not exist yet (see the runbook).
+ */
+export const STAGING_API_URL = `https://api-il.${STAGING_DOMAIN}`;
+const V1_PATHS = new Set(['/', '/v1', '/v1/']);
 
 /** Plain http only to this machine: a development build against the local stack (T-0031). */
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -48,13 +54,22 @@ export function parseMobileConfig(env: MobileEnv): MobileConfig {
       invalid.push('EXPO_PUBLIC_API_URL: not a URL');
     }
     if (url && url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname))) invalid.push('EXPO_PUBLIC_API_URL: must be https, or http on localhost');
-    else if (url) apiUrl = url.href.replace(/\/$/, '');
-    if (url && apiUrl) {
-      const isProdApi = url.protocol === 'https:' && url.hostname === PROD_API_HOST;
-      if (rawEnv === 'prod') {
-        if (!isProdApi || url.port !== '' || url.username !== '' || url.password !== '') invalid.push(`EXPO_PUBLIC_API_URL: a prod build takes the production API (${PROD_API_URL}) only`);
-      } else if (isProdApi) invalid.push('EXPO_PUBLIC_API_URL: only a prod build may use the production API');
-      else if ((rawEnv === 'staging' || rawEnv === 'preview') && !(url.protocol === 'https:' && url.hostname.endsWith(`.${LAUNCH_DOMAIN}`))) invalid.push(`EXPO_PUBLIC_API_URL: a ${rawEnv} build takes an https host under ${LAUNCH_DOMAIN}`);
+    else if (url) {
+      // Every environment: a bare origin, optionally with /v1. No userinfo (`https://api.zuzime.com@evil.example`), no port, no query,
+      // no fragment, no other path, no trailing-dot host, and no port except on this machine (the local stack listens on 3000).
+      const host0 = url.hostname;
+      const shape = url.username === '' && url.password === '' && (url.port === '' || LOOPBACK.has(host0)) && url.search === '' && url.hash === '' && V1_PATHS.has(url.pathname) && !url.hostname.endsWith('.');
+      const host = url.hostname;
+      const before = invalid.length;
+      const underLaunch = host === LAUNCH_DOMAIN || host.endsWith(`.${LAUNCH_DOMAIN}`);
+      const underStaging = host.endsWith(`.${STAGING_DOMAIN}`);
+      if (!shape) invalid.push('EXPO_PUBLIC_API_URL: must be a plain origin, optionally with /v1: no user, port (except on this machine), query, fragment or other path');
+      else if (rawEnv === 'prod') {
+        if (url.protocol !== 'https:' || host !== PROD_API_HOST) invalid.push(`EXPO_PUBLIC_API_URL: a prod build takes the production API (${PROD_API_URL}) only`);
+      } else if (host === PROD_API_HOST) invalid.push('EXPO_PUBLIC_API_URL: only a prod build may use the production API');
+      else if (underLaunch && !underStaging) invalid.push(`EXPO_PUBLIC_API_URL: outside a prod build, a ${LAUNCH_DOMAIN} host must be under ${STAGING_DOMAIN}`);
+      else if ((rawEnv === 'staging' || rawEnv === 'preview') && !underStaging) invalid.push(`EXPO_PUBLIC_API_URL: a ${rawEnv} build takes an https host under ${STAGING_DOMAIN}`);
+      if (invalid.length === before) apiUrl = url.href.replace(/\/$/, '');
     }
   }
   const appEnv = APP_ENVS.find((e) => e === rawEnv);

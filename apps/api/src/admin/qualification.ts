@@ -13,7 +13,7 @@
 // One current row per member and an insert-only history numbered by a per-member `revision`. Every write takes a per-member advisory
 // lock (`qualification:` prefix, one bigint key) and refuses any isolation level but READ COMMITTED, like T-1101. Every decision writes
 // one hash-chained audit entry (REQ-ADM-001) in the same transaction: ids and statuses only.
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { PiiCipher } from '../crypto/pii.ts';
 import type { Database, SqlClient } from '../db.ts';

@@ -1,10 +1,10 @@
 // Plan versions from the admin API (T-0932, REQ-ADM-006): a version is what a new member joins on, so it takes two
-// Kesher finance members, the way add-on price rules do (T-0928). The proposer is the first approver and the version
+// Zuz finance members, the way add-on price rules do (T-0928). The proposer is the first approver and the version
 // waits `proposed`, offered to no one; a second, different finance member approves it and it is offered from its
 // effective date, which is audited; either may reject it with a reason, and then it never is. A version is never
 // edited: a newer one supersedes it for new members, and a member keeps the version they joined on (PlanService).
 // T-0305 (REQ-BIL-001): members list what is offered in their market, the same pick, with none of the staff fields.
-import { DomainError, money, toWire, type Currency } from '@kesher/domain';
+import { DomainError, money, toWire, type Currency } from '@zuz/domain';
 import { requireStaff } from '../admin/staff-token.ts';
 import type { ApprovalRequest, ApprovalService, Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';

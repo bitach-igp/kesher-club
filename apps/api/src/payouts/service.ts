@@ -8,9 +8,9 @@
 //
 // `runPayout` is the deterministic body over `PayoutActivities`, so Temporal (ADR-002) can host it
 // unchanged; `PayoutService` is both the activities and the HTTP-facing entry.
-import { DomainError, fromWire, money, toWire, type Money } from '@kesher/domain';
-import { PayoutError, type NotifyPort, type Payout as VendorPayout, type PayoutPort } from '@kesher/ports';
-import { uuidv7 } from '@kesher/domain';
+import { DomainError, fromWire, money, toWire, type Money } from '@zuz/domain';
+import { PayoutError, type NotifyPort, type Payout as VendorPayout, type PayoutPort } from '@zuz/ports';
+import { uuidv7 } from '@zuz/domain';
 import type { ApprovalService } from '../approvals/service.ts';
 import { approversRequired, SECOND_APPROVER_THRESHOLD_ILS_MINOR } from '../approvals/service.ts';
 import type { IdentityRepository } from '../auth/repository.ts';

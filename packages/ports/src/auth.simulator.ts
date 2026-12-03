@@ -22,7 +22,7 @@ const OTP_TTL_MS = 5 * 60_000;
 const OTP_ATTEMPTS = 5;
 export const SIM_OTP_CODE = '246810';
 export const SIM_OTP_OUTAGE_PHONE = '+15550000001';
-const RP_ID = 'kesher.example';
+const RP_ID = 'zuz.example';
 const ES256: EcKeyImportParams = { name: 'ECDSA', namedCurve: 'P-256' };
 const SIGN: EcdsaParams = { name: 'ECDSA', hash: 'SHA-256' };
 
@@ -84,7 +84,7 @@ export class AuthSimulator implements AuthPort {
     return {
       challenge,
       rpId: RP_ID,
-      rpName: 'Kesher Club',
+      rpName: 'Zuz',
       userId: user.id,
       userName: user.name,
       pubKeyCredParams: [

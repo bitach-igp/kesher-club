@@ -2,7 +2,7 @@
 // grants it. Given no grant, when staff open a student, only the balance band and fees owed show.
 // Enforced by Postgres row-level security on org.member_spend, not by application code.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 
 let db: TestDatabase;

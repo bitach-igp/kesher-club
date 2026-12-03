@@ -1,6 +1,6 @@
 // Postmark adapter (T-0802): NotifyPort for the `email` channel via Postmark templates (alias per
 // template per locale). Error 406 (inactive recipient) → INVALID_RECIPIENT; 300 → VALIDATION_FAILED.
-import { IdempotencyStore, NotifyError, type Delivery, type Notification, type NotifyPort } from '@kesher/ports';
+import { IdempotencyStore, NotifyError, type Delivery, type Notification, type NotifyPort } from '@zuz/ports';
 
 export interface PostmarkOptions {
   serverToken: string;

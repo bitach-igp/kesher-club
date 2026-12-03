@@ -4,7 +4,7 @@
 // starts their membership, charged to the funder once however often it is retried. Extra states (spec): an expired
 // invite and one already accepted; a cancelled one reads like an expired one; a card the funder must update reads as a
 // plain sentence, and the invite stays open.
-import { fromWire, type Money } from '@kesher/domain';
+import { fromWire, type Money } from '@zuz/domain';
 import { errorIs, type FunderApi, type FunderInvitePreview } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

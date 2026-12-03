@@ -1,4 +1,4 @@
-// A demo assistant for the local stack (T-1017, ADR-009): an OAuth client of Kesher's MCP authorization server,
+// A demo assistant for the local stack (T-1017, ADR-009): an OAuth client of Zuz's MCP authorization server,
 // so the demo can connect a persona end to end and an assistant can then call /mcp (T-1013, REC-09).
 // - Its Client ID Metadata Document names one redirect URI, on this panel.
 // - `start` makes a PKCE verifier and a state, remembers both, and answers the authorization URL.
@@ -8,7 +8,7 @@
 // in-process; nothing resolves it on a real network.
 import { createHash, randomBytes } from 'node:crypto';
 
-export const DEMO_ASSISTANT_HOST = 'assistant.kesher.test';
+export const DEMO_ASSISTANT_HOST = 'assistant.zuz.test';
 export const DEMO_ASSISTANT_CLIENT_ID = `https://${DEMO_ASSISTANT_HOST}/client.json`;
 export const DEMO_ASSISTANT_SCOPE = 'balances:read transactions:read card:status:read p2p:propose';
 
@@ -40,7 +40,7 @@ export class DemoAssistant {
     return `${this.o.panelUrl().replace(/\/$/, '')}/assistant/callback`;
   }
 
-  /** The Client ID Metadata Document Kesher fetches (T-1003): public client, one redirect URI. */
+  /** The Client ID Metadata Document Zuz fetches (T-1003): public client, one redirect URI. */
   document(): Record<string, unknown> {
     return { client_id: DEMO_ASSISTANT_CLIENT_ID, client_name: 'Demo Assistant', client_uri: `https://${DEMO_ASSISTANT_HOST}`, redirect_uris: [this.redirectUri()], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' };
   }

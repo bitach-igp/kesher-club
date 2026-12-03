@@ -1,7 +1,7 @@
 // Postgres-backed PreferenceStore for the NotifyService (T-0801). Members edit these from
 // Settings; security and emergency cannot be opted out of (DB check).
-import { DomainError } from '@kesher/domain';
-import { DEFAULT_PREFERENCES, type Category, type Channel, type PreferenceStore, type Preferences } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { DEFAULT_PREFERENCES, type Category, type Channel, type PreferenceStore, type Preferences } from '@zuz/ports';
 import type { Database } from '../db.ts';
 
 export class PostgresPreferenceStore implements PreferenceStore {

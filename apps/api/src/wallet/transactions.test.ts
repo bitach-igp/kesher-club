@@ -4,8 +4,8 @@
 // and settled. Fifty a page, and the cursor continues without repeats. Another member's purse answers 404, as does
 // one that is not a purse; with wallet.enabled off, FEATURE_OFF.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7, type Currency } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7, type Currency } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -29,7 +29,7 @@ async function post(kind: string, key: string, legs: [string, bigint][], when: D
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  const opts = { db, registry: new SimulatorHost().registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW };
+  const opts = { db, registry: new SimulatorHost().registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': false }) });
   for (const who of ['dana', 'avi']) {

@@ -3,11 +3,11 @@
 //   Authorization: Signature keyId="<apiKey>",algorithm="hmac-sha1",signature="<base64 HMAC-SHA1(secret, `date: <Date>`)>"
 // JSON in, JSON out, no retries. The API secret lives in a closure and never appears in errors.
 import { createHmac } from 'node:crypto';
-import type { Clock } from '@kesher/ports';
+import type { Clock } from '@zuz/ports';
 import { isRecord, str } from '../json.ts';
 
 export interface XCoverClientOptions {
-  /** Partner code in the URL path, e.g. KESHER. */
+  /** Partner code in the URL path, e.g. ZUZ. */
   partnerCode: string;
   apiKey: string;
   apiSecret: string;

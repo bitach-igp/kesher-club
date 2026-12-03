@@ -2,7 +2,7 @@
 // sent, with their state, and Send again or Cancel on an open one. Nothing is charged until the member accepts.
 import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Banner, Button, Card, ListRow, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';

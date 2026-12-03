@@ -1,10 +1,10 @@
 // The browser's passkey assertion (T-0608, T-0610), for sign-in and step-up. A local development build
 // that signed in as a seeded demo persona keeps signing as that persona; a production build drops that
 // branch (NODE_ENV is replaced at build), so the personas never ship.
-const PERSONA_KEY = 'kesher_console_persona';
+const PERSONA_KEY = 'zuz_console_persona';
 
 /** The seeded personas, in a development build only. */
-export const loadPersonas = process.env.NODE_ENV !== 'production' ? () => import('@kesher/demo/personas') : undefined;
+export const loadPersonas = process.env.NODE_ENV !== 'production' ? () => import('@zuz/demo/personas') : undefined;
 
 export async function webAuthnAssert(options: unknown): Promise<unknown> {
   if (typeof PublicKeyCredential === 'undefined' || !navigator.credentials) throw new Error('This browser has no passkeys');

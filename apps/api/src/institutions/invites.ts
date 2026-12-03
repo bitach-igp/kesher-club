@@ -7,14 +7,14 @@
 // what receiving an allowance needs. Linking a funder is the memberships' job, not the invite's.
 import { randomBytes } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
-import { DomainError, uuidv7 } from '@kesher/domain';
-import type { KycTier, NotifyPort } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import type { KycTier, NotifyPort } from '@zuz/ports';
 import { isPgError, PG, type Database } from '../db.ts';
 import { ok, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
 
 const INVITE_TTL_MS = 30 * 86_400_000;
 /** The member app's invite screen (M04) reads the token from the query (T-0626). */
-const INVITE_BASE_URL = 'https://app.kesher.example/invite?token=';
+const INVITE_BASE_URL = 'https://app.zuz.example/invite?token=';
 
 export interface Funnel {
   invited: number;

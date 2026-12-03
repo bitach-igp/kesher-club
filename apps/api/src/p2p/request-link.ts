@@ -15,7 +15,7 @@
 // answers in each clock minute (a 429 past it); a per-IP rule belongs at the edge (the CDN/WAF). A 256-bit token cannot be
 // guessed, so the bucket protects the database, not the links.
 import { createHash, randomBytes } from 'node:crypto';
-import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
+import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@zuz/domain';
 import { assertNotRestricted } from '../auth/recovery.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';

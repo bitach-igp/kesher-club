@@ -2,9 +2,9 @@
 // $200, balance $45 → one $155 load; a second pass within 24 h creates nothing; a failed load does not
 // retry inside the window (the worker job that drives it is tested in apps/worker).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -34,7 +34,7 @@ const available = async () => (await app.services.accounts.purses(member)).find(
 beforeAll(async () => {
   db = await createTestDatabase();
   const host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
-  app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+  app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
   const s = app.services;
   const started = await s.otp.start({ phone: '+12125550101', locale: 'en' });
   const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
@@ -77,7 +77,7 @@ describe('/accounts/{id}/auto-reload', () => {
     // An ILS rule is separate.
     expect((await put({ threshold: { minor: '10000', currency: 'ILS' }, target: { minor: '50000', currency: 'ILS' }, method: 'card', paymentMethodId: 'pm_saved_1' }, ilsWallet)).body).toMatchObject({ accountId: ilsWallet, currency: 'ILS' });
 
-    const off = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, flags: new StaticFlags() });
+    const off = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, flags: new StaticFlags() });
     const rule = (await app.services.autoReload.byAccount(usdWallet))!;
     await expect(off.services.autoReload.set(member, usdWallet, RULE, now)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
     expect(await app.services.autoReload.byAccount(usdWallet)).toEqual(rule);

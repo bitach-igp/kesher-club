@@ -1,7 +1,7 @@
 // A05 Catalogue and pricing (T-0929, REQ-MKT-002, REQ-ADM-003): the add-on price rules, newest first, with the
-// price each would charge for a sample cost. Kesher finance proposes a rule; a different finance member approves
+// price each would charge for a sample cost. Zuz finance proposes a rule; a different finance member approves
 // it (it prices the next catalogue sync) or rejects it with a reason. Support reads and changes nothing.
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { canDecide, errorWords, isFinance, KINDS, problemWords, ruleProblem, workedPrice } from '../../src/catalogue/view.ts';
 import { getAdminData } from '../../src/data/index.ts';
 import { money$ } from '../../src/institutions/view.ts';
@@ -21,7 +21,7 @@ export default async function CataloguePage({ searchParams }: { searchParams: Pr
   return (
     <>
       <h1>Catalogue and pricing</h1>
-      <p className="muted">Prices come only from these rules: price = max(floor, vendor cost × (1 + margin)), rounded up to .99 when the rule says so. The lowest priority number among matching rules wins. A rule takes two Kesher finance members, and the next catalogue sync prices with it.</p>
+      <p className="muted">Prices come only from these rules: price = max(floor, vendor cost × (1 + margin)), rounded up to .99 when the rule says so. The lowest priority number among matching rules wins. A rule takes two Zuz finance members, and the next catalogue sync prices with it.</p>
       {error ? (
         <p className="tag red" role="alert">
           {error}
@@ -168,7 +168,7 @@ export default async function CataloguePage({ searchParams }: { searchParams: Pr
           </p>
         </form>
       ) : (
-        <p className="muted">Only Kesher finance proposes or decides price rules.</p>
+        <p className="muted">Only Zuz finance proposes or decides price rules.</p>
       )}
     </>
   );

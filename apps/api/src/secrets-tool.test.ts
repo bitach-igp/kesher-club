@@ -14,7 +14,7 @@ const env = (target: string) => {
     PROVIDER_MODE_DEFAULT: 'sim',
     JWT_SIGNING_KEY: v['jwt-signing-key']!,
     JWT_SIGNING_KID: kids(target).jwt,
-    TOKEN_ISSUER: 'https://api.kesher.club',
+    TOKEN_ISSUER: 'https://api.zuz.club',
     MARKET: 'IL',
     STAFF_JWKS: v['staff-jwks']!,
     PORT: '3000',

@@ -76,6 +76,22 @@ test('an input never reaches a script through ${{ }}: shell steps read it from e
   for (const r of runs) assert.doesNotMatch(r, /\$\{\{/, r);
 });
 
+test('the release-file check names the real package and fails when the filter matches nothing (pnpm 10 exits 0 on no match)', () => {
+  const pkg = JSON.parse(read('apps/mobile/package.json')).name;
+  assert.equal(pkg, '@zuz/mobile');
+  assert.match(code, new RegExp(`pnpm --filter ${pkg} --fail-if-no-match exec vitest run src/config\\.test\\.ts`));
+  assert.doesNotMatch(code, /@kesher\//);
+});
+
+test('the workflow says the main check is a mistake guard and points at the environment protections', () => {
+  assert.match(workflow, /not a security boundary/);
+  assert.match(workflow, /BEFORE the first run/);
+});
+
+test('the pinned EAS CLI is an exact version published at least 14 days before the pin was reviewed (27.11.0 is the 2026-11-19 release)', () => {
+  assert.match(code, /EAS_CLI_VERSION: 27\.11\.0\n/);
+});
+
 test('builds come from main, or a tag that is on main, and a production build refuses a site that still holds a placeholder', () => {
   assert.match(code, /refs\/heads\/main/);
   assert.match(code, /git merge-base --is-ancestor "\$SHA" origin\/main/);
@@ -111,6 +127,14 @@ test('actions are pinned the way ci.yml pins them and nothing is fetched from el
 test('the runbook documents the secret, both environments, the tag and every profile', () => {
   const doc = read('docs/setup/mobile-release.md');
   for (const word of ['EXPO_TOKEN', 'mobile-staging', 'mobile-prod', 'mobile-v', 'development', 'preview', 'review', 'production']) assert.ok(doc.includes(word), word);
+});
+
+test('the runbook requires both environments WITH protections before the merge, the tag ruleset, and names the blockers', () => {
+  const doc = read('docs/setup/mobile-release.md');
+  for (const phrase of ['BEFORE this PR is merged', 'Allow administrators to bypass: off', 'required reviewers', 'tag ruleset', 'not a security boundary', 'has no protection at all', 'T-1174', 'T-1175', 'T-1176', 'T-1177', 'T-1178', '`production` build is BLOCKED']) {
+    assert.ok(doc.includes(phrase), phrase);
+  }
+  for (const n of ['T-1174', 'T-1175', 'T-1176', 'T-1177', 'T-1178']) assert.ok(fs.existsSync(path.join(root, `specs/tasks/${n}.md`)), n);
 });
 
 test('no Expo token, store key or signing file is written anywhere under apps/mobile or the web ids', () => {

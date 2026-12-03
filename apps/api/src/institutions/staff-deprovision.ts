@@ -9,8 +9,8 @@
 // - `create` and `update` events never grant or raise anything. The last active admin is removed anyway (the IdP is the authority):
 //   an `institution.admin.none` audit row and a notification make that visible.
 import { createHash } from 'node:crypto';
-import { DomainError, guarded, type Metrics } from '@kesher/domain';
-import { OrgIdPError, parseWebhookSignature, webhookTimestampFresh, type NotifyPort, type OrgIdPPort, type ScimEvent } from '@kesher/ports';
+import { DomainError, guarded, type Metrics } from '@zuz/domain';
+import { OrgIdPError, parseWebhookSignature, webhookTimestampFresh, type NotifyPort, type OrgIdPPort, type ScimEvent } from '@zuz/ports';
 import { AuditService } from '../audit/service.ts';
 import type { TokenService } from '../auth/tokens.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
@@ -67,7 +67,7 @@ export interface StaffDeprovisionDeps {
   mode: () => string | undefined;
   directories: DirectoryResolver;
   notify: NotifyPort;
-  /** Where Kesher staff are told an institution lost its last admin; none configured means the audit row alone. */
+  /** Where Zuz staff are told an institution lost its last admin; none configured means the audit row alone. */
   alertTo?: string | undefined;
   /** Institutions whose directory the drift sweep may read: those with a directory id no other institution claims. */
   institutions?: readonly string[];

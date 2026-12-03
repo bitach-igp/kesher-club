@@ -29,7 +29,7 @@ Screens read and write through the `AdminData` port (`src/data/types.ts`), chose
   complaints, alerts, flags, audit, FX rates) comes from the IL API (`ADMIN_API_URL_IL`); provider
   bindings come from each market's own (`ADMIN_API_URL_IL`, `ADMIN_API_URL_US`, each with `/v1`), and
   a staff action that calls a provider goes through `apiFor(market)` to the member's market. Each call carries a 5-minute ES256 staff token signed with the console's own key
-  (`ADMIN_API_SIGNING_KEY`, a private P-256 JWK; `ADMIN_API_SIGNING_KID`), `aud kesher-api:admin`,
+  (`ADMIN_API_SIGNING_KEY`, a private P-256 JWK; `ADMIN_API_SIGNING_KID`), `aud zuz-api:admin`,
   `sub` the Identity Center subject, roles from the SSO session. The API verifies it against the
   console's public JWKS and refuses member and agent tokens on admin routes. The console never holds
   a database URL or a member token.
@@ -41,9 +41,9 @@ T-0906 binds flags, bindings and the audit log; customers (T-0907) and complaint
 ## Commands
 
 ```
-pnpm --filter @kesher/admin typecheck
-pnpm --filter @kesher/admin test
-pnpm --filter @kesher/admin dev     # needs the ADMIN_* env vars; missing ones crash on boot
+pnpm --filter @zuz/admin typecheck
+pnpm --filter @zuz/admin test
+pnpm --filter @zuz/admin dev     # needs the ADMIN_* env vars; missing ones crash on boot
 ```
 
 Generate a staff signing key for a new environment (never commit it):

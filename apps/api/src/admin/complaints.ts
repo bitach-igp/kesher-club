@@ -2,7 +2,7 @@
 // member's behalf (phone, email, bank, regulator) or the app files one; acknowledging and resolving
 // stamp the acting staff subject and the API clock, so the SLA clocks (console, sla.ts) read the same
 // timestamps the export carries. The summary is member text: stored and returned, never interpreted.
-import { DomainError, isUuidShape, uuidv7 } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { iso } from '../dates.ts';

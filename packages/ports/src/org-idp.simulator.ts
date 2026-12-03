@@ -43,7 +43,7 @@ export class OrgIdPSimulator implements OrgIdPPort {
     const q = new URLSearchParams({ state: input.state, redirect_uri: input.redirectUri });
     if (input.prompt) q.set('prompt', input.prompt);
     if (input.maxAge !== undefined) q.set('max_age', String(input.maxAge));
-    return { url: `https://sso.sim.kesher.example/${orgId}/authorize?${q}`, state: input.state };
+    return { url: `https://sso.sim.zuz.example/${orgId}/authorize?${q}`, state: input.state };
   }
 
   async handleCallback(input: { code: string; state: string }): Promise<OrgIdentity> {

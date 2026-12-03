@@ -9,8 +9,8 @@
 // is decided once: a second tap finds it decided.
 import { randomBytes } from 'node:crypto';
 import { sha256Buf } from '../crypto/hash.ts';
-import { DomainError, isUuidShape, uuidv7 } from '@kesher/domain';
-import { SCOPES, type ScopeTier } from '@kesher/ports';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
+import { SCOPES, type ScopeTier } from '@zuz/ports';
 import type { AuditService } from '../audit/service.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';

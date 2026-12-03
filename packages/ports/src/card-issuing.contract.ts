@@ -1,7 +1,7 @@
 // CardIssuingPort contract (TST-CRD-001/002/004/009 at the port layer; the adapter for ADR-006's
 // processor must pass it against the sandbox before card.virtual turns on).
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { CardIssuingError, type CardControls, type CardIssuingPort } from './card-issuing.ts';
 
 export interface CardIssuingContractOptions {

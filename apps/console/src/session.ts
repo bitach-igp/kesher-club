@@ -9,19 +9,19 @@
 // - otherwise the institution and role the API names, and only that institution.
 import { statusOf, type ConsoleApi, type MyInstitution, type TokenPair } from './api.ts';
 
-export const ACCESS_COOKIE = 'kesher_console_access';
-export const REFRESH_COOKIE = 'kesher_console_refresh';
-export const DEVICE_COOKIE = 'kesher_console_device';
+export const ACCESS_COOKIE = 'zuz_console_access';
+export const REFRESH_COOKIE = 'zuz_console_refresh';
+export const DEVICE_COOKIE = 'zuz_console_device';
 /** The landing the proxy resolved, passed to the pages on a request header only the proxy writes. */
-export const LANDING_HEADER = 'x-kesher-console-landing';
+export const LANDING_HEADER = 'x-zuz-console-landing';
 /**
  * The access token the proxy resolved (refreshed when it had to), for the pages and server actions of the
  * same request: a cookie the proxy just rotated is not yet on the request. Server side only; the proxy
  * overwrites whatever a client sent.
  */
-export const ACCESS_HEADER = 'x-kesher-console-access';
+export const ACCESS_HEADER = 'x-zuz-console-access';
 /** A step-up token (5 minutes, REQ-AUTH-006) for the next money action; httpOnly like the pair. */
-export const STEP_UP_COOKIE = 'kesher_console_stepup';
+export const STEP_UP_COOKIE = 'zuz_console_stepup';
 
 export interface SessionCookies {
   access?: string | undefined;

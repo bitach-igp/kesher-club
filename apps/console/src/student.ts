@@ -2,8 +2,8 @@
 // only when the API sent it, which it does only while the student's consent is live; without it the page says the
 // student has not shared their spending, never "no spending". Merchant names are untrusted text: rendered as text,
 // never as markup. Sums are bigint.
-import { fromWire, money, type Money } from '@kesher/domain';
-import type { Schemas } from '@kesher/sdk';
+import { fromWire, money, type Money } from '@zuz/domain';
+import type { Schemas } from '@zuz/sdk';
 import type { CopyKey } from './i18n.ts';
 
 export type Student = Schemas['InstitutionStudent'];

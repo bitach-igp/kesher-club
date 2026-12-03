@@ -1,4 +1,4 @@
-/* The static site (T-0048). Colour, spacing and type come from the token variables (@kesher/tokens/css); nothing here is a colour
+/* The static site (T-0048). Colour, spacing and type come from the token variables (@zuz/tokens/css); nothing here is a colour
    literal and nothing is fetched: the system font stack, no web fonts. Logical properties keep the layout right in Hebrew. */
 :root { color-scheme: light dark; --gutter: var(--layout-gutter-web); --focus-ring: var(--border-width-focus) solid var(--color-border-focus); }
 * { box-sizing: border-box; }

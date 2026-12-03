@@ -1,7 +1,7 @@
 // P13 billing in funder mode (T-0311): each membership the funder pays for, with who, plan, price and when it renews
 // or ends. Cancel asks once, in place, and says what happens before anything is sent.
 import { useEffect, useMemo } from 'react';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Banner, Button, Card, EmptyState, Screen, Skeleton, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';

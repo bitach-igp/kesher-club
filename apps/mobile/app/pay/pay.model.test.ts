@@ -4,10 +4,10 @@
 // contacts denied. Request notes are data: shown as written, never parsed. T-0516: the purses offered
 // with their balances and the default; the server's preview of a converted send; both amounts once sent;
 // rates unavailable reads as such. T-0530 (TST-PAY-001 recipient rows): a typed phone resolves to the member
-// before M14; a contact resolves through the same lookup; the confirm sheet names "Bob E." or "a Kesher member"
+// before M14; a contact resolves through the same lookup; the confirm sheet names "Bob E." or "a Zuz member"
 // and never renders a uuid; a recipient who cannot receive, or is gone, says so on the sheet.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { Account, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
@@ -146,9 +146,9 @@ describe('pure helpers', () => {
     expect(parseQr(buildQr(ME))).toEqual({ to: ME });
     expect(parseQr(buildQr(ME, money(5_000n, 'ILS')))).toEqual({ to: ME, amount: money(5_000n, 'ILS') });
     expect(parseQr('https://evil.example/?to=' + ME)).toBeUndefined();
-    expect(parseQr('kesher://pay?to=not-a-uuid')).toBeUndefined();
-    expect(parseQr(`kesher://pay?to=${ME}&amount=-5&currency=ILS`)).toBeUndefined();
-    expect(parseQr(`kesher://pay?to=${ME}&amount=500&currency=EUR`)).toBeUndefined();
+    expect(parseQr('zuz://pay?to=not-a-uuid')).toBeUndefined();
+    expect(parseQr(`zuz://pay?to=${ME}&amount=-5&currency=ILS`)).toBeUndefined();
+    expect(parseQr(`zuz://pay?to=${ME}&amount=500&currency=EUR`)).toBeUndefined();
     expect(splitPreview(money(20_000n, 'ILS'), 3)).toEqual({ share: money(5_000n, 'ILS'), yours: money(5_000n, 'ILS') });
     expect(splitPreview(money(10_000n, 'ILS'), 2)).toEqual({ share: money(3_333n, 'ILS'), yours: money(3_334n, 'ILS') });
     expect(splitPreview(money(2n, 'ILS'), 2)).toBeUndefined();
@@ -535,15 +535,15 @@ describe('the recipient, resolved (T-0530)', () => {
     expect(m.store.get().recipient).toBe(BOB);
   });
 
-  it('the confirm sheet names "Bob E." or "a Kesher member", and never renders a uuid', async () => {
+  it('the confirm sheet names "Bob E." or "a Zuz member", and never renders a uuid', async () => {
     const { api } = fakePay();
     const named = model(api, {}, { recipient: BOB, amountText: '10' });
     await named.m.resolveRecipient();
     expect(recipientLabel(named.m.store.get(), 'en')).toBe('Bob E.');
     // Before the lookup answers, and for a member with no name, the sheet still names nobody by id.
     const before = model(api, {}, { recipient: BOB, amountText: '10' });
-    expect(recipientLabel(before.m.store.get(), 'en')).toBe('a Kesher member');
-    expect(recipientLabel(before.m.store.get(), 'he')).toBe('חבר בקשר');
+    expect(recipientLabel(before.m.store.get(), 'en')).toBe('a Zuz member');
+    expect(recipientLabel(before.m.store.get(), 'he')).toBe('חבר בזוז');
     for (const label of [recipientLabel(named.m.store.get(), 'en'), recipientLabel(before.m.store.get(), 'en')]) expect(label).not.toMatch(UUID);
   });
 
@@ -555,7 +555,7 @@ describe('the recipient, resolved (T-0530)', () => {
     const gone = model(api, {}, { recipient: '44444444-4444-7444-8444-444444444444', amountText: '10' });
     await gone.m.resolveRecipient();
     expect(gone.m.store.get().error).toEqual({ key: 'pay.confirm.recipientGone' });
-    expect(recipientLabel(gone.m.store.get(), 'en')).toBe('a Kesher member');
+    expect(recipientLabel(gone.m.store.get(), 'en')).toBe('a Zuz member');
   });
 });
 
@@ -709,7 +709,7 @@ describe('the invite offer follows the surface (T-1136)', () => {
     for (const locale of ['en', 'he'] as const) {
       const copy = COPY[locale]['pay.invite.sent'];
       expect(copy).not.toMatch(/texted|text message|sms|sent you|שלחנו/i);
-      expect(copy).not.toMatch(/kesher/i);
+      expect(copy).not.toMatch(/zuz|זוז/i);
     }
     expect(COPY.en['pay.invite.sent']).toMatch(/let them know/);
   });

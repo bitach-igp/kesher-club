@@ -5,9 +5,9 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SignJWT, exportJWK, generateKeyPair, type CryptoKey } from 'jose';
-import { money, uuidv7 } from '@kesher/domain';
-import { AuthSimulator } from '@kesher/ports';
-import { agentGatewayContract } from '@kesher/ports/contracts';
+import { money, uuidv7 } from '@zuz/domain';
+import { AuthSimulator } from '@zuz/ports';
+import { agentGatewayContract } from '@zuz/ports/contracts';
 import { InMemoryIdentityRepository } from '../auth/repository.ts';
 import { StepUpService } from '../auth/step-up.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -20,8 +20,8 @@ import { McpGateway } from './gateway.ts';
 import { metadataUrl, protectedResourceMetadata } from './metadata.ts';
 import type { ToolContext } from './tools/registry.ts';
 
-const RESOURCE = 'https://api.kesher.example/mcp';
-const AS = 'https://auth.kesher.example';
+const RESOURCE = 'https://api.zuz.example/mcp';
+const AS = 'https://auth.zuz.example';
 const CLIENT = 'https://assistant.example/.well-known/oauth-client';
 let db: TestDatabase;
 let key: { privateKey: CryptoKey; publicKey: CryptoKey };
@@ -94,7 +94,7 @@ agentGatewayContract('api /mcp', () => gateway, {
 
 describe('/mcp specifics', () => {
   it('serves the metadata document at the RFC 9728 path with the scope list (TST-AGT-001)', async () => {
-    expect(metadataUrl(RESOURCE)).toBe('https://api.kesher.example/.well-known/oauth-protected-resource/mcp');
+    expect(metadataUrl(RESOURCE)).toBe('https://api.zuz.example/.well-known/oauth-protected-resource/mcp');
     // The served route is McpHttp's (mcp/http.test.ts drives it through dispatch); this pins the document it serves.
     expect(protectedResourceMetadata({ resource: RESOURCE, authorizationServers: [AS] })).toMatchObject({ resource: RESOURCE, authorization_servers: [AS], scopes_supported: expect.arrayContaining(['balances:read', 'p2p:propose']) });
   });

@@ -2,7 +2,7 @@
 // the member lands in, and the appearance (`theme`: system, light or dark; one per account, whatever role signs in). USD or ILS converts a send in the other currency at the club rate (T-0515);
 // `as_sent`, the default, keeps the sender's currency. Reading and setting need the bearer only: a
 // preference moves no money by itself. Unknown values are refused; the row is upserted.
-import { DomainError, type Currency } from '@kesher/domain';
+import { DomainError, type Currency } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import { ok, requirePrincipal, route, type Handler } from '../http.ts';
 

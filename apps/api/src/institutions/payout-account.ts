@@ -9,7 +9,7 @@
 // - A replacement waits the same way, and payouts stop until it is approved.
 // - A payout to any other account is refused and opens a compliance case.
 import { createHash } from 'node:crypto';
-import { DomainError, isUuidShape, uuidv7, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7, type Currency } from '@zuz/domain';
 import type { Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import { isPgError, PG, type Database } from '../db.ts';

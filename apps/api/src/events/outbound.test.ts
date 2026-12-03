@@ -1,10 +1,10 @@
 // TST-NOT-002: outbound webhooks use Standard Webhooks signing with retries (exponential backoff,
 // 72 h) and a replay UI. Given a 500 from the receiver, retries at 5 s, 5 m, 30 m, 2 h, 8 h, 24 h.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { EventsSimulator, RETRY_SCHEDULE_MS, fixedClock, type AdvanceableClock, type DeliveryAttempt, type EventsPort } from '@kesher/ports';
+import { uuidv7 } from '@zuz/domain';
+import { EventsSimulator, RETRY_SCHEDULE_MS, fixedClock, type AdvanceableClock, type DeliveryAttempt, type EventsPort } from '@zuz/ports';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { SimulatorHost } from '@kesher/simulators';
+import { SimulatorHost } from '@zuz/simulators';
 import { createApp, type App } from '../app.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -34,7 +34,7 @@ afterAll(async () => db.close());
 
 describe('outbound webhooks (REQ-NOT-002)', () => {
   it('registers an https endpoint, returns the secret once, and never stores it', async () => {
-    const ep = await svc.createEndpoint({ institutionId, url: 'https://console.yeshiva.example/hooks/kesher', eventTypes: ['collection.paid', 'allowance.run.completed'], createdBy: staff }, clock.now());
+    const ep = await svc.createEndpoint({ institutionId, url: 'https://console.yeshiva.example/hooks/zuz', eventTypes: ['collection.paid', 'allowance.run.completed'], createdBy: staff }, clock.now());
     expect(ep.secret).toMatch(/^whsec_/);
     const row = await db.query('select * from notify.outbound_endpoint where endpoint_id = $1', [ep.endpointId]);
     expect(JSON.stringify(row.rows)).not.toContain(ep.secret);
@@ -120,7 +120,7 @@ describe('endpoint URLs are public https host names (SSRF)', () => {
     expect(() => assertPublicHttpsUrl(url)).toThrowError(expect.objectContaining({ code: 'VALIDATION_FAILED' }));
   });
   it('accepts a public https name', () => {
-    expect(() => assertPublicHttpsUrl('https://hooks.yeshiva.example:443/kesher?x=1')).not.toThrow();
+    expect(() => assertPublicHttpsUrl('https://hooks.yeshiva.example:443/zuz?x=1')).not.toThrow();
   });
 });
 
@@ -145,7 +145,7 @@ describe('webhook endpoint routes (T-0688, REQ-NOT-002)', () => {
     host = new SimulatorHost();
     const pair = await generateKeyPair('ES256');
     const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-    const base = { db: hdb, market: 'IL' as const, issuer: 'https://api.kesher.example', clock: () => NOW, staffJwks: [jwk] };
+    const base = { db: hdb, market: 'IL' as const, issuer: 'https://api.zuz.example', clock: () => NOW, staffJwks: [jwk] };
     on = createApp({ ...base, registry: host.registry, signingKey: await generateSigningKey(), flags: new StaticFlags(undefined, { 'webhooks.outbound': true }) });
     off = createApp({ ...base, registry: new SimulatorHost().registry, signingKey: await generateSigningKey(), flags: new StaticFlags() });
     adminToken = await new SignJWT({ roles: ['admin'] }).setProtectedHeader({ alg: 'ES256', kid: 'admin-1' }).setIssuer(STAFF_ISSUER).setAudience(STAFF_AUDIENCE).setSubject('ops-1').setIssuedAt(Math.floor(NOW.getTime() / 1000)).setExpirationTime(Math.floor(NOW.getTime() / 1000) + 300).sign(pair.privateKey);
@@ -181,8 +181,8 @@ describe('webhook endpoint routes (T-0688, REQ-NOT-002)', () => {
     const e = `/institutions/${ohr}/webhook-endpoints`;
     const bad = await call(on, 'POST', e, tok['rivka']!, { url: 'https://169.254.169.254/x', eventTypes: ['collection.paid'] }, 'create-bad-0001');
     expect(bad).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED' } });
-    expect((await call(on, 'POST', e, tok['rivka']!, { url: 'https://hooks.ohr.example/kesher', eventTypes: ['collection.paid'] })).status).toBe(422); // no key
-    const r = await call(on, 'POST', e, tok['rivka']!, { url: 'https://hooks.ohr.example/kesher', eventTypes: ['collection.paid'] }, 'create-ok-00001');
+    expect((await call(on, 'POST', e, tok['rivka']!, { url: 'https://hooks.ohr.example/zuz', eventTypes: ['collection.paid'] })).status).toBe(422); // no key
+    const r = await call(on, 'POST', e, tok['rivka']!, { url: 'https://hooks.ohr.example/zuz', eventTypes: ['collection.paid'] }, 'create-ok-00001');
     expect(r.status).toBe(201);
     ep = r.body as Created;
     expect(ep.secret).toMatch(/^whsec_/);
@@ -191,7 +191,7 @@ describe('webhook endpoint routes (T-0688, REQ-NOT-002)', () => {
     const list = await call(on, 'GET', e, tok['coordinator']!); // any staff reads
     expect(list.status).toBe(200);
     expect(JSON.stringify(list.body)).not.toContain(ep.secret);
-    expect(list.body).toMatchObject({ items: [{ endpointId: ep.endpointId, url: 'https://hooks.ohr.example/kesher', eventTypes: ['collection.paid'] }] });
+    expect(list.body).toMatchObject({ items: [{ endpointId: ep.endpointId, url: 'https://hooks.ohr.example/zuz', eventTypes: ['collection.paid'] }] });
   });
 
   it('plain staff cannot manage endpoints (403); another institution reads as 404 and cannot touch it', async () => {
@@ -271,7 +271,7 @@ describe('webhook endpoint routes (T-0688, REQ-NOT-002)', () => {
     const urls = host.simulators.events.delivered.slice(before).map((r) => r.url);
     expect(urls).toContain('https://b.ohr.example/h');
     expect(urls).not.toContain('https://a.ohr.example/h');
-    expect(urls).not.toContain('https://hooks.ohr.example/kesher');
+    expect(urls).not.toContain('https://hooks.ohr.example/zuz');
   });
 
   it('a reused Idempotency-Key with a different URL is 409; the URL is stored normalised', async () => {

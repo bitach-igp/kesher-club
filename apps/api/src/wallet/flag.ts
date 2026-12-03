@@ -1,5 +1,5 @@
 // The wallet feature flag and its one gate. loads.ts keeps its own copy of the constant and the check (money path).
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 
 export const WALLET_FLAG = 'wallet.enabled';

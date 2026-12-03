@@ -3,8 +3,8 @@
 // T-0310 (REQ-BIL-004): the funder lists the memberships they pay for and cancels one at the end of the paid period;
 // until then it stays active and reads as ending on `cancelAt`, and the member keeps every unit of money loaded.
 import { createHash } from 'node:crypto';
-import { DomainError, uuidv7, type Currency, type Money } from '@kesher/domain';
-import { BillingError, type BillingPort } from '@kesher/ports';
+import { DomainError, uuidv7, type Currency, type Money } from '@zuz/domain';
+import { BillingError, type BillingPort } from '@zuz/ports';
 import { isPgError, PG, type Database } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';

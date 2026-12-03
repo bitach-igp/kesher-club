@@ -1198,7 +1198,7 @@ variable "ses_region" {
 }
 
 variable "ses_from" {
-  description = "SES_FROM: the verified sender, `club@example.org` or `Kesher <club@example.org>`. Required when provider_notify_email = ses."
+  description = "SES_FROM: the verified sender, `club@example.org` or `Zuz <club@example.org>`. Required when provider_notify_email = ses."
   type        = string
   default     = null
 }

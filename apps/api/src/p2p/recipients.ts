@@ -5,7 +5,7 @@
 // A number that is not a member, or a closed account, answers the same 404 with no hint, so a lookup says
 // nothing about who is not here. Each member gets 30 lookups a minute; the 31st answers RATE_LIMITED, which
 // keeps enumeration slow. The window is held in this process: with N API processes a member gets up to 30 × N.
-import { DomainError, isUuidShape } from '@kesher/domain';
+import { DomainError, isUuidShape } from '@zuz/domain';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { KycService } from '../kyc/service.ts';
 import type { DisplayNameService } from '../me/display-name.ts';

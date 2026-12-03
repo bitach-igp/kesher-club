@@ -3,8 +3,8 @@
 // the card like any other (cards.card, status inactive until activation) and keep nothing about the
 // shipment or the PIN: the address goes to the processor once, tracking and the activation stamp are
 // read back from it, and the PIN is set inside the processor's SDK so it never reaches this API.
-import { DomainError, uuidv7 } from '@kesher/domain';
-import { CardIssuingError, type Card, type CardIssuingPort } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import { CardIssuingError, type Card, type CardIssuingPort } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import type { KycService } from '../kyc/service.ts';

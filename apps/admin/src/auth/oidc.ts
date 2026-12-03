@@ -6,9 +6,9 @@ export interface OidcDiscovery {
   readonly jwks_uri: string;
 }
 
-export const STATE_COOKIE = 'kesher_admin_oidc_state';
-export const NONCE_COOKIE = 'kesher_admin_oidc_nonce';
-export const RETURN_TO_COOKIE = 'kesher_admin_return_to';
+export const STATE_COOKIE = 'zuz_admin_oidc_state';
+export const NONCE_COOKIE = 'zuz_admin_oidc_nonce';
+export const RETURN_TO_COOKIE = 'zuz_admin_return_to';
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 

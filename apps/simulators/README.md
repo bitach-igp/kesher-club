@@ -1,12 +1,12 @@
 # apps/simulators
 
 Stateful simulator host with a control panel for every port (T-0009). One instance of each
-simulator from `@kesher/ports`, one shared advanceable clock, bound in a `ProviderRegistry` for
+simulator from `@zuz/ports`, one shared advanceable clock, bound in a `ProviderRegistry` for
 US and IL in `sim` mode.
 
 ```
 SIMULATOR_PORT=4010 APP_ENV=development DATABASE_URL=postgres://x TEMPORAL_ADDRESS=localhost:7233 PROVIDER_MODE_DEFAULT=sim \
-  pnpm --filter @kesher/simulators start
+  pnpm --filter @zuz/simulators start
 ```
 
 | Endpoint | What |

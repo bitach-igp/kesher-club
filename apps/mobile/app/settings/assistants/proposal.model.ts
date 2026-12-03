@@ -3,7 +3,7 @@
 // left. The assistant's note and name are its words, shown as text and set apart, never parsed (REQ-AGT-007).
 // Approve runs the passkey step-up and the approval once per attempt key; decline needs no step-up. An
 // expired or decided proposal offers neither.
-import { format, fromWire, type Money } from '@kesher/domain';
+import { format, fromWire, type Money } from '@zuz/domain';
 import { errorIs, type ApprovedIntent, type MemberIntent, type PayApi, type ProposalsApi, type TransferPreview } from '../../../src/api.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../../src/i18n.ts';
 import { createStore, type Store } from '../../../src/model.ts';

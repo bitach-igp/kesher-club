@@ -2,8 +2,8 @@
 // default, reads and sets through /me/preferences under the bearer alone, refuses unknown values, and
 // resolves the purse a send lands in for the send path (USD, ILS, or the sender's currency).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -19,7 +19,7 @@ const call = (method: string, url: string, body?: unknown, token = access) => di
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   access = (await app.services.tokens.issue({ partyId: dan, deviceId: 'iphone-1', roles: ['member'] })).accessToken;
 }, 60_000);
 afterAll(async () => db.close());

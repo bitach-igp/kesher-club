@@ -1,5 +1,5 @@
 {
-  "name": "@kesher/api",
+  "name": "@zuz/api",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,10 +10,10 @@
     "bootstrap": "node --experimental-strip-types src/bootstrap/index.ts"
   },
   "dependencies": {
-    "@kesher/adapters": "workspace:*",
-    "@kesher/domain": "workspace:*",
-    "@kesher/ports": "workspace:*",
-    "@kesher/simulators": "workspace:*",
+    "@zuz/adapters": "workspace:*",
+    "@zuz/domain": "workspace:*",
+    "@zuz/ports": "workspace:*",
+    "@zuz/simulators": "workspace:*",
     "jose": "6.2.12",
     "pg": "8.16.3",
     "zod": "^4.6.7"

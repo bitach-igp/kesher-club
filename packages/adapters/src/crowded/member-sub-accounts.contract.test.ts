@@ -3,9 +3,9 @@
 // not posted again, strict UUID v4 wire keys, the tier limit as QUOTA_EXCEEDED with no retry, an owner object only when given, and no account
 // or routing number anywhere. All names, emails and mobiles are made up (example.test, 555 numbers). No live call.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { MemberSubAccountError, isMemberSubAccountPort, type EnsureSubAccountInput, type SubAccountOwner } from '@kesher/ports';
-import { memberSubAccountContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { MemberSubAccountError, isMemberSubAccountPort, type EnsureSubAccountInput, type SubAccountOwner } from '@zuz/ports';
+import { memberSubAccountContract } from '@zuz/ports/contracts';
 import { CrowdedClient } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';
 import { CrowdedMemberSubAccounts } from './member-sub-accounts.ts';

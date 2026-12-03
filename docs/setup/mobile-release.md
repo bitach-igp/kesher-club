@@ -5,6 +5,17 @@ Items marked **H** need a person with an account; the agent pipeline cannot do t
 Items marked **verify** are from memory of the stores' published rules and were not checked against the current text.
 Nothing here was run: no build has been made, no store was contacted, no device was used.
 
+## 0. Named blockers (read first)
+
+| Blocker | What it stops | Card |
+|---|---|---|
+| `https://api.zuzime.com` does not exist: Terraform creates only `api-<market>.<domain>` (`infra/terraform/envs/prod/main.tf:34`) and names the token issuer `https://api.<domain>` | **A `production` build is BLOCKED** (it would point at a host that does not resolve). The owner confirmed `api.zuzime.com`; the mobile config enforces it | T-1174 |
+| The `.well-known` files and the app links are served only at `app.<domain>`, the entitlements name the apex `zuzime.com` | **Blocks T-0059**: passkeys and universal links cannot work or be verified on a device | T-1178 |
+| The staging site must serve the same app id for the `review` build | The review build's passkeys and links | T-1178 |
+| The reviewer cannot sign in: the simulator's passkey ceremony cannot complete with a real passkey (section 8) | **Blocks the store submission** as drafted | T-1175, T-0059 |
+| Production boots with the simulated `auth` port (fixed OTP for every phone) | Safety of any prod build | T-1176 |
+| The AASA file claims more paths than the Android filter (`/r` only) | Consistency; before T-0059 tests links | T-1177 |
+
 Plan context: `docs/ops/phase-1-rollout-plan.md` workstreams W2 and W3. Native bindings (passkeys, secure store, push) are T-0059 and
 are **not** in a build made from this card; a build from here cannot sign in with a real passkey yet.
 
@@ -15,15 +26,15 @@ are **not** in a build made from this card; a build from here cannot sign in wit
 | Product and display name | `Zuz` | `apps/mobile/app.json` `expo.name` |
 | iOS bundle identifier | `com.zuzime.app` | `expo.ios.bundleIdentifier`; `apps/web/src/app-ids.ts` `iosBundleId` |
 | Android package | `com.zuzime.app` | `expo.android.package`; `apps/web/src/app-ids.ts` `androidPackage` |
-| URL scheme | `zuz` | `expo.scheme` (the old `kesher` scheme is gone; no alias is kept) |
+| URL scheme | `zuz` | `expo.scheme` (the pre-rename scheme is gone; no alias is kept) |
 | Launch domain | `zuzime.com` | associated domains below |
 | API (production) | `https://api.zuzime.com` | `eas.json` `production`, enforced by `src/config.ts` |
 | iOS associated domains | `webcredentials:zuzime.com`, `applinks:zuzime.com` | `expo.ios.associatedDomains` |
 | Android app link | `https://zuzime.com/r*`, auto-verified | `expo.android.intentFilters` |
 
 A test (`apps/mobile/src/config.test.ts`) fails if `app.json` and `apps/web/src/app-ids.ts` disagree on the two ids, or if the
-associated domains drift from the two above. The Expo `slug` stays `kesher-club` (it names the EAS project, so it is chosen once
-at `eas init`; renaming the product everywhere else is T-0747).
+associated domains drift from the two above. The Expo `slug` is `zuz` (set by the product rename, #477; no EAS project exists yet, so it is still free to
+choose, and it cannot change once `eas init` has run).
 
 ## 2. What the web site still needs from a person
 
@@ -37,15 +48,16 @@ universal links silently) and a staging or production site build refuses them un
 | `androidCertSha256` | SHA-256 fingerprint(s) of the signing certificate, 32 colon-separated hex bytes each | Play Console, the app, Setup, App signing: "App signing key certificate" SHA-256 (the key Google signs releases with). Add the "Upload key certificate" too while testing from an uploaded build. `eas credentials` shows the upload key's fingerprint (**H**) |
 
 Change only those two fields in `apps/web/src/app-ids.ts` (and remove `PLACEHOLDER` from them), run `node --test tools/release/*.test.mjs`
-and the web tests (`pnpm --filter @kesher/web test`; the test that says the two stay placeholders must then be updated honestly),
+and the web tests (`pnpm --filter @zuz/web test`; the test that says the two stay placeholders must then be updated honestly),
 and redeploy the site with `deploy-web`. `mobile-build.yml` refuses a `production` build while `app-ids.ts` still contains
 `PLACEHOLDER`.
 
 **The files must be served at `https://zuzime.com/.well-known/...`** (the apex), because that is the domain in the entitlements.
 Today the site is published at `app.<domain>` (`infra/terraform/envs/prod/main.tf`), and the apex web record is explicitly not
-written (`docs/setup/domain.md`). **Open item for the owner (H, infra):** serve the same files on the apex (or change the
+written (`docs/setup/domain.md`). **Named blocker T-1178 (infra), which blocks T-0059:** serve the same files on the apex with no redirect (or change the
 associated domains to `app.zuzime.com`, which would need a new decision, since that is not what was confirmed). Until the apex
-serves them, passkeys and links on a device do not work. Apple also requires the AASA file over HTTPS with no redirect, as
+serves them, passkeys and links on a device do not work. The `review` build needs the real ids on the **staging** site too (the
+host that serves the files for its app id), so staging needs the same alias and the same `app-ids.ts` values. Apple also requires the AASA file over HTTPS with no redirect, as
 `application/json` (**verify**); `deploy-web.yml` already sets that content type.
 
 Related and also open: `EXPO_PUBLIC_LEGAL_BASE_URL` (optional) is the web base the app builds request links and legal links on.
@@ -53,8 +65,7 @@ It is deliberately **not** set in `eas.json`: it must be the apex (`https://zuzi
 the apex serves nothing yet. Set it per profile once it does.
 
 The Android filter claims only `/r` (the request link, `/r#token`). The AASA file claims every path except `/`, `/support` and
-`/legal*`. They are wider on iOS than on Android; narrowing the AASA file to `/r` is a small follow-up in `apps/web/src/well-known.ts`
-(see `apps/web/README.md`).
+`/legal*`. They are wider on iOS than on Android; narrowing the AASA file to `/r` is **T-1177** (`apps/web/src/well-known.ts`).
 
 ## 3. Build profiles (`apps/mobile/eas.json`)
 
@@ -70,9 +81,15 @@ and `staging` and `preview` take an https host under `zuzime.com`.
 | `production` | The release to the closed cohort and after | store | `prod` | `api.zuzime.com` | `production` |
 
 `review` is a fourth profile beyond the card's three: an internal-distribution build cannot be submitted to App Review, and the
-`production` profile is (by the config rule) bound to the production API. The staging API URL `https://api.staging.zuzime.com`
-follows the repository's convention (`api.` under the environment domain `staging.<root>`) and is **verify**: staging has not been
-deployed (T-0060). If it differs, change it in `eas.json` and in `STAGING_API_URL` (`src/config.ts`); the test compares them.
+`production` profile is (by the config rule) bound to the production API. The staging API URL `https://api-il.staging.zuzime.com`
+is the host infra creates for staging's Israel market (`api-<market>.<env domain>`, `docs/setup/deploy.md`) **if** staging's domain is
+`staging.zuzime.com` and the Israel market is the one to use: both are **dependent on T-0060** (staging has not been deployed). If
+they differ, change `eas.json` and `STAGING_API_URL` (`src/config.ts`); a test compares them. The app refuses any URL with a user,
+a port (except on this machine), a query, a fragment or a path other than `/v1`, refuses any `zuzime.com` host outside a `prod` build
+unless it is under `staging.zuzime.com`, and in `staging` and `preview` builds requires a host under `staging.zuzime.com`.
+
+**A `production` build is BLOCKED** until T-1174 creates `api.zuzime.com` and decides what it fronts: do not build, submit or
+release `production` before then. (The token issuer already names `https://api.<domain>`; only the host itself is missing.)
 
 **Over-the-air updates.** `expo.runtimeVersion` is `{ "policy": "appVersion" }`, so an update can only reach a binary with the same
 app version, and each profile has its own channel, so a `preview` update never reaches `production`. Only JavaScript and assets may
@@ -116,10 +133,21 @@ downloaded code (**verify**) allow JavaScript updates that do not change the app
 
 1. Create the Expo organization account and a project for `apps/mobile`. From `apps/mobile` run `eas init` once (a person, logged in),
    and commit the `extra.eas.projectId` it writes into `app.json` (the only change an operator makes to that file; it is not a secret).
-2. Create an **Expo access token** for a robot user (Expo, Access tokens). Add it as the secret **`EXPO_TOKEN`** on **both**
-   GitHub environments (Settings, Environments), never as a repository secret, never in a file:
-   - `mobile-staging` (builds `development`, `preview`, `review`), no reviewers needed;
-   - `mobile-prod` (builds `production`), with **required reviewers**, so a pushed tag still waits for a person.
+2. **Create BOTH GitHub environments, `mobile-staging` and `mobile-prod`, WITH their protections, BEFORE this PR is merged and
+   before any workflow run.** An environment that a first run creates by itself has no protection at all. Settings, Environments:
+   - `mobile-prod` (builds `production`): deployment branches and tags limited to `main` and the tag pattern `mobile-v*`;
+     **required reviewers** (two people, not the person who pushed the tag); **Allow administrators to bypass: off**.
+   - `mobile-staging` (builds `development`, `preview`, `review`): deployment branches limited to `main` only. Add required
+     reviewers here too, or use a separate, lower-privilege Expo robot for this environment, or **accept the risk in writing** (owner):
+     an Expo token can queue production builds and run `eas submit` with the store keys stored in Expo, so the same token on an
+     unreviewed environment is a way around the `mobile-prod` approval. The safest shape is two Expo robots: the staging one with no
+     access to the production credentials, the prod one only in `mobile-prod`.
+   - A **tag ruleset** (Settings, Rules, Rulesets, tags) on `mobile-v*`: only named maintainers may create or delete such tags, and
+     they cannot be moved.
+   Then create an **Expo access token** for each robot and add it as the secret **`EXPO_TOKEN`** on its environment only, never as a
+   repository secret, never in a file.
+   The workflow's check that the tag is on `main` is a guard against mistakes, **not a security boundary**: a pushed tag runs the
+   workflow file as it is at the tagged commit, so only the environment protections and the tag ruleset hold.
 3. Store credentials live in **Expo's credential store**, not in GitHub and not in the repository. A person runs, from `apps/mobile`,
    `eas credentials` (or the first interactive `eas build --profile production --platform ios`) and signs in to Apple with the App
    Store Connect API key; EAS then creates the distribution certificate and provisioning profile. For Android the first
@@ -132,7 +160,12 @@ downloaded code (**verify**) allow JavaScript updates that do not change the app
    and queues the build on EAS with `--no-wait`. It never submits. It never runs for a pull request, a fork or a branch push.
 5. The signed artifact is a `.ipa` and an `.aab` (store) or an installable `.apk` (preview) on expo.dev. Upload to TestFlight and Play
    internal testing with `eas submit` run by a person, or by hand through the consoles.
-6. First end-to-end check for a person (rollout plan 2.1): one `eas build` per platform completes and installs. **Not done.**
+6. **Bumping the EAS CLI.** `mobile-build.yml` pins `EAS_CLI_VERSION` to an exact release (27.11.0, published 2026-11-19; the
+   version published on 2026-12-02, 28.0.0, was too new). Pin only a release at least 14 days old, found with
+   `npm view eas-cli time --json`, change it in the workflow, and run `node --test tools/release/*.test.mjs` (the guard test pins
+   the number too, so a bump is a deliberate two-file change). A lockfile-pinned `eas-cli` devDependency of `apps/mobile` is the
+   better end state; not done here because it changes the lockfile.
+7. First end-to-end check for a person (rollout plan 2.1): one `eas build` per platform completes and installs. **Not done.**
 
 Version numbers: `appVersionSource` is `remote` and `production` auto-increments the build number on EAS; the marketing version is
 `expo.version` in `app.json`.
@@ -164,15 +197,19 @@ boot time, disk space) are the set the React Native and Expo runtime need (**ver
 against each module T-0059 adds).
 
 Permission strings in `app.json` (English only for now; localized strings are a follow-up):
-Face ID, contacts (one contact), location when in use (emergency). **No camera, photo library, microphone, Bluetooth or tracking string
-is declared**, because no screen uses them; adding one is a new decision. Android declares `POST_NOTIFICATIONS` and `USE_BIOMETRIC`
-only. T-0059 must remove any of these its bindings turn out not to use: an unused permission string is a review question.
+contacts (one contact), location when in use (emergency). **No camera, photo library, microphone, Bluetooth, Face ID or tracking
+string is declared**, because no code uses them (step-up is a passkey, and system passkey prompts need no Face ID string); adding
+one, or `USE_BIOMETRIC` on Android, is a decision for T-0059 only if it binds `LocalAuthentication`. Android declares
+`POST_NOTIFICATIONS` only. T-0059 must remove any of these its bindings turn out not to use: an unused permission string is a
+review question.
 
 ## 8. How an Apple or Google reviewer sees the app (decision D4, taken 2026-12-03)
 
 **Approach:** submit the **`review`** build, which is a store-distribution build **pointed at staging, with the simulators on**,
-together with plain review notes. The app has no knowledge of simulators; staging runs them (production forbids them, T-0040/T-0043),
-so a reviewer can create an account and use every screen that is on, without real money, real KYC or a real bank.
+together with plain review notes. The app has no knowledge of simulators; staging runs them. (Production does not reliably forbid them: only a port whose live flag is on is refused a simulator,
+and the `auth` port has no such flag, so a production boot today still binds the simulated `auth` port; that is T-1176, read from
+`apps/api/src/config.ts` and `registry.ts`, not run.) On staging a reviewer could use every screen that is on, without real money,
+real KYC or a real bank, **once they can sign in, which is blocked (below)**.
 
 What the reviewer sees:
 
@@ -184,17 +221,19 @@ What the reviewer sees:
   others do not. If Apple or Google asks to see money movement, the answer is a **demo video from staging with the money flags on in
   staging**, an owner decision per request, not an account setting. If the owner later wants a reviewer-only override, that is a new
   card with its own review (it is an authorization feature).
-- Sign-in: a reviewer cannot be handed a passkey. Candidate path, **verify on the deployed staging (T-0060) before relying on it**:
-  sign up with any phone number and the staging simulator's fixed one-time code (`SIM_OTP_CODE` in `packages/ports/src/auth.simulator.ts`),
-  then create a passkey on the reviewer's own device. If staging does not behave that way, the notes cannot be written yet. T-0059
-  (native passkeys) must be done first; a build without it cannot sign in on a device.
+- **Sign-in: BLOCKED.** A reviewer cannot be handed a passkey. The simulator does issue one fixed one-time code for every phone
+  number (`SIM_OTP_CODE` in `packages/ports/src/auth.simulator.ts`), but its passkey ceremony is bound to its own relying party
+  (`RP_ID` `zuz.example` and origins `https://zuz.example` / `https://app.zuz.example`, with fake authenticator data), so a real iOS
+  or Android passkey for `zuzime.com` cannot complete it. The path "sign up with any phone and the fixed code, then create a
+  passkey" therefore **cannot work as it stands**. It needs T-0059 (native passkeys) AND an API-side review-account sign-in path,
+  scoped in **T-1175**. Until both exist there is no reviewer sign-in and no review notes can be finished; do not submit.
 - Staging data is not real; the notes say so. Staging must be up for the whole review window (a stable HTTPS URL, rollout plan 1.4).
 
 **Review notes (plain text for the "Notes for review" and Play "App access" fields; H owns and edits):**
 
 > Zuz is a membership app for [one sentence from the listing]. This build is connected to our test environment, so all data is
 > sample data and no real money moves. To sign in: choose Create account, enter any phone number, and enter the one-time code
-> [code, once verified] when asked; then create a passkey when prompted. The money features (adding money, sending, cards) are not
+> [from the sign-in path T-1175 defines] when asked. The money features (adding money, sending, cards) are not
 > enabled in this release; they will appear in the app only when we turn them on for all members. Account deletion is in
 > Settings, Close account. Support: [support address, once decided]. Contact for questions: [name, phone, e-mail].
 
@@ -209,6 +248,8 @@ Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout p
   type), with the real Team ID and fingerprint; then on a real iPhone and a real Android phone: a passkey ceremony and a `/r#token`
   link opening the app (T-0059).
 - The staging API host in `eas.json`; the EAS CLI version pinned in `mobile-build.yml` (`EAS_CLI_VERSION`) against what EAS requires.
-- That `EXPO_TOKEN` exists on both environments and `mobile-prod` has required reviewers.
+- That both GitHub environments exist WITH their protections (section 6, step 2) and the tag ruleset is on, before the first run;
+  that `EXPO_TOKEN` is on each and `mobile-prod` has required reviewers and administrator bypass off.
+- That `api.zuzime.com` resolves and serves the API (T-1174) before any `production` build.
 - Account deletion truly deletes or anonymises (rollout plan 3.2).
 - One `eas build` per platform for the `review` profile, installed on a real device, before the cohort sees anything.

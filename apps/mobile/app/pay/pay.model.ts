@@ -7,7 +7,7 @@
 // Currencies (T-0516, REQ-PAY-006/007): M14 offers the purses the member holds and opens on one with
 // money in it; M15 shows what the recipient receives from the server's preview (T-0518), which prices
 // exactly as the send does, and the sent sheet shows both amounts from the transfer itself.
-import { format, fromWire, isUuidShape, money, toWire, type Currency, type Money } from '@kesher/domain';
+import { format, fromWire, isUuidShape, money, toWire, type Currency, type Money } from '@zuz/domain';
 import { errorIs, type Account, type MoneyWire, type PayApi, type PaymentRequest, type RecipientCategory, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
 import type { Camera, Contacts } from '../../src/device.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
@@ -88,7 +88,7 @@ export interface PayDeps {
   locale?: Locale;
 }
 
-export const QR_SCHEME = 'kesher://pay';
+export const QR_SCHEME = 'zuz://pay';
 export const NOTE_MAX = 140;
 
 // ---- pure helpers -----------------------------------------------------------------------------
@@ -116,7 +116,7 @@ export const isMemberId = (v: string): boolean => isUuidShape(v.trim());
 export const isPhone = (v: string): boolean => /^\+[1-9]\d{7,14}$/.test(v.replace(/[\s()-]/g, ''));
 
 /**
- * Who M15 names: the name the recipient set, else "a Kesher member". Never the id: a uuid on the sheet says
+ * Who M15 names: the name the recipient set, else "a Zuz member". Never the id: a uuid on the sheet says
  * nothing to the payer and invites a typo nobody would catch (found recording REC-05 and REC-06).
  */
 export const recipientLabel = (s: Pick<PayState, 'recipientName'>, locale: Locale): string => s.recipientName ?? t('pay.confirm.aMember', locale);
@@ -444,7 +444,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         const r = await deps.pay.resolveRecipient({ memberId: id });
         store.patch({ recipientName: r.displayName, ...(r.canReceive ? {} : { error: { key: 'pay.confirm.unverified' } }) });
       } catch (e) {
-        // The sheet still names nobody by id: "a Kesher member", and the send meets the same refusal.
+        // The sheet still names nobody by id: "a Zuz member", and the send meets the same refusal.
         store.patch({ recipientName: undefined, ...(errorIs(e, { code: 'NOT_FOUND' }) ? { error: { key: 'pay.confirm.recipientGone' } } : {}) });
       }
     },

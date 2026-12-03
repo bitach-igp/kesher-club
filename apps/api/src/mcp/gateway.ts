@@ -1,7 +1,7 @@
 // The /mcp gateway (T-1001..T-1004, REQ-AGT-001/002/005/007/009): metadata, 401 challenge,
 // audience-bound token validation, scope tiers with insufficient_scope, 60 calls/min per grant,
 // an audit row per call, and tools that wrap untrusted text. Satisfies agentGatewayContract.
-import type { AgentGateway, GatewayResponse, ProtectedResourceMetadata, ToolCall } from '@kesher/ports';
+import type { AgentGateway, GatewayResponse, ProtectedResourceMetadata, ToolCall } from '@zuz/ports';
 import type { Database } from '../db.ts';
 import { hasScope, type McpTokenValidator } from './auth.ts';
 import { insufficientScopeChallenge, protectedResourceMetadata, unauthorizedChallenge, type McpConfig } from './metadata.ts';

@@ -2,11 +2,11 @@
 // webhook store: a failed invoice moves the membership to past_due and schedules the vendor's
 // smart retry (3, 5, 7 days); the third failure pauses collection and the membership; a paid
 // invoice resumes it; the tenth paid invoice ends the academic-year term at period end.
-import { DomainError, uuidv7 } from '@kesher/domain';
-import type { BillingEvent, BillingPort, Market, NotifyPort } from '@kesher/ports';
-import type { Database } from '@kesher/api/db';
-import type { Membership, MembershipService } from '@kesher/api/billing/memberships';
-import { refOf } from '@kesher/api/ops/external-ref';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import type { BillingEvent, BillingPort, Market, NotifyPort } from '@zuz/ports';
+import type { Database } from '@zuz/api/db';
+import type { Membership, MembershipService } from '@zuz/api/billing/memberships';
+import { refOf } from '@zuz/api/ops/external-ref';
 
 export const DUNNING_SCHEDULE_DAYS: readonly number[] = [3, 5, 7];
 export const MAX_ATTEMPTS = 3;
@@ -130,7 +130,7 @@ export class DunningService {
 
   private async email(m: Membership, template: string, data: Record<string, string>): Promise<void> {
     // The funder's email is resolved by the notify service from the party id; here we address by party ref.
-    await this.notify.send({ channel: 'email', to: `party:${m.funderPartyId}@members.kesher.example`, template, locale: 'en', data: { membershipId: m.id, ...data }, category: 'money' }, `${template}:${m.id}:${uuidv7()}`);
+    await this.notify.send({ channel: 'email', to: `party:${m.funderPartyId}@members.zuz.example`, template, locale: 'en', data: { membershipId: m.id, ...data }, category: 'money' }, `${template}:${m.id}:${uuidv7()}`);
   }
 
   private result(m: Membership, paidInvoices: number, attempt = m.dunningAttempts): DunningResult {

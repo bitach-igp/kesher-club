@@ -3,17 +3,17 @@
 // the provider registry and createApp (the worker builds the API's services and never serves HTTP), then
 // every job on the scheduler. SIGTERM schedules nothing more, lets running jobs finish (up to DRAIN_MS)
 // and closes the pools. Lines go to stdout as JSON with no member data, payloads or config values.
-import { ApprovalService } from '@kesher/api/approvals/service';
-import { AuditService } from '@kesher/api/audit/service';
-import { assertProdSimulatorsSafe, FlagService } from '@kesher/api/flags/service';
-import { createApp } from '@kesher/api/app';
-import { PostgresIdentityRepository } from '@kesher/api/auth/pg-repository';
-import { importSigningKey } from '@kesher/api/auth/tokens';
-import { loadWorkerConfig, wireOrgSso } from '@kesher/api/config';
-import { createLogger, stdoutMetrics, type LogFields } from '@kesher/domain';
-import { createPiiCipher } from '@kesher/api/crypto/pii';
-import { createPgDatabase } from '@kesher/api/pg';
-import { createRegistry, crowdedWebhookSecrets, overridesFromConfig } from '@kesher/api/registry';
+import { ApprovalService } from '@zuz/api/approvals/service';
+import { AuditService } from '@zuz/api/audit/service';
+import { assertProdSimulatorsSafe, FlagService } from '@zuz/api/flags/service';
+import { createApp } from '@zuz/api/app';
+import { PostgresIdentityRepository } from '@zuz/api/auth/pg-repository';
+import { importSigningKey } from '@zuz/api/auth/tokens';
+import { loadWorkerConfig, wireOrgSso } from '@zuz/api/config';
+import { createLogger, stdoutMetrics, type LogFields } from '@zuz/domain';
+import { createPiiCipher } from '@zuz/api/crypto/pii';
+import { createPgDatabase } from '@zuz/api/pg';
+import { createRegistry, crowdedWebhookSecrets, overridesFromConfig } from '@zuz/api/registry';
 import { buildJobs as defaultJobs, type JobDeps, loadCatalogueConfig, pgRunLog } from './jobs.ts';
 import { advisoryLock } from './lock.ts';
 import { type Job, type Log, Scheduler } from './scheduler.ts';

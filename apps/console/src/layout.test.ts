@@ -18,7 +18,7 @@ describe('console layout styles (T-0675)', () => {
     expect(layout).not.toMatch(/<style\b/);
     expect(layout).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
     expect(layout).not.toMatch(/\b(padding|margin|font|background|border):/);
-    expect(layout).toMatch(/import '@kesher\/tokens\/css';/);
+    expect(layout).toMatch(/import '@zuz\/tokens\/css';/);
     expect(layout).toMatch(/import '\.\/styles\.css';/);
   });
 

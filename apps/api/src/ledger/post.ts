@@ -1,8 +1,8 @@
-// Ledger core on Postgres (T-0201, REQ-LED-001/002/003): the reference Ledger from @kesher/domain
+// Ledger core on Postgres (T-0201, REQ-LED-001/002/003): the reference Ledger from @zuz/domain
 // ported to ledger.journal / ledger.posting with the balance cache in ops.account_balance. Insert-only; the deferred
 // trigger ledger.assert_balanced() is the last line of defence; the balance cache is the one
 // UPDATE the app role may run. Same idempotency key → the original journal, always.
-import { DomainError, uuidv7, type Currency, type Posting } from '@kesher/domain';
+import { DomainError, uuidv7, type Currency, type Posting } from '@zuz/domain';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
 
 export interface JournalInput {

@@ -8,9 +8,9 @@
 // All names, emails, mobiles and addresses are made up (example.test, 555 numbers, 203.0.113.0/24 documentation range).
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { money } from '@kesher/domain';
-import { addBusinessDays, FundingError, FundingSimulator, isFundingCreditPort, type FundingCreditPort, type FundingPort, type Load } from '@kesher/ports';
-import { fundingContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { addBusinessDays, FundingError, FundingSimulator, isFundingCreditPort, type FundingCreditPort, type FundingPort, type Load } from '@zuz/ports';
+import { fundingContract } from '@zuz/ports/contracts';
 import { bookWireKey } from './book.ts';
 import { CrowdedClient } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';

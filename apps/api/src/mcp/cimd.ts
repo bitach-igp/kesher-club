@@ -1,7 +1,7 @@
 // Client ID Metadata Documents (T-1003, REQ-AGT-003, THR-11, THR-14): a client is its https
 // metadata URL. The fetch is SSRF-guarded: https only, no credentials or ports, the host must
 // resolve to public addresses only, 5 KB cap, 1 s timeout, redirects refused, cached 24 h.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { Database } from '../db.ts';
 
 export const CIMD_MAX_BYTES = 5 * 1024;

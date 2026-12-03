@@ -3,7 +3,7 @@
 // finance record it; the note is 1 to 500 characters; a suspense case prefills the deposit form with its credit
 // in bigint, and a payload that is not a credit prefills nothing; the filter ignores what it does not know.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { OpsCase } from '../data/types.ts';
 import { memoryAdminData } from '../data/memory.ts';
 import { actionsFor, depositPrefill, errorWords, filterFrom, groupByKind, KIND_WORDS, KINDS, parseNote, reasonWords } from './view.ts';

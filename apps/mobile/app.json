@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "Zuz",
-    "slug": "kesher-club",
+    "slug": "zuz",
     "scheme": "zuz",
     "version": "0.1.0",
     "orientation": "portrait",
@@ -14,7 +14,6 @@
       "supportsTablet": false,
       "associatedDomains": ["webcredentials:zuzime.com", "applinks:zuzime.com"],
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Zuz uses Face ID to confirm that it is you before sensitive actions.",
         "NSContactsUsageDescription": "Zuz reads the one contact you choose, so you can send or request money without typing their details.",
         "NSLocationWhenInUseUsageDescription": "Zuz uses your location once, only when you ask for help, to show where you are."
       },
@@ -39,7 +38,7 @@
     },
     "android": {
       "package": "com.zuzime.app",
-      "permissions": ["android.permission.POST_NOTIFICATIONS", "android.permission.USE_BIOMETRIC"],
+      "permissions": ["android.permission.POST_NOTIFICATIONS"],
       "intentFilters": [
         {
           "action": "VIEW",

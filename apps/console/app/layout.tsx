@@ -2,7 +2,7 @@
 // card by card; this card lands staff on their institution.
 import type { ReactNode } from 'react';
 import { headers } from 'next/headers';
-import '@kesher/tokens/css';
+import '@zuz/tokens/css';
 import './styles.css';
 import { getConfig } from '../src/config.ts';
 import { dirOf, localeFrom, t } from '../src/i18n.ts';
@@ -13,7 +13,7 @@ import { ACCESS_HEADER, decodeLanding, LANDING_HEADER } from '../src/session.ts'
 import { memberApi } from '../src/api.ts';
 import { htmlThemeAttr, resolveTheme } from '../src/theme.ts';
 
-export const metadata = { title: 'Kesher Club institution console' };
+export const metadata = { title: 'Zuz institution console' };
 // Pages render per request and read config then, never at build.
 export const dynamic = 'force-dynamic';
 
@@ -31,7 +31,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     <html lang={locale} dir={dirOf(locale)} {...htmlThemeAttr(theme)}>
       <body>
         <div className={`banner ${cfg.CONSOLE_ENVIRONMENT}`} role="status">
-          {cfg.CONSOLE_ENVIRONMENT.toUpperCase()} · Kesher Club institution console
+          {cfg.CONSOLE_ENVIRONMENT.toUpperCase()} · Zuz institution console
         </div>
         {signedIn ? (
           <nav aria-label="Console">

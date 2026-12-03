@@ -21,7 +21,7 @@
 //   one batch, and `readBack` answers `ambiguous` when two payments share one.
 // - A transaction row (`movements`) has no payment id, so it cannot be joined to a payment; `payments()` is what a
 //   reconciler joins on.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 /** `to_checking` books from the member's account to checking; `from_checking` books from checking to the member's account. */
 export type MirrorDirection = 'to_checking' | 'from_checking';
@@ -33,7 +33,7 @@ export interface MirrorLeg {
   /** USD, positive. */
   amount: Money;
   /**
-   * Required, at most 80 printable ASCII characters, unique per leg (the correlation id, carries our KC- reference).
+   * Required, at most 80 printable ASCII characters, unique per leg (the correlation id, carries our ZUZ- reference).
    * A retry of a leg that ended refused, under a NEW key, MUST use a different memo (an attempt suffix, as the planner
    * builds it): the same memo under two keys makes `readBack` answer `ambiguous`.
    */

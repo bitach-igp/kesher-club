@@ -5,7 +5,7 @@
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthSimulator, type PasskeyAuthenticationOptions, type PasskeyRegistrationOptions } from '@kesher/ports';
+import { AuthSimulator, type PasskeyAuthenticationOptions, type PasskeyRegistrationOptions } from '@zuz/ports';
 import type * as ReactNative from 'react-native';
 import { COPY } from '../src/i18n.ts';
 import { memoryRouter } from '../src/navigation.ts';
@@ -174,7 +174,7 @@ describe('the device reaches every screen (T-0528)', () => {
 });
 
 describe('the authenticator follows the build, never the API', () => {
-  const simOptions: PasskeyAuthenticationOptions = { challenge: 'c-from-the-simulator', rpId: 'kesher.example', timeoutMs: 60_000, userVerification: 'required', allowCredentials: [] };
+  const simOptions: PasskeyAuthenticationOptions = { challenge: 'c-from-the-simulator', rpId: 'zuz.example', timeoutMs: 60_000, userVerification: 'required', allowCredentials: [] };
 
   it('outside development, the platform WebAuthn runs even for the simulator options; no persona picker exists', async () => {
     for (const appEnv of ['preview', 'staging', 'prod', 'test']) {
@@ -384,7 +384,7 @@ describe('the member\'s appearance reaches every screen (T-1021, TST-UX-003)', (
 
   it('the held frame is the loading skeleton on the SYSTEM canvas, even for a member who stored the other mode', async () => {
     const { RootLayoutView, createRootDeps } = await layoutFor('preview');
-    const { theme } = await import('@kesher/tokens');
+    const { theme } = await import('@zuz/tokens');
     systemScheme('dark');
     const deps = createRootDeps(config);
     deps.appearance.store.patch({ theme: 'light' }); // a stale value must not paint
@@ -689,7 +689,7 @@ describe('the member\'s appearance reaches every screen (T-1021, TST-UX-003)', (
     render(<RootLayoutView deps={deps} router={memoryRouter('/')} segments={['(tabs)', 'home']}><Probe /></RootLayoutView>);
     await act(async () => undefined);
     expect(mode()).toBe('light');
-    const { theme } = await import('@kesher/tokens');
+    const { theme } = await import('@zuz/tokens');
     expect(getComputedStyle(screen.getByTestId('tab-bar')).backgroundColor.replace(/\s/g, '')).toBe(hex(theme.light.color.bg.surface));
   });
 
@@ -926,7 +926,7 @@ describe('a request link opens the app (T-1136)', () => {
     s.deps.session.signIn({ accessToken: 'at', refreshToken: 'rt', accessExpiresAt: '2026-11-01T09:10:00Z' });
     render(s.view(HOME));
     await flush();
-    act(() => void s.emit('kesher://pay?to=x'));
+    act(() => void s.emit('zuz://pay?to=x'));
     await flush();
     expect(s.claimed).toEqual([]);
     expect(screen.queryByTestId('link-notice')).toBeNull();

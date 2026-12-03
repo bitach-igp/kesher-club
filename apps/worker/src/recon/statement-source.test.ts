@@ -1,7 +1,7 @@
 // T-0683 (REQ-LED-004): the partner statement read from the funding vendor. The funding simulator stands in for it.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { fixedClock, FundingSimulator, type AdvanceableClock, type FundingStatementPort, type SettledEntry } from '@kesher/ports';
+import { money } from '@zuz/domain';
+import { fixedClock, FundingSimulator, type AdvanceableClock, type FundingStatementPort, type SettledEntry } from '@zuz/ports';
 import type { StatementSource } from './recon.ts';
 import { businessDayWindow, FundingStatementSource } from './statement-source.ts';
 

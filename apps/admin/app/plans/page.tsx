@@ -1,5 +1,5 @@
 // A13 Plans (T-0933, REQ-ADM-006): every plan version by plan and market, with its state, price and term, the worked
-// monthly price in both formats, and who proposed it. Kesher finance proposes a version; a different finance member
+// monthly price in both formats, and who proposed it. Zuz finance proposes a version; a different finance member
 // approves it (new members join on it from its date) or rejects it with a reason. A version is never edited: a newer
 // one supersedes it for new members, and members keep the version they joined on. Support reads and changes nothing.
 import { getAdminData } from '../../src/data/index.ts';
@@ -18,7 +18,7 @@ export default async function PlansPage({ searchParams }: { searchParams: Promis
   return (
     <>
       <h1>Plans</h1>
-      <p className="muted">A plan version is what a new member joins on: its price for the term, the term, what it includes and the FX markup. It takes two Kesher finance members, and it is never edited: a newer version supersedes it for new members, and members keep the version they joined on.</p>
+      <p className="muted">A plan version is what a new member joins on: its price for the term, the term, what it includes and the FX markup. It takes two Zuz finance members, and it is never edited: a newer version supersedes it for new members, and members keep the version they joined on.</p>
       {error ? (
         <p className="tag red" role="alert">
           {error}
@@ -123,7 +123,7 @@ export default async function PlansPage({ searchParams }: { searchParams: Promis
             <label>
               Name (for a new plan)
               <br />
-              <input name="name" maxLength={80} placeholder="Kesher Club Israel" required aria-invalid={problems.includes('name')} />
+              <input name="name" maxLength={80} placeholder="Zuz Israel" required aria-invalid={problems.includes('name')} />
             </label>
             <label>
               Market
@@ -189,7 +189,7 @@ export default async function PlansPage({ searchParams }: { searchParams: Promis
           </p>
         </form>
       ) : (
-        <p className="muted">Only Kesher finance proposes or decides plan versions.</p>
+        <p className="muted">Only Zuz finance proposes or decides plan versions.</p>
       )}
     </>
   );

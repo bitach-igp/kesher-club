@@ -8,7 +8,7 @@ One Terraform root, applied once per PR by `.github/workflows/preview.yml`, that
 | `api` service | 1 Fargate task (0.5 vCPU / 1 GB) on this PR's `kesher/api:pr-<n>-<sha>` image |
 | `worker` service | 1 task on `kesher/worker:pr-<n>-<sha>`; Temporal task queues prefixed `preview-<n>` |
 | Database | `preview_<n>` on the shared staging RDS instance, owned by `club_app`, dropped on close |
-| Hostname | `preview-<n>.staging.kesher.example` → staging ALB, host-header rule priority `1000 + n` |
+| Hostname | `preview-<n>.staging.zuz.example` → staging ALB, host-header rule priority `1000 + n` |
 | Providers | `PROVIDER_MODE_DEFAULT=sim`: every port binds to its simulator |
 
 Each PR has its own state object (`preview/pr-<n>.tfstate`) in the shared state bucket. The root

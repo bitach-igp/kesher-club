@@ -1,11 +1,11 @@
-// TST-MKT-002 rules from the admin API (T-0928): Kesher finance proposes an add-on price rule and a second finance
+// TST-MKT-002 rules from the admin API (T-0928): Zuz finance proposes an add-on price rule and a second finance
 // member activates it; until then it prices nothing. Support cannot propose; the proposer cannot approve; a bad
 // pattern, margin, floor, kind or missing reason answers 422; a rejected rule never activates. Once active, the
 // rule prices the eSIM vendor's plans the way the catalogue sync reads it.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { money, type Currency } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, type Currency } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
@@ -39,7 +39,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', staffJwks: [jwk], clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW });
 }, 60_000);
 afterAll(async () => db.close());
 

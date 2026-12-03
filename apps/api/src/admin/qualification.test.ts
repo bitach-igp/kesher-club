@@ -3,8 +3,8 @@
 // inject a list of their own and prove the empty list refuses every decision. It gates no money. Fixture data only.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from './staff-token.ts';
 import { createApp, type App } from '../app.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
@@ -14,7 +14,7 @@ import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { QUALIFICATION_BASES, QUALIFICATION_REASONS, QualificationService } from './qualification.ts';
 import { RecipientProfileService } from '../identity/recipient-profile.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
-import { Secret } from '@kesher/domain';
+import { Secret } from '@zuz/domain';
 import { randomBytes } from 'node:crypto';
 
 let db: TestDatabase;
@@ -60,7 +60,7 @@ beforeAll(async () => {
   staffCompliance = await staffToken('carol', ['compliance']);
   staffSupport = await staffToken('sam', ['support']);
   const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
-  const base = { db, pii, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T0, staffJwks: [jwk] };
+  const base = { db, pii, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0, staffJwks: [jwk] };
   const on = { 'phase1.qualification': true, 'phase1.recipientProfile': true };
   app = createApp({ ...base, flags: new StaticFlags(undefined, on), qualificationBases: BASES });
   appEmpty = createApp({ ...base, flags: new StaticFlags(undefined, on) });

@@ -1,5 +1,5 @@
 {
-  "name": "@kesher/adapters",
+  "name": "@zuz/adapters",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,8 +16,8 @@
   "dependencies": {
     "@aws-sdk/client-pinpoint-sms-voice-v2": "3.1170.0",
     "@aws-sdk/client-sesv2": "3.1170.0",
-    "@kesher/domain": "workspace:*",
-    "@kesher/ports": "workspace:*",
+    "@zuz/domain": "workspace:*",
+    "@zuz/ports": "workspace:*",
     "jose": "6.2.12"
   }
 }

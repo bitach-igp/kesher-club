@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_CODES } from '@kesher/domain';
+import { ERROR_CODES } from '@zuz/domain';
 import { CardIssuingSimulator } from './card-issuing.simulator.ts';
 import { FundingAccountSimulator } from './funding-account.simulator.ts';
 import { isFundingAccountPort } from './funding-account.ts';

@@ -5,7 +5,7 @@
 // ₪5,000 needs a second finance approver (REQ-INS-004): the requester's call is the first approval, and the
 // same run requested by a different finance member is the second. A run starts only when the institution's
 // balance and credit limit cover what it owes (T-0616, REQ-INS-008), checked under the institution's lock.
-import { DomainError, type Currency, type Money } from '@kesher/domain';
+import { DomainError, type Currency, type Money } from '@zuz/domain';
 import type { ApprovalService } from '../../approvals/service.ts';
 import type { Database, SqlClient } from '../../db.ts';
 import type { AccountService } from '../../ledger/accounts.ts';

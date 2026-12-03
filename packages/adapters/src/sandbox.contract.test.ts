@@ -6,8 +6,8 @@
 // and payment methods attached to a customer, which the sandbox does not hand out unattended.
 import { randomBytes, randomInt } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { fixedClock } from '@kesher/ports';
-import { notifyContract } from '@kesher/ports/contracts';
+import { fixedClock } from '@zuz/ports';
+import { notifyContract } from '@zuz/ports/contracts';
 import { ExpoPushNotifyAdapter } from './expo-push/expo-push.ts';
 import { createEumSmsClient } from './eum-sms/client.ts';
 import { EumSmsNotifyAdapter } from './eum-sms/eum-sms.ts';
@@ -23,7 +23,7 @@ import { CrowdedMemberSubAccounts } from './crowded/member-sub-accounts.ts';
 import { CrowdedMirror } from './crowded/mirror.ts';
 import { CrowdedMemberCards } from './crowded/member-cards.ts';
 import { CrowdedPerDiemAccounts } from './crowded/per-diem-accounts.ts';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { TwilioNotifyAdapter } from './twilio/twilio.ts';
 
 const env = (name: string): string | undefined => {
@@ -256,8 +256,8 @@ describe.skipIf(!(enabled && mirrorToken && crowded.chapterId))('Crowded mirror 
     const accountRef = (member as { accountRef: string }).accountRef;
     const mirror = new CrowdedMirror({ client, chapterId: crowded.chapterId! });
     const one = money(1n, 'USD');
-    const out = { direction: 'from_checking' as const, accountRef, amount: one, memo: `KC-sandbox-${unique}-out`, idempotencyKey: `sandbox-out-${unique}` };
-    const back = { direction: 'to_checking' as const, accountRef, amount: one, memo: `KC-sandbox-${unique}-back`, idempotencyKey: `sandbox-back-${unique}` };
+    const out = { direction: 'from_checking' as const, accountRef, amount: one, memo: `ZUZ-sandbox-${unique}-out`, idempotencyKey: `sandbox-out-${unique}` };
+    const back = { direction: 'to_checking' as const, accountRef, amount: one, memo: `ZUZ-sandbox-${unique}-back`, idempotencyKey: `sandbox-back-${unique}` };
     const [a] = await mirror.bookBatch([out], crowded.chapterId!);
     expect(a?.status).toBe('booked');
     expect((await mirror.accountBalance(accountRef)).balance).toBe(1n);

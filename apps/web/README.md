@@ -34,12 +34,12 @@ the other. The query is a display hint only. Because CloudFront has no rewrite, 
 The build FAILS (fail closed) if the fetch fails, the answer is malformed, or any of the seven kinds has no published version.
 
 ```sh
-pnpm --filter @kesher/tokens build
-WEB_ENV=local LEGAL_API_URL=http://localhost:3000/v1 pnpm --filter @kesher/web build   # writes apps/web/out
-WEB_ENV=local LEGAL_API_URL=http://localhost:3000/v1 pnpm --filter @kesher/web dev
+pnpm --filter @zuz/tokens build
+WEB_ENV=local LEGAL_API_URL=http://localhost:3000/v1 pnpm --filter @zuz/web build   # writes apps/web/out
+WEB_ENV=local LEGAL_API_URL=http://localhost:3000/v1 pnpm --filter @zuz/web dev
 ```
 
-`pnpm build` at the repository root also builds this app and so needs these variables; `turbo.json` declares them (and `out/**`) for `@kesher/web#build`, because Turbo's strict env mode would otherwise strip them.
+`pnpm build` at the repository root also builds this app and so needs these variables; `turbo.json` declares them (and `out/**`) for `@zuz/web#build`, because Turbo's strict env mode would otherwise strip them.
 
 ## Placeholders a person must set
 

@@ -1,7 +1,7 @@
 // Twilio adapter (T-0802): NotifyPort for `sms` and `whatsapp` (WhatsApp Cloud via Twilio's
 // channel, flag notify.whatsapp) through the Messages API with basic auth. Error codes:
 // 21211/21614 → INVALID_RECIPIENT, 21610 → UNSUBSCRIBED, 429/5xx → PROVIDER_UNAVAILABLE.
-import { IdempotencyStore, NotifyError, type Delivery, type Notification, type NotifyPort } from '@kesher/ports';
+import { IdempotencyStore, NotifyError, type Delivery, type Notification, type NotifyPort } from '@zuz/ports';
 
 export interface TwilioOptions {
   accountSid: string;

@@ -1,7 +1,7 @@
 // FxPort (REQ-FX-001/002): USD<->ILS quotes locked for 30 s with rate, markup and total; the markup
 // comes from plan config and is stored on the journal (fx_markup_bps). Rates are fixed-point bigints
 // scaled by 1e6 so no float ever touches money.
-import type { Currency, Money } from '@kesher/domain';
+import type { Currency, Money } from '@zuz/domain';
 
 export const RATE_SCALE = 1_000_000n;
 

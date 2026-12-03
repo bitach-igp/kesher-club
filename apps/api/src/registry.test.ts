@@ -1,12 +1,12 @@
 // T-0659 (REQ-INS-022, REQ-INS-025): the provider registry a process runs on. `sim` binds every port to the
 // simulators; a per-port override binds `institution-banking` to the Crowded adapter and nothing else.
-import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberSubAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@kesher/adapters';
+import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberSubAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@zuz/adapters';
 import { generateKeyPairSync } from 'node:crypto';
-import { createMetrics, Secret } from '@kesher/domain';
-import { fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@kesher/ports';
-import { PORTS } from '@kesher/ports';
+import { createMetrics, Secret } from '@zuz/domain';
+import { fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
+import { PORTS } from '@zuz/ports';
 import { describe, expect, it, vi } from 'vitest';
-import { handle } from '@kesher/simulators';
+import { handle } from '@zuz/simulators';
 import { simulatorFlagViolations } from './config.ts';
 import type { SqlClient } from './db.ts';
 import { assertNoRetiredBindings, createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, RETIRED_BINDINGS, systemClock, type CrowdedBankingOverride, type RegistryOverrides } from './registry.ts';
@@ -256,18 +256,18 @@ const chosen = {
   AIRALO_CLIENT_SECRET: new Secret(CREDS.AIRALO_CLIENT_SECRET),
   PROVIDER_INSURANCE: 'cover-genius' as const,
   COVER_GENIUS_BASE_URL: 'https://api.sandbox.xcover.com',
-  COVER_GENIUS_PARTNER_CODE: new Secret('KESHER'),
+  COVER_GENIUS_PARTNER_CODE: new Secret('ZUZ'),
   COVER_GENIUS_API_KEY: new Secret('xcover-key'),
   COVER_GENIUS_API_SECRET: new Secret(CREDS.COVER_GENIUS_API_SECRET),
   COVER_GENIUS_PRODUCTS: { gadget: { policyType: 'gadget_protection', commissionBps: 2000n } },
   COVER_GENIUS_LICENSED_ENTITY: 'XCover (Cover Genius Ltd), licensed insurance intermediary',
-  COVER_GENIUS_COMMISSION_DISCLOSURE: 'Kesher earns a commission on this policy.',
+  COVER_GENIUS_COMMISSION_DISCLOSURE: 'Zuz earns a commission on this policy.',
   PROVIDER_ORG_IDP: 'workos' as const,
   WORKOS_CLIENT_ID: new Secret('client_workos'),
   WORKOS_API_KEY: new Secret(CREDS.WORKOS_API_KEY),
   WORKOS_WEBHOOK_SECRET: new Secret('whsec_workos'),
   PROVIDER_FEDERATED_IDP: 'oidc' as const,
-  APPLE_CLIENT_ID: new Secret('club.kesher.signin'),
+  APPLE_CLIENT_ID: new Secret('club.zuz.signin'),
   APPLE_TEAM_ID: new Secret('TEAM123456'),
   APPLE_KEY_ID: new Secret('KEY1234567'),
   APPLE_PRIVATE_KEY: new Secret(APPLE_PEM),
@@ -333,7 +333,7 @@ describe('marketplace and identity bindings (T-0042)', () => {
     const apple = new AppleFederatedIdPAdapter({ clientId: 'c', teamId: 't', keyId: 'k', privateKeyPem: APPLE_PEM });
     const google = new GoogleFederatedIdPAdapter({ clientId: 'g', clientSecret: 's' });
     const port = new FederatedIdPRouter({ apple, google });
-    const input = { state: 's1', nonce: 'n1', redirectUri: 'https://app.kesher.club/cb' };
+    const input = { state: 's1', nonce: 'n1', redirectUri: 'https://app.zuz.club/cb' };
     expect((await port.authorizationUrl('apple', input)).url).toContain('appleid.apple.com');
     expect((await port.authorizationUrl('google', input)).url).toContain('accounts.google.com');
     await expect(port.authorizationUrl('github' as never, input)).rejects.toMatchObject({ code: 'UNSUPPORTED_PROVIDER' });
@@ -409,7 +409,7 @@ const stripeSet = {
   STRIPE_PLAN_PRODUCTS: { club: 'prod_club' },
 };
 const smsSet = { PROVIDER_NOTIFY_SMS: 'twilio' as const, TWILIO_ACCOUNT_SID: new Secret('ACxxx'), TWILIO_AUTH_TOKEN: new Secret(TWILIO_TOKEN), TWILIO_FROM_SMS: '+12025550100', TWILIO_TEMPLATES: copy };
-const emailSet = { PROVIDER_NOTIFY_EMAIL: 'postmark' as const, POSTMARK_SERVER_TOKEN: new Secret(POSTMARK_TOKEN), POSTMARK_FROM: 'club@kesher.example', POSTMARK_TEMPLATES: { 'money.received': { en: 'money-received-en', he: 'money-received-he' } } };
+const emailSet = { PROVIDER_NOTIFY_EMAIL: 'postmark' as const, POSTMARK_SERVER_TOKEN: new Secret(POSTMARK_TOKEN), POSTMARK_FROM: 'club@zuz.example', POSTMARK_TEMPLATES: { 'money.received': { en: 'money-received-en', he: 'money-received-he' } } };
 const pushSet = {
   PROVIDER_NOTIFY_PUSH: 'expo' as const,
   EXPO_ACCESS_TOKEN: new Secret(EXPO_TOKEN),
@@ -597,7 +597,7 @@ describe('Stripe and notification bindings (T-0041)', () => {
 
 // T-1152: SES (email) and AWS End User Messaging SMS (sms) bind by plain values; the task IAM role signs, so no Secret is involved.
 const SES_COPY = { 'money.received': { en: { subject: '{{from}} sent you {{amount}}', html: '<p>{{from}} sent {{amount}}</p>' }, he: { subject: 'כסף מ{{from}}', html: '<p>{{amount}}</p>', text: '{{amount}}' } } };
-const sesSet = { PROVIDER_NOTIFY_EMAIL: 'ses' as const, SES_REGION: 'il-central-1', SES_FROM: 'Kesher <club@kesher.example>', SES_TEMPLATES: SES_COPY };
+const sesSet = { PROVIDER_NOTIFY_EMAIL: 'ses' as const, SES_REGION: 'il-central-1', SES_FROM: 'Zuz <club@zuz.example>', SES_TEMPLATES: SES_COPY };
 const eumSet = { PROVIDER_NOTIFY_SMS: 'eum-sms' as const, EUM_REGION: 'us-east-1', EUM_ORIGINATION_IDENTITY: 'pool-0123456789abcdef', EUM_SMS_TEMPLATES: copy };
 
 describe('AWS notification bindings (T-1152)', () => {
@@ -625,9 +625,9 @@ describe('AWS notification bindings (T-1152)', () => {
 
   it('routes email to SES and sms to End User Messaging, passing the identity, sender and configuration set, and the rest to the simulator', async () => {
     const { mail, sms, ses, eum } = fakes();
-    const overrides = overridesFromConfig({ ...sim, ...sesSet, SES_CONFIGURATION_SET: 'kesher-email', ...eumSet, EUM_CONFIGURATION_SET: 'kesher-sms' }, nodb);
-    expect(overrides.notifyEmail).toMatchObject({ provider: 'ses', region: 'il-central-1', from: 'Kesher <club@kesher.example>', configurationSet: 'kesher-email' });
-    expect(overrides.notifySms).toMatchObject({ provider: 'eum-sms', region: 'us-east-1', originationIdentity: 'pool-0123456789abcdef', configurationSet: 'kesher-sms' });
+    const overrides = overridesFromConfig({ ...sim, ...sesSet, SES_CONFIGURATION_SET: 'zuz-email', ...eumSet, EUM_CONFIGURATION_SET: 'zuz-sms' }, nodb);
+    expect(overrides.notifyEmail).toMatchObject({ provider: 'ses', region: 'il-central-1', from: 'Zuz <club@zuz.example>', configurationSet: 'zuz-email' });
+    expect(overrides.notifySms).toMatchObject({ provider: 'eum-sms', region: 'us-east-1', originationIdentity: 'pool-0123456789abcdef', configurationSet: 'zuz-sms' });
     const { registry, simulators } = createRegistry('sandbox', systemClock(), withClients(overrides, { ses, eum }));
     const port = registry.resolve<NotifyPort>('notify', 'IL');
     const base = { template: 'money.received', locale: 'en' as const, data: { amount: '$5', from: 'Dani' }, category: 'money' as const };
@@ -635,8 +635,8 @@ describe('AWS notification bindings (T-1152)', () => {
     const s = await port.send({ ...base, channel: 'sms', to: '+12025550111' }, 'route-eum-1');
     expect([m.messageId, s.messageId]).toEqual(['ses_1', 'eum_1']);
     expect(mail).toHaveLength(1);
-    expect(mail[0]).toMatchObject({ FromEmailAddress: 'Kesher <club@kesher.example>', ConfigurationSetName: 'kesher-email' });
-    expect(sms).toEqual([{ DestinationPhoneNumber: '+12025550111', OriginationIdentity: 'pool-0123456789abcdef', MessageBody: 'Dani sent you $5', MessageType: 'TRANSACTIONAL', ConfigurationSetName: 'kesher-sms' }]);
+    expect(mail[0]).toMatchObject({ FromEmailAddress: 'Zuz <club@zuz.example>', ConfigurationSetName: 'zuz-email' });
+    expect(sms).toEqual([{ DestinationPhoneNumber: '+12025550111', OriginationIdentity: 'pool-0123456789abcdef', MessageBody: 'Dani sent you $5', MessageType: 'TRANSACTIONAL', ConfigurationSetName: 'zuz-sms' }]);
     const wa = await port.send({ ...base, channel: 'whatsapp', to: '+12025550111' }, 'route-wa-2');
     expect(simulators.simulators.notify.sent.map((x) => x.messageId)).toEqual([wa.messageId]);
     expect((await port.getDelivery('ses_1')).channel).toBe('email');
@@ -676,7 +676,7 @@ describe('AWS notification bindings (T-1152)', () => {
       const err = thrownBy(() => overridesFromConfig({ ...base, [key]: undefined }, nodb));
       expect(err.message).toContain(key);
       expect(err.message).toContain(choice);
-      expect(err.message).not.toMatch(/CONFIGURATION_SET|kesher\.example|pool-0123/);
+      expect(err.message).not.toMatch(/CONFIGURATION_SET|zuz\.example|pool-0123/);
     }
     expect(() => overridesFromConfig(base, nodb)).not.toThrow();
   });

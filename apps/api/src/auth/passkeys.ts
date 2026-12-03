@@ -2,8 +2,8 @@
 // REQ-AUTH-002). Two-step ceremonies: a call without `response` returns options; the second call
 // verifies. Passkeys are the only sign-in; the response carries the recovery entry point as a link.
 import { randomUUID } from 'node:crypto';
-import { DomainError, uuidv7 } from '@kesher/domain';
-import type { AuthPort, Clock, PasskeyAuthenticationOptions, PasskeyAuthenticationResponse, PasskeyRegistrationOptions, PasskeyRegistrationResponse } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import type { AuthPort, Clock, PasskeyAuthenticationOptions, PasskeyAuthenticationResponse, PasskeyRegistrationOptions, PasskeyRegistrationResponse } from '@zuz/ports';
 import { sha256Url } from '../crypto/hash.ts';
 import type { Principal } from '../http.ts';
 import type { OtpService } from './otp.ts';

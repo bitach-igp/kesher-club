@@ -5,7 +5,7 @@
 // holds it in clear. Google refresh tokens are out of scope: a token passed for Google is not kept.
 // A service only: there is no route yet. Adding a sign-in method needs a fresh step-up, and that check belongs to the
 // route card that calls `link`; this service trusts its caller to have made it.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { PiiCipher } from '../crypto/pii.ts';
 import type { FederatedLinkProvider, IdentityRepository } from './repository.ts';
 

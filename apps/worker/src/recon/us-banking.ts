@@ -1,6 +1,6 @@
 // Nightly reconciliation of the linked US accounts (T-0654, REQ-INS-026), behind institutions.usBanking. At 03:00 Israel time, for each
 // institution whose own US account the bank approved, yesterday's (Israel day) payments and transactions are read through the port and
-// compared with what Kesher recorded:
+// compared with what Zuz recorded:
 // - a provider payment with no row: if it is one of our payment pages, the row is created through the same insert as T-0652 and a case notes it;
 //   if we made no page for it, a case says so;
 // - a row with no provider payment (a payment recorded yesterday that the provider does not list);
@@ -10,15 +10,15 @@
 // does not answer for is retried with back-off, then gets ONE case for the day, not one per row; the rest of the institutions still run.
 // Breaks are never corrected here. The run is late if it finishes after 06:00 Israel time, and a case says so (RUN-03).
 // Pooled platform accounts have no account of their own to read. A debit is known when it carries one of our provider payment references. The
-// institution's KC- reference is public, so on its own it proves nothing: it explains a debit only for a request that went out, of exactly
+// institution's ZUZ- reference is public, so on its own it proves nothing: it explains a debit only for a request that went out, of exactly
 // that amount, and each request explains one debit (provisional until Crowded answers how a transaction names an ACH). Everything else the
 // bank reports going out is reported, as the card asks. A day lost to an outage is reconciled on the next run that can read the account.
-import type { UsCollections } from '@kesher/api/institutions/us-collections';
-import type { Database } from '@kesher/api/db';
-import { openCase } from '@kesher/api/ops/cases';
-import type { FeatureFlags } from '@kesher/api/billing/capabilities';
-import { toWire } from '@kesher/domain';
-import { InstitutionBankingError, type CollectedPayment, type InstitutionBankingPort } from '@kesher/ports';
+import type { UsCollections } from '@zuz/api/institutions/us-collections';
+import type { Database } from '@zuz/api/db';
+import { openCase } from '@zuz/api/ops/cases';
+import type { FeatureFlags } from '@zuz/api/billing/capabilities';
+import { toWire } from '@zuz/domain';
+import { InstitutionBankingError, type CollectedPayment, type InstitutionBankingPort } from '@zuz/ports';
 import { israelClock } from '../scheduler.ts';
 import { deadlineFor } from './recon.ts';
 
@@ -193,7 +193,7 @@ export class UsBankingRecon {
     for await (const t of port.transactions({ entityRef: a.entity_ref, from, to })) {
       if (t.kind !== 'debit' || t.postedAt < from || t.postedAt >= to) continue;
       if (known.paymentRefs.has(t.transactionRef) || [...known.paymentRefs].some((k) => k.length >= 6 && t.description.includes(k))) continue;
-      // The KC- reference is public: it explains a debit only for a request that went out, of exactly this amount, and one request explains one debit.
+      // The ZUZ- reference is public: it explains a debit only for a request that went out, of exactly this amount, and one request explains one debit.
       const req = known.requests.find((r) => !r.used && r.amount === t.amount.minor && t.description.includes(r.reference));
       if (req) {
         req.used = true;
@@ -204,7 +204,7 @@ export class UsBankingRecon {
     return found;
   }
 
-  /** What our funding requests for this institution go out as: the provider's payment refs, and the requests that were sent with their KC- reference and amount. */
+  /** What our funding requests for this institution go out as: the provider's payment refs, and the requests that were sent with their ZUZ- reference and amount. */
   private async knownOutbound(a: Account): Promise<{ paymentRefs: Set<string>; requests: { reference: string; amount: bigint; used: boolean }[] }> {
     const refs = await this.db.query<{ ref: string }>(
       `select x.external_id as ref from ops.external_ref x join org.us_funding_request r on r.id = x.entity_id where x.entity_type = $1 and r.institution_id = $2`,

@@ -1,6 +1,6 @@
 // BillingPort contract. Adapters run it nightly against the Stripe sandbox.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { BillingError, type BillingPort } from './billing.ts';
 
 export interface BillingContractOptions {

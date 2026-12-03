@@ -40,7 +40,7 @@ const staticServer = (handler) => http.createServer((req, res) => handler(req, r
 
 before(async () => {
   db = await createTestDatabase();
-  const app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', flags: new StaticFlags(undefined, { 'institutions.usBanking': true }) });
+  const app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', flags: new StaticFlags(undefined, { 'institutions.usBanking': true }) });
   apiServer = createServer(app);
   jitServer = createServer(app, { role: 'jit' });
   api = await listen(apiServer);

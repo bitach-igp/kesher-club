@@ -2,7 +2,7 @@
 // admin, responses map to the console's shapes, and API problems become AdminDataError codes.
 import { describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, jwtVerify } from 'jose';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { STAFF_AUDIENCE, STAFF_ISSUER, staffSigner } from '../auth/staff-token.ts';
 import { complaintSla, exportForBank } from '../compliance/sla.ts';
 import { customer360 } from '../customers/customer360.ts';
@@ -17,7 +17,7 @@ const dep1 = { id: '01932e5a-0000-7000-8000-00000000d001', institutionId: YESHIV
 const rule1 = { id: '01932e5a-0000-7000-8000-00000000e001', kind: 'esim', provider: 'simulator', skuPattern: '^IL-', marginBps: 2500, floor: { minor: '0', currency: 'USD' }, roundTo99: true, priority: 10, state: 'proposed', proposedBy: 'zvi', reason: 'Launch margin', createdAt: '2026-11-10T09:00:00Z' };
 const case1 = { id: '01932e5a-0000-7000-8000-0000000c5001', kind: 'suspense', severity: 'high', status: 'open', summary: 'ILS 5,000.00 by masav, no payment reference', payload: { reason: 'no_reference', rail: 'masav', amount: { minor: '500000', currency: 'ILS' }, bankReference: 'MSV-1', valueDate: '2026-11-09', remitterReference: 'see email' }, openedAt: '2026-11-10T06:00:00Z' };
 const case2 = { ...case1, id: '01932e5a-0000-7000-8000-0000000c5002', kind: 'balance_break', summary: 'Balance differs', payload: {} };
-const plan1 = { planCode: 'club-il', name: 'Kesher Club Israel', version: 2, market: 'IL', price: { minor: '9007199254740993', currency: 'ILS' }, termMonths: 10, entitlements: { 'esim.dataGb': { limit: '5', unit: 'gb', period: 'month' } }, fxMarkupBps: 75, effectiveFrom: '2026-11-10T00:00:00Z', state: 'proposed', offered: false, proposedBy: 'zvi', reason: 'Second year', createdAt: '2026-11-10T09:00:00Z' };
+const plan1 = { planCode: 'club-il', name: 'Zuz Israel', version: 2, market: 'IL', price: { minor: '9007199254740993', currency: 'ILS' }, termMonths: 10, entitlements: { 'esim.dataGb': { limit: '5', unit: 'gb', period: 'month' } }, fxMarkupBps: 75, effectiveFrom: '2026-11-10T00:00:00Z', state: 'proposed', offered: false, proposedBy: 'zvi', reason: 'Second year', createdAt: '2026-11-10T09:00:00Z' };
 const ref1 = { code: 'KM7Q2XDA', ambassadorPartyId: NOA, createdAt: '2026-11-28T09:00:00Z', status: 'active' as const, signUps: 12, verified: 7, firstTransfer: 3 };
 const ANOTHER = '01932e5a-0000-7000-8000-00000000a002';
 const qual1 = { partyId: NOA, requestedAt: '2026-11-29T09:00:00Z', category: 'rabbi', program: 'Mir', israelConnection: 'I teach <i>Torah</i>' };
@@ -50,7 +50,7 @@ async function setup(clock?: () => Promise<Date>) {
     const url = new URL(String(input));
     url.pathname = url.pathname.replace(/^\/v1/, '');
     const headers = new Headers(init?.headers);
-    const market = url.host === 'api-us.kesher.example' ? 'US' : 'IL';
+    const market = url.host === 'api-us.zuz.example' ? 'US' : 'IL';
     calls.push({ host: url.host, url: url.pathname + url.search, method: init?.method ?? 'GET', auth: headers.get('authorization') ?? undefined, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
     if (url.pathname === '/admin/flags') return Response.json({ items: flags });
     // Each market's API reports its own bindings: IL bills through Stripe, US is still on the simulator.
@@ -72,7 +72,7 @@ async function setup(clock?: () => Promise<Date>) {
     if (url.pathname === '/admin/institutions') return Response.json({ items: [{ id: YESHIVA, name: 'Yeshivat Example', market: 'IL', activeStaff: 2, createdAt: '2026-11-01T09:00:00Z' }] });
     if (url.pathname === `/admin/institutions/${YESHIVA}/staff`) return Response.json({ items: [{ partyId: NOA, institutionId: YESHIVA, role: 'finance', active: true, createdAt: '2026-11-01T09:00:00Z', phoneMasked: '•••• 4567' }], pendingGrants: [] });
     if (url.pathname === `/admin/institutions/${YESHIVA}/deposits` && init?.method === 'POST') return headers.get('idempotency-key') === 'form-key-1' ? Response.json(dep1, { status: 201 }) : problemOf(409, 'IDEMPOTENCY_CONFLICT', 'That bank reference is already recorded on this rail');
-    if (url.pathname === `/admin/institutions/${YESHIVA}/deposits`) return depositsOn ? Response.json({ paymentReference: 'KC-7M4QX2HD', balances: [{ minor: '2000000', currency: 'ILS' }], items: [dep1] }) : problemOf(404, 'FEATURE_OFF', 'institutions.deposits is off');
+    if (url.pathname === `/admin/institutions/${YESHIVA}/deposits`) return depositsOn ? Response.json({ paymentReference: 'ZUZ-7M4QX2HD', balances: [{ minor: '2000000', currency: 'ILS' }], items: [dep1] }) : problemOf(404, 'FEATURE_OFF', 'institutions.deposits is off');
     if (url.pathname === `/admin/deposits/${dep1.id}/approve`) return problemOf(409, 'IDEMPOTENCY_CONFLICT', 'The recorder cannot approve');
     if (url.pathname === `/admin/deposits/${dep1.id}/reject`) return Response.json({ ...dep1, status: 'rejected', recordedByMe: false, decidedAt: '2026-11-10T10:00:00Z' });
     if (url.pathname === '/admin/plans' && init?.method === 'POST') return Response.json(plan1, { status: 201 });
@@ -93,7 +93,7 @@ async function setup(clock?: () => Promise<Date>) {
     if (url.pathname === '/admin/audit') return Response.json({ items: [{ seq: 1, id: 'e1', at: '2026-11-01T09:00:00Z', actorId: 'p-ops-2', actorRole: 'admin', action: 'flag.flip', subject: url.searchParams.get('subject'), reason: 'go live', payload: {}, hash: 'h', prevHash: 'genesis' }] });
     return new Response('nope', { status: 500 });
   };
-  const data = httpAdminData({ apis: { IL: 'https://api-il.kesher.example/v1', US: 'https://api-us.kesher.example/v1' }, signer, actor: async () => ({ subject: 'zvi', roles: ['ops'] }), fetch: fetchImpl, ...(clock ? { clock } : {}) });
+  const data = httpAdminData({ apis: { IL: 'https://api-il.zuz.example/v1', US: 'https://api-us.zuz.example/v1' }, signer, actor: async () => ({ subject: 'zvi', roles: ['ops'] }), fetch: fetchImpl, ...(clock ? { clock } : {}) });
   return { data, calls, publicKey, depositsOff: () => void (depositsOn = false) };
 }
 
@@ -222,20 +222,20 @@ describe('httpAdminData', () => {
     await data.searchCustomers('noa');
     await data.listComplaints();
     await data.listAlerts();
-    expect(new Set(calls.map((c) => c.host))).toEqual(new Set(['api-il.kesher.example']));
+    expect(new Set(calls.map((c) => c.host))).toEqual(new Set(['api-il.zuz.example']));
     calls.length = 0;
     await data.listBindings();
-    expect(calls.map((c) => c.host).sort()).toEqual(['api-il.kesher.example', 'api-us.kesher.example']);
+    expect(calls.map((c) => c.host).sort()).toEqual(['api-il.zuz.example', 'api-us.zuz.example']);
     calls.length = 0;
     await data.apiFor('US').get('/admin/bindings');
-    expect(calls).toEqual([expect.objectContaining({ host: 'api-us.kesher.example', url: '/admin/bindings' })]);
+    expect(calls).toEqual([expect.objectContaining({ host: 'api-us.zuz.example', url: '/admin/bindings' })]);
   });
 
   it('reads an institution with its deposits in bigint, sends the form key as the Idempotency-Key, and serves the page with deposits off (T-0615)', async () => {
     const { data, calls, depositsOff } = await setup();
     const zvi = { subject: 'zvi', roles: ['finance'] };
     const detail = (await data.getInstitution(YESHIVA, zvi))!;
-    expect(detail).toMatchObject({ name: 'Yeshivat Example', paymentReference: 'KC-7M4QX2HD', balances: [money(2_000_000n, 'ILS')], depositsOff: false, staff: [{ partyId: NOA, role: 'finance', active: true }], pendingGrants: 0 });
+    expect(detail).toMatchObject({ name: 'Yeshivat Example', paymentReference: 'ZUZ-7M4QX2HD', balances: [money(2_000_000n, 'ILS')], depositsOff: false, staff: [{ partyId: NOA, role: 'finance', active: true }], pendingGrants: 0 });
     expect(detail.deposits[0]).toMatchObject({ amount: money(9_007_199_254_740_993n, 'ILS'), status: 'pending', recordedByMe: true });
     expect(await data.getInstitution('nope', zvi)).toBeUndefined();
 
@@ -291,7 +291,7 @@ describe('httpAdminData', () => {
     const now = new Date();
     expect(await data.listPlanVersions()).toEqual([expect.objectContaining({ planCode: 'club-il', version: 2, price: money(9_007_199_254_740_993n, 'ILS'), entitlements: { 'esim.dataGb': { limit: '5', unit: 'gb', period: 'month' } } })]);
     calls.length = 0;
-    await data.proposePlanVersion({ planCode: 'club-il', name: 'Kesher Club Israel', market: 'IL', price: money(21_000n, 'ILS'), termMonths: 10, entitlements: {}, fxMarkupBps: 75, reason: 'Second year' }, zvi, now);
+    await data.proposePlanVersion({ planCode: 'club-il', name: 'Zuz Israel', market: 'IL', price: money(21_000n, 'ILS'), termMonths: 10, entitlements: {}, fxMarkupBps: 75, reason: 'Second year' }, zvi, now);
     expect(calls[0]).toMatchObject({ method: 'POST', url: '/admin/plans', body: { planCode: 'club-il', market: 'IL', price: { minor: '21000', currency: 'ILS' }, termMonths: 10, fxMarkupBps: 75, reason: 'Second year' } });
     expect(calls[0]!.body).not.toHaveProperty('effectiveFrom');
     await expect(data.decidePlanVersion('club-il', 2, 'approve', zvi, undefined, now)).rejects.toMatchObject({ code: 'CONFLICT' });

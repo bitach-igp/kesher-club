@@ -1,19 +1,19 @@
 // VoidStaleConversionsJob (T-0520, SEQ-08): conversions left submitted by a vendor outage are failed once
 // no quote can still be alive for them, nothing younger is touched, and a second run finds nothing.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator, FxSimulator, fixedClock } from '@kesher/ports';
-import { ApprovalService } from '@kesher/api/approvals/service';
-import { AuditService } from '@kesher/api/audit/service';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { MembershipService } from '@kesher/api/billing/memberships';
-import { PlanService } from '@kesher/api/billing/plans';
-import { RateService } from '@kesher/api/fx/rates';
-import { FxService, reserveKey, settleKey, STALE_CONVERSION_MS, unreserveKey } from '@kesher/api/fx/service';
-import { AccountService } from '@kesher/api/ledger/accounts';
-import { PostgresLedger } from '@kesher/api/ledger/post';
-import { TransferService } from '@kesher/api/transfers/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator, FxSimulator, fixedClock } from '@zuz/ports';
+import { ApprovalService } from '@zuz/api/approvals/service';
+import { AuditService } from '@zuz/api/audit/service';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { MembershipService } from '@zuz/api/billing/memberships';
+import { PlanService } from '@zuz/api/billing/plans';
+import { RateService } from '@zuz/api/fx/rates';
+import { FxService, reserveKey, settleKey, STALE_CONVERSION_MS, unreserveKey } from '@zuz/api/fx/service';
+import { AccountService } from '@zuz/api/ledger/accounts';
+import { PostgresLedger } from '@zuz/api/ledger/post';
+import { TransferService } from '@zuz/api/transfers/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { VoidStaleConversionsJob } from './void-stale.ts';
 
 let db: TestDatabase;

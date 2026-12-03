@@ -3,7 +3,7 @@
 // runs the ordinary send (T-0505: limits, hold, journal, notification) under a key derived from the
 // request, so paying twice is one transfer; the payer may decline instead. The worker expires what is
 // left after 14 days. Request text is member text: stored and returned verbatim, never interpreted.
-import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
+import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@zuz/domain';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { Database, SqlClient } from '../db.ts';
 import type { P2pSendService, TransferView } from './send.ts';

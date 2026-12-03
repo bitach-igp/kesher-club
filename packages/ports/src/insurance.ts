@@ -1,7 +1,7 @@
 // InsurancePort (REQ-INSR-001): supplemental cover via Cover Genius XCover. The checkout must show the
 // licensed entity, the policy wording link and the commission disclosure before payment; the port
 // returns them with every quote so no screen can omit them.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 export interface InsuranceDisclosures {
   licensedEntity: string;

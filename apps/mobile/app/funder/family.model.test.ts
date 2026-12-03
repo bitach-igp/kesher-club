@@ -3,7 +3,7 @@
 // shows the balance; invited members show with Send again; Add money opens P07 with that member; an empty household
 // offers an invite; the wallet off reads as a sentence.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { FunderApi, Household } from '../../src/api.ts';
 import { createFamilyModel, memberCard, statusKey } from './family.model.ts';
 

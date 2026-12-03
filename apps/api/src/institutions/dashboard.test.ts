@@ -4,8 +4,8 @@
 // staff role reads exactly that, sums as bigint; staff of another institution get 404; a member with no
 // institution role 403. The body carries no member names.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -22,7 +22,7 @@ const get = (who: string, inst = OHR) => dispatch(app, { method: 'GET', url: `/v
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Other', 'IL')`, [OHR, OTHER]);
   const statuses = [...Array(3).fill('invited'), ...Array(2).fill('verified'), ...Array(5).fill('active'), 'removed'] as string[];
   for (const [i, status] of statuses.entries()) await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, $3, $4, $5)`, [uuidv7(NOW), OHR, `Student ${i}`, status === 'active' ? uuidv7(NOW) : null, status]);

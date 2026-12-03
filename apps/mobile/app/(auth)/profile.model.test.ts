@@ -3,7 +3,7 @@
 // 404); a category is required when it is on; a returning member edits in Settings; a network failure keeps the typed
 // text; a 422 maps to a field message and never echoes the text.
 import { describe, expect, it } from 'vitest';
-import { ApiError } from '@kesher/sdk';
+import { ApiError } from '@zuz/sdk';
 import type { RecipientProfile, RecipientProfileApi } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
@@ -312,6 +312,6 @@ describe('copy', () => {
   it('names no product', () => {
     const copy = [...Object.entries(COPY.en), ...Object.entries(COPY.he)].filter(([k]) => k.startsWith('profile.'));
     expect(copy.length).toBeGreaterThan(40);
-    expect(copy.filter(([, v]) => /kesher|club|קשר קלאב/i.test(v))).toEqual([]);
+    expect(copy.filter(([, v]) => /zuz|club|זוז/i.test(v))).toEqual([]);
   });
 });

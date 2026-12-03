@@ -30,7 +30,7 @@ jobs:
       - run: pnpm test
       # The console must build, not only typecheck: Next checks the proxy's static config at build, and the
       # build needs no settings, so one image serves every environment (T-0915).
-      - run: pnpm --filter @kesher/admin build
+      - run: pnpm --filter @zuz/admin build
       - run: pnpm trace
       - run: pnpm db:lint
 

@@ -8,7 +8,7 @@ import { AuditService } from './audit/service.ts';
 import { assertProdSimulatorsSafe, FlagService } from './flags/service.ts';
 import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createLogger, stdoutMetrics } from '@kesher/domain';
+import { createLogger, stdoutMetrics } from '@zuz/domain';
 import type { JWK } from 'jose';
 import { createApp } from './app.ts';
 import { PostgresIdentityRepository } from './auth/pg-repository.ts';

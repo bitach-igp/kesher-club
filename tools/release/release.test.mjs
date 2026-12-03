@@ -105,11 +105,11 @@ test('every Dockerfile builds from the same digest-pinned node base', () => {
   assert.match([...refs][0], /^node:22\.22\.0-bookworm-slim@sha256:[0-9a-f]{64}$/);
 });
 
-test('admin and console build @kesher/tokens before the app', () => {
+test('admin and console build @zuz/tokens before the app', () => {
   for (const app of ['admin', 'console']) {
     const text = fs.readFileSync(path.join(root, 'apps', app, 'Dockerfile'), 'utf8');
-    assert.ok(text.indexOf('pnpm --filter @kesher/tokens build') > 0, `${app} must build tokens`);
-    assert.ok(text.indexOf('pnpm --filter @kesher/tokens build') < text.indexOf(`pnpm --filter @kesher/${app} build`));
+    assert.ok(text.indexOf('pnpm --filter @zuz/tokens build') > 0, `${app} must build tokens`);
+    assert.ok(text.indexOf('pnpm --filter @zuz/tokens build') < text.indexOf(`pnpm --filter @zuz/${app} build`));
   }
 });
 

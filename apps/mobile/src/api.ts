@@ -1,8 +1,8 @@
 // Narrow API surfaces per screen, bound to the typed SDK client in `sdkApi()`. View models depend
 // on these interfaces only, so tests inject fakes and no screen touches `fetch` or vendor code.
 import { createContext, useContext } from 'react';
-import type { Client, Schemas } from '@kesher/sdk';
-import type { EsimUsage } from '@kesher/ports';
+import type { Client, Schemas } from '@zuz/sdk';
+import type { EsimUsage } from '@zuz/ports';
 import type { Locale } from './i18n.ts';
 import type { Session } from './session.ts';
 

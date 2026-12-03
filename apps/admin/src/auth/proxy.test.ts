@@ -8,7 +8,7 @@ import { adminProxy, PROXY_MATCHER, type ProxyEnv } from './proxy.ts';
 import { parseAdminConfig } from '../config.ts';
 
 const ISSUER = 'https://idc.example.com/oidc';
-const AUDIENCE = 'kesher-admin';
+const AUDIENCE = 'zuz-admin';
 const NOW = new Date('2026-11-01T09:00:00Z');
 
 async function makeEnv() {
@@ -79,7 +79,7 @@ describe('admin proxy (TST-AUTH-009)', () => {
     const env = {
       NODE_ENV: 'production',
       ADMIN_ENVIRONMENT: 'production',
-      ADMIN_BASE_URL: 'https://admin.kesher.example',
+      ADMIN_BASE_URL: 'https://admin.zuz.example',
       ADMIN_VPN_CIDRS: '10.8.0.0/16, fd00:1234::/48',
       ADMIN_OIDC_ISSUER: ISSUER,
       ADMIN_OIDC_AUDIENCE: AUDIENCE,
@@ -87,8 +87,8 @@ describe('admin proxy (TST-AUTH-009)', () => {
       ADMIN_OIDC_CLIENT_SECRET: 'secret',
       ADMIN_OIDC_JWKS_URL: `${ISSUER}/keys`,
       ADMIN_DATA: 'api',
-      ADMIN_API_URL_IL: 'https://api-il.kesher.example/v1',
-      ADMIN_API_URL_US: 'https://api-us.kesher.example/v1',
+      ADMIN_API_URL_IL: 'https://api-il.zuz.example/v1',
+      ADMIN_API_URL_US: 'https://api-us.zuz.example/v1',
       ADMIN_API_SIGNING_KEY: JSON.stringify(signing),
       ADMIN_API_SIGNING_KID: 'admin-1',
     };

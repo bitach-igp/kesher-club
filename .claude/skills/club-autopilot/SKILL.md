@@ -1,6 +1,6 @@
 ---
 name: club-autopilot
-description: Run the Kesher Club card pipeline end to end - scout, code, check, PR, independent review, squash-merge - one card per commit and PR, with the merge gate, model split, real-Postgres handoff and revert rule. Use when asked to work cards autonomously, "own the pipeline", or merge ready PRs.
+description: Run the Zuz card pipeline end to end - scout, code, check, PR, independent review, squash-merge - one card per commit and PR, with the merge gate, model split, real-Postgres handoff and revert rule. Use when asked to work cards autonomously, "own the pipeline", or merge ready PRs.
 ---
 
 # Club autopilot: build, review, merge

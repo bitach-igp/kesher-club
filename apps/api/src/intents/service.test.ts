@@ -6,9 +6,9 @@
 // Expiry (T-1010): the sweep and a late approval never expire an intent whose money already started.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SignJWT } from 'jose';
-import { money, uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey, type SigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -55,7 +55,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   clock = fixedClock('2026-11-01T09:00:00Z') as AdvanceableClock;
   apiKey = await generateSigningKey();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: apiKey, issuer: 'https://api.kesher.example', clock: () => clock.now(), flags });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: apiKey, issuer: 'https://api.zuz.example', clock: () => clock.now(), flags });
   const s = app.services;
   intents = new IntentService(db, s.transfers, s.stepUp, { p2p: s.p2p, loads: s.loads }, flags, async (_p, i) => void notified.push(i.summary));
   ({ principal, device } = await register('+972501234567'));
@@ -187,7 +187,7 @@ describe('approving a load intent (T-1009)', () => {
     const s = app.services;
     const kid = (await register('+972501234571')).principal;
     const stranger = (await register('+972501234572')).principal;
-    await s.plans.ensurePlan('club', 'Kesher Club');
+    await s.plans.ensurePlan('club', 'Zuz');
     await s.plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
     const m = await s.memberships.create({ idempotencyKey: `m-${kid.partyId}`, memberPartyId: kid.partyId, funderPartyId: principal.partyId, funderEmail: 'funder@example.com', planCode: 'club' }, clock.now());
     await s.memberships.setStatus(m.id, 'active', clock.now());
@@ -330,8 +330,8 @@ describe('the member\'s view of proposals (T-1011)', () => {
     // Signed with the API's own key: only the audience says it was minted for the MCP resource.
     const agentToken = await new SignJWT({ scope: 'p2p:propose', grant_id: grantId, client_id: 'https://a.example/c' })
       .setProtectedHeader({ alg: 'ES256', kid: apiKey.kid })
-      .setIssuer('https://api.kesher.example')
-      .setAudience('https://api.kesher.example/mcp')
+      .setIssuer('https://api.zuz.example')
+      .setAudience('https://api.zuz.example/mcp')
       .setSubject(principal.partyId)
       .setIssuedAt(now)
       .setExpirationTime(now + 300)

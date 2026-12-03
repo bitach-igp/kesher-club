@@ -7,6 +7,10 @@
 # credentials live in Expo's credential store (docs/setup/mobile-release.md). This workflow only queues the build (`--no-wait`) and does
 # not submit it to any store: a person does that.
 #
+# Protection lives on the GitHub environments, not in this file: the tagged commit supplies its own copy of this workflow, so the
+# 'is on main' check below guards against mistakes, it is not a security boundary. Create both environments with their protections
+# BEFORE the first run (an environment a run creates by itself has none): docs/setup/mobile-release.md, section 6.
+#
 # Anything a person types (inputs) reaches shell steps through `env`, never through `${{ }}` inside a script.
 name: mobile-build
 on:
@@ -43,8 +47,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The EAS CLI is fetched at this exact version, never `latest`. apps/mobile/eas.json asks for ">= 16.0.0".
-  EAS_CLI_VERSION: 28.0.0
+  # The EAS CLI is fetched at this exact version, never `latest`, and only a release at least 14 days old (supply-chain rule; the bump
+  # procedure is in docs/setup/mobile-release.md). apps/mobile/eas.json asks for ">= 16.0.0".
+  EAS_CLI_VERSION: 27.11.0
 
 jobs:
   build:
@@ -114,7 +119,7 @@ jobs:
 
       # eas.json, app.json and the config rules must agree before anything is queued (it also refuses a production profile that is not the production API).
       - name: Check the release files
-        run: pnpm --filter @kesher/mobile exec vitest run src/config.test.ts
+        run: pnpm --filter @zuz/mobile --fail-if-no-match exec vitest run src/config.test.ts
 
       - name: Queue the build on EAS
         working-directory: apps/mobile

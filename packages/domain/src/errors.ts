@@ -38,7 +38,7 @@ export class DomainError extends Error {
   /** RFC 9457 problem+json body. */
   toProblem(traceId: string) {
     return {
-      type: `https://api.kesher.example/errors/${this.code.toLowerCase().replace(/_/g, '-')}`,
+      type: `https://api.zuz.example/errors/${this.code.toLowerCase().replace(/_/g, '-')}`,
       title: this.code.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()),
       status: ERROR_CODES[this.code],
       code: this.code,

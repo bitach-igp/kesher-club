@@ -3,9 +3,9 @@
 // Activation rows (T-0626): the student accepts from the link signed in; a T1 member is active at once, one
 // without KYC is verified until the approval lands; an expired, used or unknown link answers 404.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { NotifySimulator, fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { NotifySimulator, fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { createApp, type App } from '../app.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { dispatch } from '../server.ts';
@@ -56,7 +56,7 @@ describe('InviteService (REQ-INS-002)', () => {
 
   it('invites go by email to the funder and carry an opaque token; the address never lands in the row', async () => {
     const [first] = notify.sent;
-    expect(first).toMatchObject({ channel: 'email', to: 'parent1@example.com', category: 'service', data: expect.objectContaining({ inviteUrl: expect.stringMatching(/^https:\/\/app\.kesher\.example\/invite\?token=[A-Za-z0-9_-]{20,}$/) }) });
+    expect(first).toMatchObject({ channel: 'email', to: 'parent1@example.com', category: 'service', data: expect.objectContaining({ inviteUrl: expect.stringMatching(/^https:\/\/app\.zuz\.example\/invite\?token=[A-Za-z0-9_-]{20,}$/) }) });
     const row = await db.query<{ recipient_hash: string; token_hash: string }>('select recipient_hash, token_hash from org.invite limit 1');
     expect(row.rows[0]!.recipient_hash).not.toContain('@');
     expect(JSON.stringify(row.rows)).not.toContain('parent1');
@@ -111,7 +111,7 @@ describe('the invite link over HTTP (T-0626)', () => {
   beforeAll(async () => {
     clock = fixedClock('2026-11-02T09:00:00Z') as AdvanceableClock;
     sim = new SimulatorHost();
-    app = createApp({ db, registry: sim.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => clock.now() });
+    app = createApp({ db, registry: sim.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => clock.now() });
     yeshiva = uuidv7();
     const finance = uuidv7();
     await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat HTTP', 'IL')`, [yeshiva]);

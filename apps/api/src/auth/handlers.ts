@@ -1,8 +1,8 @@
 // HTTP handlers for the auth operations in contracts/openapi.yaml (startOtp, verifyOtp,
 // registerPasskey, authenticatePasskey, refreshToken, stepUp) plus the bearer middleware every
 // other module uses. Handlers are pure functions over HttpRequest; see ../http.ts.
-import { DomainError } from '@kesher/domain';
-import type { PasskeyAuthenticationResponse, PasskeyRegistrationResponse } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import type { PasskeyAuthenticationResponse, PasskeyRegistrationResponse } from '@zuz/ports';
 import { created, ok, requirePrincipal, route, type Handler, type HttpRequest, type Principal } from '../http.ts';
 import type { OtpService } from './otp.ts';
 import type { PasskeyService } from './passkeys.ts';

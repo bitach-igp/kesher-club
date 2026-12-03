@@ -3,7 +3,7 @@
 // the API answers; a stale step-up says so and the retry goes through; Not now opens access_denied; an expired
 // request shows as gone.
 import { describe, expect, it } from 'vitest';
-import { ApiError } from '@kesher/sdk';
+import { ApiError } from '@zuz/sdk';
 import type { AgentApi, AgentConsent } from '../../src/api.ts';
 import { t } from '../../src/i18n.ts';
 import { createConnectModel, groups, SCOPE_WORDS } from './connect.model.ts';
@@ -33,7 +33,7 @@ function fake(over: Partial<{ consent: unknown; approve: unknown[] }> = {}) {
       calls.approve.push([...scopes]);
       const next = approveAnswers.shift();
       if (next) throw next;
-      return { redirect: 'https://assistant.example/cb?code=abc&state=s&iss=https%3A%2F%2Fapi.kesher.example' };
+      return { redirect: 'https://assistant.example/cb?code=abc&state=s&iss=https%3A%2F%2Fapi.zuz.example' };
     },
     async denyConsent() {
       calls.deny += 1;
@@ -60,7 +60,7 @@ describe('Connect an assistant (T-1017)', () => {
     m.toggle('nonsense:scope');
     await m.connect();
     expect(f.calls.approve).toEqual([['balances:read', 'transactions:read']]);
-    expect(f.opened).toEqual(['https://assistant.example/cb?code=abc&state=s&iss=https%3A%2F%2Fapi.kesher.example']);
+    expect(f.opened).toEqual(['https://assistant.example/cb?code=abc&state=s&iss=https%3A%2F%2Fapi.zuz.example']);
   });
 
   it('keeps one at least; a stale step-up says so and the retry goes through', async () => {

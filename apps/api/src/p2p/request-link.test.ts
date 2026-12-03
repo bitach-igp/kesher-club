@@ -4,8 +4,8 @@
 // in the app, it becomes an ordinary payment request addressed to them, and paying it is the ordinary send. No money moves
 // when a link is made or claimed. Every dead link (unknown, expired, used, cancelled, malformed) answers one identical 404.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -72,7 +72,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
   const signingKey = await generateSigningKey();
-  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.kesher.example', clock: () => now };
+  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.zuz.example', clock: () => now };
   const on = new StaticFlags(undefined, { 'p2p.enabled': true, 'wallet.enabled': true, 'phase1.requestLink': true });
   app = createApp({ ...opts, flags: on, requestLinkWebOrigin: WEB });
   plain = createApp({ ...opts, identity: app.services.identity, flags: on });

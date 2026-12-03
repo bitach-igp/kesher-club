@@ -3,8 +3,8 @@
 // open them are T-0909; here the rows are seeded the way the recon job and those rules write them.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -32,7 +32,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', staffJwks: [jwk], clock: () => NOW });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW });
   await seed(ids.velocity, 'velocity', 'medium', { partyId: noa, summary: '14 sends in 10 minutes' }, '2026-10-31T09:00:00Z');
   await seed(ids.structuring, 'structuring', 'high', { partyId: noa.toUpperCase(), summary: '10 sends of ₪490 within one hour to "Shlomo <script>"' }, '2026-10-31T11:00:00Z');
   await seed(ids.recon, 'recon_break', 'medium', { provider: 'simulator', externalId: 'ext-9', reason: 'missing_journal' }, '2026-10-30T06:00:00Z');

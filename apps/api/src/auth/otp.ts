@@ -2,8 +2,8 @@
 // only inside the AuthPort provider; this service never sees or logs it. A verified OTP becomes a
 // short-lived otp-session token bound to the phone and the purpose it was verified for.
 import { randomBytes } from 'node:crypto';
-import { DomainError } from '@kesher/domain';
-import { AuthError, type AuthPort, type Clock } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { AuthError, type AuthPort, type Clock } from '@zuz/ports';
 import type { IdentityRepository } from './repository.ts';
 
 const E164 = /^\+[1-9]\d{6,14}$/;

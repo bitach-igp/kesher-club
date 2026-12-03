@@ -6,8 +6,8 @@
 // can never be mistaken for a complete one (it would open a `missing_partner` break per unread row). Payouts are not
 // part of the funding vendor's statement (they are PayoutPort's) and card-processor and bank-feed partners have no
 // vendor yet, so `fetch` refuses any provider this source was not built for rather than answering an empty list.
-import { money, type Money } from '@kesher/domain';
-import { FundingError, type FundingStatementPort, type SettledEntry } from '@kesher/ports';
+import { money, type Money } from '@zuz/domain';
+import { FundingError, type FundingStatementPort, type SettledEntry } from '@zuz/ports';
 import { ISRAEL_TZ } from '../scheduler.ts';
 import type { PartnerTransaction, StatementSource } from './recon.ts';
 

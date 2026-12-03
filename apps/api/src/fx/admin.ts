@@ -1,7 +1,7 @@
 // /admin/fx/rates (T-0512, REQ-ADM-003, ADR-013): finance reads the rate history, proposes a manual rate
 // and gives the second approval, all through the API with a staff token whose SSO roles include
 // finance. The rate travels as a decimal string with up to six places; the service keeps the integer.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import { requireStaff } from '../admin/staff-token.ts';
 import type { ApprovalRequest } from '../approvals/service.ts';
 import { created, ok, route, type Handler } from '../http.ts';

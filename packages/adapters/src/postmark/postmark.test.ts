@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { notifyContract } from '@kesher/ports/contracts';
+import { notifyContract } from '@zuz/ports/contracts';
 import { PostmarkNotifyAdapter } from './postmark.ts';
 
 function fakePostmark() {
@@ -27,14 +27,14 @@ function fakePostmark() {
 }
 
 const templates = { 'money.received': { en: 'money-received-en', he: 'money-received-he' }, broken: { en: 'broken', he: 'broken' } };
-const make = () => new PostmarkNotifyAdapter({ serverToken: 'server-token', from: 'club@kesher.example', templates, fetch: fakePostmark().fetch });
+const make = () => new PostmarkNotifyAdapter({ serverToken: 'server-token', from: 'club@zuz.example', templates, fetch: fakePostmark().fetch });
 
 notifyContract('postmark', make, { channel: 'email', goodRecipient: 'noa@example.com', badRecipient: 'not-an-email', bouncingRecipient: 'bounce@example.com', outageRecipient: 'outage@example.com' });
 
 describe('PostmarkNotifyAdapter specifics', () => {
   it('uses the per-locale template alias, the broadcast stream for marketing, and reports later bounces', async () => {
     const pm = fakePostmark();
-    const a = new PostmarkNotifyAdapter({ serverToken: 'server-token', from: 'club@kesher.example', templates, fetch: pm.fetch });
+    const a = new PostmarkNotifyAdapter({ serverToken: 'server-token', from: 'club@zuz.example', templates, fetch: pm.fetch });
     const d1 = await a.send({ channel: 'email', to: 'noa@example.com', template: 'money.received', locale: 'he', data: { amount: '₪50' }, category: 'marketing' }, 'k1');
     expect(pm.sent[0]).toMatchObject({ TemplateAlias: 'money-received-he', MessageStream: 'broadcast', TemplateModel: { amount: '₪50' } });
     expect((await a.getDelivery(d1.messageId)).status).toBe('sent');
@@ -44,7 +44,7 @@ describe('PostmarkNotifyAdapter specifics', () => {
 
   it('maps template errors to VALIDATION_FAILED and a bad token to PROVIDER_UNAVAILABLE', async () => {
     await expect(make().send({ channel: 'email', to: 'x@example.com', template: 'broken', locale: 'en', data: {}, category: 'money' }, 'k3')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-    const bad = new PostmarkNotifyAdapter({ serverToken: 'wrong', from: 'x@kesher.example', templates, fetch: fakePostmark().fetch });
+    const bad = new PostmarkNotifyAdapter({ serverToken: 'wrong', from: 'x@zuz.example', templates, fetch: fakePostmark().fetch });
     await expect(bad.send({ channel: 'email', to: 'x@example.com', template: 'money.received', locale: 'en', data: {}, category: 'money' }, 'k4')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
   });
 });

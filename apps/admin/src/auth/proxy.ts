@@ -24,8 +24,8 @@ export type ProxyResult =
 
 export const SIGN_IN_PATH = '/auth/sign-in';
 /** Header the proxy sets for pages; never trusted from the client (the proxy strips it first). */
-export const ADMIN_SUBJECT_HEADER = 'x-kesher-admin-subject';
-export const ADMIN_ROLES_HEADER = 'x-kesher-admin-roles';
+export const ADMIN_SUBJECT_HEADER = 'x-zuz-admin-subject';
+export const ADMIN_ROLES_HEADER = 'x-zuz-admin-roles';
 
 export async function adminProxy(req: ProxyRequest, env: ProxyEnv): Promise<ProxyResult> {
   const verify = (token: string): Promise<SessionVerdict> => verifySession(token, env.now ? { ...env.verifier, now: env.now } : env.verifier);
@@ -33,7 +33,7 @@ export async function adminProxy(req: ProxyRequest, env: ProxyEnv): Promise<Prox
   switch (decision.kind) {
     case 'forbidden_ip':
       // Same body for every non-VPN caller: no hint about what exists behind the proxy.
-      return { kind: 'forbidden', status: 403, problem: { type: 'https://kesher.club/problems/forbidden', title: 'Forbidden', status: 403, code: 'FORBIDDEN', detail: 'The admin console is reachable only over the VPN.' } };
+      return { kind: 'forbidden', status: 403, problem: { type: 'https://zuz.club/problems/forbidden', title: 'Forbidden', status: 403, code: 'FORBIDDEN', detail: 'The admin console is reachable only over the VPN.' } };
     case 'redirect_sign_in': {
       const returnTo = `${req.path}${req.search ?? ''}`;
       const q = new URLSearchParams({ reason: decision.reason, return_to: returnTo });

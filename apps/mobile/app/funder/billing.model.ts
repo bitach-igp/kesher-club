@@ -2,7 +2,7 @@
 // and when it renews or ends. Cancel takes two taps: the first asks, and says what happens (the membership runs to the
 // end of the paid period, and the member keeps every dollar and shekel already loaded); the second cancels. A retry of
 // a cancel keeps its Idempotency-Key. A cancelled membership reads "Ends on {date}".
-import { fromWire, type Money } from '@kesher/domain';
+import { fromWire, type Money } from '@zuz/domain';
 import { errorIs, type FunderApi, type MembershipRow } from '../../src/api.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

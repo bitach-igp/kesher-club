@@ -2,7 +2,7 @@
 // and counts down its 30 seconds; confirming an expired quote answers QUOTE_EXPIRED and the screen
 // fetches a fresh one on its own. The convert key is minted per quote, so a retry at the same quote is
 // one conversion and a fresh quote is a fresh key.
-import { format, fromWire, money, toWire, type Currency, type Money } from '@kesher/domain';
+import { format, fromWire, money, toWire, type Currency, type Money } from '@zuz/domain';
 import { errorIs, type Account, type FxApi, type FxConversion } from '../../src/api.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

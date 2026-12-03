@@ -1,7 +1,7 @@
 // TST-ADM-001: every admin action records actor, reason, before/after hash in a hash-chained
 // audit log. Given a tampered row, the chain verification job fails.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { AUDIT_CHAIN_LOCK, AuditService, GENESIS, canonical, hashState } from './service.ts';
 

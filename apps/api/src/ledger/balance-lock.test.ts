@@ -2,7 +2,7 @@
 // balance inside the posting transaction, after the idempotency replay. PGlite is one connection, so this file proves the
 // rule (the check, the replay, what is and is not guarded); the race itself runs on real Postgres in balance-lock.pg.test.ts.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7, type Currency, type Posting } from '@kesher/domain';
+import { uuidv7, type Currency, type Posting } from '@zuz/domain';
 import { PostgresLedger } from './post.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 

@@ -8,7 +8,7 @@
 // One member's activity (T-0537, REQ-WAL-009, P06): for a member the caller funds, their recent transactions across
 // both purses (T-0536's rows, which carry no names or notes, so a P2P reads as a P2P and nothing more), this month's
 // card spend by category in each currency, and their cards with the controls the funder set, so P09 can open one.
-import { DomainError, isUuidShape, money, toWire, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, money, toWire, type Currency } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { FunderInvites } from '../billing/funder-invites.ts';
 import type { Database } from '../db.ts';

@@ -64,7 +64,7 @@ const walk = (dir: string, base = ''): string[] =>
 
 export async function buildFixture(opts: FixtureOptions = {}): Promise<FixtureBuild> {
   const { server, url } = await serve(opts.items ?? fixtureItems());
-  const scratch = mkdtempSync(path.join(tmpdir(), 'kesher-web-'));
+  const scratch = mkdtempSync(path.join(tmpdir(), 'zuz-web-'));
   const distName = `.fixture-${path.basename(scratch)}`;
   const dir = path.join(appDir, distName);
   try {

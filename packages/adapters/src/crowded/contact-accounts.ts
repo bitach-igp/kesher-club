@@ -3,8 +3,8 @@
 // `wallet` is its product; the per-diem adapter (T-1161) passes `perdiem`. Internal to `crowded/`: not exported from the index.
 // Nothing here knows an adapter's port: a failure is made through the `errors` the caller passes, so each adapter keeps its own
 // error class and fixed text. Personal data never goes into an error: the messages are fixed.
-import type { FundingAccountStatus } from '@kesher/ports';
-import type { Money } from '@kesher/domain';
+import type { FundingAccountStatus } from '@zuz/ports';
+import type { Money } from '@zuz/domain';
 import { CrowdedApiError, type CrowdedClient } from './client.ts';
 import { fromCents, isRecord, low, str, USD, uuidFromKey } from './map.ts';
 

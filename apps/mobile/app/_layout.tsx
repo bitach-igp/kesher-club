@@ -9,8 +9,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Slot, useGlobalSearchParams, useRootNavigationState, useRouter as useExpoRouter, useSegments, type Href as ExpoHref } from 'expo-router';
-import { uuidv7 } from '@kesher/domain';
-import { createClient } from '@kesher/sdk';
+import { uuidv7 } from '@zuz/domain';
+import { createClient } from '@zuz/sdk';
 import { ApiProvider, sdkApi, subjectOf, type Api, type SavedPaymentMethod } from '../src/api.ts';
 import { Banner, Skeleton, TabBar, Txt } from '../src/components/index.ts';
 import { buildEnv, parseMobileConfig, type MobileConfig } from '../src/config.ts';
@@ -329,7 +329,7 @@ export function chooseAuthenticator(persona: () => string | undefined, credentia
     return seededAuthenticator(async () => {
       const key = persona();
       if (!key) return undefined;
-      if (!devices.has(key)) devices.set(key, import('@kesher/ports/seeded').then(({ SeededPasskey }) => SeededPasskey.fromSeed(key) as Promise<SeededDevice>));
+      if (!devices.has(key)) devices.set(key, import('@zuz/ports/seeded').then(({ SeededPasskey }) => SeededPasskey.fromSeed(key) as Promise<SeededDevice>));
       return devices.get(key);
     });
   }
@@ -344,7 +344,7 @@ const simulatorCard: (() => Promise<readonly SavedPaymentMethod[]>) | undefined 
   process.env.EXPO_PUBLIC_APP_ENV === 'development' ? async () => [{ id: 'pm_ok', label: 'Simulator test card' }] : undefined;
 
 const loadPersonas: (() => Promise<readonly DemoPersona[]>) | undefined =
-  process.env.EXPO_PUBLIC_APP_ENV === 'development' ? () => import('@kesher/demo/personas').then((m) => m.PERSONAS.map(({ key, name, market }) => ({ key, name, market }))) : undefined;
+  process.env.EXPO_PUBLIC_APP_ENV === 'development' ? () => import('@zuz/demo/personas').then((m) => m.PERSONAS.map(({ key, name, market }) => ({ key, name, market }))) : undefined;
 
 export interface Platform {
   fetch?: typeof fetch;

@@ -1,6 +1,6 @@
 ---
 name: club-adapter
-description: Scaffold a Kesher Club provider port or vendor adapter - port interface, stateful simulator with deterministic failure fixtures, contract suite, registry wiring and flag - following the ports-before-vendors rule. Use when adding an external capability (card issuing, KYC, payouts, FX, eSIM, insurance, messaging) or a new vendor for an existing port.
+description: Scaffold a Zuz provider port or vendor adapter - port interface, stateful simulator with deterministic failure fixtures, contract suite, registry wiring and flag - following the ports-before-vendors rule. Use when adding an external capability (card issuing, KYC, payouts, FX, eSIM, insurance, messaging) or a new vendor for an existing port.
 ---
 
 # Club adapter
@@ -10,7 +10,7 @@ Constitution art. 1: every external capability is a port in `packages/ports` wit
 ## New port `<cap>` (e.g. `payout`)
 | File | What |
 |---|---|
-| `packages/ports/src/<cap>.ts` | `<Cap>Port` interface, DTOs, and `<Cap>Error` with a closed `code` union (always include `PROVIDER_UNAVAILABLE`). Money is `Money` from `@kesher/domain`. Mutating methods take an `idempotencyKey`; the same key returns the same result. |
+| `packages/ports/src/<cap>.ts` | `<Cap>Port` interface, DTOs, and `<Cap>Error` with a closed `code` union (always include `PROVIDER_UNAVAILABLE`). Money is `Money` from `@zuz/domain`. Mutating methods take an `idempotencyKey`; the same key returns the same result. |
 | `packages/ports/src/<cap>.simulator.ts` | `class <Cap>Simulator implements <Cap>Port`: in-memory state, injectable clock, deterministic fixtures (one input that always fails with `PROVIDER_UNAVAILABLE`, documented in the header), control hooks for the simulator panel. |
 | `packages/ports/src/<cap>.contract.ts` | `export function <cap>Contract(name, make, opts)`: a vitest `describe` with what every implementation must do: happy path, idempotency, error mapping, money invariants. No vendor specifics. |
 | `packages/ports/src/<cap>.simulator.test.ts` | Runs `<cap>Contract('simulator', () => new <Cap>Simulator())` plus simulator-only tests. |

@@ -3,7 +3,7 @@
 // fills the payee. A new account over ₪2,000 cools off for 24 hours and says until when; over ₪5,000 a second
 // finance member approves; the requester is never offered Approve; a reject needs a reason; a payout the
 // bank returned shows as reversed, with the money back in the account.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from './api.ts';
 import { withStepUp } from './step-up.ts';
 
@@ -43,7 +43,7 @@ export function checkDraft(d: Draft, available: bigint): { ok: true; body: Payou
   return { ok: true, body: { amount: { minor: minor.toString(), currency: 'ILS' }, reference } };
 }
 
-/** Where a withdrawal goes, or why none can: no verified account yet, or a change waiting for Kesher compliance. */
+/** Where a withdrawal goes, or why none can: no verified account yet, or a change waiting for Zuz compliance. */
 export type Destination = { kind: 'own'; holderName: string; last4: string } | { kind: 'none' } | { kind: 'pending' };
 export const destination = (a: OwnAccount): Destination =>
   a.changePending ? { kind: 'pending' } : a.account ? { kind: 'own', holderName: a.account.holderName, last4: a.account.ibanMasked.slice(-4) } : { kind: 'none' };

@@ -2,7 +2,7 @@
 // the name the way the API does, so digits never leave the phone; an API refusal shows as words on its field;
 // a failure keeps what the member typed.
 import { describe, expect, it } from 'vitest';
-import { ApiError } from '@kesher/sdk';
+import { ApiError } from '@zuz/sdk';
 import type { DisplayName, DisplayNameApi } from '../../src/api.ts';
 import { checkName, createNameModel, preview } from './name.model.ts';
 

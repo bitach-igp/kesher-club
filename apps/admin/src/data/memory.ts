@@ -1,6 +1,6 @@
 // Seeded in-memory AdminData for local, preview and tests. Names and numbers are invented.
-import { money } from '@kesher/domain';
-import { PORTS } from '@kesher/ports';
+import { money } from '@zuz/domain';
+import { PORTS } from '@zuz/ports';
 import flagsRegistry from '../../../../config/flags.json' with { type: 'json' };
 import { evaluateFlip, gatesFor } from '../providers/release-gates.ts';
 import { AdminDataError, type AdminActor, type AdminData, type Alert, type Complaint, type CustomerRecord, type Deposit, type FlagState, type InstitutionDetail, type KybView, type OpsCase, type PlanVersionRow, type PriceRuleRow, type ProviderBinding } from './types.ts';
@@ -105,7 +105,7 @@ export function memoryAdminData(): AdminData {
     const live = planVersions.filter((v) => v.planCode === planCode && v.state === 'active' && v.effectiveFrom <= now.toISOString()).sort((a, b) => b.version - a.version)[0];
     for (const v of planVersions.filter((x) => x.planCode === planCode)) v.offered = v === live;
   };
-  const yeshiva: InstitutionDetail = { id: '01932e5a-0000-7000-8000-0000000000f1', name: 'Yeshivat Example', market: 'IL', activeStaff: 2, createdAt: T0, paymentReference: 'KC-7M4QX2HD', balances: [money(0n, 'ILS'), money(0n, 'USD')], deposits: [], depositsOff: false, staff: [], pendingGrants: 0 };
+  const yeshiva: InstitutionDetail = { id: '01932e5a-0000-7000-8000-0000000000f1', name: 'Yeshivat Example', market: 'IL', activeStaff: 2, createdAt: T0, paymentReference: 'ZUZ-7M4QX2HD', balances: [money(0n, 'ILS'), money(0n, 'USD')], deposits: [], depositsOff: false, staff: [], pendingGrants: 0 };
   const recorders = new Map<string, string>();
   // The ops queue (T-0931): a shekel credit the bank feed could not place, and a balance break. A suspense case
   // recorded as a deposit notes it and resolves when the deposit posts, as the API does (T-0631).
@@ -119,7 +119,7 @@ export function memoryAdminData(): AdminData {
     return c;
   };
   const requireCaseWorker = (by: AdminActor) => {
-    if (!by.roles.includes('ops') && !by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher ops or finance work cases');
+    if (!by.roles.includes('ops') && !by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz ops or finance work cases');
   };
   const caseOpen = (c: OpsCase) => {
     if (c.status === 'resolved' || c.status === 'dismissed') throw new AdminDataError('CONFLICT', `This case is already ${c.status}`);
@@ -147,7 +147,7 @@ export function memoryAdminData(): AdminData {
     ...kyb.people.filter((p) => p.roles.includes('control') && p.kycTier !== 'T2').map((p) => `control_person_not_t2:${p.id}`),
   ];
   const requireCompliance = (by: AdminActor) => {
-    if (!by.roles.includes('compliance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher compliance decides KYB');
+    if (!by.roles.includes('compliance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz compliance decides KYB');
   };
   const complaint = (id: string) => {
     const c = complaints.find((x) => x.id === id);
@@ -267,7 +267,7 @@ export function memoryAdminData(): AdminData {
     },
     async recordDeposit(institutionId, input, by, now) {
       if (institutionId !== yeshiva.id) throw new AdminDataError('NOT_FOUND', 'Institution not found');
-      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher finance records deposits');
+      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz finance records deposits');
       const same = yeshiva.deposits.find((d) => d.rail === input.rail && d.bankReference === input.bankReference && d.status !== 'rejected');
       if (same) throw new AdminDataError('CONFLICT', 'This bank reference is already recorded on this rail');
       const from = input.caseId ? opsCases.find((c) => c.id === input.caseId) : undefined;
@@ -282,7 +282,7 @@ export function memoryAdminData(): AdminData {
     async decideDeposit(id, decision, by, reason, now) {
       const d = yeshiva.deposits.find((x) => x.id === id);
       if (!d) throw new AdminDataError('NOT_FOUND', 'Deposit not found');
-      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher finance decides deposits');
+      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz finance decides deposits');
       if (d.status !== 'pending') throw new AdminDataError('CONFLICT', `This deposit is already ${d.status}`);
       if (recorders.get(id) === by.subject) throw new AdminDataError('SAME_APPROVER', 'The recorder cannot approve or reject their own deposit');
       if (decision === 'reject') {
@@ -306,7 +306,7 @@ export function memoryAdminData(): AdminData {
       return structuredClone(planVersions);
     },
     async proposePlanVersion(input, by, now) {
-      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher finance proposes plan versions');
+      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz finance proposes plan versions');
       const same = planVersions.filter((v) => v.planCode === input.planCode);
       const v: PlanVersionRow = { planCode: input.planCode, name: same[0]?.name ?? input.name, version: same.length + 1, market: input.market, price: input.price, termMonths: input.termMonths, entitlements: input.entitlements, fxMarkupBps: input.fxMarkupBps, effectiveFrom: input.effectiveFrom ?? now.toISOString(), state: 'proposed', offered: false, proposedBy: by.subject, reason: input.reason, createdAt: now.toISOString() };
       planVersions.unshift(v);
@@ -316,7 +316,7 @@ export function memoryAdminData(): AdminData {
     async decidePlanVersion(planCode, version, decision, by, reason, now) {
       const v = planVersions.find((x) => x.planCode === planCode && x.version === version);
       if (!v) throw new AdminDataError('NOT_FOUND', 'Plan version not found');
-      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher finance decides plan versions');
+      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz finance decides plan versions');
       if (v.state !== 'proposed') throw new AdminDataError('CONFLICT', `This version is already ${v.state}`);
       if (decision === 'approve' && v.proposedBy === by.subject) throw new AdminDataError('SAME_APPROVER', 'The proposer cannot approve their own version');
       if (decision === 'reject' && !reason?.trim()) throw new AdminDataError('INVALID', 'A reason is required');
@@ -329,7 +329,7 @@ export function memoryAdminData(): AdminData {
       return structuredClone(priceRules);
     },
     async proposePriceRule(input, by, now) {
-      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher finance proposes price rules');
+      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz finance proposes price rules');
       const r: PriceRuleRow = { id: `rule-${priceRules.length + 1}`, ...input, state: 'proposed', proposedBy: by.subject, createdAt: now.toISOString() };
       priceRules.unshift(r);
       log(by, 'price_rule.propose', `${input.kind}:${input.provider}`, now, input.reason);
@@ -338,7 +338,7 @@ export function memoryAdminData(): AdminData {
     async decidePriceRule(id, decision, by, reason, now) {
       const r = priceRules.find((x) => x.id === id);
       if (!r) throw new AdminDataError('NOT_FOUND', 'Price rule not found');
-      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Kesher finance decides price rules');
+      if (!by.roles.includes('finance')) throw new AdminDataError('FORBIDDEN', 'Only Zuz finance decides price rules');
       if (r.state !== 'proposed') throw new AdminDataError('CONFLICT', `This rule is already ${r.state}`);
       if (decision === 'approve' && r.proposedBy === by.subject) throw new AdminDataError('SAME_APPROVER', 'The proposer cannot approve their own rule');
       if (decision === 'reject' && !reason?.trim()) throw new AdminDataError('INVALID', 'A reason is required');

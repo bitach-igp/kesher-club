@@ -1,4 +1,4 @@
-# Kesher Club (working name)
+# Zuz (working name)
 
 Parent-funded membership for Anglo students in Israel: USD/ILS wallet and card, P2P between
 members, yeshiva master accounts, eSIM, insurance and a 24/7 help line.

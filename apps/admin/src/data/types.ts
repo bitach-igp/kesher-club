@@ -1,8 +1,8 @@
 // What the admin screens read and write, as a port. The day-one binding is the seeded in-memory
 // store (src/data/memory.ts); the API-backed binding lands with the admin endpoints (ADR pending).
 // Everything that came from members, merchants or partners is text: rendered, never interpreted.
-import type { Market } from '@kesher/ports';
-import type { Money } from '@kesher/domain';
+import type { Market } from '@zuz/ports';
+import type { Money } from '@zuz/domain';
 
 export interface CustomerSummary {
   partyId: string;
@@ -337,7 +337,7 @@ export interface AdminData {
   listInstitutions(): Promise<InstitutionRow[]>;
   /** `by` decides `recordedByMe` on each deposit. */
   getInstitution(id: string, by: AdminActor): Promise<InstitutionDetail | undefined>;
-  /** Kesher finance records a statement line; it is the first of two approvals (REQ-INS-007). */
+  /** Zuz finance records a statement line; it is the first of two approvals (REQ-INS-007). */
   recordDeposit(institutionId: string, input: DepositInput, by: AdminActor, now: Date): Promise<Deposit>;
   /** A different finance member approves (it posts) or rejects (with a reason). */
   decideDeposit(id: string, decision: 'approve' | 'reject', by: AdminActor, reason: string | undefined, now: Date): Promise<Deposit>;
@@ -361,14 +361,14 @@ export interface AdminData {
 
   /** A05 (T-0929): the add-on price rules, newest first. */
   listPriceRules(): Promise<PriceRuleRow[]>;
-  /** Kesher finance proposes; the proposer is the first of two approvers and the rule waits inactive. */
+  /** Zuz finance proposes; the proposer is the first of two approvers and the rule waits inactive. */
   proposePriceRule(input: PriceRuleInput, by: AdminActor, now: Date): Promise<PriceRuleRow>;
   /** A different finance member approves (the rule becomes active) or either rejects it with a reason. */
   decidePriceRule(id: string, decision: 'approve' | 'reject', by: AdminActor, reason: string | undefined, now: Date): Promise<PriceRuleRow>;
 
   /** A13 (T-0933): every plan version, newest first. */
   listPlanVersions(): Promise<PlanVersionRow[]>;
-  /** Kesher finance proposes; the proposer is the first of two approvers and the version is offered to no one yet. */
+  /** Zuz finance proposes; the proposer is the first of two approvers and the version is offered to no one yet. */
   proposePlanVersion(input: PlanVersionInput, by: AdminActor, now: Date): Promise<PlanVersionRow>;
   /** A different finance member approves (it is offered from its effective date) or either rejects it with a reason. */
   decidePlanVersion(planCode: string, version: number, decision: 'approve' | 'reject', by: AdminActor, reason: string | undefined, now: Date): Promise<PlanVersionRow>;

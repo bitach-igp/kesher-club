@@ -130,7 +130,7 @@ export function kybErrorWords(code: string | undefined): string | undefined {
     case 'SAME_APPROVER':
       return 'You proposed this high-risk approval, so a different compliance member approves it.';
     case 'FORBIDDEN':
-      return 'Only Kesher compliance disposes of hits and decides KYB.';
+      return 'Only Zuz compliance disposes of hits and decides KYB.';
     case 'NOT_FOUND':
       return 'That institution, check or approval no longer exists.';
     default:

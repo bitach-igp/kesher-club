@@ -5,12 +5,12 @@
 // payload; a cleared case keeps covering its transfers after the lookback slides past the first one; the
 // flag off reads nothing.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { AlertService } from '@kesher/api/admin/alerts';
-import { AuditService } from '@kesher/api/audit/service';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { TransferService } from '@kesher/api/transfers/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money, uuidv7 } from '@zuz/domain';
+import { AlertService } from '@zuz/api/admin/alerts';
+import { AuditService } from '@zuz/api/audit/service';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { TransferService } from '@zuz/api/transfers/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { MonitoringJob, MONITORING_FLAG } from './job.ts';
 
 let db: TestDatabase;

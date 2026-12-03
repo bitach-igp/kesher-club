@@ -2,7 +2,7 @@
 // user (given one approver, status awaiting_second_approval). TST-ADM-002: flipping a money flag
 // or provider binding needs two distinct admins (given one approval, the flag is unchanged).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { ApprovalService, approversRequired } from './service.ts';
 

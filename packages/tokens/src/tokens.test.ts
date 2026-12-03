@@ -107,12 +107,12 @@ describe('modes', () => {
     const colours = leaves.filter((l) => l.token.$type === 'color');
     expect(colours.length).toBeGreaterThan(20);
     for (const l of colours) {
-      const modes = l.token.$extensions?.['club.kesher.modes'] as { dark?: unknown } | undefined;
+      const modes = l.token.$extensions?.['club.zuz.modes'] as { dark?: unknown } | undefined;
       const isAlias = typeof l.token.$value === 'string' && l.token.$value.startsWith('{');
       expect(isAlias || modes?.dark !== undefined, `${l.path.join('.')} needs a dark value`).toBe(true);
     }
     for (const l of leaves.filter((l) => l.token.$type !== 'color')) {
-      expect(l.token.$extensions?.['club.kesher.modes'], l.path.join('.')).toBeUndefined();
+      expect(l.token.$extensions?.['club.zuz.modes'], l.path.join('.')).toBeUndefined();
     }
   });
 

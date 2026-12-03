@@ -1,6 +1,6 @@
 // T-0024: sealing and the blind index. Keys are throwaway test values; nothing here is a real secret.
 import { randomBytes } from 'node:crypto';
-import { Secret } from '@kesher/domain';
+import { Secret } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 import { createPiiCipher, PiiSealError } from './pii.ts';
 

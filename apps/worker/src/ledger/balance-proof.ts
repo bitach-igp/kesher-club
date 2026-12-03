@@ -2,9 +2,9 @@
 // reconciliation job. Compares ops.account_balance with the sum of ledger.posting per account,
 // checks system totals per currency and per-journal balance, and opens an ops case per break.
 // It never "fixes" anything: corrections are reversing journals with two-person approval.
-import type { Currency } from '@kesher/domain';
-import type { Database } from '@kesher/api/db';
-import { openCase } from '@kesher/api/ops/cases';
+import type { Currency } from '@zuz/domain';
+import type { Database } from '@zuz/api/db';
+import { openCase } from '@zuz/api/ops/cases';
 
 export interface BalanceBreak {
   accountId: string;

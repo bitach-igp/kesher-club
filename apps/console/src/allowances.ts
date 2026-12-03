@@ -4,8 +4,8 @@
 // a run that already happened shows its result instead of a Run button; FEATURE_OFF is the off state.
 // A new schedule (T-0627) is checked before the call (a name, an amount above zero and at most 10,000.00 a
 // member) and shows the dates it would run; it pays every active member.
-import { format, fromWire, type Money } from '@kesher/domain';
-import type { Schemas } from '@kesher/sdk';
+import { format, fromWire, type Money } from '@zuz/domain';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from './api.ts';
 import { intlLocale, t, type Locale } from './i18n.ts';
 import { parseShekels } from './payouts.ts';

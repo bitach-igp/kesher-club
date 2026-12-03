@@ -4,8 +4,8 @@
 //   holds     = pending           (reserved by JIT authorisations not yet cleared)
 //   available = wallet            (what the next authorisation can use)
 // Wallet and pending are credit-normal: a negative ledger balance is money the member has.
-import { DomainError, money, toWire, type Currency, type Money } from '@kesher/domain';
-import { uuidv7 } from '@kesher/domain';
+import { DomainError, money, toWire, type Currency, type Money } from '@zuz/domain';
+import { uuidv7 } from '@zuz/domain';
 import { isPgError, PG, type Database } from '../db.ts';
 import type { PostgresLedger } from './post.ts';
 

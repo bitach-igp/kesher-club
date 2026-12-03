@@ -4,7 +4,7 @@
 // job and a return all apply unchanged. The money waits in the institution's hold account until the bank's hold
 // date, then lands in its own account; an ACH return during the hold reverses it. Payouts and allowance runs read
 // the institution's own account only, so held money is never their headroom.
-import { DomainError, fromWire, toWire, type Money } from '@kesher/domain';
+import { DomainError, fromWire, toWire, type Money } from '@zuz/domain';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';

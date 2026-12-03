@@ -4,8 +4,8 @@
 // answers 409; an unknown plan 422. Seven days later it reads expired and frees the contact. Resend rotates the
 // link; cancel ends it; another funder can do neither (404).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags } from './capabilities.ts';
@@ -34,7 +34,7 @@ const sms = (to: string) => sim.simulators.notify.sent.filter((n) => n.to === to
 beforeAll(async () => {
   db = await createTestDatabase();
   sim = new SimulatorHost();
-  app = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, BILLING_ON) });
+  app = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, BILLING_ON) });
   for (const who of ['ben', 'tal', 'unverified', 'nocard']) {
     const partyId = uuidv7(NOW);
     people[who] = { partyId, token: (await app.services.tokens.issue({ partyId, deviceId: 'phone', roles: ['member'] })).accessToken };
@@ -60,7 +60,7 @@ describe('funder invites (TST-BIL-002, T-0306)', () => {
     expect(first).toMatchObject({ memberName: 'Dana Example', contactKind: 'phone', contact: '•••• 0101', planCode: 'demo-club-us', planVersion: 1, status: 'open', sentCount: 1, expiresAt: new Date(NOW.getTime() + 7 * 86_400_000).toISOString() });
     const sent = sms('+15555550101');
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ channel: 'sms', template: 'funder.invite', data: { memberName: 'Dana Example', inviteUrl: expect.stringMatching(/^https:\/\/app\.kesher\.example\/join\?token=[\w-]{32}$/) } });
+    expect(sent[0]).toMatchObject({ channel: 'sms', template: 'funder.invite', data: { memberName: 'Dana Example', inviteUrl: expect.stringMatching(/^https:\/\/app\.zuz\.example\/join\?token=[\w-]{32}$/) } });
     // Only the token's hash is kept, and no membership or charge exists yet.
     const token = new URL(sent[0]!.data['inviteUrl']!).searchParams.get('token')!;
     expect((await db.query(`select count(*)::int as n from billing.funder_invite where token_hash = $1`, [token])).rows[0]).toEqual({ n: 0 });
@@ -108,7 +108,7 @@ describe('funder invites (TST-BIL-002, T-0306)', () => {
   });
 
   it('with billing.stripe off, inviting and the setup sheet answer FEATURE_OFF', async () => {
-    const off = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, identity: app.services.identity, flags: new StaticFlags(undefined, { 'billing.stripe': false }) });
+    const off = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, identity: app.services.identity, flags: new StaticFlags(undefined, { 'billing.stripe': false }) });
     const token = (await off.services.tokens.issue({ partyId: people['ben']!.partyId, deviceId: 'phone', roles: ['member'] })).accessToken;
     const r = await dispatch(off, { method: 'POST', url: '/v1/me/billing/setup-sheet', headers: { authorization: `Bearer ${token}` }, rawBody: '', now: NOW });
     expect([r.status, (r.body as { code: string }).code]).toEqual([404, 'FEATURE_OFF']);
