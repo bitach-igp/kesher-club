@@ -13,7 +13,7 @@ Nothing here was run: no build has been made, no store was contacted, no device 
 | The `.well-known` files and the app links are served only at `app.<domain>`, the entitlements name the apex `zuzime.com` | **Blocks T-0059**: passkeys and universal links cannot work or be verified on a device | T-1178 |
 | The staging site must serve the same app id for the `review` build | The review build's passkeys and links | T-1178 |
 | The reviewer cannot sign in: the simulator's passkey ceremony cannot complete with a real passkey (section 8) | **Blocks the store submission** as drafted | T-1175, T-0059 |
-| Production boots with the simulated `auth` port (fixed OTP for every phone) | Safety of any prod build | T-1176 |
+| Production now refuses to boot on the simulated `auth` port (T-1176); it cannot start at all until a real `auth` adapter is bound | Any prod build | a real `auth` adapter (vendor decision) |
 | The AASA file claims more paths than the Android filter (`/r` only) | Consistency; before T-0059 tests links | T-1177 |
 
 Plan context: `docs/ops/phase-1-rollout-plan.md` workstreams W2 and W3. Native bindings (passkeys, secure store, push) are T-0059 and
