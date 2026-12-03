@@ -272,3 +272,105 @@ run "prod_runs_one_service_per_market" {
     error_message = "T-0069: the IL API tasks admit the internal ALB on the container port"
   }
 }
+
+# T-1172: ses_enabled without ses_region would create the identity in the stack region while SES_REGION stays unset. The precondition
+# on terraform_data.ses_region_required refuses it in both roots, whether the region is unset or empty.
+run "staging_refuses_ses_enabled_without_ses_region" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    ses_enabled = true
+  }
+
+  expect_failures = [terraform_data.ses_region_required]
+}
+
+run "staging_refuses_ses_enabled_with_an_empty_ses_region" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    ses_enabled = true
+    ses_region  = ""
+  }
+
+  expect_failures = [terraform_data.ses_region_required]
+}
+
+run "staging_ses_enabled_with_ses_region_passes_the_same_region_to_the_adapter" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    ses_enabled           = true
+    ses_region            = "us-east-1"
+    provider_notify_email = "ses"
+    ses_from              = "club@staging.kesher.example"
+    ses_templates         = "{}"
+  }
+
+  assert {
+    condition     = length(module.ses) == 1 && module.api["il"].environment["SES_REGION"] == "us-east-1" && module.worker["us"].environment["SES_REGION"] == "us-east-1"
+    error_message = "T-1172: the identity is built and the api and worker are told the region it lives in"
+  }
+}
+
+run "prod_refuses_ses_enabled_without_ses_region" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    ses_enabled = true
+  }
+
+  expect_failures = [terraform_data.ses_region_required]
+}
+
+run "prod_refuses_ses_enabled_with_an_empty_ses_region" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    ses_enabled = true
+    ses_region  = ""
+  }
+
+  expect_failures = [terraform_data.ses_region_required]
+}
+
+run "prod_ses_enabled_with_ses_region_passes_the_same_region_to_the_adapter" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    ses_enabled           = true
+    ses_region            = "us-east-1"
+    provider_notify_email = "ses"
+    ses_from              = "club@kesher.example"
+    ses_templates         = "{}"
+  }
+
+  assert {
+    condition     = length(module.ses) == 1 && module.api["il"].environment["SES_REGION"] == "us-east-1" && module.worker["us"].environment["SES_REGION"] == "us-east-1"
+    error_message = "T-1172: the identity is built and the api and worker are told the region it lives in"
+  }
+}

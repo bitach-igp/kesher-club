@@ -36,6 +36,9 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
    `ses_region` is elsewhere, add it there and apply `envs/shared` first, or SES calls are denied.
 2. **Apply the environment** with `-var ses_enabled=true -var ses_region=<region>` (and `-var 'eum_send_resource_arns=["arn:..."]'`
    once the origination identity exists). Read `terraform output ses_identity`.
+   `ses_enabled = true` without `ses_region` (unset or empty) fails the plan in both roots (`terraform_data.ses_region_required`, T-1172),
+   because the identity would land in the stack region while `SES_REGION` stayed unset; with it set, the identity and the adapter's
+   `SES_REGION` name the same region.
 3. **Publish the DNS.** Paste that object into `envs/shared` as `ses_identities`, under `staging` or `prod`, and apply `envs/shared`.
    The three DKIM tokens exist only after step 2, which is why the zone is applied second. Check the domain shows `DKIM: SUCCESS` and
    `MAIL FROM: SUCCESS` in the SES console (`aws sesv2 get-email-identity --email-identity <domain> --region <region>`).
