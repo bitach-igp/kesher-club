@@ -35,8 +35,9 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       tag: ${{ steps.commit.outputs.tag }}
     steps:
-      # The CI role trusts `ref:refs/heads/main` only (infra/terraform/modules/oidc), so a run started
-      # from any other branch could not assume it. Say so now rather than after the build.
+      # The non-prod CI role trusts `ref:refs/heads/main` for a job without an environment (infra/terraform/modules/oidc), so a run
+      # started from any other branch could not assume it. Say so now rather than after the build. (T-0070: this workflow never
+      # uses prod's CI role, and the non-prod role has no path to a prod role.)
       - name: Require a run from main and the AWS variables
         env:
           ROLE: ${{ vars.AWS_CI_ROLE_ARN }}

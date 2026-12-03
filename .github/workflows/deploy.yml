@@ -1,12 +1,15 @@
 # Deploy (T-0050): rolls one release tag (built by release.yml, `sha-<12 characters>`) onto staging or prod. Run by hand from the
 # Actions tab, from main. In order: (1) verify the five images exist in club-shared's ECR; (2) the job runs on the GitHub
 # environment `staging` or `prod` (prod has required reviewers and a wait timer, set in GitHub: docs/setup/deploy.md); (3) assume
-# the CI role through OIDC, then work as the environment's deploy role (no static keys); (4) apply ONLY the migrate task definition
+# the environment's CI role through OIDC, then work as the environment's deploy role (no static keys). T-0070: prod's CI role
+# (AWS_CI_ROLE_PROD_ARN) trusts only the OIDC subject `environment:prod`, so AWS issues it only to a job that passed the GitHub
+# approval; the verify job (no environment) and every other workflow hold the non-prod role, which has no path to a prod role; (4) apply ONLY the migrate task definition
 # for the new tag, run the migrate task and wait for exit 0, BEFORE any service rolls; (5) plan the whole root, show the plan in the
 # job summary and apply that saved plan, which rolls the services; (6) wait for every ECS service to be stable and running the tag;
 # (7) run the smoke suite; (8) record the tag in SSM. A failure after the plan prints the previously deployed tag: rolling back is
 # this same workflow with that tag (migrations are expand-only, so the old image runs on the newer schema). Prod takes a tag only
-# when staging has run it for an hour, checked in `verify` (before the reviewers are asked) and again once they approved. Each deploy
+# when staging has run it for an hour, checked once the reviewers approved and before anything changes (it reads prod's own record,
+# which only the prod role may, so it cannot run in `verify`). Each deploy
 # marks itself in progress in SSM from its start and clears the mark when it succeeds. The logic of the steps that matter lives in
 # tools/release/deploy/*.sh, which tools/release/deploy-workflow.test.mjs runs against a stub `aws`. The reasoning for each choice is
 # in docs/setup/deploy.md.
@@ -83,6 +86,8 @@ jobs:
             exit 1
           fi
 
+      # The non-prod role, for both environments: this job has no environment, so its subject is the branch and prod's role refuses it.
+      # It only reads ECR; nothing here touches a prod role.
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -111,16 +116,6 @@ jobs:
           fi
           echo "All five images exist for ${TAG}." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Configure the deploy-role profiles
-        if: ${{ inputs.environment == 'prod' }}
-        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/configure-profiles.sh"
-
-      # Here, before the job that waits for reviewers, so a tag that has not soaked never asks them to approve. The deploy job runs the
-      # same script again once they did. tools/release/deploy/prod-gate.sh has the rule and its reasons.
-      - name: Prod gate - the tag must have run on staging for an hour
-        if: ${{ inputs.environment == 'prod' }}
-        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/prod-gate.sh"
-
   deploy:
     name: deploy to ${{ inputs.environment }}
     needs: verify
@@ -134,6 +129,9 @@ jobs:
       TF_VAR_pager_endpoint: ${{ secrets.PAGER_ENDPOINT }}
       STAGING_ACCOUNT: ${{ vars.AWS_STAGING_ACCOUNT_ID }}
       PROD_ACCOUNT: ${{ vars.AWS_PROD_ACCOUNT_ID }}
+      # T-0070: prod's CI role trusts only the subject `environment:prod`; every other environment uses the non-prod role, which can
+      # assume no prod role. A job whose environment is not prod never receives the prod role's ARN, and could not assume it if it did.
+      DEPLOY_CI_ROLE: ${{ inputs.environment == 'prod' && vars.AWS_CI_ROLE_PROD_ARN || vars.AWS_CI_ROLE_ARN }}
     defaults:
       run:
         shell: bash
@@ -146,6 +144,7 @@ jobs:
       - name: Check the inputs, the variables and the secrets
         env:
           CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
+          CI_ROLE_PROD: ${{ vars.AWS_CI_ROLE_PROD_ARN }}
           SHARED_ACCOUNT: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
           TFVARS: ${{ vars.TERRAFORM_VARS }}
           PAGER: ${{ secrets.PAGER_ENDPOINT }}
@@ -165,6 +164,10 @@ jobs:
           fi
           if [ "$ENVIRONMENT" = "prod" ] && [ -z "$PROD_ACCOUNT" ]; then
             echo "::error::Set the repository variable AWS_PROD_ACCOUNT_ID; see docs/setup/deploy.md."
+            exit 1
+          fi
+          if [ "$ENVIRONMENT" = "prod" ] && { [ -z "$CI_ROLE_PROD" ] || [ "$CI_ROLE_PROD" = "$CI_ROLE" ]; }; then
+            echo "::error::Set the repository variable AWS_CI_ROLE_PROD_ARN to the prod CI role (envs/shared output ci_prod_role_arn), not the non-prod role; see docs/setup/release.md."
             exit 1
           fi
           if [ -z "$TFVARS" ]; then
@@ -187,11 +190,12 @@ jobs:
         with:
           node-version: 22
 
-      # Terraform's backend and its dns provider use these credentials; its aws providers assume zuz-deploy from them.
+      # Terraform's backend and its dns provider use these credentials; its aws providers assume zuz-deploy from them. For prod the
+      # role is the prod CI role (subject environment:prod), for staging the non-prod role.
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
@@ -201,8 +205,9 @@ jobs:
       - name: Configure the deploy-role profiles
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/configure-profiles.sh"
 
-      # The reviewers approved some time ago, and staging may have moved since verify ran: the same gate again.
-      - name: Prod gate again - the tag must still have run on staging for an hour
+      # The soak gate (T-0070: it reads prod's own record, so it runs here, as the prod role, once the reviewers approved and before
+      # anything changes). tools/release/deploy/prod-gate.sh has the rule and its reasons.
+      - name: Prod gate - the tag must have run on staging for an hour
         if: ${{ inputs.environment == 'prod' }}
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/prod-gate.sh"
 
@@ -282,7 +287,7 @@ jobs:
       - name: Assume the CI role again before the migration (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}-b
           aws-region: ${{ env.AWS_REGION }}
 
@@ -297,7 +302,7 @@ jobs:
       - name: Assume the CI role again before the whole-root apply (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}-c
           aws-region: ${{ env.AWS_REGION }}
 
@@ -320,7 +325,7 @@ jobs:
       - name: Assume the CI role again before the service wait (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+          role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}-d
           aws-region: ${{ env.AWS_REGION }}
 

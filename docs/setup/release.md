@@ -80,6 +80,7 @@ from `envs/shared`, or under Settings → Secrets and variables → Actions → 
 
 ```sh
 gh variable set AWS_CI_ROLE_ARN        --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_role_arn)"
+gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_prod_role_arn)"
 gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/kesher-club --body "<shared id>"
 gh variable set AWS_STAGING_ACCOUNT_ID --repo bitach-igp/kesher-club --body "$(terraform output -json member_account_ids | jq -r .staging)"
 gh variable set AWS_PROD_ACCOUNT_ID    --repo bitach-igp/kesher-club --body "$(terraform output -json member_account_ids | jq -r .prod)"
@@ -89,14 +90,76 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Variable | Where the value comes from | Used by |
 |---|---|---|
-| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` | release, preview |
+| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: `main`, pull requests, staging) | release, preview, deploy (`verify`, staging), deploy-web (staging) |
+| `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: subject `environment:prod` only) | deploy and deploy-web, prod jobs only |
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
 | `AWS_STAGING_ACCOUNT_ID` | `envs/shared` output `member_account_ids.staging` | preview, deploy |
 | `AWS_PROD_ACCOUNT_ID` | `envs/shared` output `member_account_ids.prod` | deploy |
 
+## Two CI roles: prod is reachable only from the prod environment job (T-0070)
+
+`envs/shared` creates two roles in club-shared through one OIDC provider:
+
+| Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
+|---|---|---|---|
+| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | `ref:refs/heads/main`, `pull_request`, `environment:staging` | staging's `zuz-deploy` only | `envs/staging.tfstate`, `preview/*` |
+| `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | `environment:prod` only | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
+
+Prod's `zuz-deploy` trusts only `zuz-github-ci-prod`. AWS therefore issues credentials that reach prod only to a job whose
+OIDC subject is `repo:<owner>/<repo>:environment:prod`, and GitHub gives a job that subject only after the `prod` environment's
+rules passed (required reviewers, wait timer, deployment branches). A `pull_request` run, a run on `main` and a staging job
+cannot assume a prod role. Previews (`pull_request`) keep what they need: ECR push, the previews' state and staging's deploy role.
+The non-prod role may change DNS records only at `staging.<root_domain>` and under it (Route 53 condition on the record names), and
+its state-bucket listing and lock-table items are limited to staging's and the previews' states, so it cannot repoint prod's hostnames or
+touch prod's state. **Staging's `domain` (a `TERRAFORM_VARS` value) must therefore stay under `staging.<root_domain>`.**
+
+**This does not make prod unreachable from a pull request.** It removes the direct path (assuming a prod role). What remains,
+and what the roll-out and the follow-up cards below deal with:
+
+1. **The `prod` environment's rules are load bearing.** A workflow file on another branch or in a pull request can name `environment: prod`;
+   only the environment's deployment-branch rule (selected branches: `main` only) and its required reviewers stop that job. If the
+   environment is deleted or renamed, a writer's workflow naming `environment: prod` creates it again with no protection and gets the
+   prod subject. Treat edits to `.github/workflows/**` as security changes (step 6).
+2. **Image-tag squatting.** The non-prod role (so any pull request job) has ECR `PutImage` on `zuz/*`. `release.yml` skips the build
+   when the tag `sha-<12 hex>` already exists, and the deploy `verify` job only checks that the tag exists. A pull request job could
+   push a malicious image under the tag of a main commit that has not been released yet, and the reviewers would approve a tag string.
+   Follow-up: T-0075.
+3. **The soak gate can be forged.** `/zuz/staging/deployed-image-tag` and `deploy-in-progress` are written by staging's `zuz-deploy`,
+   which any pull request job can assume, so the staging-soak check is not evidence. Required reviewers are the only remaining gate for
+   prod. Follow-up: T-0076.
+4. **Fork pull requests.** If "Send write tokens to workflows from fork pull requests" is enabled, a fork's `pull_request` run gets the
+   `pull_request` subject and so the non-prod role. Keep it off (`preview.yml` already skips forks).
+5. The non-prod role (any pull request in this repository) can still change staging and write the previews' state, and the prod role can
+   assume staging's deploy role (the prod gate needs it). The OIDC subject does not name a branch or a workflow: customising the
+   claim so the prod role trusts exactly `environment:prod`, `ref:refs/heads/main` and `deploy.yml@refs/heads/main` is T-0074 (owner decision).
+
+### Roll-out (needs a person with AWS admin: nothing here is applied by the pull request)
+
+This card only changes code. Do the steps in this order, in a quiet window with no deploy running. Staging deploys and PR previews
+keep working throughout. **Prod deploys stop between step 2 and step 5**, because the old role loses its prod access when
+the shared root applies and prod's deploy role trusts the new role only after step 5; do steps 2 to 5 back to back. The break-glass role is unchanged if
+something goes wrong.
+
+1. Merge the pull request. Until the variable of step 3 exists, a prod deploy refuses with "Set the repository variable AWS_CI_ROLE_PROD_ARN"; staging deploys, `release.yml` and previews are unaffected (they use `AWS_CI_ROLE_ARN`, whose ARN does not change).
+2. **Apply `envs/shared` first** (club-shared admin session, the same command as in step 3 above). It creates `zuz-github-ci-prod`, narrows `zuz-github-ci` (drops the `environment:prod` trust, prod's deploy role, prod's state object and lock items, and every DNS name outside `staging.<root_domain>`). Review the plan: expect one new role and its policy, and edits to the existing role's trust and policy; nothing is destroyed. Check first that staging's `domain` lies under `staging.<root_domain>`, or staging's and the previews' DNS and certificate steps fail.
+3. **Then set the repository variable**: `gh variable set AWS_CI_ROLE_PROD_ARN --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_prod_role_arn)"` (from `envs/shared`). `AWS_CI_ROLE_ARN` stays as it is.
+4. **Apply `envs/staging`** by hand with an operator session that may assume `zuz-deploy` (or `OrganizationAccountAccessRole`), same variables as before. Its deploy role now trusts both CI roles: the plan is one trust-policy change.
+5. **Apply `envs/prod`** likewise. Prod's deploy role now trusts `zuz-github-ci-prod` only: one trust-policy change. From here a prod deploy works again, through the `prod` environment.
+6. **GitHub settings** (Settings, Environments and Rules). On `prod`: "Deployment branches" limited to `main`, required reviewers (at least two, "Prevent self-review" ON), the wait timer, and **"Allow administrators to bypass" OFF**. On `staging`: deployment branches limited to `main`. Require review for changes under `.github/workflows/**` (a ruleset, or a CODEOWNERS entry with "Require review from Code Owners"). Leave "Send write tokens to workflows from fork pull requests" off.
+7. **Prove it** (the card's check), from a throwaway branch and pull request, then delete the branch:
+   - a `pull_request` workflow that runs `aws-actions/configure-aws-credentials` with `role-to-assume: <AWS_CI_ROLE_PROD_ARN>` must fail with `Not authorized to perform sts:AssumeRoleWithWebIdentity`;
+   - the same with the non-prod role, then `aws sts assume-role --role-arn arn:aws:iam::<prod id>:role/zuz-deploy`, must fail with AccessDenied;
+   - a `pull_request` job that declares `environment: prod` must be refused by GitHub's deployment-branch policy before it starts (the job never gets a token);
+   - with the non-prod role, a Route 53 change of a record outside `staging.<root_domain>` must fail with AccessDenied;
+   - then run `deploy.yml` for staging (must pass) and, when a release is due, for prod.
+
+Rollback: re-apply the previous commit's roots in this order: `envs/prod`, then `envs/staging` (their deploy roles trust the old CI role again), then `envs/shared` last. Applying `envs/shared` first would delete the prod CI role while prod's deploy role still names it.
+
+Follow-up cards (not built here): [T-0074](../../specs/tasks/T-0074.md) customise the OIDC subject claim (owner decision), [T-0075](../../specs/tasks/T-0075.md) split ECR so a pull request cannot squat a release tag, [T-0076](../../specs/tasks/T-0076.md) make the staging deploy record unwritable by the PR role.
+
 ## Release a commit
 
-The CI role trusts runs from `main` only (`infra/terraform/modules/oidc`). Start the workflow from `main`
+The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts a job without an environment from `main` only (`infra/terraform/modules/oidc`). Start the workflow from `main`
 and pass the commit to build as `ref`. The workflow refuses a commit that is not on `main`.
 
 ```sh

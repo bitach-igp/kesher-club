@@ -50,9 +50,9 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    terraform apply -var shared_account_id=<id> -var github_repository=<owner/repo>
    ```
    Creates the Organization, the staging and prod accounts (root e-mails in `member_accounts`),
-   the SCP, ECR, the hosted zone, the CI role, CloudTrail, Security Hub and the locked vault.
-   Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn` and the account ids into
-   the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_SHARED_ACCOUNT_ID`,
+   the SCP, ECR, the hosted zone, the two CI roles, CloudTrail, Security Hub and the locked vault.
+   Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn`, `ci_prod_role_arn` and the account ids into
+   the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_CI_ROLE_PROD_ARN`, `AWS_SHARED_ACCOUNT_ID`,
    `AWS_STAGING_ACCOUNT_ID`.
 4. `envs/staging`, then `envs/prod`. The first apply in each member account assumes the
    Organizations-created role, because the `zuz-deploy` role is created by that apply:
@@ -63,8 +63,8 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
      -var ecr_registry=<id>.dkr.ecr.us-east-1.amazonaws.com -var image_tag=<sha> \
      -var locked_backup_vault_arn=<from shared> -var temporal_address=<…> -var temporal_namespace=<…> -var pager_endpoint=<https pager integration URL>
    ```
-   Later applies (and all CI applies) use the default `zuz-deploy`, which the CI role may
-   assume. Prod additionally takes `break_glass_principal_arns`.
+   Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
+   assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
 5. Set secret values. Terraform creates only the containers under `zuz/<env>/…`. Generate and load the
    key material with `node tools/secrets/index.mjs --env <env> --region <region>` and load each vendor secret
    from its dashboard; `docs/setup/secrets.md` lists every container, its source and its rotation. `tfvars` never
@@ -79,8 +79,9 @@ a WAF rule that blocks `/webhooks/*` from anything else.
 
 ## How CI deploys
 
-`aws-actions/configure-aws-credentials` assumes the CI role in club-shared via GitHub OIDC
-(`repo:<owner/repo>:ref:refs/heads/main`, `pull_request`, `environment:staging|prod`). Terraform's
+`aws-actions/configure-aws-credentials` assumes a CI role in club-shared via GitHub OIDC: `zuz-github-ci`
+for `repo:<owner/repo>:ref:refs/heads/main`, `pull_request` and `environment:staging`, and `zuz-github-ci-prod`
+for `environment:prod` alone (T-0070; the non-prod role has no path to a prod role). Terraform's
 providers then assume `zuz-deploy` in the target account; the backend and Route 53 use the CI
 role directly. No access key exists anywhere.
 

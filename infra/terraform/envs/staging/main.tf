@@ -3,9 +3,12 @@
 # from SSM Parameter Store.
 
 locals {
-  env         = "staging"
-  name        = "zuz-${local.env}"
-  ci_role_arn = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci"
+  # T-0070: two CI roles in club-shared. Staging's deploy role trusts both (the prod gate reads staging's deploy record as the prod
+  # role); prod's trusts the prod role alone, which only a job on the prod GitHub environment can assume.
+  env              = "staging"
+  name             = "zuz-${local.env}"
+  ci_role_arn      = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci"
+  ci_prod_role_arn = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci-prod"
   tags = {
     Project     = "zuz"
     Environment = local.env
@@ -1014,14 +1017,14 @@ module "alarms" {
   )
 }
 
-# ---- deploy role (assumed by the CI role in club-shared) ---------------------------------------
+# ---- deploy role (assumed by the CI roles in club-shared, T-0070) ---------------------------------------
 
 data "aws_iam_policy_document" "deploy_trust" {
   statement {
     actions = ["sts:AssumeRole", "sts:TagSession"]
     principals {
       type        = "AWS"
-      identifiers = [local.ci_role_arn]
+      identifiers = [local.ci_role_arn, local.ci_prod_role_arn]
     }
   }
 }
