@@ -50,7 +50,7 @@ const VALID = {
   TEMPORAL_ADDRESS: 'temporal.internal:7233',
   JWT_SIGNING_KEY: '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"d"}',
   JWT_SIGNING_KID: 'k-1',
-  TOKEN_ISSUER: 'https://api.zuz.club',
+  TOKEN_ISSUER: 'https://api.zuzime.com',
   MARKET: 'IL',
   STAFF_JWKS: '{"keys":[{"kty":"EC","crv":"P-256","x":"x","y":"y"}]}',
   PORT: '3000',

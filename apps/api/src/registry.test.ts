@@ -333,7 +333,7 @@ describe('marketplace and identity bindings (T-0042)', () => {
     const apple = new AppleFederatedIdPAdapter({ clientId: 'c', teamId: 't', keyId: 'k', privateKeyPem: APPLE_PEM });
     const google = new GoogleFederatedIdPAdapter({ clientId: 'g', clientSecret: 's' });
     const port = new FederatedIdPRouter({ apple, google });
-    const input = { state: 's1', nonce: 'n1', redirectUri: 'https://app.zuz.club/cb' };
+    const input = { state: 's1', nonce: 'n1', redirectUri: 'https://app.zuzime.com/cb' };
     expect((await port.authorizationUrl('apple', input)).url).toContain('appleid.apple.com');
     expect((await port.authorizationUrl('google', input)).url).toContain('accounts.google.com');
     await expect(port.authorizationUrl('github' as never, input)).rejects.toMatchObject({ code: 'UNSUPPORTED_PROVIDER' });

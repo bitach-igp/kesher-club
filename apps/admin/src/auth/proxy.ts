@@ -33,7 +33,7 @@ export async function adminProxy(req: ProxyRequest, env: ProxyEnv): Promise<Prox
   switch (decision.kind) {
     case 'forbidden_ip':
       // Same body for every non-VPN caller: no hint about what exists behind the proxy.
-      return { kind: 'forbidden', status: 403, problem: { type: 'https://zuz.club/problems/forbidden', title: 'Forbidden', status: 403, code: 'FORBIDDEN', detail: 'The admin console is reachable only over the VPN.' } };
+      return { kind: 'forbidden', status: 403, problem: { type: 'https://zuzime.com/problems/forbidden', title: 'Forbidden', status: 403, code: 'FORBIDDEN', detail: 'The admin console is reachable only over the VPN.' } };
     case 'redirect_sign_in': {
       const returnTo = `${req.path}${req.search ?? ''}`;
       const q = new URLSearchParams({ reason: decision.reason, return_to: returnTo });
