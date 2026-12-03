@@ -3,12 +3,12 @@
 // `now`, as the API tests do.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
-import { SimulatorHost } from '@kesher/simulators';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from './auth/tokens.ts';
 import { createApp, type App } from './app.ts';
 import { ok } from './http.ts';
 import { createServer, dispatch } from './server.ts';
-import { createLogger } from '@kesher/domain';
+import { createLogger } from '@zuz/domain';
 import { createTestDatabase, type TestDatabase } from './test-db.ts';
 
 const APP_NOW = new Date('2026-11-04T08:00:00Z');
@@ -20,7 +20,7 @@ const seen: { rest?: Date; mcp?: Date } = {};
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => APP_NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => APP_NOW });
   app.handlers['startOtp'] = async (req) => {
     seen.rest = req.now;
     return ok({});

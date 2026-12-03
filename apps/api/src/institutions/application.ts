@@ -9,7 +9,7 @@
 // a decision approves. A reviewer's "needs more info" reopens the draft with the reasons, and a resubmit returns it
 // to the queue. Insert-only: the status is read from the application's events and the institution's decisions.
 // The account is a proposal; compliance still records the verified account from the bank's letter (T-0623).
-import { DomainError, isUuidShape, uuidv7, type Currency } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7, type Currency } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';

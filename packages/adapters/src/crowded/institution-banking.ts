@@ -21,7 +21,7 @@
 //   post and again after one that ends unknown, claimed like a collection, and a 429 is a quota error, never retried.
 // - A payment intent needs the payer's IP and consent. The port carries neither, and an adapter must not assert
 //   consent for someone: the caller supplies `payer` explicitly, or createPaymentPage refuses.
-// - Quoting an ACH needs a saved counterparty (`collectionCounterpartyRef`, Kesher's collection account), set up by ops.
+// - Quoting an ACH needs a saved counterparty (`collectionCounterpartyRef`, Zuz's collection account), set up by ops.
 // - Crowded documents no arrival date for an ACH, so `quoteAch` returns none; no `settled` status, so `sent` is as far as
 //   it goes; book transfers are checking <-> contact accounts only, so a transfer to a sub-account uses the
 //   parent-to-sub-account funding call, and only that direction.
@@ -29,7 +29,7 @@
 //   has its own deposit account, so `hasOwnAccountNumber` is true.
 // Never returned or logged: the account number (last four only), names, emails, mobiles, officers, or the token.
 import { createHash } from 'node:crypto';
-import { type Money } from '@kesher/domain';
+import { type Money } from '@zuz/domain';
 import {
   InstitutionBankingError,
   isAddenda,
@@ -43,7 +43,7 @@ import {
   type InboundEvent,
   type InstitutionBankingPort,
   type WebhookResult,
-} from '@kesher/ports';
+} from '@zuz/ports';
 import { CrowdedApiError, CrowdedTransportError, type CrowdedClient } from './client.ts';
 import { achStatus, applicationStatus, collectedStatus, date, fromCents, isRecord, last4, parseRef, ref, splitName, str, toCents, uuidFromKey } from './map.ts';
 
@@ -91,7 +91,7 @@ export interface CrowdedInstitutionBankingOptions {
   businessVertical?: string;
   /** The contact for sub-accounts (Crowded wants an owner or an email). Required to create one. */
   subAccountEmail?: string;
-  /** Crowded's id of the saved counterparty for Kesher's US collection account. Required to quote an ACH. */
+  /** Crowded's id of the saved counterparty for Zuz's US collection account. Required to quote an ACH. */
   collectionCounterpartyRef?: string;
   /** The payer's IP and consent for payment intents. Required to create a payment page; never assumed. */
   payer?: { ip: string; consented: true };
@@ -454,7 +454,7 @@ export class CrowdedInstitutionBankingAdapter implements InstitutionBankingPort 
         if (input.amount.minor < MIN_CENTS) throw new InstitutionBankingError('VALIDATION_FAILED', 'An ACH is at least $1.00');
         const r = await this.moneyCall(() => this.c.post(`/chapters/${chapterId}/payments`, {
           type: 'achCounterparty',
-          payments: [{ counterpartyId: input.counterpartyRef, amount: toCents(input.amount), description: 'KESHER', addenda: input.addenda, sameDay: false, applyFee: true, idempotencyKey: uuidFromKey(`ach:${input.idempotencyKey}`) }],
+          payments: [{ counterpartyId: input.counterpartyRef, amount: toCents(input.amount), description: 'ZUZ', addenda: input.addenda, sameDay: false, applyFee: true, idempotencyKey: uuidFromKey(`ach:${input.idempotencyKey}`) }],
         }), true);
         const p = firstItem(r.data);
         // A bulk-style item says `status: success | failed` and puts the payment's own status in `paymentStatus`.

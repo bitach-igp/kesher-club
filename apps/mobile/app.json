@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Kesher Club",
-    "slug": "kesher-club",
-    "scheme": "kesher",
+    "name": "Zuz",
+    "slug": "zuz",
+    "scheme": "zuz",
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",

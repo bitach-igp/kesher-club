@@ -2,14 +2,14 @@
 // job's cycle, deduped by event id, failures recorded and retried, and the lag reported against the
 // 60 s SLA.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { CardIssuingSimulator, KycSimulator, fixedClock } from '@kesher/ports';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { CardService } from '@kesher/api/cards/service';
-import { detailsTokenProvisioning, ProvisioningService } from '@kesher/api/cards/provisioning';
-import { KycService } from '@kesher/api/kyc/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { InboundEventStore } from '@kesher/api/webhooks/store';
+import { uuidv7 } from '@zuz/domain';
+import { CardIssuingSimulator, KycSimulator, fixedClock } from '@zuz/ports';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { CardService } from '@zuz/api/cards/service';
+import { detailsTokenProvisioning, ProvisioningService } from '@zuz/api/cards/provisioning';
+import { KycService } from '@zuz/api/kyc/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { InboundEventStore } from '@zuz/api/webhooks/store';
 import { CYCLE_MS, PROVIDER, SLA_MS, TokenEventsJob } from './token-events.ts';
 
 let db: TestDatabase;

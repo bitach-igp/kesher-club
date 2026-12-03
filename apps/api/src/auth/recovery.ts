@@ -1,8 +1,8 @@
 // Recovery (T-0114, REQ-AUTH-003): OTP recovery re-keys the account with a new passkey, signs out
 // every bound device, notifies them, and holds the account for 24 h: no money out, no new payees,
 // no agent grants. THR-01 (SIM swap) is the threat this answers.
-import { DomainError } from '@kesher/domain';
-import type { Clock, NotifyPort, PasskeyRegistrationOptions, PasskeyRegistrationResponse } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import type { Clock, NotifyPort, PasskeyRegistrationOptions, PasskeyRegistrationResponse } from '@zuz/ports';
 import type { Principal } from '../http.ts';
 import type { OtpService } from './otp.ts';
 import type { PasskeyService } from './passkeys.ts';

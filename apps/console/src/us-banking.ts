@@ -1,9 +1,9 @@
-// The US bank account screen (T-0651, REQ-INS-022, REQ-INS-024), behind institutions.usBanking. The institution's own US account at Kesher's
+// The US bank account screen (T-0651, REQ-INS-022, REQ-INS-024), behind institutions.usBanking. The institution's own US account at Zuz's
 // banking partner: where the application stands, the account once approved, and funding the master account from it. Funding is two people:
 // one finance user or admin asks (with a quote that shows the fee and the date), a second approves; the screen never offers a person their
 // own request to approve (the API refuses it too). Amounts are bigint minor units from the first keystroke to the wire: nothing here is a float.
 // The console has no flag read of its own: a switched-off flag is the API's 404 FEATURE_OFF, and the page then sends the person home.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from './api.ts';
 import { parseDollars } from './deposits.ts';
 import type { CopyKey } from './i18n.ts';
@@ -48,7 +48,7 @@ export const canStart = (l: Landing, b: UsBanking): boolean =>
 /** An application on the entity the institution already has: the holder is fixed and the API needs no legal name or EIN again. */
 export const resumeBody = (): StartInput => ({ holder: 'institution' });
 
-/** Funding needs both approvals: the bank's (approved) and Kesher's review of the institution (money open). */
+/** Funding needs both approvals: the bank's (approved) and Zuz's review of the institution (money open). */
 export const canFund = (b: UsBanking): boolean => b.status === 'approved' && b.moneyOpen;
 
 /** The person who asked cannot approve; only finance staff and admins can. */

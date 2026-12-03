@@ -17,8 +17,8 @@
 // `runSend` is the deterministic body over `SendActivities`, so Temporal (ADR-002) can host it unchanged;
 // `P2pSendService` is both the activities and the HTTP-facing entry. The note is member text: stored,
 // rendered, never interpreted.
-import { applyBps, DomainError, type Currency, fromWire, isUuidShape, money, sub, toWire, type Money, type Posting } from '@kesher/domain';
-import { applyRate, type NotifyPort } from '@kesher/ports';
+import { applyBps, DomainError, type Currency, fromWire, isUuidShape, money, sub, toWire, type Money, type Posting } from '@zuz/domain';
+import { applyRate, type NotifyPort } from '@zuz/ports';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { PiiCipher } from '../crypto/pii.ts';

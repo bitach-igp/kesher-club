@@ -2,7 +2,7 @@
 // account, 23 characters, ISO 13616 mod-97) and the account-holder name as the bank knows it. The vendor
 // confirms the name against the account; this module refuses what no vendor could accept and shapes what
 // the screens show (the last four, the bank code), never the full number.
-import { ibanChecksumOk, isIsraeliIban } from '@kesher/ports';
+import { ibanChecksumOk, isIsraeliIban } from '@zuz/ports';
 
 export type PayeeProblem = 'IBAN_FORMAT' | 'IBAN_CHECKSUM' | 'NOT_ISRAELI' | 'NAME_REQUIRED' | 'NAME_TOO_LONG' | 'NAME_INVALID';
 export const NAME_MAX = 70;

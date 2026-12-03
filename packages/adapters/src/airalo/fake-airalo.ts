@@ -2,7 +2,7 @@
 // (`{ data, meta }` envelopes, form-encoded requests, Bearer tokens from /v2/token).
 // Fixtures (test only): package "israel-fail-1gb" -> 503 on order; unknown package -> 422 with
 // data.package_id; unknown ICCID -> 404. Control hooks: setRemaining(), outageRequests.
-import type { Clock } from '@kesher/ports';
+import type { Clock } from '@zuz/ports';
 
 export interface FakeAiraloOptions {
   clientId: string;

@@ -4,8 +4,8 @@
 // state machine refuses a second release. Runs every cycle; a hold is late when it is still pending
 // past its date by more than the cycle. A US institution's ACH pull (T-0617, a 'deposit' transfer) is held
 // and released the same way, into the institution's own account; a recorded deposit (T-0614) is never held.
-import type { LoadService } from '@kesher/api/wallet/loads';
-import type { Transfer, TransferService } from '@kesher/api/transfers/service';
+import type { LoadService } from '@zuz/api/wallet/loads';
+import type { Transfer, TransferService } from '@zuz/api/transfers/service';
 
 export const RELEASE_CYCLE_MS = 5 * 60_000;
 const releasable = (t: Transfer): boolean => t.kind === 'load' || t.kind === 'deposit';

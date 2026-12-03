@@ -13,8 +13,8 @@
 // fx_position at the hold's own club rate. Money drawn converts with the hold's markup, as the hold did.
 // Money given back takes its markup with it (ADR-016, T-0411): the member ends up paying exactly what the
 // cleared amount costs at the hold's rate and markup, so a hold released unspent costs nothing.
-import { applyBps, DomainError, fromWire, money, type Currency, type Money, type Posting } from '@kesher/domain';
-import { applyRate } from '@kesher/ports';
+import { applyBps, DomainError, fromWire, money, type Currency, type Money, type Posting } from '@zuz/domain';
+import { applyRate } from '@zuz/ports';
 import type { Database } from '../db.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';

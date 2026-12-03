@@ -3,8 +3,8 @@
 // the hold once; the release settles an expired hold once; a second send to the same pair does not hold;
 // ₪500 exactly, or a pair that already settled, goes straight through.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator, KycSimulator, NotifySimulator, fixedClock } from '@kesher/ports';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator, KycSimulator, NotifySimulator, fixedClock } from '@zuz/ports';
 import { InMemoryIdentityRepository } from '../auth/repository.ts';
 import { ApprovalService } from '../approvals/service.ts';
 import { AuditService } from '../audit/service.ts';

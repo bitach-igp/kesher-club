@@ -1,8 +1,8 @@
 // A new payout (T-0612, T-0625): a withdrawal to the institution's own verified account, shown masked; the form
 // asks for the amount and reference, and the payout takes a passkey step-up. Without a verified account, or
-// while a change waits for Kesher compliance, it says so and offers no form. Finance staff only.
+// while a change waits for Zuz compliance, it says so and offers no form. Finance staff only.
 import { redirect } from 'next/navigation';
-import { fromWire } from '@kesher/domain';
+import { fromWire } from '@zuz/domain';
 import { institutionApi } from '../../../src/api.ts';
 import { fmt } from '../../../src/allowances.ts';
 import { getConfig } from '../../../src/config.ts';

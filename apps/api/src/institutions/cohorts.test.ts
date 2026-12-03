@@ -4,8 +4,8 @@
 // 422; a member of another institution in the batch answers 404 and places nobody; another institution's staff get
 // 404 on Ohr's cohorts.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -25,7 +25,7 @@ const ALEPH = { name: 'Shiur Aleph 5787', startsOn: '2026-09-01', endsOn: '2027-
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Other', 'IL')`, [OHR, OTHER]);
   for (const [name, inst] of [['Maya', OHR], ['Eli', OHR], ['Noa', OTHER]] as const) {
     members[name] = uuidv7(NOW);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { PORTS, type BillingPort, type FxPort } from '@kesher/ports';
+import { money } from '@zuz/domain';
+import { PORTS, type BillingPort, type FxPort } from '@zuz/ports';
 import { SimulatorHost } from './host.ts';
 import { handle } from './server.ts';
 

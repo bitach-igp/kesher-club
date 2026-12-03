@@ -1,5 +1,5 @@
 // Console configuration (T-0608, constitution art. 6): read once through Zod, crash when missing.
-import { loadConfig } from '@kesher/domain';
+import { loadConfig } from '@zuz/domain';
 import { z } from 'zod';
 
 const schema = z.object({

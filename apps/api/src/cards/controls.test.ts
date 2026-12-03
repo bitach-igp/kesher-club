@@ -1,7 +1,7 @@
 // Card controls (T-0404, REQ-CRD-005): validation, the funder's lock, the member's refusal with a
 // reason, release, and the agent-purchases key that only the funder may set.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { applyPatch, patchedKeys, validatePatch } from './controls.ts';
 import { DEFAULT_VIRTUAL_CONTROLS } from './service.ts';
 

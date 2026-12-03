@@ -1,7 +1,7 @@
 // KYB over HTTP (T-0620, REQ-INS-011): /admin/institutions/{id}/kyb* and /admin/kyb/*, staff tokens only. Anyone on
 // staff reads a record; writes take the `compliance` role. `admin` would not do: every staff token carries it.
 // The service (T-0619) holds the rules; this file maps requests onto it.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { Approver } from '../approvals/service.ts';
 import { approvalBody } from '../admin/handlers.ts';
 import { requireStaff, staffActor } from '../admin/staff-token.ts';

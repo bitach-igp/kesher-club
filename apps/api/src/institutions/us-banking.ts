@@ -2,7 +2,7 @@
 // banking provider in one of two ways, fixed once chosen (changing it is an ops action that appends a row):
 // - `institution`: its own US entity (any legal form). The provider entity is created once, the hosted application is opened for the
 //   requesting admin's IP, and the status follows the bank's decision.
-// - `platform`: a sub-account under the platform company's entity, which Kesher ops onboard once (`usBankingPlatformEntityRef`). There
+// - `platform`: a sub-account under the platform company's entity, which Zuz ops onboard once (`usBankingPlatformEntityRef`). There
 //   is no form; the unit is approved when it exists. If the provider keeps one pooled account, the institution `sharesPlatformAccount`
 //   and has no balance or number of its own to show.
 //
@@ -12,8 +12,8 @@
 // Money features (collections T-0652, ACH funding T-0653) open only when the provider approved AND the institution's KYB allows
 // `us_banking`: `moneyOpen` says so. Names and EINs are not logged; the account is read as its last four digits and a balance.
 import { createHash } from 'node:crypto';
-import { DomainError, toWire, uuidv7 } from '@kesher/domain';
-import { InstitutionBankingError, type ApplicationStatus, type InstitutionBankingPort, type ProviderRegistry } from '@kesher/ports';
+import { DomainError, toWire, uuidv7 } from '@zuz/domain';
+import { InstitutionBankingError, type ApplicationStatus, type InstitutionBankingPort, type ProviderRegistry } from '@zuz/ports';
 import type { AuditService } from '../audit/service.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';

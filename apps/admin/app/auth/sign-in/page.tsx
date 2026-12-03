@@ -11,7 +11,7 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
   const start = `/auth/start?${new URLSearchParams({ return_to: returnTo }).toString()}`;
   return (
     <main style={{ maxWidth: 480, margin: '10vh auto', padding: 24 }}>
-      <h1>Kesher Club admin</h1>
+      <h1>Zuz admin</h1>
       <p role={reason === 'no_session' ? undefined : 'alert'}>{SIGN_IN_REASON_TEXT[reason]}</p>
       <a href={start} className="button">
         Sign in with Identity Center

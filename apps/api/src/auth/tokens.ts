@@ -3,8 +3,8 @@
 // refresh token that was already rotated, or presented from another device, revokes the family.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
-import { DomainError } from '@kesher/domain';
-import { fixedClock, type Clock } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { fixedClock, type Clock } from '@zuz/ports';
 import { SignJWT, exportJWK, generateKeyPair, importJWK, jwtVerify, type CryptoKey, type JWK } from 'jose';
 import type { Principal } from '../http.ts';
 import type { IdentityRepository, SessionFamily } from './repository.ts';

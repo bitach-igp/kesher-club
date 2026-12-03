@@ -3,7 +3,7 @@ import { eventsContract } from './events.contract.ts';
 import { EventsSimulator } from './events.simulator.ts';
 
 eventsContract('simulator', () => new EventsSimulator(), {
-  goodUrl: 'https://console.yeshiva.example/hooks/kesher',
+  goodUrl: 'https://console.yeshiva.example/hooks/zuz',
   failingUrl: 'https://console.yeshiva.example/hooks/fail',
   lastRequest: async (port) => (port as EventsSimulator).delivered.at(-1)!,
   runRetriesAfter: async (port, ms) => {

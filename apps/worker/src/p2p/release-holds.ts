@@ -3,8 +3,8 @@
 // passed, which releases the reserved money to the recipient, settles the send, records the plan's usage
 // and tells the recipient. Exactly once: the release journal and the notification are keyed by the
 // workflow id and the state machine refuses a second release.
-import { runSend, type P2pSendService } from '@kesher/api/p2p/send';
-import type { TransferService } from '@kesher/api/transfers/service';
+import { runSend, type P2pSendService } from '@zuz/api/p2p/send';
+import type { TransferService } from '@zuz/api/transfers/service';
 
 export const RELEASE_CYCLE_MS = 60_000;
 

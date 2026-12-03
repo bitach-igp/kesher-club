@@ -2,7 +2,7 @@
 // signature is stored (forensics) and answered 401 without processing. Processing is a function
 // per provider that must be idempotent; its journals use `${provider}:${eventId}` as the key, so
 // a replayed webhook, processed twice, yields exactly one journal (REQ-LED-003).
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import { HttpError, ok, route, type Handler, type HttpRequest, type ProblemBody } from '../http.ts';
 import type { InboundEvent, InboundEventStore } from './store.ts';
 import type { WebhookVerifier } from './verify.ts';

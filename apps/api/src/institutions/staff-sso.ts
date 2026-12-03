@@ -16,8 +16,8 @@
 // - Every refusal is the same 302 `#error=refused` (an IdP outage `#error=unavailable`) padded to one latency floor, with the same reads.
 //   The one write of a refusal after the claim is the consumed state. Reasons go to the closed metric `staff.sso_refused` only.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { DomainError, guarded, isUuidShape, uuidv7, type Metrics } from '@kesher/domain';
-import { OrgIdPError, type OrgIdPPort } from '@kesher/ports';
+import { DomainError, guarded, isUuidShape, uuidv7, type Metrics } from '@zuz/domain';
+import { OrgIdPError, type OrgIdPPort } from '@zuz/ports';
 import type { AuthEvent } from '../auth/passkeys.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';

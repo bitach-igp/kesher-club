@@ -6,17 +6,17 @@
 // another institution, (b) the institution comes from the per-organisation record, (d) one bad institution never starves the rest,
 // (e) the unlink clock, (f) no PII in the audit payload, (h) one list call per institution per cycle and a nightly unlinked count.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createMetrics, uuidv7 } from '@kesher/domain';
-import { fixedClock, OrgIdPError, type NotifyPort, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type OrgIdPPort } from '@kesher/ports';
-import { createRegistry } from '@kesher/api/registry';
-import { createApp, type App } from '@kesher/api/app';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import type { FeatureFlags } from '@kesher/api/billing/capabilities';
-import { dispatch } from '@kesher/api/server';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { directoryInstitutions, removalKey, StaffDeprovisioner } from '@kesher/api/institutions/staff-deprovision';
-import { putMarker } from '@kesher/api/ops/workflow-marker';
-import { StaffIdpLinks } from '@kesher/api/institutions/staff-idp-link';
+import { createMetrics, uuidv7 } from '@zuz/domain';
+import { fixedClock, OrgIdPError, type NotifyPort, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type OrgIdPPort } from '@zuz/ports';
+import { createRegistry } from '@zuz/api/registry';
+import { createApp, type App } from '@zuz/api/app';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import type { FeatureFlags } from '@zuz/api/billing/capabilities';
+import { dispatch } from '@zuz/api/server';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { directoryInstitutions, removalKey, StaffDeprovisioner } from '@zuz/api/institutions/staff-deprovision';
+import { putMarker } from '@zuz/api/ops/workflow-marker';
+import { StaffIdpLinks } from '@zuz/api/institutions/staff-idp-link';
 import { DirectoryDrift, DRIFT_REFUSAL_REASONS, DriftCycleFailed, type DirectoryDriftDeps, type DriftResult } from './directory-drift.ts';
 
 let db: TestDatabase;
@@ -101,7 +101,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   const { registry } = createRegistry('sim');
   notify = registry.resolve<NotifyPort>('notify', 'IL');
-  app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS } });
+  app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS } });
   links = new StaffIdpLinks({ db, audit: app.services.audit });
 }, 120_000);
 afterAll(async () => db.close());
@@ -321,7 +321,7 @@ describe('directory drift sweep (TST-AUTH-008, T-0791)', () => {
       expect(await job([I]).run()).toMatchObject({ failed: 0 });
       expect(await live(who(I, 'a'))).toBe(false);
       expect(await roles(who(I, 'a'))).not.toContain('org_staff');
-      // finished once: the person, still a Kesher member, signs in again; later cycles leave that session alone
+      // finished once: the person, still a Zuz member, signs in again; later cycles leave that session alone
       people['again'] = { partyId: a, access: (await app.services.tokens.issue({ partyId: a, deviceId: 'phone-2', roles: ['member'] })).accessToken };
       expect((await mine('again')).status).not.toBe(401);
       for (let i = 0; i < 3; i += 1) await job([I]).run();
@@ -357,7 +357,7 @@ describe('directory drift sweep (TST-AUTH-008, T-0791)', () => {
     const spy: NotifyPort = { ...notify, send: async (m, key) => { sent.push(key); return notify.send(m, key); } } as NotifyPort;
     const a = people[who(I, 'a')]!.partyId;
     let boom = true;
-    const dp = deprovisioner([I], { alertTo: 'ops@kesher.example', notify: spy, tokens: { revokeAll: async (p, r) => { if (boom && p === a) { boom = false; throw new Error('simulated crash'); } return app.services.tokens.revokeAll(p, r); } } });
+    const dp = deprovisioner([I], { alertTo: 'ops@zuz.example', notify: spy, tokens: { revokeAll: async (p, r) => { if (boom && p === a) { boom = false; throw new Error('simulated crash'); } return app.services.tokens.revokeAll(p, r); } } });
     await expect(job([I], { deprovision: dp }).run()).rejects.toBeInstanceOf(DriftCycleFailed);
     expect(sent).toHaveLength(0);
     await job([I], { deprovision: dp }).run();

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { purgeSsoMarkers, SSO_MARKER_KINDS, SSO_MARKER_RETENTION_MS, clearMarker, findByClaim, getMarker, getMarkers, putMarker } from './workflow-marker.ts';
 

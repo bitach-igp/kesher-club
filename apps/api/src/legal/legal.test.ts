@@ -2,7 +2,7 @@
 // agreement), consent records per party, and a re-accept requirement when a material version
 // is published. Consent is evidence: who, which version, when, from which device; never updated.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { LegalService } from './service.ts';
 

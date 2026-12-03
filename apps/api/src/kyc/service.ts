@@ -3,8 +3,8 @@
 // client token that passes through this service once and is never stored or logged (constitution
 // art. 9: no KYC images, no document data). A tier is approved for a party when any session for that
 // tier (T2 covers T1) has an approved decision; the card programme gates on that (T-0402).
-import { DomainError } from '@kesher/domain';
-import { KycError, type KycDecision, type KycPort, type KycTier } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { KycError, type KycDecision, type KycPort, type KycTier } from '@zuz/ports';
 import type { Database } from '../db.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
 import type { InboundEvent } from '../webhooks/store.ts';

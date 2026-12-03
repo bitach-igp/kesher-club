@@ -1,8 +1,8 @@
-// @kesher/api entry point (T-0021): `pnpm --filter @kesher/api start`, or the container's command.
+// @zuz/api entry point (T-0021): `pnpm --filter @zuz/api start`, or the container's command.
 // Boots the API from the environment; a configuration problem exits 1 with the names of the bad keys
 // and never their values. SIGTERM and SIGINT drain and exit 0.
 import { pathToFileURL } from 'node:url';
-import { ConfigError } from '@kesher/domain';
+import { ConfigError } from '@zuz/domain';
 import { log, main } from './main.ts';
 
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;

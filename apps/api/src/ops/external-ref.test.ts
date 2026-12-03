@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { entityOf, linkRef, refOf } from './external-ref.ts';
 

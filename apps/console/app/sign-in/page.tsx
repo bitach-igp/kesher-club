@@ -9,7 +9,7 @@ export default function SignInPage() {
     <>
       <h1>Sign in</h1>
       <div className="card">
-        <p>Use the passkey of your Kesher Club account. Your phone can sign in for this computer.</p>
+        <p>Use the passkey of your Zuz account. Your phone can sign in for this computer.</p>
         <SignIn demo={local} />
       </div>
     </>

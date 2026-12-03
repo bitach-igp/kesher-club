@@ -4,7 +4,7 @@
 // model's memory: it is never written to storage or logged. The same file holds the other end: an app opened on a request link
 // (a deep link) gives the token to `claimFromUrl`, which claims it; the request then appears in the inbox as an ordinary one.
 // Nothing here moves money; a request's note is the requester's own text, never put in the share message.
-import { format, money, toWire, type Currency } from '@kesher/domain';
+import { format, money, toWire, type Currency } from '@zuz/domain';
 import { errorIs, type KycApi, type MoneyWire, type RequestLinkApi, type RequestLinkCreated, type RequestLinkItem } from '../../src/api.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

@@ -27,7 +27,7 @@ variable "assume_role_name" {
 variable "domain" {
   description = "Environment domain; hostnames are api./jit./webhooks./admin./app./console. under it."
   type        = string
-  default     = "staging.kesher.example"
+  default     = "staging.zuz.example"
 }
 
 variable "hosted_zone_id" {

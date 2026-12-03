@@ -20,26 +20,26 @@ export function bankContract<P extends BankPort>(name: string, make: () => P, op
   describe(`BankPort contract: ${name}`, () => {
     it('maps a signed notification to its credit, the same way twice', async () => {
       const port = make();
-      const n = await opts.credit(port, 'Tuition for November KC-7M4QX2HD');
+      const n = await opts.credit(port, 'Tuition for November ZUZ-7M4QX2HD');
       const a = await port.parseWebhook(n.headers, n.rawBody);
       expect(a.eventId).toBeTruthy();
       expect(a.credit).toMatchObject({ creditId: expect.any(String), rail: expect.stringMatching(/^(masav|wire|ach)$/), bankReference: expect.any(String), valueDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
       expect(typeof a.credit.amount.minor).toBe('bigint');
       expect(a.credit.amount.minor > 0n).toBe(true);
-      expect(a.credit.remitterReference).toContain('KC-7M4QX2HD');
+      expect(a.credit.remitterReference).toContain('ZUZ-7M4QX2HD');
       expect(await port.parseWebhook(n.headers, n.rawBody)).toEqual(a);
     });
 
     it('refuses a forged notification with BAD_SIGNATURE', async () => {
       const port = make();
-      const n = await opts.credit(port, 'KC-7M4QX2HD');
+      const n = await opts.credit(port, 'ZUZ-7M4QX2HD');
       const forged = opts.forge(n);
       await expect(port.parseWebhook(forged.headers, forged.rawBody)).rejects.toMatchObject({ code: 'BAD_SIGNATURE' });
     });
 
     it('lists the credit on its value date\'s statement and on no other', async () => {
       const port = make();
-      const n = await opts.credit(port, `${'x'.repeat(200)} KC-7M4QX2HD`);
+      const n = await opts.credit(port, `${'x'.repeat(200)} ZUZ-7M4QX2HD`);
       const { credit } = await port.parseWebhook(n.headers, n.rawBody);
       expect(credit.remitterReference.length).toBeLessThanOrEqual(REMITTER_MAX);
       expect((await port.statement({ valueDate: credit.valueDate })).map((c) => c.creditId)).toContain(credit.creditId);

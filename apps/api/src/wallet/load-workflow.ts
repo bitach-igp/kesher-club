@@ -1,8 +1,8 @@
 // The load workflow (T-0764, split from loads.ts): the load constants and types, `runLoad` (the deterministic workflow body, pure over
 // `LoadActivities` so Temporal, ADR-002, can host it unchanged) and `applyVendorState`. `loads.ts` re-exports every name here; its
 // header comment tells the whole load story. Moved verbatim: no behaviour change.
-import type { Currency, Money, toWire } from '@kesher/domain';
-import { FundingError, type FundingMethod, type Load as VendorLoad } from '@kesher/ports';
+import type { Currency, Money, toWire } from '@zuz/domain';
+import { FundingError, type FundingMethod, type Load as VendorLoad } from '@zuz/ports';
 import type { Transfer } from '../transfers/service.ts';
 
 export const WALLET_FLAG = 'wallet.enabled';

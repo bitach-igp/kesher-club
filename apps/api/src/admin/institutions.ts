@@ -1,10 +1,10 @@
-// Institution onboarding (T-0924, REQ-ADM-004): Kesher admins create institutions and make signed-up
+// Institution onboarding (T-0924, REQ-ADM-004): Zuz admins create institutions and make signed-up
 // members their staff. The staff role applies at once; finance and admin move money or people, so they
 // open a staff_grant approval that a second, different admin must approve before the role lands. Every
 // change is audited against the member's party id, so Customer 360 shows it. Removal deactivates the
 // org.staff row, which every institution handler checks per request, so institution actions stop at
 // once; the org_* role leaves the member's token at their next sign-in.
-import { DomainError, isUuidShape, uuidv7 } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import type { ApprovalRequest, ApprovalService, Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { IdentityRepository } from '../auth/repository.ts';

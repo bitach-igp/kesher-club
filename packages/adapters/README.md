@@ -1,6 +1,6 @@
 # packages/adapters
 
-`@kesher/adapters` — vendor adapters behind the ports of `@kesher/ports` (constitution art. 1). One folder
+`@zuz/adapters` — vendor adapters behind the ports of `@zuz/ports` (constitution art. 1). One folder
 per vendor under `src/`; each adapter `implements` its port, passes the port's contract suite on every
 PR against an in-memory fake of the vendor API, and nightly against the vendor sandbox. App and domain
 code never import from here directly; the provider registry binds a capability to a vendor per market.
@@ -23,7 +23,7 @@ Sandbox runs: `.github/workflows/sandbox-contract.yml` runs the suites that can 
 Postmark, Expo, Crowded) nightly and on demand, each only when its Actions secrets are set. Secret names and the ports that have no
 sandbox suite yet: `docs/setup/sandbox-contracts.md`.
 
-Commands: `pnpm --filter @kesher/adapters typecheck`, `pnpm --filter @kesher/adapters test`, root `pnpm lint`.
+Commands: `pnpm --filter @zuz/adapters typecheck`, `pnpm --filter @zuz/adapters test`, root `pnpm lint`.
 
 ## stripe — `StripeBillingAdapter` (BillingPort) and `StripeFundingAdapter` (FundingPort) · T-0301
 
@@ -32,7 +32,7 @@ Flag: `billing.stripe` (wallet buttons additionally follow `billing.applePay` / 
 | Port | Stripe objects | Notes |
 |---|---|---|
 | `BillingPort` | Customers, SetupIntents, Subscriptions, invoice webhooks | `createSetupSheet` returns the SetupIntent client secret and echoes the wallet flags for the Payment Element's `wallets` option. Subscriptions carry a fixed term through `cancel_at` (10 months for the academic year) and the locked plan price inline (`price_data`); `planProducts` maps our plan codes to Stripe product ids. Pause/resume use `pause_collection`; `cancel('now')` is `DELETE`, `cancel('period_end')` is `cancel_at_period_end=true`. |
-| `FundingPort` | PaymentIntents (`card` for card/Apple Pay/Google Pay, `us_bank_account` for ACH) | ACH loads come back `on_hold` with `holdUntil` = 3 business days (`addBusinessDays` from `@kesher/ports`). RTP is refused with `UNSUPPORTED_METHOD`. A webhook whose amount differs from the load this instance created is refused. |
+| `FundingPort` | PaymentIntents (`card` for card/Apple Pay/Google Pay, `us_bank_account` for ACH) | ACH loads come back `on_hold` with `holdUntil` = 3 business days (`addBusinessDays` from `@zuz/ports`). RTP is refused with `UNSUPPORTED_METHOD`. A webhook whose amount differs from the load this instance created is refused. |
 
 Idempotency: every mutating call sends Stripe's `Idempotency-Key` header *and* goes through a local
 `IdempotencyStore`, so the same key returns the same result without a second vendor call.

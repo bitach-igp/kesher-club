@@ -86,7 +86,7 @@ describe('sharing', () => {
 
   it('keeps the share copy free of any product name or pay promise in both languages', () => {
     for (const key of Object.keys(COPY.en).filter((k) => k.startsWith('referral.')) as (keyof typeof COPY.en)[]) {
-      for (const text of [COPY.en[key], COPY.he[key]]) expect(text, key).not.toMatch(/kesher|קשר|bonus|reward|commission|earn|cash|בונוס|תגמול|עמלה|הרוו/i);
+      for (const text of [COPY.en[key], COPY.he[key]]) expect(text, key).not.toMatch(/zuz|זוז|bonus|reward|commission|earn|cash|בונוס|תגמול|עמלה|הרוו/i);
     }
   });
 });

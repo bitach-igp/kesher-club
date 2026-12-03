@@ -3,15 +3,15 @@
 // institution is a suspense case; a deposit recorded for that day that the bank never saw opens a case; a second
 // run changes nothing; with the feed off it asks the bank nothing; a bank outage fails the run.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BankError, type BankPort } from '@kesher/ports';
-import { createApp, type App } from '@kesher/api/app';
-import { createRegistry } from '@kesher/api/registry';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { paymentReference } from '@kesher/api/institutions/deposits';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { decideKyb } from '@kesher/api/test-institution';
+import { money, uuidv7 } from '@zuz/domain';
+import { BankError, type BankPort } from '@zuz/ports';
+import { createApp, type App } from '@zuz/api/app';
+import { createRegistry } from '@zuz/api/registry';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { paymentReference } from '@zuz/api/institutions/deposits';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { decideKyb } from '@zuz/api/test-institution';
 import { DepositReconcileJob } from './deposit-reconcile.ts';
 
 let db: TestDatabase;
@@ -25,7 +25,7 @@ const job = (a = app) => new DepositReconcileJob(a.services.deposits, () => host
 beforeAll(async () => {
   db = await createTestDatabase();
   host = createRegistry('sim').simulators;
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'institutions.deposits': true, 'institutions.bankFeed': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'institutions.deposits': true, 'institutions.bankFeed': true }) });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [INST]);
   await decideKyb(db, INST);
 }, 60_000);
@@ -57,7 +57,7 @@ describe('the daily deposit reconciliation (T-0618, TST-INS-007)', () => {
   });
 
   it('with the feed off it asks the bank nothing; a bank outage fails the run, so the scheduler retries it', async () => {
-    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'institutions.deposits': true }) });
+    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'institutions.deposits': true }) });
     const asked: string[] = [];
     const spy: BankPort = { parseWebhook: () => Promise.reject(new Error('unused')), statement: async (i) => (asked.push(i.valueDate), []) };
     expect(await new DepositReconcileJob(off.services.deposits, () => spy, 'bank').run(NOW)).toMatchObject({ skipped: 'feed_off', credits: 0 });

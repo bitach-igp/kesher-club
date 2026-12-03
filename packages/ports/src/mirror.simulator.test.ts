@@ -1,7 +1,7 @@
 // T-0718 (TST-WAL-003, TST-LED-003): the mirror simulator passes the MirrorPort contract, and its fixtures do what its
 // header says.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { mirrorContract } from './mirror.contract.ts';
 import { isMirrorPort, MirrorError, mirrorItemResult } from './mirror.ts';
 import { MirrorSimulator } from './mirror.simulator.ts';
@@ -28,7 +28,7 @@ mirrorContract('simulator', () => new MirrorSimulator({ pageSize: 2 }), {
   outage: (sim, on) => sim.outage(on),
 });
 
-const leg = (key: string, over: Record<string, unknown> = {}) => ({ direction: 'from_checking' as const, accountRef: 'acct_m1', amount: money(100n, 'USD'), memo: 'KC-x', idempotencyKey: key, ...over });
+const leg = (key: string, over: Record<string, unknown> = {}) => ({ direction: 'from_checking' as const, accountRef: 'acct_m1', amount: money(100n, 'USD'), memo: 'ZUZ-x', idempotencyKey: key, ...over });
 
 describe('MirrorSimulator', () => {
   it('is found as an optional capability by its methods, and other ports are not', () => {
@@ -64,7 +64,7 @@ describe('MirrorSimulator', () => {
     sim.openAccount('acct_m2', 500n);
     sim.setHold('acct_m2', 400n);
     expect(await sim.accountBalance('acct_m2')).toMatchObject({ balance: 500n, hold: 400n, available: 100n });
-    const [r] = await sim.bookBatch([leg('key-leg-0001', { accountRef: 'acct_m2', direction: 'to_checking', amount: money(200n, 'USD'), memo: 'KC-hold' })], CHAPTER);
+    const [r] = await sim.bookBatch([leg('key-leg-0001', { accountRef: 'acct_m2', direction: 'to_checking', amount: money(200n, 'USD'), memo: 'ZUZ-hold' })], CHAPTER);
     expect(r).toMatchObject({ status: 'refused', reasonCode: 'INSUFFICIENT_FUNDS' });
   });
 

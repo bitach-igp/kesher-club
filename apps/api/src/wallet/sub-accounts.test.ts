@@ -2,8 +2,8 @@
 // stated purpose from a configured list (no default), behind `wallet.subAccounts`, for an eligible member with owner details or an
 // invitation, once per member and purpose. Over the MemberSubAccountSimulator and PGlite; the port is spied on to count calls.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { DomainError, uuidv7 } from '@kesher/domain';
-import { MemberSubAccountError, MemberSubAccountSimulator, type EnsureSubAccountInput } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import { MemberSubAccountError, MemberSubAccountSimulator, type EnsureSubAccountInput } from '@zuz/ports';
 import { StaticFlags } from '../billing/capabilities.ts';
 import type { SqlClient } from '../db.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';

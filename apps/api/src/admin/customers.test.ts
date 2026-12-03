@@ -4,8 +4,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { InMemoryIdentityRepository } from '../auth/repository.ts';
 import { createApp, type App } from '../app.ts';
@@ -37,7 +37,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', identity, staffJwks: [jwk], clock: () => NOW });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', identity, staffJwks: [jwk], clock: () => NOW });
   const s = app.services;
 
   await identity.createUser({ partyId: noa, phone: NOA_PHONE, status: 'active', roles: ['member'], createdAt: T0.toISOString() });
@@ -51,7 +51,7 @@ beforeAll(async () => {
   await db.query(`insert into org.invite (id, idempotency_key, member_id, channel, recipient_hash, token_hash, status, sent_at, expires_at) values ($1, 'inv-1', $2, 'email', $3, 'tok-1', 'accepted', $4, $5)`, [uuidv7(T0), memberRow, createHash('sha256').update('noa@example.com').digest('base64url'), T0, NOW]);
 
   // Billing: Dana funds Noa's club membership.
-  await s.plans.ensurePlan('club', 'Kesher Club');
+  await s.plans.ensurePlan('club', 'Zuz');
   await s.plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
   await s.memberships.create({ idempotencyKey: 'm-noa', memberPartyId: noa, funderPartyId: dana, funderEmail: 'dana@example.com', planCode: 'club' }, T0);
 

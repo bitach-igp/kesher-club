@@ -4,7 +4,7 @@
 // every row, so a statement reconciles by construction and the next month opens where this one closed. The same rows
 // download as CSV or XLSX in the base64 envelope the collections export uses. Descriptions are text people typed:
 // data in a cell, neutralised against spreadsheet formulas in the CSV, inline strings in the XLSX.
-import { DomainError, format, money, toWire, type Currency, type Money } from '@kesher/domain';
+import { DomainError, format, money, toWire, type Currency, type Money } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import { ok, requireRole, route, type Handler } from '../http.ts';
 import type { AccountService } from '../ledger/accounts.ts';
@@ -102,7 +102,7 @@ export function statementCsv(s: Statement): string {
 export function statementFile(s: Statement, fmt: 'csv' | 'xlsx') {
   const bytes = fmt === 'csv' ? new TextEncoder().encode(statementCsv(s)) : xlsx(s.month, statementCells(s));
   return {
-    filename: `kesher-statement-${s.institutionId.slice(0, 8)}-${s.month}-${s.currency}.${fmt}`,
+    filename: `zuz-statement-${s.institutionId.slice(0, 8)}-${s.month}-${s.currency}.${fmt}`,
     contentType: fmt === 'csv' ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     base64: Buffer.from(bytes).toString('base64'),
     rows: s.rows.length,

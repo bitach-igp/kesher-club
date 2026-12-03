@@ -5,8 +5,8 @@
 //   POST /v2/orders/topups (package_id, iccid)                -> then usage
 // Airalo has no idempotency header, so mutating calls are guarded by a local IdempotencyStore keyed
 // by the workflow's key (also sent as the order `description` for reconciliation). No retries here.
-import type { Currency } from '@kesher/domain';
-import { type Clock, EsimError, type EsimOrder, type EsimPackage, type EsimPort, type EsimUsage, IdempotencyStore } from '@kesher/ports';
+import type { Currency } from '@zuz/domain';
+import { type Clock, EsimError, type EsimOrder, type EsimPackage, type EsimPort, type EsimUsage, IdempotencyStore } from '@zuz/ports';
 import { isRecord, str } from '../json.ts';
 import { AiraloApiError, AiraloClient, AiraloTransportError, num } from './client.ts';
 import { decimalToMinor } from './money.ts';

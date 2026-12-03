@@ -13,7 +13,7 @@ orgIdPContract('simulator', () => new OrgIdPSimulator(), {
 describe('OrgIdPSimulator start recording (T-1141)', () => {
   it('records prompt and maxAge exactly as given, reflects them in the URL, and records nothing extra when they are absent', async () => {
     const sim = new OrgIdPSimulator();
-    const redirectUri = 'https://console.kesher.example/sso/callback';
+    const redirectUri = 'https://console.zuz.example/sso/callback';
     const a = await sim.startSso('org_yeshiva_a', { state: 's-link', redirectUri, prompt: 'login', maxAge: 0 });
     const b = await sim.startSso('org_yeshiva_a', { state: 's-plain', redirectUri });
     expect(sim.starts).toEqual([

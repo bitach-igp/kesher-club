@@ -2,7 +2,7 @@
 // allowance:{schedule}:{date}; a rerun on the same date makes no second payment. TST-INS-004 at
 // the workflow boundary: a run over ₪5,000 waits for a second finance approver.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { AccountService } from '../../ledger/accounts.ts';
 import { PostgresLedger } from '../../ledger/post.ts';
 import { ApprovalService } from '../../approvals/service.ts';

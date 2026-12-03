@@ -1,7 +1,7 @@
 // Framework-agnostic HTTP core for the API. Handlers are pure async functions over a small request
 // shape so every module is unit-testable without sockets, and the NestJS (ADR-001) binding is one
 // adapter file. Errors become RFC 9457 problem+json through DomainError (packages/domain).
-import { DomainError, ERROR_CODES } from '@kesher/domain';
+import { DomainError, ERROR_CODES } from '@zuz/domain';
 
 export interface Principal {
   /** `staff` for admin-console tokens (ADR-013); absent or `member` for member tokens. */

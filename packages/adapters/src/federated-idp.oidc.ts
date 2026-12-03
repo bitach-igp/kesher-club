@@ -4,7 +4,7 @@
 // the one JWKS refetch on an unknown `kid` is key rotation handling, not a retry of a failed call.
 // Tokens, codes, client secrets and emails never appear in error messages or logs.
 import { createLocalJWKSet, errors as joseErrors, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
-import { type Clock, FederatedIdPError, type FederatedAuthorization, type FederatedIdentity, type FederatedIdPPort, type FederatedProvider, IdempotencyStore } from '@kesher/ports';
+import { type Clock, FederatedIdPError, type FederatedAuthorization, type FederatedIdentity, type FederatedIdPPort, type FederatedProvider, IdempotencyStore } from '@zuz/ports';
 
 export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 

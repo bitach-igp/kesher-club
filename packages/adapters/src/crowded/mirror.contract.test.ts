@@ -3,9 +3,9 @@
 // DUPLICATE_PAYMENT read back never booked twice, v4 wire keys scoped to the chapter, read-back by memo, feeds read whole, bigint to
 // 2^53 and past. All names, emails and mobiles are made up (example.test, 555 numbers).
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { MirrorError, type MirrorBalance, type MirrorLeg, type MirrorLegResult, type MirrorMovement, type MirrorPayment, type MirrorPort, type MirrorReadBack } from '@kesher/ports';
-import { mirrorContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { MirrorError, type MirrorBalance, type MirrorLeg, type MirrorLegResult, type MirrorMovement, type MirrorPayment, type MirrorPort, type MirrorReadBack } from '@zuz/ports';
+import { mirrorContract } from '@zuz/ports/contracts';
 import { bookWireKey, listBookPayments } from './book.ts';
 import { CrowdedClient } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';
@@ -122,7 +122,7 @@ mirrorContract('crowded mirror (fake)', make, {
 
 // ---- what Crowded adds -------------------------------------------------------------------------------------------------
 
-const leg = (key: string, ref: string, over: Partial<MirrorLeg> = {}): MirrorLeg => ({ direction: 'from_checking', accountRef: ref, amount: money(2_500n, 'USD'), memo: `KC-${key}`, idempotencyKey: key, ...over });
+const leg = (key: string, ref: string, over: Partial<MirrorLeg> = {}): MirrorLeg => ({ direction: 'from_checking', accountRef: ref, amount: money(2_500n, 'USD'), memo: `ZUZ-${key}`, idempotencyKey: key, ...over });
 const posts = (h: H) => h.fake.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/payments'));
 const collect = async <T>(it: AsyncIterable<T>): Promise<T[]> => {
   const out: T[] = [];
@@ -190,7 +190,7 @@ describe('CrowdedMirror over the fake (T-0719)', () => {
     expect(await bal()).toBe(12_500n);
     expect(h.fake.bookPaymentIds(h.chapterId)).toHaveLength(1);
     // A reused key whose memo is not the first one cannot be read back by it: unknown, never booked or refused.
-    const [odd] = await h.mirror.bookBatch([leg('key-leg-0001', ref, { memo: 'KC-other-memo' })], h.chapterId);
+    const [odd] = await h.mirror.bookBatch([leg('key-leg-0001', ref, { memo: 'ZUZ-other-memo' })], h.chapterId);
     expect(odd?.status).toBe('unknown');
     expect(await bal()).toBe(12_500n);
   });
@@ -200,7 +200,7 @@ describe('CrowdedMirror over the fake (T-0719)', () => {
     h.tap.after = (method, _path, res) => (method === 'POST' ? json(200, { data: { surprise: true } }) : res);
     await expect(h.mirror.bookBatch([leg('key-leg-0001', ref)], h.chapterId)).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN' });
     delete h.tap.after;
-    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-leg-0001', accountRef: ref, direction: 'from_checking', amount: money(2_500n, 'USD') })).toMatchObject({ status: 'found', result: { status: 'booked', leg: { accountRef: ref, amount: money(2_500n, 'USD') } } });
+    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-leg-0001', accountRef: ref, direction: 'from_checking', amount: money(2_500n, 'USD') })).toMatchObject({ status: 'found', result: { status: 'booked', leg: { accountRef: ref, amount: money(2_500n, 'USD') } } });
     h.tap.after = (method, _path, res) => (method === 'POST' ? json(503, { message: 'Unavailable' }) : res);
     await expect(h.mirror.bookBatch([leg('key-leg-0001', ref)], h.chapterId)).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN' });
     delete h.tap.after;
@@ -219,14 +219,14 @@ describe('CrowdedMirror over the fake (T-0719)', () => {
     expect((err as MirrorError).code).toBe('VALIDATION_FAILED');
     expect((err as MirrorError).message).not.toMatch(/\d{5}|@|sarah/i);
     h.tap.before = () => json(503, { message: 'Account 000123456789 is down' });
-    const read = await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-x' }).catch((e: unknown) => e);
+    const read = await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-x' }).catch((e: unknown) => e);
     expect((read as MirrorError).code).toBe('PROVIDER_UNAVAILABLE');
     expect((read as MirrorError).message).not.toMatch(/\d{5}/);
   });
 
   it('sends our memo as the description and nothing else of the leg; keys are v4 UUIDs, stable per key, and scoped to the chapter', async () => {
     const { h, ref } = await setup();
-    const memo = `KC-${'x'.repeat(77)}`;
+    const memo = `ZUZ-${'x'.repeat(76)}`;
     await h.mirror.bookBatch([leg('key-leg-0001', ref, { memo })], h.chapterId);
     const item = (posts(h)[0]!.body as { data: { type: string; payments: Record<string, unknown>[] } }).data;
     expect(item.type).toBe('book');
@@ -265,20 +265,20 @@ describe('CrowdedMirror over the fake (T-0719)', () => {
     expect(r?.status).toBe('unknown');
     expect(r?.paymentRef).toBeTruthy();
     delete h.tap.before;
-    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'booked', paymentRef: r?.paymentRef } });
+    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'booked', paymentRef: r?.paymentRef } });
     expect(await bal()).toBe(12_500n);
   });
 
   it('a read-back of a failed payment takes the reason the row carries, else PAYMENT_FAILED', async () => {
     const { h, ref } = await setup();
     await h.mirror.bookBatch([leg('key-leg-0001', ref, { amount: money(99_999n, 'USD') })], h.chapterId);
-    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'refused', reasonCode: 'INSUFFICIENT_FUNDS' } });
+    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'refused', reasonCode: 'INSUFFICIENT_FUNDS' } });
     h.tap.after = async (method, _path, res) => {
       if (method !== 'GET') return res;
       const text = (await res.text()).replaceAll('"reasonCode":"InsufficientFunds",', '');
       return new Response(text, { status: res.status, headers: res.headers });
     };
-    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'refused', reasonCode: 'PAYMENT_FAILED' } });
+    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'refused', reasonCode: 'PAYMENT_FAILED' } });
   });
 
   it('movements read the transactions feed, keep bookTransaction rows, two per payment, and a later-page outage throws with nothing yielded', async () => {
@@ -317,7 +317,7 @@ describe('CrowdedMirror over the fake (T-0719)', () => {
     const { h, ref } = await setup();
     await h.mirror.bookBatch(Array.from({ length: 5 }, (_, i) => leg(`key-leg-${String(i).padStart(4, '0')}`, ref, { amount: money(BigInt(100 + i), 'USD') })), h.chapterId);
     const rows = await collect(h.mirror.payments({ chapterRef: h.chapterId, from: new Date('2026-01-01T00:00:00Z'), to: new Date('2027-01-01T00:00:00Z') }));
-    expect(rows.map((r) => r.memo)).toEqual([0, 1, 2, 3, 4].map((i) => `KC-key-leg-${String(i).padStart(4, '0')}`));
+    expect(rows.map((r) => r.memo)).toEqual([0, 1, 2, 3, 4].map((i) => `ZUZ-key-leg-${String(i).padStart(4, '0')}`));
     expect(rows[0]).toMatchObject({ sourceAccountRef: h.chapterId, destinationAccountRef: ref, status: 'sent' });
     let pages = 0;
     h.tap.before = (method, path) => (method === 'GET' && path.endsWith('/payments') && ++pages === 2 ? json(503, {}) : undefined);
@@ -355,9 +355,9 @@ describe('readBack and the book list (T-0735, TST-WAL-003, TST-LED-003)', () => 
   it('does not assume newest-first: an old row ahead of the match does not end the walk', async () => {
     for (const order of ['newest', 'oldest', 'interleaved'] as const) {
       const { h } = await twoPayments(order);
-      const r = await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-new-0003', since: hours(1) });
+      const r = await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-new-0003', since: hours(1) });
       expect(r, order).toMatchObject({ status: 'found', result: { status: 'booked' } });
-      expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-old-0001', since: hours(1) }), order).toEqual({ status: 'not_found' });
+      expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-old-0001', since: hours(1) }), order).toEqual({ status: 'not_found' });
     }
   });
 
@@ -372,8 +372,8 @@ describe('readBack and the book list (T-0735, TST-WAL-003, TST-LED-003)', () => 
     for await (const _ of listBookPayments(h.client, h.chapterId, { state })) void _;
     expect(state.truncated).toBe(true);
     // A match on the first page is still found; a miss that could hide behind the cut is not "not_found".
-    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-new-0003' })).toMatchObject({ status: 'found' });
-    await expect(h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-nothing-here' })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-new-0003' })).toMatchObject({ status: 'found' });
+    await expect(h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-nothing-here' })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
   });
 
   it('scans a bounded number of pages: a match on page 24 is past the cap of 20, with or without since', async () => {
@@ -383,10 +383,10 @@ describe('readBack and the book list (T-0735, TST-WAL-003, TST-LED-003)', () => 
       await h.mirror.bookBatch(Array.from({ length: 8 }, (_, j) => leg(`key-bulk-${String(i + j).padStart(4, '0')}`, ref, { direction: 'to_checking', amount: money(100n, 'USD') })), h.chapterId);
     }
     // 48 rows at 2 a page: the first booked is on page 24, the newest on page 1.
-    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-bulk-0047' })).toMatchObject({ status: 'found' });
+    expect(await h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-bulk-0047' })).toMatchObject({ status: 'found' });
     expect(READBACK_MAX_PAGES).toBe(20);
     for (const since of [undefined, new Date('2020-01-01T00:00:00Z')]) {
-      await expect(h.mirror.readBack({ chapterRef: h.chapterId, memo: 'KC-key-bulk-0000', ...(since ? { since } : {}) })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      await expect(h.mirror.readBack({ chapterRef: h.chapterId, memo: 'ZUZ-key-bulk-0000', ...(since ? { since } : {}) })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
     }
     const gets = h.fake.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/payments')).length;
     expect(gets).toBeLessThan(3 * 21 + 3);
@@ -397,7 +397,7 @@ describe('readBack and the book list (T-0735, TST-WAL-003, TST-LED-003)', () => 
   it('payments does not stop at the first old row: an oldest-first list still yields the window', async () => {
     const { h } = await twoPayments('oldest');
     const rows = await collect(h.mirror.payments({ chapterRef: h.chapterId, from: hours(1), to: hours(5) }));
-    expect(rows.map((r) => r.memo).sort()).toEqual(['KC-key-new-0001', 'KC-key-new-0002', 'KC-key-new-0003']);
+    expect(rows.map((r) => r.memo).sort()).toEqual(['ZUZ-key-new-0001', 'ZUZ-key-new-0002', 'ZUZ-key-new-0003']);
   });
 
   it('a list that ends on its own is not truncated', async () => {

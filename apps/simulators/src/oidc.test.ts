@@ -90,7 +90,7 @@ describe('simulator OIDC issuer (T-0919)', () => {
     const bad = await token({ grant_type: 'authorization_code', code: back.searchParams.get('code')!, redirect_uri: redirectUri, client_id: LOCAL_CLIENT.id, client_secret: 'guess' });
     expect(await bad.json()).toMatchObject({ error: 'invalid_client' });
 
-    const offMachine = await fetch(authorizationUrl({ authorizationEndpoint: `${issuer}/authorize`, clientId: LOCAL_CLIENT.id, redirectUri: 'https://admin.kesher.example/auth/callback', state: 's', nonce: 'n' }));
+    const offMachine = await fetch(authorizationUrl({ authorizationEndpoint: `${issuer}/authorize`, clientId: LOCAL_CLIENT.id, redirectUri: 'https://admin.zuz.example/auth/callback', state: 's', nonce: 'n' }));
     expect(offMachine.status).toBe(400);
 
     const oidc = await OidcIssuer.create();

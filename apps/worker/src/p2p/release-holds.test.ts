@@ -2,25 +2,25 @@
 // hours pass, settles it once when they have, however often it runs, tells the recipient once, and
 // skips a hold the sender cancelled. A failing release is reported and does not stop the rest.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator, KycSimulator, NotifySimulator, fixedClock } from '@kesher/ports';
-import { InMemoryIdentityRepository } from '@kesher/api/auth/repository';
-import { ApprovalService } from '@kesher/api/approvals/service';
-import { AuditService } from '@kesher/api/audit/service';
-import { DEFAULT_FX_MARKUP_BPS } from '@kesher/api/billing/plans';
-import { RateService } from '@kesher/api/fx/rates';
-import { PreferenceService } from '@kesher/api/me/preferences';
-import { EntitlementService } from '@kesher/api/billing/entitlements';
-import { MembershipService } from '@kesher/api/billing/memberships';
-import { PlanService } from '@kesher/api/billing/plans';
-import { KycService } from '@kesher/api/kyc/service';
-import { AccountService } from '@kesher/api/ledger/accounts';
-import { PostgresLedger } from '@kesher/api/ledger/post';
-import { HOLD_MS, P2pHoldService, releaseKey } from '@kesher/api/p2p/holds';
-import { P2pLimitService } from '@kesher/api/p2p/limits';
-import { P2pSendService, runSend } from '@kesher/api/p2p/send';
-import { TransferService } from '@kesher/api/transfers/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator, KycSimulator, NotifySimulator, fixedClock } from '@zuz/ports';
+import { InMemoryIdentityRepository } from '@zuz/api/auth/repository';
+import { ApprovalService } from '@zuz/api/approvals/service';
+import { AuditService } from '@zuz/api/audit/service';
+import { DEFAULT_FX_MARKUP_BPS } from '@zuz/api/billing/plans';
+import { RateService } from '@zuz/api/fx/rates';
+import { PreferenceService } from '@zuz/api/me/preferences';
+import { EntitlementService } from '@zuz/api/billing/entitlements';
+import { MembershipService } from '@zuz/api/billing/memberships';
+import { PlanService } from '@zuz/api/billing/plans';
+import { KycService } from '@zuz/api/kyc/service';
+import { AccountService } from '@zuz/api/ledger/accounts';
+import { PostgresLedger } from '@zuz/api/ledger/post';
+import { HOLD_MS, P2pHoldService, releaseKey } from '@zuz/api/p2p/holds';
+import { P2pLimitService } from '@zuz/api/p2p/limits';
+import { P2pSendService, runSend } from '@zuz/api/p2p/send';
+import { TransferService } from '@zuz/api/transfers/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { P2pReleaseHoldsJob } from './release-holds.ts';
 
 let db: TestDatabase;

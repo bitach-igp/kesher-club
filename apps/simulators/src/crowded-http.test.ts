@@ -1,7 +1,7 @@
 // TST-INS-022 TST-INS-023 TST-INS-024 TST-INS-025 Crowded over HTTP (T-0660). FakeCrowded is served under /crowded/api/v1 with Crowded's shapes
 // (bearer auth, the `data` envelope, paging with meta.pagination, a 201 whose status is Rejected, the webhook management endpoints the registration
 // script uses), and the simulator signs and POSTs batched webhooks to the registered URL: HMAC-SHA256 over the exact bytes it sends, at least once,
-// optionally newest first. The adapter's client, fake and verifier come from the @kesher/adapters package (a devDependency of this one).
+// optionally newest first. The adapter's client, fake and verifier come from the @zuz/adapters package (a devDependency of this one).
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CrowdedClient, FakeCrowded, computeCrowdedSignature, verifyCrowdedSignature } from '@kesher/adapters';
+import { CrowdedClient, FakeCrowded, computeCrowdedSignature, verifyCrowdedSignature } from '@zuz/adapters';
 import { CrowdedHttpSimulator, MAX_DELIVERY_ATTEMPTS, WEBHOOK_EVENT_TYPES, type CrowdedBackend } from './crowded-http.ts';
 import { SimulatorHost } from './host.ts';
 import { createServer, handle } from './server.ts';
@@ -104,7 +104,7 @@ async function pendingAch(): Promise<string> {
   await crowded.decide(id);
   fake.fund(id, 1_000_000n);
   const r = await api('POST', `/chapters/${id}/payments`, {
-    data: { type: 'achCounterparty', payments: [{ counterpartyId: 'cp_kesher', amount: wire(50_000n), description: 'KESHER', addenda: 'KC-TEST', sameDay: false, applyFee: true, idempotencyKey: randomUUID() }] },
+    data: { type: 'achCounterparty', payments: [{ counterpartyId: 'cp_zuz', amount: wire(50_000n), description: 'ZUZ', addenda: 'ZUZ-TEST', sameDay: false, applyFee: true, idempotencyKey: randomUUID() }] },
   });
   expect(r.status).toBe(201);
   return `${id}:${r.json!.data.id}`;
@@ -166,7 +166,7 @@ describe('the API under /crowded/api/v1 (T-0660)', () => {
   it('passes a 201 whose status is Rejected through as it is', async () => {
     const id = await chapter('Rejecting School');
     await crowded.decide(id);
-    const r = await api('POST', `/chapters/${id}/payments`, { data: { type: 'achCounterparty', payments: [{ counterpartyId: 'ach_rejected_201_x', amount: wire(50_000n), addenda: 'KC-REJ', idempotencyKey: randomUUID() }] } });
+    const r = await api('POST', `/chapters/${id}/payments`, { data: { type: 'achCounterparty', payments: [{ counterpartyId: 'ach_rejected_201_x', amount: wire(50_000n), addenda: 'ZUZ-REJ', idempotencyKey: randomUUID() }] } });
     expect(r.status).toBe(201);
     expect(r.json!.data).toMatchObject({ method: 'ach', status: 'Rejected' });
   });
@@ -182,7 +182,7 @@ describe('the API under /crowded/api/v1 (T-0660)', () => {
 
 describe('webhook management, as the script uses it (T-0660)', () => {
   it('creates a registration (our secret, shown once), lists and reads it without the secret, and deletes it', async () => {
-    const made = await api('POST', '/webhooks', { url: 'http://localhost:3999/webhooks/crowded', events: ['finance.application.approved'], deliveryMode: 'at_least_once', description: 'Kesher receiver', secret: SECRET });
+    const made = await api('POST', '/webhooks', { url: 'http://localhost:3999/webhooks/crowded', events: ['finance.application.approved'], deliveryMode: 'at_least_once', description: 'Zuz receiver', secret: SECRET });
     expect(made.status).toBe(201);
     expect(made.json!.data).toMatchObject({ url: 'http://localhost:3999/webhooks/crowded', events: ['finance.application.approved'], deliveryMode: 'at_least_once', isActive: true, hasAuthorizationHeader: false, secret: SECRET });
     const id = String(made.json!.data.id);

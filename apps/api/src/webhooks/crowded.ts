@@ -12,9 +12,9 @@
 // application, T-0652 collected payments, T-0653 ACH). An older event arriving after a newer one therefore changes nothing:
 // both re-read the same current state. Event bodies are untrusted text: stored as JSON, never interpreted.
 import { createHash } from 'node:crypto';
-import { crowdedHeaderValue, crowdedRef, CROWDED_SIGNATURE_HEADER, verifyCrowdedSignature } from '@kesher/adapters';
-import { DomainError } from '@kesher/domain';
-import { subAccountRef, type AchStatus, type ApplicationStatus, type InstitutionBankingPort } from '@kesher/ports';
+import { crowdedHeaderValue, crowdedRef, CROWDED_SIGNATURE_HEADER, verifyCrowdedSignature } from '@zuz/adapters';
+import { DomainError } from '@zuz/domain';
+import { subAccountRef, type AchStatus, type ApplicationStatus, type InstitutionBankingPort } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { SUBACCOUNT_REF } from '../wallet/sub-accounts.ts';

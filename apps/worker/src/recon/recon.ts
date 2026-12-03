@@ -2,9 +2,9 @@
 // external ref and open an ops case for any break before 06:00 Israel time. The partner's record
 // is the system of record (constitution art. 2); our ledger is the shadow that must reach zero
 // breaks. Breaks are never auto-corrected.
-import { uuidv7, type Currency, type Money } from '@kesher/domain';
-import type { Database } from '@kesher/api/db';
-import { openCase } from '@kesher/api/ops/cases';
+import { uuidv7, type Currency, type Money } from '@zuz/domain';
+import type { Database } from '@zuz/api/db';
+import { openCase } from '@zuz/api/ops/cases';
 import { businessDayWindow } from './statement-source.ts';
 
 export interface PartnerTransaction {

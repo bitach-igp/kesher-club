@@ -3,7 +3,7 @@
 // lands at Home; a 409 reads the invite again to say expired or accepted; a declined card stays on the invite with a
 // sentence; an unknown link reads as invalid; no token is invalid without a call.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { FunderApi, FunderInvitePreview } from '../../src/api.ts';
 import { createJoinModel } from './join.model.ts';
 

@@ -1,6 +1,6 @@
 ---
 name: club-openapi
-description: Add or change an endpoint in contracts/openapi.yaml for Kesher Club with operationId, problem+json errors, the idempotency rule, bigint-safe Money, and an MCP tool entry when an agent scope is given. Use whenever an API path, request or response schema changes.
+description: Add or change an endpoint in contracts/openapi.yaml for Zuz with operationId, problem+json errors, the idempotency rule, bigint-safe Money, and an MCP tool entry when an agent scope is given. Use whenever an API path, request or response schema changes.
 ---
 
 # Club OpenAPI

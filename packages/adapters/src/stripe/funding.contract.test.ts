@@ -1,8 +1,8 @@
 // StripeFundingAdapter passes fundingContract against the fake Stripe (T-0301, REQ-WAL-002/003).
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { fundingContract, fundingStatementContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { fundingContract, fundingStatementContract } from '@zuz/ports/contracts';
 import { FakeStripe } from './fake-stripe.ts';
 import { StripeFundingAdapter } from './funding.ts';
 

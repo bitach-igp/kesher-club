@@ -3,7 +3,7 @@
 // or not, because no API serves it yet (REQ-INS-005 lets staff see it only with consent; that screen comes
 // with its own API). The export arrives as a base64 envelope and leaves as the exact bytes the API wrote.
 // Billing (T-0629): finance bills a fee to every active member; the amount and the due date are checked first.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from './api.ts';
 import { parseShekels } from './payouts.ts';
 

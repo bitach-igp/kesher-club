@@ -3,7 +3,7 @@
 // about the last name is stored, so a lookup (T-0530) can name a recipient without identifying a stranger.
 // Both parts are personal data (class P1): sealed by the PII cipher under their column's name, never written
 // or logged in plaintext. The member's own text: shown as text, never interpreted. Bearer only.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { PiiCipher } from '../crypto/pii.ts';
 import type { Database } from '../db.ts';
 import { ok, requirePrincipal, route, type Handler } from '../http.ts';

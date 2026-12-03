@@ -2,7 +2,7 @@
 // Holds a signing key pair, serves its JWKS, exchanges codes of the form `ok:<subject>[:relay][:nonce=<n>]`
 // for a signed id_token, answers `outage` with 503 and anything else with 400 invalid_grant. Test-only.
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from 'jose';
-import type { Clock } from '@kesher/ports';
+import type { Clock } from '@zuz/ports';
 import type { FetchLike } from './federated-idp.oidc.ts';
 
 export interface FakeIdPOptions {
@@ -111,7 +111,7 @@ import { AppleFederatedIdPAdapter, APPLE_ENDPOINTS } from './apple/apple.ts';
 import { GoogleFederatedIdPAdapter, GOOGLE_ENDPOINTS } from './google/google.ts';
 import { FederatedIdPRouter } from './federated-idp.oidc.ts';
 
-export const APPLE_TEST_CLIENT = { clientId: 'club.kesher.app', teamId: 'TEAM123456', keyId: 'KEY1234567' };
+export const APPLE_TEST_CLIENT = { clientId: 'com.zuzime.app', teamId: 'TEAM123456', keyId: 'KEY1234567' };
 export const GOOGLE_TEST_CLIENT = { clientId: '1234.apps.googleusercontent.com', clientSecret: 'test-google-secret' };
 
 export async function appleTestKeyPem(): Promise<{ pem: string; publicKey: CryptoKey }> {

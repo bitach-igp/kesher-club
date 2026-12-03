@@ -20,7 +20,7 @@
 // An ambassador sees counts only: sign-ups, how many of them hold an approved T1 (or higher) identity check, and how many have a
 // settled P2P send of their own. Never a referred person's name, phone, amount or id. Behind `growth.referral`.
 import { randomBytes } from 'node:crypto';
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database, SqlClient } from '../db.ts';

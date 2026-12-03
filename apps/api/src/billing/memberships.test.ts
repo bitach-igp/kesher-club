@@ -2,9 +2,9 @@
 // needs a fresh step-up and the flag; the member is the caller or someone who accepted the caller's invite; a key is its caller's;
 // the plan and term are checked before the billing vendor hears of it; and a member's existing membership is not displaced.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice, type BillingPort } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice, type BillingPort } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -47,7 +47,7 @@ const memberships = async (memberParty: string) => (await db.query(`select 1 fro
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
-  const base = { db, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW };
+  const base = { db, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW };
   app = createApp({ ...base, registry: host.registry, flags: new StaticFlags(undefined, { 'billing.stripe': true }) });
   billing = host.registry.resolve<BillingPort>('billing', 'US');
   const offHost = new SimulatorHost();

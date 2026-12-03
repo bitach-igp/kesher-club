@@ -1,7 +1,7 @@
 // TST-AUTH-001 (OTP half): register with a phone number verified by a 6-digit OTP, 5-minute expiry,
 // 5 attempts, then enrol a passkey (see passkeys.test.ts for the second half).
 import { describe, expect, it } from 'vitest';
-import { AuthSimulator, SIM_OTP_CODE, SIM_OTP_OUTAGE_PHONE, fixedClock, type AdvanceableClock } from '@kesher/ports';
+import { AuthSimulator, SIM_OTP_CODE, SIM_OTP_OUTAGE_PHONE, fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { InMemoryIdentityRepository } from './repository.ts';
 import { OtpService } from './otp.ts';
 

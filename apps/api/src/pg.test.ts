@@ -4,7 +4,7 @@
 // that keeps commit and rollback unambiguous.
 import type { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { isPgError, PG } from './db.ts';
 import { createPgDatabase, type PgDatabase } from './pg.ts';

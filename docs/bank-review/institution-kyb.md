@@ -4,7 +4,7 @@ Status: proposal for the bank's review · Prepared 2026-10-20 · Requirements RE
 
 This is research and a proposed control design, not legal advice. Items marked **[recent]** changed in
 2025–2026. Items marked **[verify]** rest on a secondary source or an unofficial translation; we ask the bank to
-confirm them. The questions at the end are the bank's to answer. Kesher will not settle them alone.
+confirm them. The questions at the end are the bank's to answer. Zuz will not settle them alone.
 
 ## Why this exists
 
@@ -26,9 +26,9 @@ itself. This document sets out that check (KYB) and which capability each outcom
 
 - **The rule binds the sponsor bank.** FinCEN's customer due diligence (CDD) rule, 31 CFR 1010.230, binds
   banks and other "covered financial institutions". It does not bind money services businesses.
-- **Kesher runs the process.** The 2016 interagency prepaid guidance treats a program manager as the bank's
-  agent for customer identification. In practice the bank sets the standard and Kesher runs it.
-- **If Kesher holds a money-transmitter licence, it has its own duty.** Its AML program must then include
+- **Zuz runs the process.** The 2016 interagency prepaid guidance treats a program manager as the bank's
+  agent for customer identification. In practice the bank sets the standard and Zuz runs it.
+- **If Zuz holds a money-transmitter licence, it has its own duty.** Its AML program must then include
   customer verification under 31 CFR 1022.210(d)(1)(i)(A).
 - **Nonprofits need a control person, not owners.** A nonprofit organised under state law needs no 25% owners,
   but one verified control person (§1010.230(e)(3); FinCEN CDD FAQ E.6, May 2026). This holds whether or not
@@ -45,13 +45,13 @@ itself. This document sets out that check (KYB) and which capability each outcom
 ### Israel
 
 Two laws apply: the Prohibition on Money Laundering Law 5760-2000 and the Prohibition on Terror Financing Law
-5765-2005. Which order applies depends on how Kesher operates:
+5765-2005. Which order applies depends on how Zuz operates:
 
 - **Through an Israeli bank.** The bank applies the Banking Corporations Order 5761-2001 and Directive 411.
   Directive 411 was updated on 2026-04-30 (Circular 2843) **[recent]**. The same circular exempts banks from
   collecting controlling-person declarations on accounts that licensed payment companies hold for their
   clients, which moves that work to the payment company.
-- **Under Kesher's own Israel Securities Authority payment licence.** Kesher applies the 2024 money-laundering
+- **Under Zuz's own Israel Securities Authority payment licence.** Zuz applies the 2024 money-laundering
   order for payment companies itself. When that order takes effect depends on the authority's remote-
   identification directives **[verify]**.
 - **An amuta has no shareholders.** Its controlling persons are the board chair and the CEO
@@ -78,8 +78,8 @@ Two laws apply: the Prohibition on Money Laundering Law 5760-2000 and the Prohib
    - the control person (US) or controlling persons (Israel: chair and CEO);
    - the authorised signatories and the signing rule, for example two of five.
 9. Board resolutions, which may be one protocol:
-   - to open the Kesher account;
-   - naming the signatories and the institution's Kesher admins;
+   - to open the Zuz account;
+   - naming the signatories and the institution's Zuz admins;
    - for credit, authorising borrowing up to the limit.
 10. A signed controlling-person and beneficiary declaration: Israel's form, or the US CDD certification.
 11. Nature and purpose:
@@ -183,13 +183,13 @@ The plan follows the repo's rule that ports come before vendors:
 
 ## Questions for the bank
 
-1. Who is the bank's identified customer for an institution's account: the institution, with Kesher as agent,
-   or Kesher's pooled account? Does Kesher's process count as the bank's own customer identification?
+1. Who is the bank's identified customer for an institution's account: the institution, with Zuz as agent,
+   or Zuz's pooled account? Does Zuz's process count as the bank's own customer identification?
 2. Does the bank accept the control-person-only test for nonprofits? What evidence does it need for church-run or
    unincorporated schools that are missing from IRS data?
 3. Which sanctions lists (OFAC, UN, EU, UK, NBCTF), at what match threshold, and how often to rescreen?
-4. Israel: does Kesher operate under the bank (Banking Corporations Order and Directive 411) or under its own
-   payment licence (the 2024 payment-companies order)? Has that order taken effect for Kesher?
+4. Israel: does Zuz operate under the bank (Banking Corporations Order and Directive 411) or under its own
+   payment licence (the 2024 payment-companies order)? Has that order taken effect for Zuz?
 5. Must the controlling-person declaration carry a wet-ink signature, or is a verified e-signature enough? Does
    the bank have its own form?
 6. Who is the lender for institution credit lines, and which credit policy or licensing applies?
@@ -198,8 +198,8 @@ The plan follows the repo's rule that ports come before vendors:
 8. Which risk-rating method and refresh periods does the bank require? Does it sign off on high-risk
    institutions?
 9. Must payouts go only to own-name accounts, and what proof of ownership does the bank accept? *Until the bank answers,
-   Kesher pays institutions out only to their own verified account, which takes two compliance members to set or change
-   (T-0623). Suppliers are paid by the institution, not through Kesher.*
+   Zuz pays institutions out only to their own verified account, which takes two compliance members to set or change
+   (T-0623). Suppliers are paid by the institution, not through Zuz.*
 10. What is the escalation path and timing for suspicious-activity reports, and who decides closure and the
     return of funds?
 11. How long must records be kept, and does the bank need audit access to the KYB file and vendor evidence?

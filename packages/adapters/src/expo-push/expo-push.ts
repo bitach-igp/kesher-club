@@ -1,7 +1,7 @@
 // Expo push adapter (T-0802): NotifyPort for the `push` channel over the Expo Push API.
 // Templates are rendered here (title/body per locale); DeviceNotRegistered maps to
 // INVALID_RECIPIENT so the caller drops the token. Receipts back `getDelivery`.
-import { IdempotencyStore, NotifyError, type Delivery, type Notification, type NotifyPort } from '@kesher/ports';
+import { IdempotencyStore, NotifyError, type Delivery, type Notification, type NotifyPort } from '@zuz/ports';
 
 export interface PushTemplate {
   title: Record<'en' | 'he', string>;

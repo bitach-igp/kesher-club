@@ -13,8 +13,8 @@ constitution lives in `docs/constitution.md`.
 Project skills live in `.claude/skills/` (Claude Code loads them, including in cloud sessions). Use `club-requirements`, `club-openapi`, `club-ddl`, `club-adapter`, `club-task-slicer` and `club-runbook` for those jobs, and `property-based-testing` for ledger and money invariants. See `.claude/skills/README.md`.
 
 ## Hard rules
-- Money is `Money { minor: bigint; currency }` from `@kesher/domain`. Never `number` for amounts.
-- No vendor SDK outside `packages/adapters/*`. App and domain code talk to ports in `@kesher/ports`.
+- Money is `Money { minor: bigint; currency }` from `@zuz/domain`. Never `number` for amounts.
+- No vendor SDK outside `packages/adapters/*`. App and domain code talk to ports in `@zuz/ports`.
 - Every adapter passes its port's contract suite (`packages/ports/src/*.contract.ts`).
 - Every money movement is a deterministic workflow body whose ID is the idempotency key (plain functions run by `apps/worker` today; Temporal hosts the same bodies when the money flags turn on, ADR-002).
 - `ledger.*` tables are insert-only. Corrections are reversing journals.

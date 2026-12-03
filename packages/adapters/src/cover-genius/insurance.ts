@@ -7,8 +7,8 @@
 // Disclosures: licensed entity and commission wording are fixed (constructor, approved by compliance);
 // the policy wording URL is the quote's `pds_url` from the vendor. A quote without it is refused, so
 // no checkout screen can ever show a quote without the three disclosures.
-import { applyBps, type Currency, type Money } from '@kesher/domain';
-import { addMs, type Clock, IdempotencyStore, InsuranceError, type InsurancePort, type InsuranceQuote, type Policy } from '@kesher/ports';
+import { applyBps, type Currency, type Money } from '@zuz/domain';
+import { addMs, type Clock, IdempotencyStore, InsuranceError, type InsurancePort, type InsuranceQuote, type Policy } from '@zuz/ports';
 import { isRecord, str } from '../json.ts';
 import { XCoverApiError, XCoverClient, XCoverTransportError } from './client.ts';
 import { decimalToMinor } from './money.ts';

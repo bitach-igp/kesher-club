@@ -1,6 +1,6 @@
 ---
 name: club-ddl
-description: Write forward-only Postgres migrations for Kesher Club that obey the constitution - insert-only ledger, no UPDATE/DELETE grants on ledger.*, UUIDv7 ids, timestamptz, bigint minor units, vendor ids only in ops.external_ref. Use for any schema change, new table, index, role grant or migration.
+description: Write forward-only Postgres migrations for Zuz that obey the constitution - insert-only ledger, no UPDATE/DELETE grants on ledger.*, UUIDv7 ids, timestamptz, bigint minor units, vendor ids only in ops.external_ref. Use for any schema change, new table, index, role grant or migration.
 ---
 
 # Club DDL

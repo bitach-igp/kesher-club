@@ -2,7 +2,7 @@
 // Runs on the real schema (PGlite) with both repositories: the token is read raw to prove it is not in clear, the
 // link and token rows are one transaction, and nothing is logged or put in an error.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { DomainError, Secret } from '@kesher/domain';
+import { DomainError, Secret } from '@zuz/domain';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPiiCipher, PiiSealError } from '../crypto/pii.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';

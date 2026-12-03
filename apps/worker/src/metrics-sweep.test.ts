@@ -1,8 +1,8 @@
 // T-0053: the periodic gauges read the database: reconciliation breaks, webhook lag and stuck transfers. Only a state, a market and an age leave them.
-import { createMetrics, uuidv7 } from '@kesher/domain';
-import { InboundEventStore } from '@kesher/api/webhooks/store';
-import { TransferService } from '@kesher/api/transfers/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { createMetrics, uuidv7 } from '@zuz/domain';
+import { InboundEventStore } from '@zuz/api/webhooks/store';
+import { TransferService } from '@zuz/api/transfers/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { reportReconBreaks } from './jobs.ts';
 

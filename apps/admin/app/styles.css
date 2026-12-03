@@ -1,5 +1,5 @@
 /* Admin shell (T-0901, restyled T-0677): the console's look (T-0675). Colour, spacing, radius and type come from the
-   generated token variables (@kesher/tokens/css, light and dark); nothing here is a colour literal. */
+   generated token variables (@zuz/tokens/css, light and dark); nothing here is a colour literal. */
 :root {
   --radius: var(--radius-md);
   color-scheme: light dark;

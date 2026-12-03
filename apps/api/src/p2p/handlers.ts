@@ -4,7 +4,7 @@
 // and splits (T-0507, REQ-PAY-004) need only the key; paying one is a send and needs the step-up too.
 // The preview (T-0518, REQ-PAY-006) moves nothing, so it needs the bearer and the flag only. So does resolving
 // who a payment goes to (T-0530): a name and whether they can receive, never more.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import { assertNotRestricted } from '../auth/recovery.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';

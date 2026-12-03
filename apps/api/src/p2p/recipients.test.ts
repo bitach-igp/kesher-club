@@ -3,8 +3,8 @@
 // hint; a member who set no name resolves with none; malformed input answers 422; the 31st lookup in a minute
 // answers RATE_LIMITED, and the next minute opens again; with the flag off it answers FEATURE_OFF.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -30,7 +30,7 @@ async function member(m: { id: string; phone: string }, status: 'active' | 'clos
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  const opts = { db, registry: new SimulatorHost().registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW };
+  const opts = { db, registry: new SimulatorHost().registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'p2p.enabled': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': false }) });
   await member(AVI);

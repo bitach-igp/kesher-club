@@ -50,7 +50,7 @@ async function waitFor(url, timeoutMs, label, alive) {
 }
 
 /** Starts the four servers, waits for each, and returns `stop()`. Ports 3000, 3100, 3200, 4010, 4099 and 8081 must be free. */
-export async function startStack({ logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kesher-screenshots-')) } = {}) {
+export async function startStack({ logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zuz-screenshots-')) } = {}) {
   const staff = staffKeys();
   const children = [];
   const start = (name, command, args, cwd, env) => {
@@ -78,7 +78,7 @@ export async function startStack({ logDir = fs.mkdtempSync(path.join(os.tmpdir()
     const admin = start('admin', 'pnpm', ['exec', 'next', 'dev', '-p', String(PORTS.console)], path.join(ROOT, 'apps/admin'), {
       NODE_ENV: 'development', ADMIN_ENVIRONMENT: 'local', ADMIN_BASE_URL: URLS.admin, ADMIN_VPN_CIDRS: '127.0.0.0/8,::1/128',
       ADMIN_OIDC_ISSUER: `${URLS.panel}/oidc`, ADMIN_OIDC_JWKS_URL: `${URLS.panel}/oidc/jwks`,
-      ADMIN_OIDC_CLIENT_ID: 'kesher-admin-local', ADMIN_OIDC_AUDIENCE: 'kesher-admin-local', ADMIN_OIDC_CLIENT_SECRET: 'local-simulator-client',
+      ADMIN_OIDC_CLIENT_ID: 'zuz-admin-local', ADMIN_OIDC_AUDIENCE: 'zuz-admin-local', ADMIN_OIDC_CLIENT_SECRET: 'local-simulator-client',
       ADMIN_DATA: 'api', ADMIN_API_URL_IL: URLS.api, ADMIN_API_URL_US: URLS.api, ADMIN_API_SIGNING_KID: KID,
       ADMIN_API_SIGNING_KEY: staff.ADMIN_API_SIGNING_KEY, ADMIN_CLOCK_URL: `${URLS.panel}/health`,
     });

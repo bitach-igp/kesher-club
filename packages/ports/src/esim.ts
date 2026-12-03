@@ -1,7 +1,7 @@
 // EsimPort (Tab 1 capability ports; REQ-ESIM-001..003). Vendor adapters (Airalo, Holafly)
 // implement this interface in packages/adapters and must pass esimContract().
 
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 export interface EsimPackage {
   sku: string;

@@ -4,7 +4,7 @@
 // personal data in the ledger, fixed error text, and a binding that the T-1149 guard does not refuse. All names, emails and mobiles are made up
 // (example.test, 555 numbers). The vendor facts behind the fake are UNCONFIRMED in writing (ADR-019); nothing here calls Crowded.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import {
   MemberAccountError,
   isFundingAccountPort,
@@ -15,8 +15,8 @@ import {
   type MemberAccountPort,
   type MemberAccountTransaction,
   type MoveResult,
-} from '@kesher/ports';
-import { memberAccountContract } from '@kesher/ports/contracts';
+} from '@zuz/ports';
+import { memberAccountContract } from '@zuz/ports/contracts';
 import { bookWireKey, type BookItem, type WireCents } from './book.ts';
 import { CrowdedClient } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';

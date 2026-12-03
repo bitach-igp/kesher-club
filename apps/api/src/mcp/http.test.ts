@@ -10,8 +10,8 @@
 // - with mcp.enabled off, /mcp and its metadata answer 404.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey, type SigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -25,7 +25,7 @@ let off: App;
 let readOnly: App;
 let key: SigningKey;
 const NOW = new Date('2026-11-10T09:00:00Z');
-const ISSUER = 'https://api.kesher.example';
+const ISSUER = 'https://api.zuz.example';
 const RESOURCE = `${ISSUER}/mcp`;
 const CLIENT = 'https://assistant.example/oauth/client.json';
 const member = uuidv7(NOW);

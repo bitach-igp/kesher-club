@@ -2,7 +2,7 @@
 // database; it reads this. Identity lives in the identity repository, everything else in Postgres.
 // The model carries no PAN and no full phone: the phone leaves this module as its last four digits.
 // Reads only; nothing here provisions accounts or writes a row.
-import { isUuidShape, toWire, type Currency } from '@kesher/domain';
+import { isUuidShape, toWire, type Currency } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { IdentityRepository, UserAccount } from '../auth/repository.ts';
 import type { Database } from '../db.ts';

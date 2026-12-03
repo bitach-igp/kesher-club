@@ -5,28 +5,28 @@ import { CardIssuingSimulator } from '../../packages/ports/src/card-issuing.simu
 import { assertNotProd, buildRequest, burstCardsNeeded, cardsNeeded, classify, DECLINE_KINDS, DECLINE_SHARE, pickKind, signHeaders } from './lib.mjs';
 import { toManifest } from './seed.mjs';
 
-const OK = 'https://jit.staging.kesher.example/v1/jit/card-authorizations';
+const OK = 'https://jit.staging.zuz.example/v1/jit/card-authorizations';
 
 test('the prod guard accepts hosts inside the staging zone and local addresses', () => {
-  for (const u of [OK, 'https://staging.kesher.example/v1/jit/card-authorizations', 'https://a.b.staging.kesher.example/v1/jit/card-authorizations/', 'http://localhost:8080/v1/jit/card-authorizations', 'http://127.0.0.1:3000/v1/jit/card-authorizations']) {
+  for (const u of [OK, 'https://staging.zuz.example/v1/jit/card-authorizations', 'https://a.b.staging.zuz.example/v1/jit/card-authorizations/', 'http://localhost:8080/v1/jit/card-authorizations', 'http://127.0.0.1:3000/v1/jit/card-authorizations']) {
     assert.doesNotThrow(() => assertNotProd(u), u);
   }
 });
 
 test('the prod guard refuses prod-looking and foreign hosts, odd schemes and other paths', () => {
   for (const u of [
-    'https://jit.kesher.example/v1/jit/card-authorizations',
-    'https://jit.prod.kesher.example/v1/jit/card-authorizations',
-    'https://jit.live.staging.kesher.example/v1/jit/card-authorizations',
-    'https://jit.staging.kesher.example.evil.test/v1/jit/card-authorizations',
-    'https://notstaging.kesher.example/v1/jit/card-authorizations',
+    'https://jit.zuz.example/v1/jit/card-authorizations',
+    'https://jit.prod.zuz.example/v1/jit/card-authorizations',
+    'https://jit.live.staging.zuz.example/v1/jit/card-authorizations',
+    'https://jit.staging.zuz.example.evil.test/v1/jit/card-authorizations',
+    'https://notstaging.zuz.example/v1/jit/card-authorizations',
     'https://jit-stg.example.com/v1/jit/card-authorizations',
     'https://pr-1.preview.example.com/v1/jit/card-authorizations',
-    'https://JIT.STAGING.KESHER.EXAMPLE/v1/jit/card-authorizations',
-    'http://jit.staging.kesher.example/v1/jit/card-authorizations',
-    'https://jit.staging.kesher.example/v1/cards',
-    'ftp://jit.staging.kesher.example/v1/jit/card-authorizations',
-    'jit.staging.kesher.example',
+    'https://JIT.STAGING.ZUZ.EXAMPLE/v1/jit/card-authorizations',
+    'http://jit.staging.zuz.example/v1/jit/card-authorizations',
+    'https://jit.staging.zuz.example/v1/cards',
+    'ftp://jit.staging.zuz.example/v1/jit/card-authorizations',
+    'jit.staging.zuz.example',
     '',
     undefined,
   ]) {
@@ -36,17 +36,17 @@ test('the prod guard refuses prod-looking and foreign hosts, odd schemes and oth
 
 test('the prod guard refuses a backslash, tab, newline, userinfo or odd host characters that a URL parser would read as another host', () => {
   for (const u of [
-    'https://jit.kesher.club\\x.staging.kesher.example/v1/jit/card-authorizations',
-    'https://jit.kesher.club\\@x.staging.kesher.example/v1/jit/card-authorizations',
-    'https://jit.kesher.club\t.staging.kesher.example/v1/jit/card-authorizations',
-    'https://jit.kesher.club\n.staging.kesher.example/v1/jit/card-authorizations',
-    ' https://jit.staging.kesher.example/v1/jit/card-authorizations',
-    'https://user:pw@jit.staging.kesher.example/v1/jit/card-authorizations',
-    'https://jit.staging.kesher.example@jit.prod.kesher.example/v1/jit/card-authorizations',
-    'https://jit.staging.kesher.example@evil.test/v1/jit/card-authorizations',
-    'https://jit_x.staging.kesher.example/v1/jit/card-authorizations',
-    'https://jit..staging.kesher.example/v1/jit/card-authorizations',
-    'https://.staging.kesher.example/v1/jit/card-authorizations',
+    'https://jit.zuz.example\\x.staging.zuz.example/v1/jit/card-authorizations',
+    'https://jit.zuz.example\\@x.staging.zuz.example/v1/jit/card-authorizations',
+    'https://jit.zuz.example\t.staging.zuz.example/v1/jit/card-authorizations',
+    'https://jit.zuz.example\n.staging.zuz.example/v1/jit/card-authorizations',
+    ' https://jit.staging.zuz.example/v1/jit/card-authorizations',
+    'https://user:pw@jit.staging.zuz.example/v1/jit/card-authorizations',
+    'https://jit.staging.zuz.example@jit.prod.zuz.example/v1/jit/card-authorizations',
+    'https://jit.staging.zuz.example@evil.test/v1/jit/card-authorizations',
+    'https://jit_x.staging.zuz.example/v1/jit/card-authorizations',
+    'https://jit..staging.zuz.example/v1/jit/card-authorizations',
+    'https://.staging.zuz.example/v1/jit/card-authorizations',
   ]) {
     assert.throws(() => assertNotProd(u), /refusing to run/, JSON.stringify(u));
   }

@@ -2,12 +2,12 @@
 // valid for 15 minutes and supersedes it on the next run; an active manual rate stops it; a port outage
 // publishes nothing, is reported, and the old rate simply runs out.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { FxError, FxSimulator, fixedClock, type FxPort } from '@kesher/ports';
-import { ApprovalService } from '@kesher/api/approvals/service';
-import { AuditService } from '@kesher/api/audit/service';
-import { PORT_RATE_TTL_MS, RateService } from '@kesher/api/fx/rates';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { uuidv7 } from '@zuz/domain';
+import { FxError, FxSimulator, fixedClock, type FxPort } from '@zuz/ports';
+import { ApprovalService } from '@zuz/api/approvals/service';
+import { AuditService } from '@zuz/api/audit/service';
+import { PORT_RATE_TTL_MS, RateService } from '@zuz/api/fx/rates';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { REFRESH_CYCLE_MS, RefreshRatesJob } from './refresh-rates.ts';
 
 let db: TestDatabase;

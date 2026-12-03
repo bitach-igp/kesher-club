@@ -5,8 +5,8 @@
 // 409; the flag off, FEATURE_OFF. A reviewer's "needs more info" reopens the draft with the reasons, and a
 // resubmit returns it to the queue.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -30,7 +30,7 @@ const asApp = (r: { body?: unknown }) => r.body as InstitutionApplication;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  const opts = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW };
+  const opts = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'institutions.selfServe': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'institutions.selfServe': false }) });
   for (const [i, who] of ['rivka', 'dov', 'staffer'].entries()) {

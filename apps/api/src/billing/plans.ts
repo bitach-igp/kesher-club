@@ -2,7 +2,7 @@
 // new version; existing memberships keep the version (and price) they started on for the term.
 // T-0932: a version finance proposes waits `proposed` until a second finance member approves it
 // (plan-catalogue.ts); only an `active` version is offered to a new member.
-import { DomainError, type Currency, type Money } from '@kesher/domain';
+import { DomainError, type Currency, type Money } from '@zuz/domain';
 import type { Database } from '../db.ts';
 
 export type EntitlementPeriod = 'month' | 'term' | 'none';

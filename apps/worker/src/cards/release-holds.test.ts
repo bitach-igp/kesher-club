@@ -1,15 +1,15 @@
 // TST-CRD-003, release (T-0410): the hourly job releases every card hold nobody cleared within 7 days
 // back to the wallet, once, and reports how far past its 7 days the oldest open hold is.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { createApp, type App } from '@kesher/api/app';
-import { HOLD_RELEASE_MS } from '@kesher/api/cards/settlement';
-import { createRegistry } from '@kesher/api/registry';
-import { dispatch } from '@kesher/api/server';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { uuidv7 } from '@kesher/domain';
-import type { CardIssuingPort, CardIssuingSimulator } from '@kesher/ports';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { createApp, type App } from '@zuz/api/app';
+import { HOLD_RELEASE_MS } from '@zuz/api/cards/settlement';
+import { createRegistry } from '@zuz/api/registry';
+import { dispatch } from '@zuz/api/server';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { uuidv7 } from '@zuz/domain';
+import type { CardIssuingPort, CardIssuingSimulator } from '@zuz/ports';
 import { CardHoldReleaseJob, CYCLE_MS } from './release-holds.ts';
 
 let db: TestDatabase;
@@ -26,7 +26,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   const { registry } = createRegistry('sim');
   sim = registry.resolve<CardIssuingPort>('card-issuing', 'IL') as CardIssuingSimulator;
-  app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
+  app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) });
   const s = await app.services.kyc.start(party, 'T2', 'kyc-dana', NOW);
   await dispatch(app, { method: 'POST', url: '/v1/hooks/kyc', headers: { 'x-sim-signature': 'sim' }, rawBody: JSON.stringify({ eventId: 'evt-dana', sessionId: s.sessionId, status: 'approved' }), now: NOW });
   card = (await db.query<{ processor_card_id: string }>(`select processor_card_id from cards.card where party_id = $1`, [party])).rows[0]!.processor_card_id;

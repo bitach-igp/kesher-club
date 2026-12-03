@@ -23,7 +23,7 @@ let tmp: string;
 let css: string;
 
 beforeAll(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kesher-tokens-'));
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zuz-tokens-'));
   out = await buildTokens({ outDir: tmp, generatedFile: null, silent: true });
   css = fs.readFileSync(out.files.css, 'utf8');
 });
@@ -45,7 +45,7 @@ describe('build outputs', () => {
     expect(path.relative(tmp, out.files.json)).toBe(path.join('json', 'tokens.flat.json'));
   });
 
-  it('the committed src/theme.generated.ts matches a fresh build (run `pnpm --filter @kesher/tokens build`)', () => {
+  it('the committed src/theme.generated.ts matches a fresh build (run `pnpm --filter @zuz/tokens build`)', () => {
     const committed = fs.readFileSync(new URL('./theme.generated.ts', import.meta.url), 'utf8');
     expect(committed).toBe(fs.readFileSync(out.files.native, 'utf8'));
   });

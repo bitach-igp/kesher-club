@@ -1,7 +1,7 @@
 // Simulator host (T-0009): one instance of every simulator, sharing one advanceable clock, bound in a
 // ProviderRegistry for both markets in `sim` mode. Control hooks let the panel (and tests) drive
 // webhooks, decisions and outages without touching simulator internals from the outside.
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import {
   AuthSimulator,
   BillingSimulator,
@@ -29,7 +29,7 @@ import {
   type AdvanceableClock,
   type Market,
   type PortDescriptor,
-} from '@kesher/ports';
+} from '@zuz/ports';
 
 export const SIM_PROVIDER = 'simulator';
 
@@ -130,7 +130,7 @@ export class SimulatorHost {
       },
       bank: {
         credit: {
-          describe: 'A credit lands on Kesher\'s collection account (rail masav | wire | ach) and the bank\'s signed notification for it',
+          describe: 'A credit lands on Zuz\'s collection account (rail masav | wire | ach) and the bank\'s signed notification for it',
           args: ['rail', 'minor', 'currency', 'remitterReference'],
           run: (rail, minor, currency, remitter) => s.bank.credit({ rail: (rail || 'masav') as 'masav' | 'wire' | 'ach', amount: money(BigInt(minor || '0'), (currency || 'ILS') as 'ILS' | 'USD'), remitterReference: remitter ?? '' }),
         },

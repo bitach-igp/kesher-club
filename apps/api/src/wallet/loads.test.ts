@@ -6,12 +6,12 @@
 // currency it converts at the club rate, priced once, and a missing or stale rate refuses it before the
 // vendor is asked. Over the funding simulator and PGlite with a real passkey and step-up.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DomainError, money, uuidv7 } from '@kesher/domain';
-import { FundingAccountError, FundingAccountSimulator, FundingError, FundingSimulator, fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingPort, type Load as VendorLoad } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { DomainError, money, uuidv7 } from '@zuz/domain';
+import { FundingAccountError, FundingAccountSimulator, FundingError, FundingSimulator, fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingPort, type Load as VendorLoad } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
-import { FakeStripe, StripeFundingAdapter } from '@kesher/adapters';
+import { FakeStripe, StripeFundingAdapter } from '@zuz/adapters';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
 import type { Database } from '../db.ts';
@@ -48,7 +48,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
   signingKey = await generateSigningKey();
-  app = createApp({ db, registry: host.registry, market: 'US', signingKey, issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true }) });
+  app = createApp({ db, registry: host.registry, market: 'US', signingKey, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true }) });
   const s = app.services;
   const started = await s.otp.start({ phone: '+12125550100', locale: 'en' });
   const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
@@ -65,7 +65,7 @@ afterAll(async () => db.close());
 
 describe('POST /loads (TST-WAL-002)', () => {
   it('the gate: the flag first, then the step-up, then the key', async () => {
-    const off = createApp({ db, registry: host.registry, market: 'US', signingKey, identity: app.services.identity, issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags() });
+    const off = createApp({ db, registry: host.registry, market: 'US', signingKey, identity: app.services.identity, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags() });
     const r = await dispatch(off, { method: 'POST', url: '/v1/loads', headers: { authorization: `Bearer ${access}` }, rawBody: '{}', now: NOW });
     expect(r.body).toMatchObject({ code: 'FEATURE_OFF' });
     expect((await load({}, 'load-gate-1', { 'x-step-up': '' })).body).toMatchObject({ code: 'STEP_UP_REQUIRED' });
@@ -123,7 +123,7 @@ describe('POST /loads (TST-WAL-002)', () => {
 
   it('a funder loads the purse of a member they fund', async () => {
     const kid = uuidv7(NOW);
-    await app.services.plans.ensurePlan('club', 'Kesher Club');
+    await app.services.plans.ensurePlan('club', 'Zuz');
     await app.services.plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
     const m = await app.services.memberships.create({ idempotencyKey: 'm-kid-load', memberPartyId: kid, funderPartyId: member, funderEmail: 'f@example.com', planCode: 'club' }, NOW);
     await app.services.memberships.setStatus(m.id, 'cancelled', NOW);
@@ -401,7 +401,7 @@ describe('TST-WAL-006: loads into the chosen purse', () => {
 
   it('the purse owner\'s plan sets the markup: a 25 bps plan keeps more of the load', async () => {
     const kid = uuidv7(NOW);
-    await app.services.plans.ensurePlan('lean', 'Kesher Lean');
+    await app.services.plans.ensurePlan('lean', 'Zuz Lean');
     await app.services.plans.createVersion({ planCode: 'lean', price: money(9_900n, 'USD'), termMonths: 12, entitlements: {}, fxMarkupBps: 25n, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
     const m = await app.services.memberships.create({ idempotencyKey: 'm-kid-lean', memberPartyId: kid, funderPartyId: member, funderEmail: 'f@example.com', planCode: 'lean' }, NOW);
     await app.services.memberships.setStatus(m.id, 'active', NOW);
@@ -1975,7 +1975,7 @@ describe('the failed-owner rule is enforced on the credit path (T-0763, TST-WAL-
 });
 
 // The public surface of wallet/loads.ts (T-0764): the importers (app, institutions/ach, intents/service, the worker through
-// @kesher/api/wallet/loads and the test files) keep importing every name from here, however the file is split. A move that drops
+// @zuz/api/wallet/loads and the test files) keep importing every name from here, however the file is split. A move that drops
 // or renames one fails here, not at some importer's runtime.
 describe('the export surface of wallet/loads (T-0764)', () => {
   it('keeps every runtime export it had before the split', async () => {

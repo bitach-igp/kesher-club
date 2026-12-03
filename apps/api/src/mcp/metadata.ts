@@ -1,9 +1,9 @@
 // Protected Resource Metadata (T-1001, REQ-AGT-001, RFC 9728): /mcp is an OAuth 2.1 resource
 // server. Unauthenticated calls get 401 with WWW-Authenticate pointing at the metadata document.
-import { challengeHeader, SCOPES, type ProtectedResourceMetadata } from '@kesher/ports';
+import { challengeHeader, SCOPES, type ProtectedResourceMetadata } from '@zuz/ports';
 
 export interface McpConfig {
-  /** The resource identifier tokens must be bound to (RFC 8707), e.g. https://api.kesher.example/mcp */
+  /** The resource identifier tokens must be bound to (RFC 8707), e.g. https://api.zuz.example/mcp */
   resource: string;
   /** Authorization server(s) issuing tokens for this audience (ADR-009). */
   authorizationServers: readonly string[];

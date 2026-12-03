@@ -1,7 +1,7 @@
 // Test support (T-0786): a vendor credit port that obeys the documented contract (packages/ports/src/funding.ts): the FIRST final answer
 // per key is stored and replayed for ever, whatever the input; a `pending` answer and an outage are not stored, so the same key is asked
 // again. Never `spy.mockResolvedValueOnce`, which bypasses idempotency and invents a vendor that changes its mind about a key.
-import { FundingError, type CreditResult, type FundingCreditPort, type FundingSimulator } from '@kesher/ports';
+import { FundingError, type CreditResult, type FundingCreditPort, type FundingSimulator } from '@zuz/ports';
 
 /** What the next fresh (or not yet final) call answers: `credited` asks the simulator, any other word but the two below is a refusal with that reason code. */
 export type CreditScript = 'credited' | 'pending' | 'outage' | 'NOT_SUCCEEDED' | (string & {});

@@ -3,7 +3,7 @@
 // member; CSV and XLSX carry the same rows; member names are data (a name shaped like a formula stays text
 // in the CSV, and numbers stay numbers); the XLSX is a zip a real reader can open.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { AccountService } from '../ledger/accounts.ts';
 import { PostgresLedger } from '../ledger/post.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
@@ -123,7 +123,7 @@ describe('TST-INS-006: the monthly export', () => {
     expect(() => unzipStored(z.subarray(0, z.length - 1))).toThrow(/end record/);
 
     const file = exportFile(e, 'xlsx');
-    expect(file).toMatchObject({ filename: `kesher-${INST.slice(0, 8)}-2026-11-ILS.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', rows: 5, totals: { net: { minor: '-30000', currency: 'ILS' } } });
+    expect(file).toMatchObject({ filename: `zuz-${INST.slice(0, 8)}-2026-11-ILS.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', rows: 5, totals: { net: { minor: '-30000', currency: 'ILS' } } });
     expect(Buffer.from(file.base64, 'base64')).toEqual(Buffer.from(xlsx));
     expect(Buffer.from(exportFile(e, 'csv').base64, 'base64').toString('utf8')).toBe(csv);
   });

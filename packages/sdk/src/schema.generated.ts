@@ -443,7 +443,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Reject a recorded deposit before it posts; its bank reference can then be recorded again
-         * @description REQ-INS-007 (T-0614). Kesher finance, with a reason. Behind `institutions.deposits`.
+         * @description REQ-INS-007 (T-0614). Zuz finance, with a reason. Behind `institutions.deposits`.
          */
         readonly post: operations["rejectAdminDeposit"];
         readonly delete?: never;
@@ -639,7 +639,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Record a bank transfer in against the institution; a second finance member approves it before it posts
-         * @description REQ-INS-007 (T-0614). Kesher finance (staff role `finance`). The recorder's own approval is the first of two. Masav carries ILS, ACH USD, a wire either. A rail and bank reference already recorded (and not rejected) answers 409. The value date cannot be in the future. Idempotent. Behind `institutions.deposits`. From a suspense case (REQ-INS-015, T-0631): `caseId` names an open `suspense` case and the rail, bank reference, amount and value date come from the credit it holds (any given must agree, else 422; another kind of case or a closed one answers 422). The case notes the deposit and resolves, naming it, when the deposit posts. Without `caseId`, amount, rail, bankReference and valueDate are required (422).
+         * @description REQ-INS-007 (T-0614). Zuz finance (staff role `finance`). The recorder's own approval is the first of two. Masav carries ILS, ACH USD, a wire either. A rail and bank reference already recorded (and not rejected) answers 409. The value date cannot be in the future. Idempotent. Behind `institutions.deposits`. From a suspense case (REQ-INS-015, T-0631): `caseId` names an open `suspense` case and the rail, bank reference, amount and value date come from the credit it holds (any given must agree, else 422; another kind of case or a closed one answers 422). The case notes the deposit and resolves, naming it, when the deposit posts. Without `caseId`, amount, rail, bankReference and valueDate are required (422).
          */
         readonly post: operations["recordAdminInstitutionDeposit"];
         readonly delete?: never;
@@ -2116,7 +2116,7 @@ export interface paths {
         /**
          * Collect a USD fee batch from US funders on the provider's payment page
          * @description REQ-INS-023 (T-0652). Finance staff and admins of the institution; the US account must be approved and open in KYB. Each listed fee item
-         *     of the batch gets a payment page for its funder; the money lands in the institution's own US account and nothing posts to Kesher's ledger.
+         *     of the batch gets a payment page for its funder; the money lands in the institution's own US account and nothing posts to Zuz's ledger.
          *     Safe to repeat: the provider's keys are the item and the batch. The funder's contact is sent to the provider and not stored. An item is
          *     marked paid only when the provider says so (never from a webhook body).
          */
@@ -2196,7 +2196,7 @@ export interface paths {
         };
         /**
          * Where the institution's withdrawals go, the institution's own verified account, masked
-         * @description REQ-INS-012 (T-0625). Org finance of this institution. Absent while Kesher compliance has not verified one; `changePending` while a change waits for a second compliance approval (payouts wait with it).
+         * @description REQ-INS-012 (T-0625). Org finance of this institution. Absent while Zuz compliance has not verified one; `changePending` while a change waits for a second compliance approval (payouts wait with it).
          */
         readonly get: operations["getInstitutionPayoutAccount"];
         readonly put?: never;
@@ -2262,7 +2262,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Begin the one-time link of a signed-in staff member to the institution's IdP identity
-         * @description REQ-AUTH-008 (T-1120 contract, T-0792 behaviour). Needs a bearer AND a fresh step-up (REQ-AUTH-006): the signed-in party proves control of their Kesher account in this same request. The party must be ACTIVE staff of THIS institution, or hold a valid, pending staff invite to THIS institution (`inviteToken`). The invite is only VALIDATED here (read-only; nothing is accepted and no row is changed); it is consumed at the callback, after the IdP identity is verified, the organisation equals the institution stored in the state, and the state is claimed. The IdP's email, name and groups are never used to find or raise a staff row. Same body and `Set-Cookie` result as `startStaffSso`; the state is bound to the party and their session. The body carries the PKCE-style `challenge` (see `startStaffSso`); `deviceId` is optional and defaults to the session's own device. Errors, in the order they are decided: 404 FEATURE_OFF when the flag is off for the whole platform (not institution specific, so it is the same for everyone); 401 UNAUTHENTICATED without a bearer; 401 STEP_UP_REQUIRED for a missing or stale step-up; 422 VALIDATION_FAILED for a bad body; THEN the membership check comes FIRST: a caller who is neither active staff of THIS institution nor holds a valid pending invite for it (an invalid, expired, taken or other-institution invite, a malformed or unknown institution id) gets the one answer 404 NOT_FOUND, whether or not the institution has SSO, so a signed-in member cannot learn which institutions use SSO; only a caller who passes it can see 404 FEATURE_OFF (the institution has no SSO record), 409 IDEMPOTENCY_CONFLICT (the party already has a live link), 429 RATE_LIMITED (per party) or 503 PROVIDER_UNAVAILABLE. No Idempotency-Key, for the same reason as `startStaffSso`. A link state lives 5 minutes, the step-up's own window.
+         * @description REQ-AUTH-008 (T-1120 contract, T-0792 behaviour). Needs a bearer AND a fresh step-up (REQ-AUTH-006): the signed-in party proves control of their Zuz account in this same request. The party must be ACTIVE staff of THIS institution, or hold a valid, pending staff invite to THIS institution (`inviteToken`). The invite is only VALIDATED here (read-only; nothing is accepted and no row is changed); it is consumed at the callback, after the IdP identity is verified, the organisation equals the institution stored in the state, and the state is claimed. The IdP's email, name and groups are never used to find or raise a staff row. Same body and `Set-Cookie` result as `startStaffSso`; the state is bound to the party and their session. The body carries the PKCE-style `challenge` (see `startStaffSso`); `deviceId` is optional and defaults to the session's own device. Errors, in the order they are decided: 404 FEATURE_OFF when the flag is off for the whole platform (not institution specific, so it is the same for everyone); 401 UNAUTHENTICATED without a bearer; 401 STEP_UP_REQUIRED for a missing or stale step-up; 422 VALIDATION_FAILED for a bad body; THEN the membership check comes FIRST: a caller who is neither active staff of THIS institution nor holds a valid pending invite for it (an invalid, expired, taken or other-institution invite, a malformed or unknown institution id) gets the one answer 404 NOT_FOUND, whether or not the institution has SSO, so a signed-in member cannot learn which institutions use SSO; only a caller who passes it can see 404 FEATURE_OFF (the institution has no SSO record), 409 IDEMPOTENCY_CONFLICT (the party already has a live link), 429 RATE_LIMITED (per party) or 503 PROVIDER_UNAVAILABLE. No Idempotency-Key, for the same reason as `startStaffSso`. A link state lives 5 minutes, the step-up's own window.
          */
         readonly post: operations["startStaffSsoLink"];
         readonly delete?: never;
@@ -2478,7 +2478,7 @@ export interface paths {
         /**
          * Approve a funding request as the second finance user
          * @description REQ-INS-024 (T-0653). Finance staff and admins of the institution, with a step-up; 403 for the person who asked. On approval the
-         *     money is sent (an ACH to Kesher's US collection account, a book transfer, or nothing for a pooled account). Approving again is a no-op.
+         *     money is sent (an ACH to Zuz's US collection account, a book transfer, or nothing for a pooled account). Approving again is a no-op.
          */
         readonly post: operations["approveInstitutionUsFunding"];
         readonly delete?: never;
@@ -4817,7 +4817,7 @@ export interface components {
             /** @enum {string} */
             readonly state: "cooling_off" | "awaiting_second_approval" | "submitted" | "processing" | "settled" | "failed" | "reversed" | "rejected";
         };
-        /** @description Where the institution's withdrawals go (T-0625). No `account` until Kesher compliance verifies one. */
+        /** @description Where the institution's withdrawals go (T-0625). No `account` until Zuz compliance verifies one. */
         readonly InstitutionPayoutAccount: {
             readonly account?: {
                 readonly holderName: string;
@@ -5242,7 +5242,7 @@ export interface components {
                 readonly market: "US" | "IL";
                 readonly name: string;
             };
-            /** @description What the institution quotes on a transfer into Kesher's account (T-0614) */
+            /** @description What the institution quotes on a transfer into Zuz's account (T-0614) */
             readonly paymentReference: string;
             /** @enum {string} */
             readonly role: "staff" | "finance" | "admin";
@@ -6016,7 +6016,7 @@ export interface components {
             readonly holder: "platform" | "institution";
             /** Format: uuid */
             readonly id: string;
-            /** @description The institution's payment reference (KC-…) the transfer carries */
+            /** @description The institution's payment reference (ZUZ-…) the transfer carries */
             readonly reference: string;
             /** Format: uuid */
             readonly requestedBy: string;

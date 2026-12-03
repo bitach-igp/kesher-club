@@ -3,14 +3,14 @@
 //   signed in, and becomes staff at once.
 // - `finance` and `admin` move money or people, so they land only through a staff_grant on the shared approvals: the
 //   proposing admin is its first approver, and a second, different admin of the same institution approves it with a
-//   step-up. With a single admin, the grant waits in the admin console's queue, where a Kesher admin approves it
+//   step-up. With a single admin, the grant waits in the admin console's queue, where a Zuz admin approves it
 //   (REQ-ADM-004, T-0924); that queue already lists grants by institution.
 // - Removing someone deactivates their staff row, which every institution handler checks per request, so their next
 //   call is refused; their org role leaves their token at the next sign-in. The last active admin cannot be removed
 //   or demoted. Every change is audited. Only admins act; other staff read the list.
 import { createHash, randomBytes } from 'node:crypto';
-import { DomainError, isUuidShape, uuidv7 } from '@kesher/domain';
-import type { NotifyPort } from '@kesher/ports';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
+import type { NotifyPort } from '@zuz/ports';
 import type { ApprovalRequest, ApprovalService, Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
@@ -21,7 +21,7 @@ import { ORG_ROLE, STAFF_ROLES, type StaffRole } from '../admin/institutions.ts'
 import { approvalBody } from '../admin/handlers.ts';
 import { iso } from '../dates.ts';
 
-export const STAFF_INVITE_BASE_URL = 'https://console.kesher.example/staff-invite?token=';
+export const STAFF_INVITE_BASE_URL = 'https://console.zuz.example/staff-invite?token=';
 const INVITE_TTL_MS = 7 * 86_400_000;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE = /^\+[1-9]\d{7,14}$/;

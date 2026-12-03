@@ -4,7 +4,7 @@
 // renamed header or a dropped response code fails a named test. (No YAML library is a dependency of this package.)
 import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SimulatorHost } from '@kesher/simulators';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { match, ROUTES } from '../routes.ts';
@@ -81,7 +81,7 @@ const hasParam = (op: Op, needle: string) => op.parameters.some((p) => p.include
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example' });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example' });
 }, 60_000);
 afterAll(async () => db.close());
 

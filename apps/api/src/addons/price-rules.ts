@@ -1,9 +1,9 @@
 // Add-on price rules from the admin API (T-0928, REQ-MKT-002, REQ-ADM-003): prices come only from rules, and a
-// rule takes two Kesher finance members. The proposer is the first approver and the row waits inactive; a second,
+// rule takes two Zuz finance members. The proposer is the first approver and the row waits inactive; a second,
 // different finance member activates it, which is audited, or either rejects it with a reason. The next catalogue
 // sync prices with the active rules (T-0702); nothing reprices on approval. Rules are never deleted or edited:
 // a new rule with a lower priority number wins over an old one.
-import { DomainError, money, toWire, uuidv7, type Currency } from '@kesher/domain';
+import { DomainError, money, toWire, uuidv7, type Currency } from '@zuz/domain';
 import { requireStaff } from '../admin/staff-token.ts';
 import type { ApprovalRequest, ApprovalService, Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';

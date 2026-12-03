@@ -3,7 +3,7 @@
 // bounds; and, for a suspense credit, the deposit form's prefill, so finance record it against an institution
 // without retyping a figure (the API takes the same fields from the case and refuses any that differ).
 // A payload may quote a remitter's text: the screens show it as text, never as a link or markup.
-import { money, type Money } from '@kesher/domain';
+import { money, type Money } from '@zuz/domain';
 import type { AdminActor, DepositRail, OpsCase, OpsCaseFilter, OpsCaseKind, OpsCaseStatus } from '../data/types.ts';
 
 /** The queue's order: money with no owner first, then what the bank statement disagrees with, then the proofs. */
@@ -41,7 +41,7 @@ export interface CaseActions {
   assign: boolean;
   resolve: boolean;
   dismiss: boolean;
-  /** Record the suspense credit as a deposit: Kesher finance only, as T-0614. */
+  /** Record the suspense credit as a deposit: Zuz finance only, as T-0614. */
   record: boolean;
 }
 
@@ -131,7 +131,7 @@ export function errorWords(code: string | undefined): string | undefined {
       return 'This case was decided a moment ago, or this credit is already recorded as a deposit. Reload before acting again.';
     case 'FORBIDDEN':
     case 'SAME_APPROVER':
-      return 'Only Kesher ops or finance work cases; only finance record a deposit.';
+      return 'Only Zuz ops or finance work cases; only finance record a deposit.';
     case 'INVALID':
       return 'The API refused it: a suspense credit is resolved by recording it against an institution, or dismissed.';
     case 'NOT_FOUND':

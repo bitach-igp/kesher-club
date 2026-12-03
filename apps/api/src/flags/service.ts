@@ -3,11 +3,11 @@
 // an approved two-person request; the flip writes the state and the audit entry in one
 // transaction. Unknown flag → off. Reads are cached per request, not across requests. A flip to off
 // may carry an incident (T-0911): member-facing copy that GET /status shows while the kill switch holds.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import type { ApprovalRequest, ApprovalService } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
-import type { Market, ProviderRegistry } from '@kesher/ports';
+import type { Market, ProviderRegistry } from '@zuz/ports';
 import { loadRegistry, type FeatureFlags } from '../billing/capabilities.ts';
 import { assertNoLiveFlagOnSimulator, PORT_FLAGS, simulatorFlagViolations, type SimulatorFlagViolation } from '../config.ts';
 

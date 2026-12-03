@@ -5,7 +5,7 @@
 // key can never decrypt anything. Both keys reach the process from Secrets Manager (KMS-encrypted,
 // T-0003), which is the envelope; this module never logs, and its errors never carry plaintext.
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
-import type { Secret } from '@kesher/domain';
+import type { Secret } from '@zuz/domain';
 
 /** The first byte of every sealed value. A later keyring adds versions; an unknown one never opens. */
 const VERSION = 1;

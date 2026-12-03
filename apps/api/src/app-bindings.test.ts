@@ -2,10 +2,10 @@
 // a binding: `bindingFor('funding', market)?.provider ?? 'simulator'` (the provider key of the funding_subaccount refs handed to
 // `subAccountChapters`) and `bindingFor('billing', market)?.mode === 'sim'` (mounts `/hooks/simulator`). The tables below were written
 // green on the old code and pin the value passed and the route mounted for every funding choice x mode x market and billing choice x mode x market.
-import { computeCrowdedSignature } from '@kesher/adapters';
-import { Secret } from '@kesher/domain';
-import type { Market, Mode, ProviderRegistry } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { computeCrowdedSignature } from '@zuz/adapters';
+import { Secret } from '@zuz/domain';
+import type { Market, Mode, ProviderRegistry } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.ts';
 import { generateSigningKey } from './auth/tokens.ts';
@@ -55,7 +55,7 @@ const stripeRegistry = (): ProviderRegistry => {
 };
 
 async function build(registry: ProviderRegistry, market: Market, database: Database) {
-  return createApp({ db: database, registry, market, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now, flags: new StaticFlags(undefined, { 'institutions.usBanking': true }), crowdedWebhookSecrets: [SECRET] });
+  return createApp({ db: database, registry, market, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, flags: new StaticFlags(undefined, { 'institutions.usBanking': true }), crowdedWebhookSecrets: [SECRET] });
 }
 
 let n = 0;

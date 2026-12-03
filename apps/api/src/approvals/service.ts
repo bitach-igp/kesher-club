@@ -2,7 +2,7 @@
 // admin console. A request names how many distinct approvers it needs; a person decides once;
 // the requester cannot be an approver of their own money request; over-threshold amounts and
 // money flags always need two.
-import { DomainError, isUuidShape, uuidv7, type Currency, type Money } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7, type Currency, type Money } from '@zuz/domain';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
 
 
@@ -121,7 +121,7 @@ export class ApprovalService {
       if (r.status === 'expired') throw new DomainError('IDEMPOTENCY_CONFLICT', 'Request expired');
       // Distinct approvers are guaranteed by unique (request_id, decided_by): one person decides once.
       if ((r.kind === 'flag_flip' || r.kind === 'provider_binding') && by.role !== 'admin') throw new DomainError('FORBIDDEN', 'Only admins approve flag and binding changes');
-      // Kesher admins, or (T-0643) an admin of the grant's own institution; the team service checks which institution.
+      // Zuz admins, or (T-0643) an admin of the grant's own institution; the team service checks which institution.
       if (r.kind === 'staff_grant' && by.role !== 'admin' && by.role !== 'org_admin') throw new DomainError('FORBIDDEN', 'Only admins approve institution staff grants');
       if (r.kind === 'credit_limit' && by.role !== 'admin') throw new DomainError('FORBIDDEN', 'Only admins approve institution credit limits');
       if (r.kind === 'kyb_decision' && by.role !== 'compliance') throw new DomainError('FORBIDDEN', 'Only compliance approves an institution\'s KYB');
@@ -132,7 +132,7 @@ export class ApprovalService {
       if (r.kind === 'price_rule' && by.role !== 'finance') throw new DomainError('FORBIDDEN', 'Only finance approves add-on price rules');
       if (r.kind === 'plan_version' && by.role !== 'finance') throw new DomainError('FORBIDDEN', 'Only finance approves plan versions');
       if (r.kind === 'legal_publish' && by.role !== 'admin') throw new DomainError('FORBIDDEN', 'Only admins approve legal documents');
-      if (r.kind === 'institution_deposit' && by.role !== 'finance') throw new DomainError('FORBIDDEN', 'Only Kesher finance approves institution deposits');
+      if (r.kind === 'institution_deposit' && by.role !== 'finance') throw new DomainError('FORBIDDEN', 'Only Zuz finance approves institution deposits');
       if ((r.kind === 'allowance_run' || r.kind === 'payout') && r.required >= 2 && reason !== 'requested' && by.role !== 'finance' && by.role !== 'org_admin') throw new DomainError('FORBIDDEN', 'A finance-role approver is required');
       try {
         await tx.query('insert into ops.approval_decision (id, request_id, decided_by, role, decision, reason, at) values ($1, $2, $3, $4, $5, $6, $7)', [uuidv7(now), requestId, by.partyId, by.role, decision, reason ?? null, now]);

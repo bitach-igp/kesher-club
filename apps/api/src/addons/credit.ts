@@ -1,7 +1,7 @@
 // Entitlement credit at checkout (T-0711, REQ-ESIM-002): the monthly data credit applies
 // automatically. Given a 5 GB credit, buying 5 GB costs $0. Partial credits cover the matching
 // share; the remainder is charged. Consumption is idempotent on the order id.
-import { money, type Money } from '@kesher/domain';
+import { money, type Money } from '@zuz/domain';
 import type { EntitlementService, MembershipRef } from '../billing/entitlements.ts';
 
 export interface CreditQuote {

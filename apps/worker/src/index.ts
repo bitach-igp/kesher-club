@@ -1,8 +1,8 @@
-// @kesher/worker entry point (T-0022): `pnpm --filter @kesher/worker start`, or the container's command.
+// @zuz/worker entry point (T-0022): `pnpm --filter @zuz/worker start`, or the container's command.
 // Boots the worker from the environment; a configuration problem exits 1 with the names of the bad keys
 // and never their values. SIGTERM and SIGINT let running jobs finish and exit 0.
 import { pathToFileURL } from 'node:url';
-import { ConfigError } from '@kesher/domain';
+import { ConfigError } from '@zuz/domain';
 import { log, main } from './main.ts';
 
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;

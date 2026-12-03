@@ -1,16 +1,16 @@
 // CoverGeniusInsuranceAdapter passes insuranceContract against the fake XCover (TST-INSR-001 /
 // REQ-INSR-001, T-0720). Nightly it runs against the XCover sandbox with XCOVER_SANDBOX_* credentials.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { insuranceContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { insuranceContract } from '@zuz/ports/contracts';
 import { FAKE_XCOVER_OUTAGE_POLICY_TYPE, FakeXCover } from './fake-xcover.ts';
 import { CoverGeniusInsuranceAdapter, type CoverGeniusInsuranceOptions } from './insurance.ts';
 
-const creds = { partnerCode: 'KESHER', apiKey: 'fake-xcover-key', apiSecret: 'fake-xcover-secret' };
+const creds = { partnerCode: 'ZUZ', apiKey: 'fake-xcover-key', apiSecret: 'fake-xcover-secret' };
 const disclosures = {
   licensedEntity: 'XCover (Cover Genius Ltd), licensed insurance intermediary',
-  commissionDisclosure: 'Kesher Club receives a commission from the insurer, included in the premium shown.',
+  commissionDisclosure: 'Zuz receives a commission from the insurer, included in the premium shown.',
 };
 const products: CoverGeniusInsuranceOptions['products'] = {
   'travel-il': { policyType: 'travel_il_v1', policyTypeVersion: 1, commissionBps: 1500n },
@@ -60,11 +60,11 @@ describe('CoverGeniusInsuranceAdapter specifics', () => {
     expect(c.status).toBe('cancelled');
     expect((await port.getPolicy(p.policyId)).status).toBe('cancelled');
     expect(fake.calls.map((x) => `${x.method} ${x.path}`)).toEqual([
-      'POST /x/partners/KESHER/quotes/',
-      `POST /x/partners/KESHER/bookings/${q.quoteId}/`,
-      `GET /x/partners/KESHER/bookings/${q.quoteId}/`,
-      `POST /x/partners/KESHER/bookings/${q.quoteId}/cancel/`,
-      `GET /x/partners/KESHER/bookings/${q.quoteId}/`,
+      'POST /x/partners/ZUZ/quotes/',
+      `POST /x/partners/ZUZ/bookings/${q.quoteId}/`,
+      `GET /x/partners/ZUZ/bookings/${q.quoteId}/`,
+      `POST /x/partners/ZUZ/bookings/${q.quoteId}/cancel/`,
+      `GET /x/partners/ZUZ/bookings/${q.quoteId}/`,
     ]);
   });
 

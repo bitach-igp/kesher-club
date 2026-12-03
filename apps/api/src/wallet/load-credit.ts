@@ -3,8 +3,8 @@
 // the vendor may already hold a load's money. Moved from LoadService with the SQL, the keys, the ordering of the early returns and the
 // error text unchanged. The step takes the narrow slice of `Deps` it uses and returns `{ proceed, credited, refused }`; `LoadService` keeps
 // the `credits` and `refusals` counters the sweep report reads and adds what the step says happened.
-import { DomainError } from '@kesher/domain';
-import { FundingAccountError, FundingError, type CreditResult, type FundingAccountPort, type FundingCreditPort, type Load as VendorLoad } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { FundingAccountError, FundingError, type CreditResult, type FundingAccountPort, type FundingCreditPort, type Load as VendorLoad } from '@zuz/ports';
 import type { Database } from '../db.ts';
 import { getMarker, getMarkers, putMarker } from '../ops/workflow-marker.ts';
 import type { Transfer } from '../transfers/service.ts';

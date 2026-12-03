@@ -43,7 +43,7 @@ today**, for four independent reasons, any one of which stops a launch:
 | 11 | High | Secrets are empty containers with no generator, format or rotation guide | `infra/terraform/README.md` step 5 | T-0056 |
 | 12 | High | The app cannot ship to a store: no bundle ids, associated domains, EAS profiles; passkeys, secure store and device facts are web shims | `apps/mobile/app.json`, `apps/mobile/README.md` | T-0058, T-0059 |
 | 13 | High | `apps/web` is "Not started" but its CloudFront site is deployed; passkeys and universal links need `.well-known` files on the domain, the stores and Stripe need legal URLs | `apps/web/README.md` | T-0048 |
-| 14 | Medium | Mail authentication (SPF, DKIM, DMARC) and CAA missing; the domain and account e-mails are `kesher.example` placeholders | `envs/shared/variables.tf`, `envs/prod/variables.tf:30` | T-0057 |
+| 14 | Medium | Mail authentication (SPF, DKIM, DMARC) and CAA missing; the domain and account e-mails are `zuz.example` placeholders | `envs/shared/variables.tf`, `envs/prod/variables.tf:30` | T-0057 |
 | 15 | Medium | No image scan, no SBOM, base images pinned by tag only | `release.yml`, Dockerfiles | T-0049 |
 | 16 | Medium | The p99 under 300 ms target has no load test against a deployed JIT | no k6 or equivalent in repo | T-0055 |
 | 17 | Medium | No acceptance record: restore drill (RUN-08), alarm test, VPN reach, a full empty-account deploy | `docs/runbooks/RUN-08-*.md` "Last tested" | T-0060 |

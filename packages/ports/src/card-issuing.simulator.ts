@@ -1,7 +1,7 @@
 // CardIssuingPort simulator. Fixtures: kycSessionId "kyc_outage" -> PROVIDER_UNAVAILABLE;
 // JIT requests are JSON signed with `x-sim-signature: sim`. `authorize()` is the control-panel hook
 // that builds a signed request for a card, so the API's JIT handler can be driven in tests.
-import { toWire, fromWire } from '@kesher/domain';
+import { toWire, fromWire } from '@zuz/domain';
 import { addMs, type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
 import { CardIssuingError, type Card, type CardControls, type CardIssuingPort, type CardStatus, type CardType, type JitAuthorizationRequest, type JitDecision } from './card-issuing.ts';
 
@@ -40,7 +40,7 @@ export class CardIssuingSimulator implements CardIssuingPort {
         last4: cardId.slice(-4),
         currency: 'USD',
         controls: input.controls,
-        ...(input.type === 'physical' ? { shipping: { trackingUrl: `https://track.sim.kesher.example/${cardId}` } } : {}),
+        ...(input.type === 'physical' ? { shipping: { trackingUrl: `https://track.sim.zuz.example/${cardId}` } } : {}),
       };
       this.cards.set(cardId, card);
       return { ...card };

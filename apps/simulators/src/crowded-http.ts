@@ -5,7 +5,7 @@
 // every registered URL as `X-Webhook-Signature: sha256=<hex>`, the HMAC-SHA256 of the exact bytes it sends under the registration's secret,
 // at least once (a refused batch stays queued and goes again, up to MAX_DELIVERY_ATTEMPTS tries) and, when the panel switch is on, newest first.
 //
-// This package's tests import the adapter's client, fake and verifier from @kesher/adapters (a devDependency);
+// This package's tests import the adapter's client, fake and verifier from @zuz/adapters (a devDependency);
 // the simulator itself stays dependency-free: the backend is a structural type (FakeCrowded satisfies it) and the
 // HMAC is node:crypto's, computed the way the receiver's `verifyCrowdedSignature` checks it. Local and preview only,
 // like the rest of the host.

@@ -1,7 +1,7 @@
 // FxPort simulator with a fixed mid rate (3.71 ILS per USD) and a 30 s quote lock. Fixture: a quote
 // whose `from` amount is exactly 999_999 minor units fails at convert with PROVIDER_UNAVAILABLE.
-import { applyBps, money, sub } from '@kesher/domain';
-import type { Currency, Money } from '@kesher/domain';
+import { applyBps, money, sub } from '@zuz/domain';
+import type { Currency, Money } from '@zuz/domain';
 import { addMs, type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
 import { applyRate, FxError, type FxConversion, type FxPort, type FxQuote, RATE_SCALE } from './fx.ts';
 

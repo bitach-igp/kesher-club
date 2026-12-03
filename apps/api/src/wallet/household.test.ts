@@ -4,8 +4,8 @@
 // household id, Dana's or Tal's, answers 404, as does Dana asking for Ben's; a member Ben no longer funds drops out.
 // With wallet.enabled off, FEATURE_OFF.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -26,7 +26,7 @@ const party = (who: string) => people[who]!.partyId;
 beforeAll(async () => {
   db = await createTestDatabase();
   sim = new SimulatorHost();
-  const opts = { db, registry: sim.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW };
+  const opts = { db, registry: sim.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'billing.stripe': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': false }) });
   for (const who of ['ben', 'tal', 'dana', 'noa']) {

@@ -3,12 +3,12 @@
 // Runs against the API's CardService over the card-issuing simulator and PGlite, and against a
 // scripted activities fake for the failure and replay paths.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { CardIssuingSimulator, KycSimulator, fixedClock, type Card, type CardIssuingPort } from '@kesher/ports';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { CardService } from '@kesher/api/cards/service';
-import { KycService } from '@kesher/api/kyc/service';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { uuidv7 } from '@zuz/domain';
+import { CardIssuingSimulator, KycSimulator, fixedClock, type Card, type CardIssuingPort } from '@zuz/ports';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { CardService } from '@zuz/api/cards/service';
+import { KycService } from '@zuz/api/kyc/service';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { ISSUE_SLA_MS, run, workflowId, type CardIssueActivities } from './issue-workflow.ts';
 
 let db: TestDatabase;

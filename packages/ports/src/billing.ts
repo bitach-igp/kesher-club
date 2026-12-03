@@ -1,6 +1,6 @@
 // BillingPort (E03): memberships billed by Stripe Billing. Plans and entitlements are ours; the
 // vendor holds customers, payment methods and subscriptions. Money is Money (bigint minor units).
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 export type SubscriptionStatus = 'incomplete' | 'active' | 'past_due' | 'paused' | 'cancelled';
 

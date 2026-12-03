@@ -4,8 +4,8 @@
 // where October closed. The CSV's closing line and the XLSX's equal the statement; a description that starts like a
 // formula is neutralised in the CSV. Staff without a finance role get 403; another institution's staff 404.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7, type Currency } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7, type Currency } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -24,7 +24,7 @@ const get = (who: string, path: string, inst = OHR) => dispatch(app, { method: '
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Other', 'IL')`, [OHR, OTHER]);
   for (const [who, inst, role, orgRole] of [['finance', OHR, 'finance', 'org_finance'], ['coordinator', OHR, 'staff', 'org_staff'], ['stranger', OTHER, 'finance', 'org_finance']] as const) {
     const partyId = uuidv7(NOW);

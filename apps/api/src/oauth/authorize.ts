@@ -6,8 +6,8 @@
 // - then every other fault goes back to the client's redirect URI with the error and the state;
 // - a good request is stored for 10 minutes and the browser goes to the member app's consent screen (T-1017).
 // Nothing here identifies the member: they sign in and consent in the app (T-1015).
-import { DomainError, uuidv7 } from '@kesher/domain';
-import { SCOPES } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import { SCOPES } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { route, type Handler } from '../http.ts';
@@ -21,11 +21,11 @@ const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const STATE_MAX = 512;
 
 export interface OAuthConfig {
-  /** The token issuer, e.g. https://api.kesher.example; the endpoints hang off it. */
+  /** The token issuer, e.g. https://api.zuz.example; the endpoints hang off it. */
   issuer: string;
   /** The one resource tokens are issued for (RFC 8707): the MCP URL. */
   resource: string;
-  /** Where the member app's consent screen lives; the request id is appended, e.g. https://app.kesher.example/connect. */
+  /** Where the member app's consent screen lives; the request id is appended, e.g. https://app.zuz.example/connect. */
   consentUrl: string;
 }
 

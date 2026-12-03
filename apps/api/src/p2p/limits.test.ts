@@ -2,8 +2,8 @@
 // carrying the remaining amount, the lower of the plan's entitlement and the risk tier; usage is this
 // month's sends that did not fail; a staff tier change moves the cap.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator } from '@kesher/ports';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator } from '@zuz/ports';
 import { EntitlementService } from '../billing/entitlements.ts';
 import { MembershipService } from '../billing/memberships.ts';
 import { PlanService } from '../billing/plans.ts';
@@ -23,7 +23,7 @@ beforeAll(async () => {
   memberships = new MembershipService(db, plans, new BillingSimulator());
   transfers = new TransferService(db);
   limits = new P2pLimitService(db, memberships, new EntitlementService(db, plans), plans);
-  await plans.ensurePlan('club', 'Kesher Club');
+  await plans.ensurePlan('club', 'Zuz');
   await plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: { [P2P_ENTITLEMENT]: { limit: '250000', unit: 'minor', period: 'month' } }, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
   await plans.ensurePlan('basic', 'Basic');
   await plans.createVersion({ planCode: 'basic', price: money(900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });

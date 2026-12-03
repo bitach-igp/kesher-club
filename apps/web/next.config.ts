@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   // The tests build a fixture site into a scratch directory; the deploy always uses the default `out`.
   ...(process.env.WEB_DIST_DIR ? { distDir: process.env.WEB_DIST_DIR } : {}),
   poweredByHeader: false,
-  transpilePackages: ['@kesher/tokens'],
+  transpilePackages: ['@zuz/tokens'],
   // `/legal/terms` is `legal/terms.html`; the deploy job also uploads it under the extensionless key (CloudFront has no rewrite).
   trailingSlash: false,
 };

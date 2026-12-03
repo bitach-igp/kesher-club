@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { createHmac, randomBytes } from 'node:crypto';
 import type { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
-import { computeCrowdedSignature } from '@kesher/adapters';
-import { ConfigError, uuidv7 } from '@kesher/domain';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
+import { computeCrowdedSignature } from '@zuz/adapters';
+import { ConfigError, uuidv7 } from '@zuz/domain';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from './app.ts';
@@ -58,7 +58,7 @@ beforeAll(async () => {
     PROVIDER_MODE_DEFAULT: 'sim',
     JWT_SIGNING_KEY: JSON.stringify(await exportJWK(privateKey)),
     JWT_SIGNING_KID: 'test-key',
-    TOKEN_ISSUER: 'https://api.kesher.test',
+    TOKEN_ISSUER: 'https://api.zuz.test',
     MARKET: 'IL',
     STAFF_JWKS: '{"keys":[{"kty":"EC","crv":"P-256","x":"x","y":"y","kid":"staff"}]}',
     PII_DATA_KEY: randomBytes(32).toString('base64'),
@@ -213,7 +213,7 @@ describe('org SSO wiring (T-1118)', () => {
     WORKOS_API_KEY: 'sk_t1118_do_not_print',
     WORKOS_WEBHOOK_SECRET: WHSEC,
     ORG_SSO_DIRECTORIES: JSON.stringify(record),
-    STAFF_ALERT_EMAIL: 'staff-alerts@kesher.example',
+    STAFF_ALERT_EMAIL: 'staff-alerts@zuz.example',
     ...extra,
   });
   const capture = async <T>(fn: () => Promise<T>): Promise<{ out: string; result: T | unknown }> => {
@@ -235,7 +235,7 @@ describe('org SSO wiring (T-1118)', () => {
       const clock = fixedClock(NOW.toISOString()) as AdvanceableClock;
       const sso = wireOrgSso(config, overridesFromConfig(config, db, () => undefined));
       const { registry } = createRegistry('sandbox', clock, sso.overrides);
-      const app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: { isOn: (k) => k === 'auth.orgSso', keys: () => ['auth.orgSso'] }, ...(sso.orgIdp ? { orgIdp: sso.orgIdp } : {}) });
+      const app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: { isOn: (k) => k === 'auth.orgSso', keys: () => ['auth.orgSso'] }, ...(sso.orgIdp ? { orgIdp: sso.orgIdp } : {}) });
       expect(app.services.deprovision!.institutions()).toEqual([inst]);
       await db.query(`insert into org.institution (id, name, market) values ($1, 'Ohr', 'IL')`, [inst]);
       const party = uuidv7(NOW);
@@ -290,7 +290,7 @@ describe('org SSO wiring (T-1118)', () => {
     });
     expect(result).toBeUndefined();
     expect(out).toContain('"event":"listening"');
-    for (const s of [BEARER, WHSEC, 'sk_t1118_do_not_print', 'org_01A', 'directory_01A', 'staff-alerts@kesher.example']) expect(out).not.toContain(s);
+    for (const s of [BEARER, WHSEC, 'sk_t1118_do_not_print', 'org_01A', 'directory_01A', 'staff-alerts@zuz.example']) expect(out).not.toContain(s);
   });
 });
 

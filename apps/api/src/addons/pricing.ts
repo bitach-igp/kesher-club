@@ -1,7 +1,7 @@
 // Price rules (REQ-MKT-002): prices come from rules, never from code or the catalogue by hand.
 //   price = max(floor, cost × (1 + margin)) then rounded UP to the next .99 when the rule says so.
 // Pure bigint arithmetic; shared by the catalogue sync (worker) and the API's quote path.
-import { applyBps, money, roundUpTo99, type Money } from '@kesher/domain';
+import { applyBps, money, roundUpTo99, type Money } from '@zuz/domain';
 
 export interface PriceRule {
   id: string;

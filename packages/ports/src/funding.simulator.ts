@@ -8,8 +8,8 @@
 // `creditWallet` credits a settled load once; accountRef "acct_unknown" is NOT_FOUND; the controls `failNext`, `pendNext`
 // and `outageNext` shape the next credit; `creditCount(loadId)` shows how many credits a load got. Without the option
 // there is no `creditWallet`, so `isFundingCreditPort` is false.
-import { toWire, fromWire } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { toWire, fromWire } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
 import { assertHttps, FundingError, isPublicIp, type CreditResult, type FundingCreditPort, type FundingMethod, type FundingPort, type HostedLoadInput, type FundingStatementPort, type Load, type Refund, type SettledEntry, type SettledPage } from './funding.ts';
 

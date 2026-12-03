@@ -1,5 +1,5 @@
 {
-  "name": "@kesher/sdk",
+  "name": "@zuz/sdk",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@kesher/domain": "workspace:*"
+    "@zuz/domain": "workspace:*"
   },
   "devDependencies": {
     "openapi-typescript": "7.13.0"

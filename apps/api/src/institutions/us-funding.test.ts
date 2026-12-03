@@ -1,12 +1,12 @@
 // TST-INS-024 fund the master account from the US account (T-0653, REQ-INS-024). A finance user asks for a quote and requests the funding; the
-// person who asked cannot approve it, a second finance user can, with a step-up. The institution's own entity sends one ACH to Kesher's collection
-// account with its KC- reference (a retried approval sends once), a platform sub-account books a transfer, a pooled one moves nothing; nothing is
+// person who asked cannot approve it, a second finance user can, with a step-up. The institution's own entity sends one ACH to Zuz's collection
+// account with its ZUZ- reference (a retried approval sends once), a platform sub-account books a transfer, a pooled one moves nothing; nothing is
 // posted until the money arrives and the deposit path posts it, and then the request is received. A quote that lapsed is 409; a quote is spent once.
 // A provider that is unavailable leaves the request for the sweep; a refusal opens a case; a return is shown. Cancel works until the bank sends.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DomainError, money, uuidv7 } from '@kesher/domain';
-import { InstitutionBankingError, SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { DomainError, money, uuidv7 } from '@zuz/domain';
+import { InstitutionBankingError, SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -79,14 +79,14 @@ beforeAll(async () => {
   host = new SimulatorHost();
   pooledHost = new SimulatorHost();
   flags = new StaticFlags(undefined, { 'institutions.usBanking': true, 'institutions.deposits': true, 'institutions.bankFeed': true });
-  const base = { db, market: 'IL' as const, issuer: 'https://api.kesher.example', clock: () => NOW, flags };
+  const base = { db, market: 'IL' as const, issuer: 'https://api.zuz.example', clock: () => NOW, flags };
   const platform = await platformEntity(host, 'holder_platform_subaccounts Israel Global Pay, LLC');
   collectionAccount = (await sim(host).createSubAccount({ entityRef: platform, institutionId: uuidv7(NOW), idempotencyKey: 'collection-acct-0001' })).subAccountRef;
-  main = createApp({ ...base, registry: host.registry, signingKey: await generateSigningKey(), usBankingPlatformEntityRef: platform, usCollectionCounterpartyRef: 'cp_kesher', usCollectionAccountRef: collectionAccount });
+  main = createApp({ ...base, registry: host.registry, signingKey: await generateSigningKey(), usBankingPlatformEntityRef: platform, usCollectionCounterpartyRef: 'cp_zuz', usCollectionAccountRef: collectionAccount });
   const pooledPlatform = await platformEntity(pooledHost, 'holder_platform_pooled Israel Global Pay, LLC');
   // Two simulator hosts in one database would mint the same ids, which the provider-id ownership check refuses: the pooled host starts later.
   for (let i = 0; i < 8; i++) await sim(pooledHost).createSubAccount({ entityRef: pooledPlatform, institutionId: uuidv7(NOW), idempotencyKey: `pad-${i}-0000` });
-  pooled = createApp({ ...base, registry: pooledHost.registry, signingKey: await generateSigningKey(), usBankingPlatformEntityRef: pooledPlatform, usCollectionCounterpartyRef: 'cp_kesher', usCollectionAccountRef: collectionAccount });
+  pooled = createApp({ ...base, registry: pooledHost.registry, signingKey: await generateSigningKey(), usBankingPlatformEntityRef: pooledPlatform, usCollectionCounterpartyRef: 'cp_zuz', usCollectionAccountRef: collectionAccount });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Own Entity School', 'IL'), ($2, 'Sub Account School', 'IL'), ($3, 'Pooled School', 'IL'), ($4, 'Unlinked School', 'IL')`, [OWN, SUB, POOL, FRESH]);
   const staff = async (app: App, name: string, phone: string, inst: string, role: 'admin' | 'finance' | 'staff') => {
     await person(app, name, phone, ['member', `org_${role}`]);
@@ -147,7 +147,7 @@ describe('US funding (TST-INS-024, T-0653)', () => {
     expect(JSON.stringify(late.body)).toContain('QUOTE_EXPIRED');
   });
 
-  it('the person who asked cannot approve; a second finance user does, one ACH goes to the collection account with the KC- reference, and a retried approval sends once', async () => {
+  it('the person who asked cannot approve; a second finance user does, one ACH goes to the collection account with the ZUZ- reference, and a retried approval sends once', async () => {
     const send = vi.spyOn(sim(host), 'sendAch');
     const r = await asked('ownFin1', OWN, 200_000n, 'fund-key-0010');
     expect((await approve('ownFin1', OWN, r.id)).status).toBe(403);
@@ -158,13 +158,13 @@ describe('US funding (TST-INS-024, T-0653)', () => {
     expect(approved.body).toMatchObject({ status: 'in_transit', achStatus: 'pending', approvedBy: people['ownFin2']!.partyId });
     expect((await approve('ownFin2', OWN, r.id)).body).toMatchObject({ status: 'in_transit' });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]![0]).toMatchObject({ counterpartyRef: 'cp_kesher', addenda: paymentReference(OWN), idempotencyKey: `us-fund:${OWN}:fund-key-0010`, amount: money(200_000n, 'USD') });
+    expect(send.mock.calls[0]![0]).toMatchObject({ counterpartyRef: 'cp_zuz', addenda: paymentReference(OWN), idempotencyKey: `us-fund:${OWN}:fund-key-0010`, amount: money(200_000n, 'USD') });
     // Nothing is posted by sending.
     expect(await balance(main, OWN)).toEqual(money(0n, 'USD'));
     send.mockRestore();
   });
 
-  it('the bank\'s word on the ACH is shown; when the money arrives with the KC- reference and the deposit posts, the request is received', async () => {
+  it('the bank\'s word on the ACH is shown; when the money arrives with the ZUZ- reference and the deposit posts, the request is received', async () => {
     const r = ((await call('ownFin1', 'GET', `/institutions/${OWN}/us-funding`)).body as { items: View[] }).items.find((x) => x.amount.minor === '200000')!;
     const [{ external_id: paymentRef }] = (await db.query<{ external_id: string }>(`select external_id from ops.external_ref where entity_type = 'institution_us_funding' and entity_id = $1`, [r.id])).rows as [{ external_id: string }];
     await main.services.usFunding.onProviderAch(paymentRef, 'sent', NOW);
@@ -298,7 +298,7 @@ describe('US funding (TST-INS-024, T-0653)', () => {
   });
 
   it('with the flag off every call answers 404 FEATURE_OFF', async () => {
-    const flagsOff = createApp({ db, market: 'IL', issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(), registry: new SimulatorHost().registry, signingKey: await generateSigningKey() });
+    const flagsOff = createApp({ db, market: 'IL', issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(), registry: new SimulatorHost().registry, signingKey: await generateSigningKey() });
     await person(flagsOff, 'offFin', '+972501250010', ['member', 'org_finance']);
     const off = uuidv7(NOW);
     await db.query(`insert into org.institution (id, name, market) values ($1, 'Off School', 'IL')`, [off]);

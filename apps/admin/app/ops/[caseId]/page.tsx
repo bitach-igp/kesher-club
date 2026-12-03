@@ -162,7 +162,7 @@ export default async function OpsCasePage({ params, searchParams }: { params: Pr
           </button>
         </form>
       ) : c.status === 'open' || c.status === 'investigating' ? (
-        <p className="muted">Only Kesher ops or finance work cases.</p>
+        <p className="muted">Only Zuz ops or finance work cases.</p>
       ) : null}
     </>
   );

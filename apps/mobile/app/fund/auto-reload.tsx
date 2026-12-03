@@ -2,7 +2,7 @@
 // 24-hour rule in words, and when it last ran. While the wallet is off there is nothing to set.
 import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
-import { uuidv7, type Currency } from '@kesher/domain';
+import { uuidv7, type Currency } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Badge, Banner, Button, Card, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale, type Locale } from '../../src/i18n.ts';

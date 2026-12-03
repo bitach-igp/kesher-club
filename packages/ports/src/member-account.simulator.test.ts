@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { FundingAccountSimulator } from './funding-account.simulator.ts';
 import { MemberAccountError, isMemberAccountPort } from './member-account.ts';
 import { memberAccountContract } from './member-account.contract.ts';

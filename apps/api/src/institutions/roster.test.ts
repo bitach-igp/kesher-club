@@ -1,7 +1,7 @@
 // TST-INS-001: roster CSV import with column mapping and per-row validation, without partial
 // commits. Given 120 rows with 2 invalid, nothing imports and the report lists rows 17 and 88.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { makeRequest } from '../test-http.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { importRosterHandler, RosterService } from './roster.ts';

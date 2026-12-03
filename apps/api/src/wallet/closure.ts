@@ -10,8 +10,8 @@
 // the load and the closure. The club keeps the load's markup (T-0523, ADR-015): the conversion was
 // delivered, so what is left in the purse goes back at the rate before markup, rounded down, and never
 // more than the load paid. No second markup is charged on the way back.
-import { DomainError, money, toWire, type Currency, type Money, type Posting } from '@kesher/domain';
-import { FundingError, RATE_SCALE, type FundingPort, type Refund } from '@kesher/ports';
+import { DomainError, money, toWire, type Currency, type Money, type Posting } from '@zuz/domain';
+import { FundingError, RATE_SCALE, type FundingPort, type Refund } from '@zuz/ports';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { SocialTokenRevoker } from '../auth/social.ts';
 import type { AuditService } from '../audit/service.ts';

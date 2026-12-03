@@ -2,7 +2,7 @@
 // saved payment method, at most once in 24 h) read and set. The worker already runs it; this shows and
 // edits it. Saving takes a passkey step-up because it authorises money to move later. A target at or
 // below the threshold is refused before any call; turning the rule off keeps its amounts for next time.
-import { money, toDecimal, toWire, type Currency, type Money } from '@kesher/domain';
+import { money, toDecimal, toWire, type Currency, type Money } from '@zuz/domain';
 import { errorIs, type Account, type AutoReloadApi, type AutoReloadRule, type SavedPaymentMethod } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

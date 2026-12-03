@@ -27,7 +27,7 @@
 //   VALIDATION_FAILED                                   -> VALIDATION_FAILED (422)
 //   UNKNOWN_ACCOUNT                                     -> a bug or a stale ref: NOT_FOUND to a caller
 //   pending                                             -> a state, not an error
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 /** Mapped directly from the vendor's Open, Frozen and Closed. Only `open` is usable. */
 export type MemberAccountStatus = 'open' | 'frozen' | 'closed';

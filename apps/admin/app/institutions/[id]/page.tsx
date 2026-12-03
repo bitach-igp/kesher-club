@@ -147,7 +147,7 @@ export default async function InstitutionPage({ params, searchParams }: { params
               </p>
             </form>
           ) : (
-            <p className="muted">Only Kesher finance records or decides deposits.</p>
+            <p className="muted">Only Zuz finance records or decides deposits.</p>
           )}
           {inst.deposits.length === 0 ? (
             <p className="muted">No deposits yet.</p>

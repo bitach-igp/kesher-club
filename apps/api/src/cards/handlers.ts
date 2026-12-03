@@ -2,7 +2,7 @@
 // status, controls and wallet tokens only, never PAN, CVV or expiry. Controls are patched by the
 // member or the funder; a funder-set key is locked for the member (REQ-CRD-005). The authorisation path is public to the
 // bearer middleware and authenticated by the processor's signature inside the port.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import { ok, requireIdempotencyKey, requirePrincipal, route, type Handler, type HttpRequest } from '../http.ts';
 import type { ControlsPatch } from './controls.ts';

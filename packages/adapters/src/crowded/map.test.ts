@@ -1,7 +1,7 @@
 // T-0648 mapping tests (REQ-INS-022, REQ-INS-024): integer cents <-> Money without a float, one table for enum casing,
 // ids as strings, the account number cut to four digits, a funder's name split, and a stable UUID for our keys.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { achStatus, applicationStatus, collectedStatus, E164, EMAIL, fromCents, last4, macOf, parseRef, ref, splitName, str, toCents, uuidFromKey, validDate } from './map.ts';
 
 describe('cents <-> Money', () => {

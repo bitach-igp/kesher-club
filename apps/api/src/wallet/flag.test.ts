@@ -1,4 +1,4 @@
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 import { requireWalletOn, WALLET_FLAG } from './flag.ts';
 

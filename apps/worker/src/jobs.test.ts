@@ -2,15 +2,15 @@
 // reads apps/worker/src: a module exporting a class with a run/sweep/poll/sync… method, or a `run` function, must
 // be imported by jobs.ts or named in JOB_EXCLUSIONS with a reason, and every exclusion must still be real.
 import { readdirSync, readFileSync } from 'node:fs';
-import { createApp } from '@kesher/api/app';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import { createRegistry } from '@kesher/api/registry';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { createApp } from '@zuz/api/app';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { createRegistry } from '@zuz/api/registry';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildJobs, CATALOGUE_CONFIG, catalogueConfigSchema, JOB_EXCLUSIONS, loadCatalogueConfig, NIGHTLY, pgRunLog } from './jobs.ts';
 import { DAILY_TICK_MS, IDLE, noLock, Scheduler, type Job } from './scheduler.ts';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { money } from '@kesher/domain';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { money } from '@zuz/domain';
 
 const SRC = new URL('./', import.meta.url);
 const read = (rel: string): string => readFileSync(new URL(rel, SRC), 'utf8');
@@ -57,7 +57,7 @@ describe('buildJobs (T-0022)', () => {
   beforeAll(async () => {
     db = await createTestDatabase();
     const { registry } = createRegistry('sim');
-    const app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+    const app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
     jobs = buildJobs({ app, db, registry, market: 'IL', clock: () => NOW, runs: pgRunLog(db), catalogue: loadCatalogueConfig() });
   }, 60_000);
   afterAll(async () => db.close());
@@ -161,7 +161,7 @@ describe('partner-recon (T-0684)', () => {
     const simClock = fixedClock('2026-11-09T10:00:00Z') as AdvanceableClock; // the 9th: the day the 10th's run reconciles
     const { registry, simulators } = createRegistry('sim', simClock);
     sim = simulators.simulators.funding;
-    const app = createApp({ db: rdb, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now });
+    const app = createApp({ db: rdb, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now });
     job = buildJobs({ app, db: rdb, registry, market: 'IL', clock: () => now, runs: pgRunLog(rdb), catalogue: loadCatalogueConfig() }).find((j) => j.name === 'partner-recon')!;
   }, 60_000);
   afterAll(async () => rdb.close());

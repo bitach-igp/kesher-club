@@ -1,9 +1,9 @@
 // TST-ESIM-003: low data (under 20%) and expiry (3 days) trigger notifications. Given usage 81%,
 // one push.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { EsimSimulator, NotifySimulator, fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { uuidv7 } from '@zuz/domain';
+import { EsimSimulator, NotifySimulator, fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { EsimUsagePoller } from './usage.ts';
 
 let db: TestDatabase;

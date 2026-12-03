@@ -1,7 +1,7 @@
 // Typed client over contracts/openapi.yaml (T-0007). Paths, methods, bodies and responses come
 // from the generated schema; this file adds auth headers, step-up, idempotency keys, problem+json
 // mapping and bigint-safe Money. Runtime dependency: `fetch` only.
-import type { ErrorCode } from '@kesher/domain';
+import type { ErrorCode } from '@zuz/domain';
 import type { components, paths } from './schema.generated.ts';
 
 export type Schemas = components['schemas'];

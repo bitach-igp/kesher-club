@@ -1,8 +1,8 @@
 // Outbound webhooks (T-0803, REQ-NOT-002): institution-facing outbox messages become Standard
 // Webhooks deliveries through the EventsPort (Svix or in-house), with the port's retry ladder
 // (5 s … 24 h, 72 h) and a replay tool for ops. Payloads are thin: ids and a type.
-import { DomainError, uuidv7 } from '@kesher/domain';
-import type { DeliveryAttempt, Endpoint, EventsPort, OutboundEventType } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import type { DeliveryAttempt, Endpoint, EventsPort, OutboundEventType } from '@zuz/ports';
 import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database, SqlClient } from '../db.ts';

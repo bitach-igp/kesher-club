@@ -6,16 +6,16 @@
 //   not after the 2026-09-30 one; a low-risk one approved the same day is not due;
 // - running either job twice on a day writes nothing more; with the checks flag off the rescreen asks nothing.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DomainError, uuidv7 } from '@kesher/domain';
-import { KybSimulator, type KybPort } from '@kesher/ports';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { createApp, type App } from '@kesher/api/app';
-import { PostgresAllowanceActivities } from '@kesher/api/institutions/allowance/activities';
-import { run } from '@kesher/api/institutions/allowance/workflow';
-import { createRegistry } from '@kesher/api/registry';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { decideKyb, verifiedPayoutAccount } from '@kesher/api/test-institution';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import { KybSimulator, type KybPort } from '@zuz/ports';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { createApp, type App } from '@zuz/api/app';
+import { PostgresAllowanceActivities } from '@zuz/api/institutions/allowance/activities';
+import { run } from '@zuz/api/institutions/allowance/workflow';
+import { createRegistry } from '@zuz/api/registry';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { decideKyb, verifiedPayoutAccount } from '@zuz/api/test-institution';
 import { KybRefresh, KybRescreen } from './kyb-sweeps.ts';
 
 let db: TestDatabase;
@@ -56,7 +56,7 @@ async function schedule(inst: string, amountMinor: bigint): Promise<string> {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: createRegistry('sim').registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'institutions.money': true, 'payouts.nium': true, 'institutions.kyb.checks': true }) });
+  app = createApp({ db, registry: createRegistry('sim').registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'institutions.money': true, 'payouts.nium': true, 'institutions.kyb.checks': true }) });
   const s = app.services;
   activities = new PostgresAllowanceActivities(db, s.ledger, s.accounts, s.approvals, s.transfers, s.institutionCredit, () => NOW);
 }, 60_000);

@@ -5,8 +5,8 @@
 // is valid until superseded. Activation writes an audit entry. Rates are fixed-point integers scaled
 // by 1e6 (RATE_SCALE); the inverse pair is derived from the same row, so USD/ILS and ILS/USD never
 // disagree. Money never flows through a float here.
-import { DomainError, uuidv7, type Currency } from '@kesher/domain';
-import { RATE_SCALE } from '@kesher/ports';
+import { DomainError, uuidv7, type Currency } from '@zuz/domain';
+import { RATE_SCALE } from '@zuz/ports';
 import type { ApprovalRequest, ApprovalService, Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { Database, SqlClient } from '../db.ts';
