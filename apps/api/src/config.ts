@@ -109,8 +109,16 @@ export function parseOrgSsoDirectories(raw: string): { value: OrgSsoDirectories;
   return problems.length > 0 ? { problems } : { value: Object.fromEntries(out), problems: [] };
 }
 
-/** An email address for the alert (no whitespace, quotes, commas or angle brackets, so it cannot become a header or a second recipient). */
-const emailAddress = () => z.string().max(254).regex(/^[^\s@<>,;"'()[\]\\]+@[^\s@<>,;"'()[\]\\]+\.[^\s@<>,;"'()[\]\\]+$/, 'must be one email address');
+/** An email address for the alert (no whitespace, control characters, quotes, commas or angle brackets, so it cannot become a header or a second recipient). */
+const emailAddress = () => z.string().max(254).regex(/^[^\s@<>,;"'()[\]\\\p{Cc}]+@[^\s@<>,;"'()[\]\\\p{Cc}]+\.[^\s@<>,;"'()[\]\\\p{Cc}]+$/u, 'must be one email address');
+
+/**
+ * The SES sender (T-1170): `club@example.org` or `Name <club@example.org>`. Whitespace, `,` `;` `"`, angle brackets and any control
+ * character are refused in the address (a second recipient or header); the display name refuses the same plus `@` and angle brackets,
+ * but may be non-ASCII (the SES adapter encodes it as RFC 2047).
+ */
+const SES_ADDR = String.raw`[^\s@<>,;"\p{Cc}]+@[^\s@<>,;"\p{Cc}]+\.[^\s@<>,;"\p{Cc}]+`;
+const SES_FROM_PATTERN = new RegExp(String.raw`^(?:[^\s@<>,;"\p{Cc}][^@<>,;"\p{Cc}]*<${SES_ADDR}>|${SES_ADDR})$`, 'u');
 
 /**
  * The ports that can leave their simulator (T-0040). `env` is the key that chooses the provider; each adapter lists the
@@ -367,7 +375,7 @@ const shared = {
    */
   SES_REGION: awsRegion().optional(),
   /** The verified sender: `club@example.org` or `Zuz <club@example.org>`. No line break, so it cannot become a second header. */
-  SES_FROM: z.string().regex(/^(?:[^\s@<>\r\n,;"][^@<>\r\n,;"]*<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/, 'must be an email address, or "Name <address>"').optional(),
+  SES_FROM: z.string().regex(SES_FROM_PATTERN, 'must be an email address, or "Name <address>"').optional(),
   SES_CONFIGURATION_SET: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'must be a configuration set name (letters, digits, - and _)').optional(),
   /** Our template name to `{ "en": { subject, html, text? }, "he": { … } }`. */
   SES_TEMPLATES: templateMap('{ "en": { "subject", "html", "text"? }, "he": { … } }', perLocale(sesTemplate), MAX_TEMPLATE_MAP_BYTES).optional(),

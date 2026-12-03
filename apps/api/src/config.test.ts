@@ -602,6 +602,20 @@ describe('AWS notification adapters: plain values, SES and End User Messaging SM
       ['ses', { SES_REGION: 'Israel' }, 'SES_REGION'],
       ['ses', { SES_FROM: 'not an address do-not-print' }, 'SES_FROM'],
       ['ses', { SES_FROM: 'a@b.example\r\nBcc: x@y.example' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'x@y.co;' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'a@b.co,c.de' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'a@b.co;c@d.co' }, 'SES_FROM'],
+      ['ses', { SES_FROM: '"a"@b.co' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'a@b.co\u0000' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'a@b\u0007.co' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'Zuz <a@b.co,c@d.co>' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'Zuz <a@b.co;>' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'Zuz <"a"@b.co>' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'Zuz <a@b.co\u0001>' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'Ke"sher <a@b.co>' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'Ke,sher <a@b.co>' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'Ke\r\nBcc: x@y.co <a@b.co>' }, 'SES_FROM'],
+      ['ses', { SES_FROM: 'קשר\u0000 <a@b.co>' }, 'SES_FROM'],
       ['ses', { SES_CONFIGURATION_SET: 'has space do-not-print' }, 'SES_CONFIGURATION_SET'],
       ['ses', { SES_TEMPLATES: '{"auth.otp":{"en":{"subject":"s","html":"h"}}}' }, 'SES_TEMPLATES'], // no he
       ['ses', { SES_TEMPLATES: '{"auth.otp":{"he":{"subject":"s","html":"h"}}}' }, 'SES_TEMPLATES'], // no en
@@ -623,6 +637,13 @@ describe('AWS notification adapters: plain values, SES and End User Messaging SM
       expect(`${e.message} ${e.invalid.join()}`).not.toContain('do-not-print');
     }
     expect(() => loadApiConfig({ ...env, ...SETS['ses']!.choose, ...SETS['ses']!.keys, SES_FROM: 'club@zuz.example' })).not.toThrow();
+  });
+
+  it('accepts a bare SES_FROM, "Name <address>" and a Hebrew display name (the adapter encodes it, T-1170)', () => {
+    for (const from of ['club@zuz.example', 'Zuz <club@zuz.example>', 'קשר מועדון <club@zuz.example>', 'קשר <club@zuz.example>']) {
+      const c = loadApiConfig({ ...env, ...SETS['ses']!.choose, ...SETS['ses']!.keys, SES_FROM: from });
+      expect(c.SES_FROM).toBe(from);
+    }
   });
 
   it('refuses a template map over about 8 KB at boot, naming the key and never the copy', () => {
@@ -750,7 +771,7 @@ describe('org SSO directories and staff alert email (T-1118)', () => {
 
   it('STAFF_ALERT_EMAIL is one mailbox: a list, a display name, whitespace or a header injection is refused', () => {
     expect(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'staff-alerts@zuz.example' }).STAFF_ALERT_EMAIL).toBe('staff-alerts@zuz.example');
-    for (const bad of ['a@b.co,c@d.co', 'Ops <ops@zuz.example>', 'ops@zuz.example\r\nBcc: x@y.zz', 'ops', 'ops@zuz']) {
+    for (const bad of ['a@b.co,c@d.co', 'Ops <ops@zuz.example>', 'ops@zuz.example\r\nBcc: x@y.zz', 'ops', 'ops@zuz', 'ops@zuz.example\u0000', 'ops\u0007@zuz.example']) {
       expect(thrown(() => loadApiConfig({ ...env, STAFF_ALERT_EMAIL: bad })).invalid.join(' '), JSON.stringify(bad)).toContain('STAFF_ALERT_EMAIL');
     }
     const e = buildOrgSso(loadApiConfig({ ...env, STAFF_ALERT_EMAIL: 'ops@zuz.example' }))!;

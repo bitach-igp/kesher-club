@@ -32,6 +32,27 @@ export interface SesOptions {
   templates: SesTemplates;
 }
 
+/**
+ * SES wants a non-ASCII display name as RFC 2047 encoded words (`=?UTF-8?B?...?=`), not raw UTF-8 (T-1170). An ASCII sender is
+ * returned as it is. Each word holds at most 45 bytes (60 base64 characters, 72 with the frame, under the 75 limit), cut on a
+ * code point so a character is never split. The address part is not touched; config has already refused separators in it.
+ */
+export function encodeFromAddress(from: string): string {
+  const m = /^([^<]*?)\s*<([^<>]+)>$/.exec(from);
+  if (!m || !/[^\x20-\x7e]/.test(m[1]!)) return from;
+  const words: string[] = [];
+  let chunk = '';
+  for (const ch of m[1]!) {
+    if (chunk && Buffer.byteLength(chunk + ch, 'utf8') > 45) {
+      words.push(chunk);
+      chunk = '';
+    }
+    chunk += ch;
+  }
+  if (chunk) words.push(chunk);
+  return `${words.map((w) => `=?UTF-8?B?${Buffer.from(w, 'utf8').toString('base64')}?=`).join(' ')} <${m[2]}>`;
+}
+
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]!);
@@ -81,7 +102,7 @@ export class SesNotifyAdapter implements NotifyPort {
   private async deliver(n: Notification, tpl: SesTemplate): Promise<Delivery> {
     const html = `<!doctype html><html lang="${n.locale}" dir="${n.locale === 'he' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"></head><body>${render(tpl.html, n.data, escapeHtml)}</body></html>`;
     const input: SesSendInput = {
-      FromEmailAddress: this.opts.from,
+      FromEmailAddress: encodeFromAddress(this.opts.from),
       Destination: { ToAddresses: [n.to] },
       Content: {
         Simple: {

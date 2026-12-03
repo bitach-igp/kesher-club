@@ -106,3 +106,42 @@ test('the doc names every port job and has no value that looks like a key', () =
   for (const job of portJobs) assert.ok(doc.includes(`\`${job}\``), job);
   assert.doesNotMatch(workflow + doc, /(sk|rk|pk)_(test|live)_[A-Za-z0-9]{8,}|whsec_[A-Za-z0-9]{8,}|AC[0-9a-f]{32}/);
 });
+
+// T-1171. The two AWS sandbox blocks (T-1152) read their names through `awsEnv('...')`, not `env('...')`, because the workflow has no AWS role
+// to assume yet, so those names are not workflow secrets. That route is invisible to the env()/secret equality above, so it is pinned here
+// by an explicit list: each name must be read via awsEnv, be on the list, and be absent from the workflow's secrets. Wiring AWS into the
+// workflow makes the last check fail until the name leaves this list (and the test switches back to `env`); nothing can hide behind awsEnv
+// unnoticed, and a name on the list cannot also be read via `env`.
+const AWS_UNWIRED = ['SANDBOX_SES_REGION', 'SANDBOX_SES_FROM', 'SANDBOX_SES_TO', 'SANDBOX_EUM_REGION', 'SANDBOX_EUM_ORIGINATION_IDENTITY', 'SANDBOX_EUM_TO'];
+const SECRET_LOOKING = /TOKEN|SECRET|KEY|PASSWORD/;
+
+/** Problems with how a test source reads names through awsEnv and env, given the workflow's secrets and the allowlist. */
+function awsAllowlistProblems(source, secrets, allow = AWS_UNWIRED) {
+  const problems = [];
+  const viaAws = new Set([...source.matchAll(/awsEnv\('([A-Z0-9_]+)'\)/g)].map((m) => m[1]));
+  const viaEnv = new Set([...source.matchAll(/(?<![\w.])env\('([A-Z0-9_]+)'\)/g)].map((m) => m[1]));
+  for (const n of viaAws) {
+    if (!allow.includes(n)) problems.push(`${n} is read via awsEnv but is not in AWS_UNWIRED`);
+    if (secrets.includes(n)) problems.push(`${n} is a workflow secret now: remove it from AWS_UNWIRED and read it with env`);
+    if (SECRET_LOOKING.test(n)) problems.push(`${n} looks like a secret and must not hide behind awsEnv`);
+  }
+  for (const n of viaEnv) if (allow.includes(n)) problems.push(`${n} is read via env but is listed in AWS_UNWIRED`);
+  for (const n of allow) if (!viaAws.has(n)) problems.push(`${n} is in AWS_UNWIRED but no test reads it via awsEnv`);
+  return problems;
+}
+
+const sandboxSource = [read('packages/adapters/src/sandbox.contract.test.ts'), read('packages/adapters/src/crowded/sandbox.test.ts')].join('\n');
+
+test('names read through awsEnv are exactly the unwired AWS allowlist and none is a workflow secret', () => {
+  assert.deepEqual(awsAllowlistProblems(sandboxSource, secretNames), []);
+  assert.equal(new Set(AWS_UNWIRED).size, AWS_UNWIRED.length);
+});
+
+test('the awsEnv guard fails on a new name, a wired name, an env() read of a listed name, a secret-looking name or a stale entry', () => {
+  const problems = (src, secrets = secretNames) => awsAllowlistProblems(src, secrets).join('\n');
+  assert.match(problems(`${sandboxSource}\nawsEnv('SANDBOX_NEW_REGION')`), /SANDBOX_NEW_REGION is read via awsEnv but is not in AWS_UNWIRED/);
+  assert.match(problems(sandboxSource, [...secretNames, 'SANDBOX_SES_TO']), /SANDBOX_SES_TO is a workflow secret now/);
+  assert.match(problems(`${sandboxSource}\nenv('SANDBOX_EUM_TO')`), /SANDBOX_EUM_TO is read via env but is listed/);
+  assert.match(problems(`${sandboxSource}\nawsEnv('SANDBOX_SES_SECRET_KEY')`), /SANDBOX_SES_SECRET_KEY looks like a secret/);
+  assert.match(problems(sandboxSource.replaceAll("awsEnv('SANDBOX_SES_TO')", 'undefined')), /SANDBOX_SES_TO is in AWS_UNWIRED but no test reads it/);
+});

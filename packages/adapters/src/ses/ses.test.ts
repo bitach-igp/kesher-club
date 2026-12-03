@@ -30,7 +30,7 @@ const templates: SesTemplates = {
   },
   hostile: { en: { subject: 'Hi {{from}}', html: '<b>{{from}}</b>', text: '{{from}}' }, he: { subject: 'x', html: 'x' } },
 };
-const make = (opts: { configurationSet?: string } = {}) => {
+const make = (opts: { configurationSet?: string; from?: string } = {}) => {
   const f = fakeSes();
   return { ...f, adapter: new SesNotifyAdapter({ client: f.client, from: 'Zuz <club@zuz.example>', templates, ...opts }) };
 };
@@ -104,6 +104,27 @@ describe('SesNotifyAdapter', () => {
     const { adapter, calls } = make();
     await adapter.send(n({ template: 'hostile', data: {} }), 'key-proto-123');
     expect(simple(calls[0]!)!.Subject.Data).toBe('Hi ');
+  });
+
+  it('encodes a non-ASCII display name as RFC 2047 in FromEmailAddress and leaves ASCII forms byte for byte (T-1170)', async () => {
+    const sentFrom = async (from: string) => {
+      const { adapter, calls } = make({ from });
+      await adapter.send(n(), `key-from-${calls.length}-xx`);
+      return calls[0]!.FromEmailAddress;
+    };
+    const b64 = (t: string) => Buffer.from(t, 'utf8').toString('base64');
+    expect(await sentFrom('club@zuz.example')).toBe('club@zuz.example');
+    expect(await sentFrom('Zuz <club@zuz.example>')).toBe('Zuz <club@zuz.example>');
+    expect(await sentFrom('קשר מועדון <club@zuz.example>')).toBe(`=?UTF-8?B?${b64('קשר מועדון')}?= <club@zuz.example>`);
+    // a long name is split into encoded words of at most 75 characters, never inside a character
+    const long = 'מועדון קשר '.repeat(8).trim();
+    const out = await sentFrom(`${long} <club@zuz.example>`);
+    const words = out!.slice(0, out!.lastIndexOf(' <')).split(' ');
+    expect(words.length).toBeGreaterThan(1);
+    for (const w of words) expect(w).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/]+=*\?=$/);
+    expect(words.every((w) => w.length <= 75)).toBe(true);
+    expect(words.map((w) => Buffer.from(w.slice(10, -2), 'base64').toString('utf8')).join('')).toBe(long);
+    expect(out!.endsWith(' <club@zuz.example>')).toBe(true);
   });
 
   it('passes the configuration set only when set, and sends the category as an email tag', async () => {
