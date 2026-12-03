@@ -13,7 +13,7 @@ Nothing here was run: no build has been made, no store was contacted, no device 
 | The `.well-known` files and the app links are served only at `app.<domain>`, the entitlements name the apex `zuzime.com` | **Blocks T-0059**: passkeys and universal links cannot work or be verified on a device | T-1178 |
 | The staging site must serve the same app id for the `review` build | The review build's passkeys and links | T-1178 |
 | The reviewer cannot sign in: the simulator's passkey ceremony cannot complete with a real passkey (section 8) | **Blocks the store submission** as drafted | T-1175, T-0059 |
-| Production boots with the simulated `auth` port (fixed OTP for every phone) | Safety of any prod build | T-1176 |
+| Production now refuses to boot on the simulated `auth` port (T-1176); it cannot start at all until a real `auth` adapter is bound | Any prod build | a real `auth` adapter (vendor decision) |
 | The AASA file claims more paths than the Android filter (`/r` only) | Consistency; before T-0059 tests links | T-1177 |
 
 Plan context: `docs/ops/phase-1-rollout-plan.md` workstreams W2 and W3. Native bindings (passkeys, secure store, push) are T-0059 and
@@ -206,9 +206,7 @@ review question.
 ## 8. How an Apple or Google reviewer sees the app (decision D4, taken 2026-12-03)
 
 **Approach:** submit the **`review`** build, which is a store-distribution build **pointed at staging, with the simulators on**,
-together with plain review notes. The app has no knowledge of simulators; staging runs them. (Production does not reliably forbid them: only a port whose live flag is on is refused a simulator,
-and the `auth` port has no such flag, so a production boot today still binds the simulated `auth` port; that is T-1176, read from
-`apps/api/src/config.ts` and `registry.ts`, not run.) On staging a reviewer could use every screen that is on, without real money,
+together with plain review notes. The app has no knowledge of simulators; staging runs them. (Production refuses to boot with the simulated `auth` port, which has no flag of its own and accepts one fixed code for every phone number: T-1176, in `assertProdSimulatorsSafe`. Other simulator ports may still run in production while their live flags are off. Production therefore cannot start until a real `auth` adapter exists.) On staging a reviewer could use every screen that is on, without real money,
 real KYC or a real bank, **once they can sign in, which is blocked (below)**.
 
 What the reviewer sees:

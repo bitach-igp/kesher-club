@@ -90,8 +90,13 @@ describe('the billing flags default off (T-0736)', () => {
     // The registry defaults alone (earlier tests in this file turned other flags on in the store).
     const defaults = new Map(loadRegistry().map((r) => [r.key, r.defaultProd]));
     const atDefaults = { isOn: async (key: string) => defaults.get(key) ?? false, keys: () => [...defaults.keys()] };
-    await expect(assertProdSimulatorsSafe('prod', registry, 'IL', atDefaults)).resolves.toBeUndefined();
-    await expect(assertProdSimulatorsSafe('prod', registry, 'US', atDefaults)).resolves.toBeUndefined();
+    // T-1176: the flags pass, but the auth simulator, which has no flag, is refused in prod and only there.
+    await expect(assertProdSimulatorsSafe('prod', registry, 'IL', atDefaults)).rejects.toThrow(/^Production refuses to start: port auth \(IL\) is a simulator/);
+    await expect(assertProdSimulatorsSafe('prod', registry, 'US', atDefaults)).rejects.toThrow(/port auth \(US\) is a simulator/);
+    for (const appEnv of ['staging', 'development', 'test']) await expect(assertProdSimulatorsSafe(appEnv, registry, 'IL', atDefaults)).resolves.toBeUndefined();
+    // With auth bound to something that is not a simulator, the defaults pass.
+    const realAuth = { bindingFor: (cap: string, m: 'US' | 'IL') => (cap === 'auth' ? { ...registry.bindingFor(cap, m)!, mode: 'sandbox' as const } : registry.bindingFor(cap, m)) } as unknown as typeof registry;
+    await expect(assertProdSimulatorsSafe('prod', realAuth, 'IL', atDefaults)).resolves.toBeUndefined();
     // With one billing flag on, the same guard names it.
     await expect(assertProdSimulatorsSafe('prod', registry, 'IL', { ...atDefaults, isOn: async (key) => key === 'billing.stripe' || (defaults.get(key) ?? false) })).rejects.toThrow(/port billing is a simulator but flag billing\.stripe is on/);
   });

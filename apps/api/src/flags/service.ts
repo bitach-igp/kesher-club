@@ -9,7 +9,7 @@ import type { ApprovalRequest, ApprovalService } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { Market, ProviderRegistry } from '@zuz/ports';
 import { loadRegistry, type FeatureFlags } from '../billing/capabilities.ts';
-import { assertNoLiveFlagOnSimulator, PORT_FLAGS, simulatorFlagViolations, type SimulatorFlagViolation } from '../config.ts';
+import { assertAuthNotSimulated, assertNoLiveFlagOnSimulator, PORT_FLAGS, simulatorFlagViolations, type SimulatorFlagViolation } from '../config.ts';
 
 export const MONEY_FLAG = /^(wallet\.|card\.|p2p\.|fx\.|payouts\.|funding\.|institutions\.money|mcp\.money)/;
 export const isMoneyFlag = (key: string): boolean => MONEY_FLAG.test(key);
@@ -60,6 +60,7 @@ export async function simulatorViolations(registry: ProviderRegistry, market: Ma
 export async function assertProdSimulatorsSafe(appEnv: string, registry: ProviderRegistry, market: Market, flags: FeatureFlags): Promise<void> {
   if (appEnv !== 'prod') return;
   assertNoLiveFlagOnSimulator(await simulatorViolations(registry, market, flags));
+  assertAuthNotSimulated((port) => registry.bindingFor(port, market)?.mode, market); // T-1176: auth has no flag
 }
 
 export class FlagService implements FeatureFlags {
