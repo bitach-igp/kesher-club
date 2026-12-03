@@ -41,11 +41,10 @@ WEB_ENV=local LEGAL_API_URL=http://localhost:3000/v1 pnpm --filter @kesher/web d
 
 `pnpm build` at the repository root also builds this app and so needs these variables; `turbo.json` declares them (and `out/**`) for `@kesher/web#build`, because Turbo's strict env mode would otherwise strip them.
 
-## Placeholders T-0058 must set
+## Placeholders a person must set
 
-`src/app-ids.ts` holds `iosBundleId`, `appleTeamId`, `androidPackage`, `androidCertSha256` as PLACEHOLDERS (none is invented), and
-`src/site-config.ts` holds `SUPPORT_EMAIL` as a placeholder. A `staging` or `production` build fails naming each field until they are real
-(Team ID: 10 upper-case alphanumerics; fingerprint: 32 colon-separated hex bytes). The values must equal `apps/mobile/app.json` (T-0058).
+`src/app-ids.ts` holds `iosBundleId` and `androidPackage` (`com.zuzime.app`, T-0058) and, as PLACEHOLDERS (none is invented), `appleTeamId` and `androidCertSha256`; see `docs/setup/mobile-release.md` for where each comes from. `src/site-config.ts` holds `SUPPORT_EMAIL` as a placeholder. A `staging` or `production` build fails naming each field until they are real
+(Team ID: 10 upper-case alphanumerics; fingerprint: 32 colon-separated hex bytes). The ids must equal `apps/mobile/app.json` (a mobile test checks it).
 
 ## Deploy
 

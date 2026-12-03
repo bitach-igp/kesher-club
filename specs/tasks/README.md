@@ -57,7 +57,7 @@
 | [T-0055](T-0055.md) | SETUP | A JIT load test with the p99 under 300 ms gate | — | 16 deploy |
 | [T-0056](T-0056.md) | SETUP | Secrets: a tool that generates and loads key material without printing it, and the rotation steps | — | 16 deploy |
 | [T-0057](T-0057.md) | SETUP | Mail and domain records in Terraform: SPF, DKIM, DMARC, CAA, return path | — | 16 deploy |
-| [T-0058](T-0058.md) | SETUP | Mobile release plumbing: bundle ids, EAS profiles, associated domains and build-time config per environment | — | 16 deploy |
+| [T-0058](T-0058.md) | SETUP | Mobile release plumbing: bundle ids, EAS profiles, associated domains and build-time config per environment | — | 16 deploy · built (branch `claude/t-0058-mobile-release`, PR pending); the Apple Team ID, the Android signing fingerprint, `EXPO_TOKEN` and the store accounts are still a person's (`docs/setup/mobile-release.md`) |
 | [T-0059](T-0059.md) | SETUP | Mobile native bindings: passkeys, secure token store, device facts, push registration | — | 16 deploy |
 | [T-0060](T-0060.md) | SETUP | Staging acceptance: a full deploy from nothing, the sandbox end-to-end run and a restore drill | — | 16 deploy |
 | [T-0061](T-0061.md) | BIL | The legal documents over HTTP: current versions, accept, re-accept gate | — | 16 deploy |

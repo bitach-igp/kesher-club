@@ -1,0 +1,126 @@
+# Mobile build (T-0058): queues an EAS build of apps/mobile for one profile in eas.json (development, preview, review or production).
+# Started by a person from the Actions tab, or by pushing a release tag `mobile-v<major>.<minor>.<patch>` (which builds `production`).
+# NEVER on a pull request, never from a fork, and nothing here runs for a branch push: an Expo token that builds and signs the app must
+# not be reachable from code a pull request brings. The token is the secret EXPO_TOKEN, which a person adds to each GitHub
+# environment (Settings, Environments): `mobile-staging` (development, preview, review) and `mobile-prod` (production; give it
+# required reviewers, so a tag push still waits for a person). The repository holds no credential; the signing keys and the store
+# credentials live in Expo's credential store (docs/setup/mobile-release.md). This workflow only queues the build (`--no-wait`) and does
+# not submit it to any store: a person does that.
+#
+# Anything a person types (inputs) reaches shell steps through `env`, never through `${{ }}` inside a script.
+name: mobile-build
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: The eas.json profile to build. production needs the mobile-prod environment's approval.
+        type: choice
+        required: true
+        options:
+          - development
+          - preview
+          - review
+          - production
+      platform:
+        description: Which store platform to build.
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - ios
+          - android
+  push:
+    tags:
+      - 'mobile-v*.*.*'
+
+permissions:
+  contents: read
+
+# One queued build per profile at a time; a second run waits rather than cancelling a build that is half uploaded.
+concurrency:
+  group: mobile-build-${{ inputs.profile || 'production' }}
+  cancel-in-progress: false
+
+env:
+  # The EAS CLI is fetched at this exact version, never `latest`. apps/mobile/eas.json asks for ">= 16.0.0".
+  EAS_CLI_VERSION: 28.0.0
+
+jobs:
+  build:
+    name: queue the EAS build
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The approval gate: GitHub holds the job until the environment's required reviewers approve, and only this environment's EXPO_TOKEN is readable.
+    environment: ${{ (github.event_name == 'push' || inputs.profile == 'production') && 'mobile-prod' || 'mobile-staging' }}
+    env:
+      PROFILE: ${{ github.event_name == 'push' && 'production' || inputs.profile }}
+      PLATFORM: ${{ github.event_name == 'push' && 'all' || inputs.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A branch other than main could carry a changed eas.json or config.ts; builds come from main or from a tag that is on main.
+      - name: Build only what is on main
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$PROFILE" in development | preview | review | production) ;; *) echo "::error::Unknown profile."; exit 1 ;; esac
+          case "$PLATFORM" in all | ios | android) ;; *) echo "::error::Unknown platform."; exit 1 ;; esac
+          if [ "$EVENT" = "push" ]; then
+            if ! git merge-base --is-ancestor "$SHA" origin/main; then
+              echo "::error::The tag is not on main. Tag a commit that is already on main."
+              exit 1
+            fi
+          elif [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main (Use workflow from: main)."
+            exit 1
+          fi
+
+      - name: The environment has an Expo token
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::The secret EXPO_TOKEN is not set on this GitHub environment; see docs/setup/mobile-release.md (H items)."
+            exit 1
+          fi
+
+      # A store build whose site files still hold a placeholder would ship with passkeys and universal links silently broken.
+      - name: A production build has the real Team ID and signing fingerprint on the site
+        if: ${{ env.PROFILE == 'production' }}
+        run: |
+          set -euo pipefail
+          if grep -q PLACEHOLDER apps/web/src/app-ids.ts; then
+            echo "::error::apps/web/src/app-ids.ts still holds a placeholder (Apple Team ID or Android signing fingerprint); see docs/setup/mobile-release.md."
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # eas.json, app.json and the config rules must agree before anything is queued (it also refuses a production profile that is not the production API).
+      - name: Check the release files
+        run: pnpm --filter @kesher/mobile exec vitest run src/config.test.ts
+
+      - name: Queue the build on EAS
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          pnpm dlx "eas-cli@${EAS_CLI_VERSION}" build --profile "$PROFILE" --platform "$PLATFORM" --non-interactive --no-wait
+          echo "Queued the ${PROFILE} build for ${PLATFORM} at ${GITHUB_SHA}. Follow it on expo.dev." >> "$GITHUB_STEP_SUMMARY"

@@ -116,7 +116,7 @@ describe('builds that must fail', () => {
   it('a production build with the placeholders stops before rendering, naming the keys', async () => {
     const b = track(await buildFixture({ env: { WEB_ENV: 'production' }, stripeFile: 'blob' }));
     expect(b.code).not.toBe(0);
-    expect(b.output).toContain('app id iosBundleId');
+    expect(b.output).toContain('app id appleTeamId');
     expect(b.output).toContain('SUPPORT_EMAIL');
     expect(b.files.filter((f) => f.endsWith('.html'))).toEqual([]);
   }, 240_000);
@@ -125,7 +125,7 @@ describe('builds that must fail', () => {
     // Production here still stops, on the placeholders; the point is that the Stripe file is not among the problems.
     const missing = track(await buildFixture({ env: { WEB_ENV: 'production' } }));
     expect(missing.code).not.toBe(0);
-    expect(missing.output).toContain('app id iosBundleId');
+    expect(missing.output).toContain('app id appleTeamId');
     expect(missing.output).not.toContain('STRIPE_APPLE_PAY_DOMAIN_FILE');
     const local = track(await buildFixture({ stripeFile: 'opaque-blob-from-stripe\n' }));
     expect(local.code, local.output).toBe(0);
