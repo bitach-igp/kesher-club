@@ -579,9 +579,9 @@ module "api" {
     listener_arn          = module.alb.https_listener_arn
     alb_security_group_id = module.alb.security_group_id
     # T-1174: api-<market>.<domain>, and for IL also api.<domain> (local.api_host_headers).
-    host_headers          = local.api_host_headers[each.key]
-    priority              = 10 + each.value.rule
-    health_check_path     = "/v1/status"
+    host_headers      = local.api_host_headers[each.key]
+    priority          = 10 + each.value.rule
+    health_check_path = "/v1/status"
   }
 }
 
@@ -849,7 +849,7 @@ resource "aws_route53_record" "alb" {
 
 # T-1174: api.<domain> resolves to the public ALB, whose IL api rule also matches it. Its own resource, so the per-market records'
 # keys stay as they are. The ACM certificate's *.<domain> SAN already covers it. The WAF large-body exemption names api-il only:
-# a roster import over 8 KB through api.<domain> is not exempt (the console uses the IL host; mobile and web do not import rosters).
+# a roster import over 8 KB through api.<domain> is not exempt (admin uses the IL host and the console the internal one; mobile and web do not import rosters).
 resource "aws_route53_record" "api_public" {
   provider = aws.dns
 

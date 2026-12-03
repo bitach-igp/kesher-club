@@ -581,7 +581,7 @@ run "staging_api_host_fronts_the_il_api" {
   }
 
   assert {
-    condition     = output.api_host_headers == { il = ["api-il.staging.zuz.example", "api.staging.zuz.example"] } && output.hosts.markets.il.api == "api-il.staging.zuz.example"
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.staging.zuz.example", "api.staging.zuz.example"] }) && output.hosts.markets.il.api == "api-il.staging.zuz.example"
     error_message = "T-1174: the IL api rule matches api-il.<domain> and api.<domain>; the market host stays"
   }
 
@@ -608,7 +608,7 @@ run "staging_api_host_is_not_matched_by_the_us_rule" {
   }
 
   assert {
-    condition     = output.api_host_headers == { il = ["api-il.staging.zuz.example", "api.staging.zuz.example"], us = ["api-us.staging.zuz.example"] }
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.staging.zuz.example", "api.staging.zuz.example"], us = ["api-us.staging.zuz.example"] })
     error_message = "T-1174: only the IL rule also matches api.<domain>; the US rule has its own host only"
   }
 }
@@ -626,7 +626,7 @@ run "prod_api_host_fronts_the_il_api" {
   }
 
   assert {
-    condition     = output.api_host_headers == { il = ["api-il.zuz.example", "api.zuz.example"] } && output.hosts.markets.il.api == "api-il.zuz.example"
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.zuz.example", "api.zuz.example"] }) && output.hosts.markets.il.api == "api-il.zuz.example"
     error_message = "T-1174: the IL api rule matches api-il.<domain> and api.<domain>; the market host stays"
   }
 
@@ -653,7 +653,7 @@ run "prod_api_host_is_not_matched_by_the_us_rule" {
   }
 
   assert {
-    condition     = output.api_host_headers == { il = ["api-il.zuz.example", "api.zuz.example"], us = ["api-us.zuz.example"] }
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.zuz.example", "api.zuz.example"], us = ["api-us.zuz.example"] })
     error_message = "T-1174: only the IL rule also matches api.<domain>; the US rule has its own host only"
   }
 }
