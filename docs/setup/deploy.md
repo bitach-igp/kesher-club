@@ -76,10 +76,12 @@ These need an owner or admin; the workflow cannot do them. Nothing was verified 
 4. **Environment secret `PAGER_ENDPOINT`** on **both** `staging` and `prod`: the pager integration's `https://` URL (both roots take `pager_endpoint` with no default and `modules/alarms` requires https). The workflow passes it as `TF_VAR_pager_endpoint` and refuses to start without it.
 5. **Deploy roles.** `kesher-deploy` exists in each member account once the root was applied by hand (it is `PowerUserAccess` plus IAM on `kesher-*` roles, so it already may
    `ssm:PutParameter` on `/kesher/<env>/*`, run ECS tasks and pass the migrate execution role). **Who may assume them (T-0070):** prod's `kesher-deploy` trusts only
-   `kesher-github-ci-prod`, which AWS issues only to a job whose OIDC subject is `environment:prod`, so the required reviewers, the wait timer and the `prod` environment's
-   deployment-branch rule are enforced in AWS and a pull request or a run on `main` cannot reach prod. Staging's `kesher-deploy` trusts `kesher-github-ci` (main, pull requests,
-   staging; the previews need it) and the prod role (the prod gate). **The `prod` environment's "Deployment branches: main only" setting is what keeps a workflow
-   from another branch off the `prod` subject: set it (step 1).** Rolling the change out needs an AWS admin and a fixed order: `docs/setup/release.md`, "Roll-out".
+   `kesher-github-ci-prod`, which AWS issues only to a job whose OIDC subject is `environment:prod`, so a pull request or a run on `main` cannot assume a prod role and the `prod`
+   environment's rules (required reviewers, wait timer, deployment branches) decide who gets that subject. Staging's `kesher-deploy` trusts `kesher-github-ci` (main, pull requests,
+   staging; the previews need it) and the prod role (the prod gate). **That is not the same as "a pull request cannot reach prod":** the `prod` environment's "Deployment branches:
+   main only" and required reviewers are load bearing (set them, step 1; "Allow administrators to bypass" off), a deleted or renamed `prod` environment is recreated unprotected by any
+   workflow that names it, a pull request job can push an image under an unreleased commit's tag (T-0075), and it can write staging's deploy record, so the soak gate is not evidence
+   and the reviewers are the only gate (T-0076). `docs/setup/release.md`, "Two CI roles", lists these with the roll-out (it needs an AWS admin and a fixed order).
 6. Actions minutes (a run with none fails every job at once).
 
 ## Not covered

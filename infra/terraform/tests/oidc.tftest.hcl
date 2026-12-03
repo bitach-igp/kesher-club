@@ -29,14 +29,15 @@ mock_provider "aws" {
 }
 
 variables {
-  github_repository        = "acme/club"
-  ecr_repository_arns      = ["arn:aws:ecr:us-east-1:111111111111:repository/kesher/api"]
-  assumable_role_arns      = ["arn:aws:iam::222222222222:role/kesher-deploy"]
-  prod_assumable_role_arns = ["arn:aws:iam::333333333333:role/kesher-deploy", "arn:aws:iam::222222222222:role/kesher-deploy"]
-  hosted_zone_arns         = ["arn:aws:route53:::hostedzone/Z000000000000"]
-  state_bucket_arn         = "arn:aws:s3:::tfstate"
-  state_lock_table_arn     = "arn:aws:dynamodb:us-east-1:111111111111:table/tfstate-lock"
-  state_kms_key_arn        = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"
+  github_repository    = "acme/club"
+  ecr_repository_arns  = ["arn:aws:ecr:us-east-1:111111111111:repository/kesher/api"]
+  assumable_role_arns  = ["arn:aws:iam::222222222222:role/kesher-deploy"]
+  prod_deploy_role_arn = "arn:aws:iam::333333333333:role/kesher-deploy"
+  staging_domain       = "staging.example.com"
+  hosted_zone_arns     = ["arn:aws:route53:::hostedzone/Z000000000000"]
+  state_bucket_arn     = "arn:aws:s3:::tfstate"
+  state_lock_table_arn = "arn:aws:dynamodb:us-east-1:111111111111:table/tfstate-lock"
+  state_kms_key_arn    = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"
 }
 
 run "prod_role_trusts_only_the_prod_environment_subject" {
@@ -217,4 +218,162 @@ run "the_two_roles_must_differ" {
   }
 
   expect_failures = [aws_iam_role.ci_prod]
+}
+
+run "the_non_prod_role_cannot_list_prod_s_deploy_role" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    assumable_role_arns = ["arn:aws:iam::222222222222:role/kesher-deploy", "arn:aws:iam::333333333333:role/kesher-deploy"]
+  }
+
+  expect_failures = [var.assumable_role_arns]
+}
+
+run "the_staging_domain_cannot_be_the_zone_apex_a_wildcard_or_prod" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_domain = "example.com"
+  }
+
+  expect_failures = [var.staging_domain]
+}
+
+run "the_staging_domain_cannot_name_prod" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_domain = "prod.example.com"
+  }
+
+  expect_failures = [var.staging_domain]
+}
+
+run "the_non_prod_role_changes_only_staging_dns_and_state_locks" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.ci.statement : one([for c in s.condition : c.values if c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames"]) if s.sid == "Route53Records"
+    ])) == toset(["staging.example.com", "*.staging.example.com"])
+    error_message = "the non-prod role may change records only at the staging domain and under it, never prod's names or the apex"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.ci.statement : one(s.condition).test == "ForAllValues:StringLike" if s.sid == "Route53Records"
+    ])
+    error_message = "the record-name condition is ForAllValues, so every name in a change batch must match"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.ci.statement : one([for c in s.condition : c.values if c.variable == "dynamodb:LeadingKeys"]) if s.sid == "TerraformStateLock"
+    ])) == toset(["tfstate/envs/staging.tfstate*", "tfstate/preview/**"])
+    error_message = "the non-prod role locks only staging's and the previews' states (the -md5 digest item included)"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.ci.statement : one([for c in s.condition : c.values if c.variable == "s3:prefix"]) if s.sid == "TerraformStateBucket"
+    ])) == toset(["envs/staging.tfstate*", "preview/**", "env:/*"])
+    error_message = "the non-prod role lists only its own state prefixes"
+  }
+}
+
+run "the_prod_role_locks_only_prod_state" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.ci_prod.statement : one([for c in s.condition : c.values if c.variable == "dynamodb:LeadingKeys"]) if s.sid == "TerraformStateLock"
+    ])) == toset(["tfstate/envs/prod.tfstate*"])
+    error_message = "the prod role locks prod's state only"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.ci_prod.statement : one([for c in s.condition : c.values if c.variable == "s3:prefix"]) if s.sid == "TerraformStateBucket"
+    ])) == toset(["envs/prod.tfstate*", "env:/*"])
+    error_message = "the prod role lists only prod's state prefix"
+  }
+}
+
+# The mocked policy documents above all return one static JSON string, which would hide a role wired to the wrong document. Here each
+# document gets its own JSON, so swapping the prod and non-prod trust (or permission) documents fails.
+run "each_role_carries_its_own_documents" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.trust
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"trust-nonprod\"}"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.trust_prod
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"trust-prod\"}"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.ci
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"policy-nonprod\"}"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.ci_prod
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"policy-prod\"}"
+    }
+  }
+
+  assert {
+    condition     = aws_iam_role.ci_prod.assume_role_policy == data.aws_iam_policy_document.trust_prod.json && aws_iam_role.ci.assume_role_policy == data.aws_iam_policy_document.trust.json
+    error_message = "each role carries its own trust policy"
+  }
+
+  assert {
+    condition     = aws_iam_role.ci_prod.assume_role_policy != aws_iam_role.ci.assume_role_policy
+    error_message = "the two trust policies are different documents"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy.ci_prod.policy == data.aws_iam_policy_document.ci_prod.json && aws_iam_role_policy.ci.policy == data.aws_iam_policy_document.ci.json
+    error_message = "each role carries its own permissions"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy.ci_prod.policy != aws_iam_role_policy.ci.policy
+    error_message = "the two permission documents are different"
+  }
 }

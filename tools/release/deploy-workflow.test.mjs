@@ -235,7 +235,7 @@ test('the tag and time are recorded last, then the in-progress mark is cleared',
 
 test('the prod gate runs after the reviewers approved and before anything changes (it needs prod\'s own role, so not in verify)', () => {
   assert.equal(verify.steps.findIndex((s) => /Prod gate/.test(s.name)), -1, 'verify has no prod gate: its role cannot reach prod');
-  const again = stepIndex(deploy, /Prod gate again/);
+  const again = stepIndex(deploy, /Prod gate/);
   assert.equal(deploy.steps[again].props['if'], "${{ inputs.environment == 'prod' }}");
   assert.match(deploy.steps[again].props['run'], /prod-gate\.sh/);
   assert.ok(stepIndex(deploy, /Configure the deploy-role profiles/) < again);
@@ -278,7 +278,7 @@ test('T-0070: prod\'s deploy role trusts the prod CI role alone; staging trusts 
   assert.match(tf('envs/prod/main.tf'), /ci_prod_role_arn = "arn:aws:iam::\$\{var\.shared_account_id\}:role\/kesher-github-ci-prod"/);
   const shared = tf('envs/shared/main.tf');
   assert.match(shared, /assumable_role_arns\s+= \[local\.deploy_role_arns\["staging"\]\]/);
-  assert.match(shared, /prod_assumable_role_arns = \[local\.deploy_role_arns\["prod"\], local\.deploy_role_arns\["staging"\]\]/);
+  assert.match(shared, /prod_deploy_role_arn\s+= local\.deploy_role_arns\["prod"\]/);
   const mod = tf('modules/oidc/main.tf');
   assert.match(mod, /prod_subject = "repo:\$\{var\.github_repository\}:environment:prod"/);
   assert.match(mod, /variable = "token\.actions\.githubusercontent\.com:sub"\n\s+values {3}= \[local\.prod_subject\]/);

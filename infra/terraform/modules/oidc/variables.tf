@@ -41,13 +41,28 @@ variable "ecr_repository_arns" {
 }
 
 variable "assumable_role_arns" {
-  description = "Deploy role ARNs the NON-PROD CI role may assume: club-staging's only."
+  description = "Deploy role ARNs the NON-PROD CI role may assume: club-staging's only. Refused if it lists prod's deploy role."
   type        = list(string)
+
+  validation {
+    condition     = !contains(var.assumable_role_arns, var.prod_deploy_role_arn)
+    error_message = "assumable_role_arns must not list prod's deploy role: the non-prod role (main, pull requests, staging) never reaches prod (T-0070)."
+  }
 }
 
-variable "prod_assumable_role_arns" {
-  description = "Deploy role ARNs the prod CI role may assume: club-prod's, and club-staging's (the prod gate reads staging's deploy record)."
-  type        = list(string)
+variable "prod_deploy_role_arn" {
+  description = "Prod's deploy role ARN: only the prod CI role may assume it (it also gets assumable_role_arns, staging's, for the prod gate)."
+  type        = string
+}
+
+variable "staging_domain" {
+  description = "Staging's domain in the shared hosted zone (a subdomain, e.g. staging.example.com). The non-prod role may change records only at this name and under it."
+  type        = string
+
+  validation {
+    condition     = length(split(".", var.staging_domain)) >= 3 && !can(regex("[*?]", var.staging_domain)) && !can(regex("(?i)prod", var.staging_domain))
+    error_message = "staging_domain must be a subdomain of the zone (at least three labels, so never the zone apex), with no wildcard and no prod name (T-0070)."
+  }
 }
 
 variable "state_object_keys" {

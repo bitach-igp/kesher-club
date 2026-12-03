@@ -15,6 +15,13 @@
 data "aws_partition" "current" {}
 
 locals {
+  # The state lock table's LockID is "<bucket>/<key>" (and "<bucket>/<key>-md5" for the digest), which dynamodb:LeadingKeys can scope.
+  state_bucket_name = replace(var.state_bucket_arn, "/^arn:[^:]*:s3:::/", "")
+  # The prod deploy role is the one the non-prod role must never list; the prod role gets it and staging's (the prod gate).
+  prod_assumable_role_arns = distinct(concat([var.prod_deploy_role_arn], var.assumable_role_arns))
+  # Names the non-prod role may change in the shared zone: the staging domain and everything under it (preview hostnames, ACM validation).
+  staging_record_names = [var.staging_domain, "*.${var.staging_domain}"]
+
   # Fixed here, not a variable: nothing a caller passes can widen who reaches prod.
   prod_subject = "repo:${var.github_repository}:environment:prod"
 }
@@ -132,7 +139,7 @@ data "aws_iam_policy_document" "ci" {
     resources = ["*"]
   }
 
-  # Staging's deploy role only: the variable refuses a prod role (T-0070).
+  # Staging's deploy role only: the variable's validation refuses prod's deploy role (T-0070).
   statement {
     sid       = "AssumeDeployRoles"
     actions   = ["sts:AssumeRole", "sts:TagSession"]
@@ -146,6 +153,12 @@ data "aws_iam_policy_document" "ci" {
       "s3:GetBucketVersioning",
     ]
     resources = [var.state_bucket_arn]
+    # Listing is limited to the role's own keys (a request with no prefix, such as a missing-object lookup, carries no key to refuse).
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "s3:prefix"
+      values   = concat([for k in var.state_object_keys : "${k}*"], ["env:/*"])
+    }
   }
 
   # Only the keys this role's jobs use: staging's state and the previews' (preview/pr-*.tfstate). Prod's state object is
@@ -157,10 +170,16 @@ data "aws_iam_policy_document" "ci" {
     resources = [for k in var.state_object_keys : "${var.state_bucket_arn}/${k}"]
   }
 
+  # Lock items are keyed "<bucket>/<key>" (and "<bucket>/<key>-md5"): the role may touch only its own states' items.
   statement {
     sid       = "TerraformStateLock"
     actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:DescribeTable"]
     resources = [var.state_lock_table_arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = [for k in var.state_object_keys : "${local.state_bucket_name}/${k}*"]
+    }
   }
 
   statement {
@@ -175,6 +194,13 @@ data "aws_iam_policy_document" "ci" {
       sid       = "Route53Records"
       actions   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:GetHostedZone"]
       resources = var.hosted_zone_arns
+      # Only staging's and the previews' names: a pull request cannot repoint prod's api/app/webhooks records or MX/CAA, nor get a
+      # certificate validated for them (T-0070). The condition applies to ChangeResourceRecordSets; the read actions carry no names.
+      condition {
+        test     = "ForAllValues:StringLike"
+        variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+        values   = local.staging_record_names
+      }
     }
   }
 
@@ -200,7 +226,7 @@ data "aws_iam_policy_document" "ci_prod" {
   statement {
     sid       = "AssumeDeployRoles"
     actions   = ["sts:AssumeRole", "sts:TagSession"]
-    resources = var.prod_assumable_role_arns
+    resources = local.prod_assumable_role_arns
   }
 
   statement {
@@ -210,6 +236,12 @@ data "aws_iam_policy_document" "ci_prod" {
       "s3:GetBucketVersioning",
     ]
     resources = [var.state_bucket_arn]
+    # Listing is limited to the role's own keys (a request with no prefix, such as a missing-object lookup, carries no key to refuse).
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "s3:prefix"
+      values   = concat([for k in var.prod_state_object_keys : "${k}*"], ["env:/*"])
+    }
   }
 
   # Prod's state object only.
@@ -219,10 +251,16 @@ data "aws_iam_policy_document" "ci_prod" {
     resources = [for k in var.prod_state_object_keys : "${var.state_bucket_arn}/${k}"]
   }
 
+  # Lock items are keyed "<bucket>/<key>" (and "<bucket>/<key>-md5"): the role may touch only its own states' items.
   statement {
     sid       = "TerraformStateLock"
     actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:DescribeTable"]
     resources = [var.state_lock_table_arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = [for k in var.prod_state_object_keys : "${local.state_bucket_name}/${k}*"]
+    }
   }
 
   statement {

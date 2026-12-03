@@ -295,16 +295,19 @@ data "aws_kms_alias" "state" {
 
 # Two roles (T-0070): kesher-github-ci for main, pull requests and staging (assumes staging's deploy role only) and
 # kesher-github-ci-prod for the prod GitHub environment alone (assumes prod's deploy role and staging's, for the prod gate).
+# The non-prod role may change DNS records only under staging.<root_domain>: staging's `domain` must stay there
+# (docs/setup/release.md).
 module "oidc" {
-  source                   = "../../modules/oidc"
-  github_repository        = var.github_repository
-  ecr_repository_arns      = [for r in aws_ecr_repository.this : r.arn]
-  assumable_role_arns      = [local.deploy_role_arns["staging"]]
-  prod_assumable_role_arns = [local.deploy_role_arns["prod"], local.deploy_role_arns["staging"]]
-  hosted_zone_arns         = [aws_route53_zone.root.arn]
-  state_bucket_arn         = data.aws_s3_bucket.state.arn
-  state_lock_table_arn     = data.aws_dynamodb_table.lock.arn
-  state_kms_key_arn        = data.aws_kms_alias.state.target_key_arn
+  source               = "../../modules/oidc"
+  github_repository    = var.github_repository
+  ecr_repository_arns  = [for r in aws_ecr_repository.this : r.arn]
+  assumable_role_arns  = [local.deploy_role_arns["staging"]]
+  prod_deploy_role_arn = local.deploy_role_arns["prod"]
+  staging_domain       = "staging.${var.root_domain}"
+  hosted_zone_arns     = [aws_route53_zone.root.arn]
+  state_bucket_arn     = data.aws_s3_bucket.state.arn
+  state_lock_table_arn = data.aws_dynamodb_table.lock.arn
+  state_kms_key_arn    = data.aws_kms_alias.state.target_key_arn
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------

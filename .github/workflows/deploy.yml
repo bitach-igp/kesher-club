@@ -205,8 +205,9 @@ jobs:
       - name: Configure the deploy-role profiles
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/configure-profiles.sh"
 
-      # The reviewers approved some time ago, and staging may have moved since verify ran: the same gate again.
-      - name: Prod gate again - the tag must still have run on staging for an hour
+      # The soak gate (T-0070: it reads prod's own record, so it runs here, as the prod role, once the reviewers approved and before
+      # anything changes). tools/release/deploy/prod-gate.sh has the rule and its reasons.
+      - name: Prod gate - the tag must have run on staging for an hour
         if: ${{ inputs.environment == 'prod' }}
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/prod-gate.sh"
 
