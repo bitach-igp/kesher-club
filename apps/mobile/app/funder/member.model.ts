@@ -29,7 +29,7 @@ export interface Row {
 }
 
 export interface MemberState {
-  mode: 'loading' | 'ready' | 'error';
+  mode: 'loading' | 'ready' | 'error' | 'off';
   name: string;
   shown: Currency;
   bars: Bar[];
@@ -78,7 +78,8 @@ export function createMemberModel(deps: MemberDeps, partyId: string): MemberMode
         spend = a.spendByCategory;
         store.patch({ mode: 'ready', name: a.displayName, bars: barsFor(spend, store.get().shown), rows: a.transactions.map(rowFor), cards: a.cards });
       } catch (e) {
-        store.patch({ mode: 'error', error: errorIs(e, { code: 'NOT_FOUND' }) ? 'member.notFound' : errorIs(e, { code: 'FEATURE_OFF' }) ? 'family.off' : 'common.error.generic' });
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
+        store.patch({ mode: 'error', error: errorIs(e, { code: 'NOT_FOUND' }) ? 'member.notFound' : 'common.error.generic' });
       }
     },
 

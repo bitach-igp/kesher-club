@@ -65,3 +65,36 @@ describe('T-0308 plans in funder mode', () => {
     expect(pushed).toEqual(['/funder/invite?plan=demo-club-us']);
   });
 });
+
+describe('T-1173 plans with the feature off', () => {
+  const problem = (code: string, status: number) => Object.assign(new Error(code), { code, status });
+  const build = (over: Partial<Pick<FunderApi, 'plans' | 'setupSheet'>>) => {
+    const funder: Pick<FunderApi, 'plans' | 'setupSheet'> = { plans: async () => ({ items: [US] }), setupSheet: async () => ({ clientSecret: 'seti_cus_1_secret_sim', wallets: { applePay: false, googlePay: false } }), ...over };
+    const kyc: Pick<KycApi, 'status'> = { status: async () => ({ status: 'approved', approvedTier: 'T1' }) as Awaited<ReturnType<KycApi['status']>> };
+    return createPlansModel({ funder, kyc, sheet: { present: async () => 'completed' }, router: { push: () => undefined, replace: () => undefined, back: () => undefined } });
+  };
+
+  it('FEATURE_OFF on load, on a market switch or on the card sheet is the calm off state with no error; other failures are unchanged', async () => {
+    const load = build({ plans: () => Promise.reject(problem('FEATURE_OFF', 404)) });
+    await load.load();
+    expect(load.store.get()).toMatchObject({ mode: 'off', error: undefined });
+
+    const swap = build({ plans: async (m) => (m === 'US' ? { items: [US] } : Promise.reject(problem('FEATURE_OFF', 404))) });
+    await swap.load();
+    await swap.setMarket('IL');
+    expect(swap.store.get()).toMatchObject({ mode: 'off', busy: false, error: undefined });
+
+    const sheet = build({ setupSheet: () => Promise.reject(problem('FEATURE_OFF', 404)) });
+    await sheet.load();
+    await sheet.saveCard();
+    expect(sheet.store.get()).toMatchObject({ mode: 'off', busy: false, cardSaved: false, error: undefined });
+
+    const down = build({ plans: () => Promise.reject(problem('PROVIDER_UNAVAILABLE', 503)) });
+    await down.load();
+    expect([down.store.get().mode, down.store.get().error]).toEqual(['error', 'common.error.generic']);
+    const sheetDown = build({ setupSheet: () => Promise.reject(problem('PROVIDER_UNAVAILABLE', 503)) });
+    await sheetDown.load();
+    await sheetDown.saveCard();
+    expect(sheetDown.store.get()).toMatchObject({ mode: 'ready', error: 'common.error.generic' });
+  });
+});

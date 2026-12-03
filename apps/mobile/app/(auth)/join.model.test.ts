@@ -84,4 +84,23 @@ describe('T-0309 M04 accepts a funder invite', () => {
     await unknown.model.load();
     expect([unknown.model.store.get().mode, unknown.model.store.get().error]).toEqual(['error', 'join.invalid']);
   });
+
+  it('T-1173: FEATURE_OFF on the preview or the accept is the calm off state with no error; other failures are unchanged', async () => {
+    const off = setup({ previews: [new Problem('FEATURE_OFF', 404)] });
+    await off.model.load();
+    expect(off.model.store.get()).toMatchObject({ mode: 'off', error: undefined });
+
+    const late = setup({ accepts: [new Problem('FEATURE_OFF', 404)] });
+    await late.model.load();
+    await late.model.accept();
+    expect(late.model.store.get()).toMatchObject({ mode: 'off', busy: false, error: undefined });
+    expect(late.routed).toEqual([]);
+
+    const down = setup({ previews: [new Problem('PROVIDER_UNAVAILABLE', 503)] });
+    await down.model.load();
+    expect([down.model.store.get().mode, down.model.store.get().error]).toEqual(['error', 'common.error.generic']);
+    const gone = setup({ previews: [new Problem('NOT_FOUND', 404)] });
+    await gone.model.load();
+    expect([gone.model.store.get().mode, gone.model.store.get().error]).toEqual(['error', 'join.invalid']);
+  });
 });

@@ -27,6 +27,13 @@ export function BillingView({ model }: { model: BillingModel }) {
       </Screen>
     );
   }
+  if (s.mode === 'off') {
+    return (
+      <Screen title={t('billing.title', locale)} testID="screen-billing-off">
+        <EmptyState title={t('funder.off.title', locale)} body={t('funder.off', locale)} />
+      </Screen>
+    );
+  }
   if (s.mode === 'error') {
     return (
       <Screen title={t('billing.title', locale)} testID="screen-billing-error" footer={<Button label={t('common.retry', locale)} onPress={() => void model.load()} testID="billing-retry" />}>

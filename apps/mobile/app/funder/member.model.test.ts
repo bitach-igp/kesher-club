@@ -78,6 +78,9 @@ describe('T-0538 P06 child detail', () => {
     expect([gone.model.store.get().mode, gone.model.store.get().error]).toEqual(['error', 'member.notFound']);
     const off = setup(new Problem('FEATURE_OFF', 404));
     await off.model.load();
-    expect(off.model.store.get().error).toBe('family.off');
+    expect(off.model.store.get()).toMatchObject({ mode: 'off', error: undefined });
+    const down = setup(new Problem('PROVIDER_UNAVAILABLE', 503));
+    await down.model.load();
+    expect([down.model.store.get().mode, down.model.store.get().error]).toEqual(['error', 'common.error.generic']);
   });
 });

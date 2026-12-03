@@ -28,7 +28,7 @@ export function useHomeModel(): HomeModel {
   const locale = useLocale();
   const session = useSession();
   const account = partyIdOf(session.accessToken());
-  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, referral: api.referral, intent: createIntentGate({ store: seenStore(), accountId: account }), profilePrompt: createProfileGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
+  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, referral: api.referral, capabilities: () => api.club.getCapabilities(), intent: createIntentGate({ store: seenStore(), accountId: account }), profilePrompt: createProfileGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
 }
 
 export default function HomeScreen() {
@@ -108,10 +108,12 @@ export function HomeView({ model }: { model: HomeModel }) {
         <ListRow title={t('legal.entry', locale)} subtitle={t('legal.entry.hint', locale)} onPress={() => router.push(LEGAL_SETTINGS_HREF)} last testID="home-legal" />
       </Card>
       {/* Funder mode (decision 1): any signed-in adult may pay for someone's membership (T-0308). */}
-      <Card testID="home-funder">
-        <ListRow title={t('family.entry', locale)} onPress={() => router.push('/funder/family')} testID="home-family" />
-        <ListRow title={t('funder.entry', locale)} onPress={() => router.push('/funder/plans')} last testID="home-funder-entry" />
-      </Card>
+      {s.funderAvailable ? (
+        <Card testID="home-funder">
+          <ListRow title={t('family.entry', locale)} onPress={() => router.push('/funder/family')} testID="home-family" />
+          <ListRow title={t('funder.entry', locale)} onPress={() => router.push('/funder/plans')} last testID="home-funder-entry" />
+        </Card>
+      ) : null}
       {actions.length ? (
         <Card testID="home-quick">
           <Txt variant="headline">{t('home.quick.title', locale)}</Txt>
