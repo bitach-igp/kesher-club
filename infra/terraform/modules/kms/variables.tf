@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Alias name (without the alias/ prefix), e.g. kesher-prod-rds."
+  description = "Alias name (without the alias/ prefix), e.g. zuz-prod-rds."
   type        = string
 }
 

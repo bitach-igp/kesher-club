@@ -4,7 +4,7 @@
 # Everything about staging is read from the SSM parameters infra/terraform/envs/staging exports.
 
 locals {
-  name = "kesher-preview-${var.pr_number}"
+  name = "zuz-preview-${var.pr_number}"
   # Plain String parameters (no secrets): insecure_value keeps them out of the sensitive taint
   # that would otherwise block their use in for_each keys and counts.
   cfg        = { for k, p in data.aws_ssm_parameter.staging : k => p.insecure_value }
@@ -14,7 +14,7 @@ locals {
   deploy_arn = "arn:aws:iam::${var.staging_account_id}:role/${var.assume_role_name}"
 
   tags = {
-    Project     = "kesher-club"
+    Project     = "zuz"
     Environment = "preview"
     PullRequest = tostring(var.pr_number)
     ManagedBy   = "terraform"
@@ -37,7 +37,7 @@ locals {
     TEMPORAL_TASK_QUEUE_PREFIX = "preview-${var.pr_number}"
     AWS_REGION                 = var.region
     TOKEN_ISSUER               = local.url
-    JWT_SIGNING_KID            = "kesher-staging-1" # previews share staging's signing key
+    JWT_SIGNING_KID            = "zuz-staging-1" # previews share staging's signing key
     MARKET                     = "IL"
     PORT                       = "3000"
   }
@@ -85,7 +85,7 @@ data "aws_ssm_parameter" "staging" {
     "ecr_registry", "hosted_zone_id", "domain",
   ])
 
-  name = "/kesher/staging/preview/${each.key}"
+  name = "/zuz/staging/preview/${each.key}"
 }
 
 # ---- database ----------------------------------------------------------------------------------
@@ -142,7 +142,7 @@ module "api" {
   cluster_name               = local.cfg.cluster_name
   vpc_id                     = local.cfg.vpc_id
   subnet_ids                 = split(",", local.cfg.private_subnet_ids)
-  image                      = "${local.cfg.ecr_registry}/kesher/api:${var.image_tag}"
+  image                      = "${local.cfg.ecr_registry}/zuz/api:${var.image_tag}"
   cpu                        = 512
   memory                     = 1024
   desired_count              = 1
@@ -175,7 +175,7 @@ module "worker" {
   cluster_name               = local.cfg.cluster_name
   vpc_id                     = local.cfg.vpc_id
   subnet_ids                 = split(",", local.cfg.private_subnet_ids)
-  image                      = "${local.cfg.ecr_registry}/kesher/worker:${var.image_tag}"
+  image                      = "${local.cfg.ecr_registry}/zuz/worker:${var.image_tag}"
   cpu                        = 256
   memory                     = 512
   desired_count              = 1

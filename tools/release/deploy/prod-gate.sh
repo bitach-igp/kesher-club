@@ -15,7 +15,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 min_age="${MIN_AGE:-3600}"
 
 rc=0
-history="$(ssm_call get-parameter-history deploy /kesher/prod/deployed-image-tag)" || rc=$?
+history="$(ssm_call get-parameter-history deploy /zuz/prod/deployed-image-tag)" || rc=$?
 if [ "$rc" -eq 0 ]; then
   if jq -e --arg tag "$TAG" '.Parameters | map(.Value) | index($tag) != null' <<<"$history" >/dev/null; then
     echo "::notice::${TAG} was deployed to prod before, so this is a rollback; the staging soak does not apply."
@@ -27,7 +27,7 @@ elif [ "$rc" -ne 3 ]; then
 fi
 
 rc=0
-marker="$(ssm_call get-parameter staging /kesher/staging/deploy-in-progress)" || rc=$?
+marker="$(ssm_call get-parameter staging /zuz/staging/deploy-in-progress)" || rc=$?
 if [ "$rc" -eq 0 ]; then
   echo "::error::A deploy of $(jq -r '.Parameter.Value' <<<"$marker") to staging started and has not finished (or failed). Staging's state is unsettled; finish a staging deploy of ${TAG} first."
   exit 1
@@ -37,7 +37,7 @@ elif [ "$rc" -ne 3 ]; then
 fi
 
 rc=0
-record="$(ssm_call get-parameter staging /kesher/staging/deployed-image-tag)" || rc=$?
+record="$(ssm_call get-parameter staging /zuz/staging/deployed-image-tag)" || rc=$?
 if [ "$rc" -eq 3 ]; then
   echo "::error::Staging has no deployed-image-tag record. Deploy ${TAG} to staging first and let it run for an hour."
   exit 1

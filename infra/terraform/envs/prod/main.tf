@@ -1,12 +1,13 @@
-# club-prod: the full stack at pilot sizing (Tab 3 §9). Humans do not deploy here; the CI role
-# assumes kesher-deploy, and the only interactive path is the break-glass role below.
+# club-prod: the full stack at pilot sizing (Tab 3 §9). Humans do not deploy here; the prod CI role
+# (prod's own role) assumes zuz-deploy, and the only interactive path is the break-glass role below.
 
 locals {
-  env         = "prod"
-  name        = "kesher-${local.env}"
-  ci_role_arn = "arn:aws:iam::${var.shared_account_id}:role/kesher-github-ci"
+  # T-0070: only the prod CI role (zuz-github-ci-prod, assumable from the prod GitHub environment alone) may assume zuz-deploy here.
+  env              = "prod"
+  name             = "zuz-${local.env}"
+  ci_prod_role_arn = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci-prod"
   tags = {
-    Project     = "kesher-club"
+    Project     = "zuz"
     Environment = local.env
     ManagedBy   = "terraform"
   }
@@ -54,7 +55,7 @@ locals {
     TEMPORAL_NAMESPACE    = var.temporal_namespace
     AWS_REGION            = var.region
     TOKEN_ISSUER          = local.token_issuer
-    JWT_SIGNING_KID       = "kesher-${local.env}-1"
+    JWT_SIGNING_KID       = "zuz-${local.env}-1"
     PORT                  = "3000"
     # Which vendor backs each marketplace and identity port (T-0042). `sim` until an operator opts in with a tfvars value;
     # a named adapter also maps its credential set from Secrets Manager below.
@@ -339,7 +340,7 @@ resource "aws_acm_certificate_validation" "this" {
 
 module "secrets" {
   source      = "../../modules/secrets"
-  prefix      = "kesher/${local.env}"
+  prefix      = "zuz/${local.env}"
   kms_key_arn = module.kms_secrets.key_arn
   region      = var.region
   names = [
@@ -412,7 +413,7 @@ module "migrate" {
   vpc_id                = module.network.vpc_id
   subnet_ids            = module.network.private_subnet_ids
   vpc_cidr              = module.network.vpc_cidr
-  image                 = "${var.ecr_registry}/kesher/migrate:${var.image_tag}"
+  image                 = "${var.ecr_registry}/zuz/migrate:${var.image_tag}"
   rds_security_group_id = module.rds.security_group_id
   rds_address           = module.rds.address
   rds_port              = module.rds.port
@@ -542,7 +543,7 @@ module "api" {
   cluster_name               = aws_ecs_cluster.this.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  image                      = "${var.ecr_registry}/kesher/api:${var.image_tag}"
+  image                      = "${var.ecr_registry}/zuz/api:${var.image_tag}"
   cpu                        = 1024
   memory                     = 2048
   desired_count              = 2
@@ -624,7 +625,7 @@ module "jit" {
   cluster_name  = aws_ecs_cluster.this.name
   vpc_id        = module.network.vpc_id
   subnet_ids    = module.network.private_subnet_ids
-  image         = "${var.ecr_registry}/kesher/api:${var.image_tag}"
+  image         = "${var.ecr_registry}/zuz/api:${var.image_tag}"
   cpu           = 1024
   memory        = 2048
   desired_count = 2
@@ -653,7 +654,7 @@ module "worker" {
   cluster_name               = aws_ecs_cluster.this.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  image                      = "${var.ecr_registry}/kesher/worker:${var.image_tag}"
+  image                      = "${var.ecr_registry}/zuz/worker:${var.image_tag}"
   cpu                        = 512
   memory                     = 1024
   desired_count              = 2
@@ -674,7 +675,7 @@ module "admin" {
   cluster_name  = aws_ecs_cluster.this.name
   vpc_id        = module.network.vpc_id
   subnet_ids    = module.network.private_subnet_ids
-  image         = "${var.ecr_registry}/kesher/admin:${var.image_tag}"
+  image         = "${var.ecr_registry}/zuz/admin:${var.image_tag}"
   cpu           = 512
   memory        = 1024
   desired_count = 1
@@ -695,7 +696,7 @@ module "admin" {
     ADMIN_DATA            = "api"
     ADMIN_API_URL_IL      = "https://${local.market_hosts.il.api}/v1"
     ADMIN_API_URL_US      = "https://${local.market_hosts.us.api}/v1"
-    ADMIN_API_SIGNING_KID = "kesher-${local.env}-admin-1"
+    ADMIN_API_SIGNING_KID = "zuz-${local.env}-admin-1"
   }
   secrets = {
     ADMIN_API_SIGNING_KEY    = module.secrets.arns["admin-api-signing-key"]
@@ -723,7 +724,7 @@ module "console" {
   cluster_name  = aws_ecs_cluster.this.name
   vpc_id        = module.network.vpc_id
   subnet_ids    = module.network.private_subnet_ids
-  image         = "${var.ecr_registry}/kesher/console:${var.image_tag}"
+  image         = "${var.ecr_registry}/zuz/console:${var.image_tag}"
   cpu           = 512
   memory        = 1024
   desired_count = 2
@@ -1013,20 +1014,20 @@ module "alarms" {
   )
 }
 
-# ---- deploy role (assumed by the CI role in club-shared) ---------------------------------------
+# ---- deploy role (assumed by the CI roles in club-shared, T-0070) ---------------------------------------
 
 data "aws_iam_policy_document" "deploy_trust" {
   statement {
     actions = ["sts:AssumeRole", "sts:TagSession"]
     principals {
       type        = "AWS"
-      identifiers = [local.ci_role_arn]
+      identifiers = [local.ci_prod_role_arn]
     }
   }
 }
 
 resource "aws_iam_role" "deploy" {
-  name                 = "kesher-deploy"
+  name                 = "zuz-deploy"
   assume_role_policy   = data.aws_iam_policy_document.deploy_trust.json
   max_session_duration = 3600
 }
@@ -1036,24 +1037,24 @@ resource "aws_iam_role_policy_attachment" "deploy_power_user" {
   policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/PowerUserAccess"
 }
 
-# PowerUserAccess excludes IAM; the deploy role may manage only the platform's own kesher-* roles
+# PowerUserAccess excludes IAM; the deploy role may manage only the platform's own zuz-* roles
 # and policies, and pass them to the services that use them.
 data "aws_iam_policy_document" "deploy_iam" {
   statement {
-    sid = "ManageKesherRoles"
+    sid = "ManageZuzRoles"
     actions = [
       "iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
       "iam:TagRole", "iam:UntagRole", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
       "iam:ListInstanceProfilesForRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:GetRolePolicy",
       "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:PassRole",
     ]
-    resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/kesher-*"]
+    resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
   }
 
   statement {
     sid       = "ManageSamlProvider"
     actions   = ["iam:CreateSAMLProvider", "iam:UpdateSAMLProvider", "iam:DeleteSAMLProvider", "iam:GetSAMLProvider"]
-    resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:saml-provider/kesher-*"]
+    resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:saml-provider/zuz-*"]
   }
 
   statement {
@@ -1064,7 +1065,7 @@ data "aws_iam_policy_document" "deploy_iam" {
 }
 
 resource "aws_iam_role_policy" "deploy_iam" {
-  name   = "kesher-iam-scope"
+  name   = "zuz-iam-scope"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.deploy_iam.json
 }
@@ -1092,7 +1093,7 @@ data "aws_iam_policy_document" "break_glass_trust" {
 resource "aws_iam_role" "break_glass" {
   count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
 
-  name                 = "kesher-break-glass"
+  name                 = "zuz-break-glass"
   assume_role_policy   = data.aws_iam_policy_document.break_glass_trust[0].json
   max_session_duration = 3600
 }

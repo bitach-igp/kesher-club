@@ -10,7 +10,7 @@ mock_provider "aws" {
 }
 
 variables {
-  name            = "kesher-test"
+  name            = "zuz-test"
   cidr            = "10.0.0.0/16"
   log_kms_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000000"
 }
@@ -131,18 +131,18 @@ run "client_vpn_has_its_own_subnets" {
   # A mocked apply invents ARNs as random strings; the flow log validates the two it is given.
   override_resource {
     target = aws_cloudwatch_log_group.flow
-    values = { arn = "arn:aws:logs:us-east-1:111111111111:log-group:/kesher/test/flow" }
+    values = { arn = "arn:aws:logs:us-east-1:111111111111:log-group:/zuz/test/flow" }
   }
 
   override_resource {
     target = aws_iam_role.flow
-    values = { arn = "arn:aws:iam::111111111111:role/kesher-test-flow" }
+    values = { arn = "arn:aws:iam::111111111111:role/zuz-test-flow" }
   }
 
   variables {
     client_vpn = {
       server_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-000000000000"
-      saml_provider_arn      = "arn:aws:iam::111111111111:saml-provider/kesher-test"
+      saml_provider_arn      = "arn:aws:iam::111111111111:saml-provider/zuz-test"
     }
   }
 

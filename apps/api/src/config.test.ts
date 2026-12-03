@@ -16,7 +16,7 @@ const env = {
   PROVIDER_MODE_DEFAULT: 'sim',
   JWT_SIGNING_KEY: SIGNING_JWK,
   JWT_SIGNING_KID: 'k-2026-10',
-  TOKEN_ISSUER: 'https://api.preview.zuz.club',
+  TOKEN_ISSUER: 'https://api.preview.zuzime.com',
   MARKET: 'IL',
   STAFF_JWKS: '{"keys":[{"kty":"EC","crv":"P-256","x":"x","y":"y","kid":"staff-1"}]}',
   PORT: '8080',

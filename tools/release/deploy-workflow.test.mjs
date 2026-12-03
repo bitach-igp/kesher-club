@@ -134,7 +134,9 @@ test('the deploy job runs on the GitHub environment named by the input', () => {
 
 test('credentials come from OIDC; every aws call names a deploy-role profile', () => {
   assert.doesNotMatch(text, /aws-access-key-id|aws-secret-access-key|secrets\.AWS_/i);
-  assert.match(deploy.lines.join('\n'), /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
+  // T-0070: the deploy job's role is chosen by environment (see the prod-trust tests below); verify keeps the non-prod role.
+  assert.match(deploy.lines.join('\n'), /role-to-assume: \$\{\{ env\.DEPLOY_CI_ROLE \}\}/);
+  assert.match(verify.lines.join('\n'), /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
   const sources = [
     ...[verify, deploy].flatMap((j) => runSteps(j).map((s) => [s.name, s.props['run']])),
     ...scripts.map((f) => [f, fs.readFileSync(path.join(scriptDir, f), 'utf8')]),
@@ -147,7 +149,7 @@ test('credentials come from OIDC; every aws call names a deploy-role profile', (
     }
   }
   const profiles = fs.readFileSync(path.join(scriptDir, 'configure-profiles.sh'), 'utf8');
-  assert.match(profiles, /role\/kesher-deploy/);
+  assert.match(profiles, /role\/zuz-deploy/);
   assert.match(profiles, /credential_source = Environment/);
 });
 
@@ -204,7 +206,7 @@ test('the account check, the previous-tag read and the in-progress mark come bef
   assert.ok(account < stepIndex(deploy, /previously deployed tag/));
   assert.ok(stepIndex(deploy, /Write the Terraform variables/) < account);
   const mark = deploy.steps[stepIndex(deploy, /Mark the deploy in progress/)].props['run'];
-  assert.match(mark, /aws ssm put-parameter .*\/kesher\/\$\{ENVIRONMENT\}\/deploy-in-progress.* --overwrite/);
+  assert.match(mark, /aws ssm put-parameter .*\/zuz\/\$\{ENVIRONMENT\}\/deploy-in-progress.* --overwrite/);
   assert.ok(stepIndex(deploy, /Mark the deploy in progress/) < stepIndex(deploy, /Terraform init/));
 });
 
@@ -224,23 +226,62 @@ test('the smoke suite runs the documented non-strict command; a failure names th
 test('the tag and time are recorded last, then the in-progress mark is cleared', () => {
   const rec = deploy.steps[stepIndex(deploy, /Record the deployed tag in SSM/)];
   const run = rec.props['run'];
-  assert.match(run, /aws ssm put-parameter .*\/kesher\/\$\{ENVIRONMENT\}\/deployed-image-tag.* --overwrite/);
-  assert.match(run, /\/kesher\/\$\{ENVIRONMENT\}\/deployed-at/);
+  assert.match(run, /aws ssm put-parameter .*\/zuz\/\$\{ENVIRONMENT\}\/deployed-image-tag.* --overwrite/);
+  assert.match(run, /\/zuz\/\$\{ENVIRONMENT\}\/deployed-at/);
   assert.ok(run.indexOf('deployed-image-tag') < run.indexOf('delete-parameter') && run.includes('deploy-in-progress'));
   assert.ok(!rec.props['if'], 'no if: it runs only when every earlier step passed');
   assert.equal(deploy.steps.indexOf(rec), stepIndex(deploy, /Smoke suite/) + 1);
 });
 
-test('the prod gate runs in verify, before the reviewers are asked, and again after they approve', () => {
-  const gate = verify.steps[stepIndex(verify, /Prod gate/)];
-  assert.equal(gate.props['if'], "${{ inputs.environment == 'prod' }}");
-  assert.match(gate.props['run'], /prod-gate\.sh/);
-  assert.ok(stepIndex(verify, /deploy-role profiles/) < stepIndex(verify, /Prod gate/));
-  const again = stepIndex(deploy, /Prod gate again/);
+test('the prod gate runs after the reviewers approved and before anything changes (it needs prod\'s own role, so not in verify)', () => {
+  assert.equal(verify.steps.findIndex((s) => /Prod gate/.test(s.name)), -1, 'verify has no prod gate: its role cannot reach prod');
+  const again = stepIndex(deploy, /Prod gate/);
   assert.equal(deploy.steps[again].props['if'], "${{ inputs.environment == 'prod' }}");
   assert.match(deploy.steps[again].props['run'], /prod-gate\.sh/);
+  assert.ok(stepIndex(deploy, /Configure the deploy-role profiles/) < again);
   assert.ok(again < stepIndex(deploy, /Mark the deploy in progress/));
   assert.ok(again < stepIndex(deploy, /Terraform init/));
+});
+
+// ---- prod is reachable only from the prod environment job (T-0070) -----------------------------------------------------------
+
+const wf = (name) => fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8');
+const tf = (rel) => fs.readFileSync(path.join(root, 'infra/terraform', rel), 'utf8');
+
+test('T-0070: only a job on the GitHub environment gets prod\'s CI role; verify and every other workflow hold the non-prod role', () => {
+  const expr = /DEPLOY_CI_ROLE: \$\{\{ inputs\.environment == 'prod' && vars\.AWS_CI_ROLE_PROD_ARN \|\| vars\.AWS_CI_ROLE_ARN \}\}/;
+  assert.match(deploy.lines.join('\n'), expr);
+  assert.match(wf('deploy-web.yml'), expr);
+  // The jobs that assume the prod role run on the environment named by the input, so the OIDC subject is environment:prod for prod.
+  assert.match(deploy.lines.join('\n'), /^ {4}environment: \$\{\{ inputs\.environment \}\}$/m);
+  assert.match(wf('deploy-web.yml'), /^ {4}environment: \$\{\{ inputs\.environment \}\}$/m);
+  // No other job or workflow names the prod role: pull_request (preview), main (release) and verify get the non-prod role only.
+  assert.doesNotMatch(verify.lines.join('\n'), /AWS_CI_ROLE_PROD_ARN|DEPLOY_CI_ROLE|--profile deploy|PROD_ACCOUNT_ID.*profile/);
+  for (const name of ['preview.yml', 'release.yml', 'ci.yml']) {
+    assert.doesNotMatch(wf(name), /AWS_CI_ROLE_PROD_ARN/, name);
+  }
+  const preview = wf('preview.yml');
+  assert.match(preview, /^ {2}pull_request:$/m);
+  assert.doesNotMatch(preview, /environment:\s*prod|AWS_PROD_ACCOUNT_ID/);
+  assert.match(preview, /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
+  assert.doesNotMatch(wf('release.yml'), /^\s+environment:\s*prod/m);
+  // The deploy job refuses a prod run whose prod role variable is empty or equal to the non-prod role (the expression would fall back to it).
+  const check = deploy.steps[stepIndex(deploy, /Check the inputs, the variables and the secrets/)];
+  assert.match(check.props['run'], /CI_ROLE_PROD" = "\$CI_ROLE"/);
+});
+
+test('T-0070: prod\'s deploy role trusts the prod CI role alone; staging trusts the non-prod role and the prod role', () => {
+  const trust = (hcl) => /data "aws_iam_policy_document" "deploy_trust" \{[\s\S]*?identifiers = (\[[^\]]*\])/.exec(hcl)?.[1];
+  assert.equal(trust(tf('envs/prod/main.tf')), '[local.ci_prod_role_arn]');
+  assert.equal(trust(tf('envs/staging/main.tf')), '[local.ci_role_arn, local.ci_prod_role_arn]');
+  assert.doesNotMatch(tf('envs/prod/main.tf'), /ci_role_arn\b/);
+  assert.match(tf('envs/prod/main.tf'), /ci_prod_role_arn = "arn:aws:iam::\$\{var\.shared_account_id\}:role\/zuz-github-ci-prod"/);
+  const shared = tf('envs/shared/main.tf');
+  assert.match(shared, /assumable_role_arns\s+= \[local\.deploy_role_arns\["staging"\]\]/);
+  assert.match(shared, /prod_deploy_role_arn\s+= local\.deploy_role_arns\["prod"\]/);
+  const mod = tf('modules/oidc/main.tf');
+  assert.match(mod, /prod_subject = "repo:\$\{var\.github_repository\}:environment:prod"/);
+  assert.match(mod, /variable = "token\.actions\.githubusercontent\.com:sub"\n\s+values {3}= \[local\.prod_subject\]/);
 });
 
 test('a failed deploy says how to roll back only when the services were applied', () => {
@@ -294,7 +335,7 @@ test('the docs describe the real flow and the IAM limit', () => {
   assert.doesNotMatch(release, /a card of its own/);
   assert.match(release, /deploy\.yml/);
   const deployDoc = fs.readFileSync(path.join(root, 'docs/setup/deploy.md'), 'utf8');
-  for (const needle of ['deploy.yml', 'required reviewers', 'AWS_PROD_ACCOUNT_ID', 'TERRAFORM_VARS', 'PAGER_ENDPOINT', '/kesher/<env>/deployed-image-tag', 'deploy-in-progress', 'roll back', 'T-0070']) assert.ok(deployDoc.includes(needle), needle);
+  for (const needle of ['deploy.yml', 'required reviewers', 'AWS_PROD_ACCOUNT_ID', 'TERRAFORM_VARS', 'PAGER_ENDPOINT', '/zuz/<env>/deployed-image-tag', 'deploy-in-progress', 'roll back', 'T-0070']) assert.ok(deployDoc.includes(needle), needle);
   assert.doesNotMatch(deployDoc, /No IAM change was needed/);
 });
 
@@ -383,9 +424,9 @@ const HOUR = 3600 * 1000;
 const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString().replace('Z', '+00:00');
 const param = (value, modified) => JSON.stringify({ Parameter: { Value: value, LastModifiedDate: modified } });
 const hist = (...values) => JSON.stringify({ Parameters: values.map((Value) => ({ Value })) });
-const STAGING_TAG = 'get-parameter_kesher_staging_deployed-image-tag';
-const STAGING_MARKER = 'get-parameter_kesher_staging_deploy-in-progress';
-const PROD_HISTORY = 'get-parameter-history_kesher_prod_deployed-image-tag';
+const STAGING_TAG = 'get-parameter_zuz_staging_deployed-image-tag';
+const STAGING_MARKER = 'get-parameter_zuz_staging_deploy-in-progress';
+const PROD_HISTORY = 'get-parameter-history_zuz_prod_deployed-image-tag';
 
 maybe('prod gate: staging must have run the tag, alone, for an hour', () => {
   const gate = (files) =>
@@ -476,16 +517,16 @@ maybe('configure-profiles writes a deploy and a staging profile and refuses a ba
     const env = { ENVIRONMENT: 'prod', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', AWS_REGION: 'us-east-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: path.join(sb.dir, 'cfg') };
     assert.equal(sb.run('configure-profiles.sh', [], env).status, 0);
     const cfg = fs.readFileSync(path.join(sb.dir, 'cfg'), 'utf8');
-    assert.match(cfg, /\[profile deploy\]\nrole_arn = arn:aws:iam::333333333333:role\/kesher-deploy/);
-    assert.match(cfg, /\[profile staging\]\nrole_arn = arn:aws:iam::222222222222:role\/kesher-deploy/);
+    assert.match(cfg, /\[profile deploy\]\nrole_arn = arn:aws:iam::333333333333:role\/zuz-deploy/);
+    assert.match(cfg, /\[profile staging\]\nrole_arn = arn:aws:iam::222222222222:role\/zuz-deploy/);
     assert.equal(sb.run('configure-profiles.sh', [], { ...env, PROD_ACCOUNT: '' }).status, 1);
     assert.equal(sb.run('configure-profiles.sh', [], { ...env, ENVIRONMENT: 'staging', STAGING_ACCOUNT: '12345' }).status, 1);
   });
 });
 
 // -- run-migrate.sh --
-const CFG = JSON.stringify({ cluster: 'kesher-staging', task_definition: 'kesher-staging-migrate', container: 'migrate', network_configuration: { subnets: ['subnet-a'], security_groups: ['sg-1'], assign_public_ip: false } });
-const migrateStub = (image = `111111111111.dkr.ecr.us-east-1.amazonaws.com/kesher/migrate:${TAG}`) => `
+const CFG = JSON.stringify({ cluster: 'zuz-staging', task_definition: 'zuz-staging-migrate', container: 'migrate', network_configuration: { subnets: ['subnet-a'], security_groups: ['sg-1'], assign_public_ip: false } });
+const migrateStub = (image = `111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/migrate:${TAG}`) => `
 case "$2" in
   describe-task-definition) echo '{"taskDefinitionArn":"arn:td/migrate:9","containerDefinitions":[{"name":"migrate","image":"${image}"}]}' ;;
   run-task) echo '{"tasks":[{"taskArn":"arn:task/1"}],"failures":[]}' ;;
@@ -530,7 +571,7 @@ maybe('run-migrate: exit 0 passes; any other exit code, or none, fails; the task
 });
 
 maybe('run-migrate: refuses a task definition that is not the new tag, before running anything', () => {
-  const r = migrate({ describe_last: stopped(0) }, {}, `111111111111.dkr.ecr.us-east-1.amazonaws.com/kesher/migrate:${OTHER}`);
+  const r = migrate({ describe_last: stopped(0) }, {}, `111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/migrate:${OTHER}`);
   assert.equal(r.status, 1);
   assert.doesNotMatch(r.calls, /run-task/);
 });
@@ -581,18 +622,18 @@ esac
 const svc = (deployments) => JSON.stringify({ services: [{ deployments }] });
 const dep = (status, rolloutState, taskDefinition) => ({ status, rolloutState, taskDefinition });
 const td = (...images) => JSON.stringify({ taskDefinition: { containerDefinitions: images.map((image) => ({ image })) } });
-const REPO = '111111111111.dkr.ecr.us-east-1.amazonaws.com/kesher/api';
+const REPO = '111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/api';
 
-function services(files, names = { 'api-il': 'kesher-staging-api-il' }) {
+function services(files, names = { 'api-il': 'zuz-staging-api-il' }) {
   return withSandbox(servicesStub, (sb) => {
     sb.write('names.json', JSON.stringify(names));
     for (const [k, v] of Object.entries(files)) sb.write(k, v);
-    return sb.run('check-services.sh', ['kesher-staging', path.join(sb.dir, 'names.json')], { TAG });
+    return sb.run('check-services.sh', ['zuz-staging', path.join(sb.dir, 'names.json')], { TAG });
   });
 }
 
 maybe('check-services: one COMPLETED deployment on the tag passes; a rollback, a wrong image or two deployments fail', () => {
-  const svcFile = 'svc_kesher-staging-api-il';
+  const svcFile = 'svc_zuz-staging-api-il';
   const newTd = 'td_arn_td_api_2';
   const oldTd = 'td_arn_td_api_1';
   const good = services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td(`${REPO}:${TAG}`) });
@@ -614,17 +655,17 @@ maybe('check-services: one COMPLETED deployment on the tag passes; a rollback, a
 });
 
 maybe('check-services: every service must pass, not only the first', () => {
-  const names = { 'api-il': 'kesher-staging-api-il', worker: 'kesher-staging-worker' };
+  const names = { 'api-il': 'zuz-staging-api-il', worker: 'zuz-staging-worker' };
   const r = services(
     {
-      'svc_kesher-staging-api-il': svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]),
+      'svc_zuz-staging-api-il': svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]),
       td_arn_td_api_2: td(`${REPO}:${TAG}`),
-      'svc_kesher-staging-worker': svc([dep('PRIMARY', 'COMPLETED', 'arn:td/worker:1')]),
+      'svc_zuz-staging-worker': svc([dep('PRIMARY', 'COMPLETED', 'arn:td/worker:1')]),
       td_arn_td_worker_1: td(`${REPO}:${OTHER}`),
     },
     names,
   );
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /kesher-staging-worker/);
-  assert.match(r.stdout, /kesher-staging-api-il: stable on/);
+  assert.match(r.stdout, /zuz-staging-worker/);
+  assert.match(r.stdout, /zuz-staging-api-il: stable on/);
 });

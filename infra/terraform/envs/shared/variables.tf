@@ -75,12 +75,12 @@ variable "ecr_repositories" {
 
 variable "state_bucket_name" {
   type    = string
-  default = "kesher-club-tfstate"
+  default = "zuzime-tfstate"
 }
 
 variable "lock_table_name" {
   type    = string
-  default = "kesher-club-tfstate-lock"
+  default = "zuzime-tfstate-lock"
 }
 
 variable "allowed_regions" {

@@ -4,13 +4,18 @@ output "member_account_ids" {
 }
 
 output "deploy_role_arns" {
-  description = "Deploy role ARNs the CI role assumes (created by each env root)."
+  description = "Deploy role ARNs the CI roles assume (created by each env root)."
   value       = local.deploy_role_arns
 }
 
 output "ci_role_arn" {
-  description = "Set this as the AWS_CI_ROLE_ARN repository variable in GitHub."
+  description = "The non-prod CI role (main, pull requests, staging). Set this as the AWS_CI_ROLE_ARN repository variable in GitHub."
   value       = module.oidc.role_arn
+}
+
+output "ci_prod_role_arn" {
+  description = "The prod CI role, assumable only from the prod GitHub environment. Set this as the AWS_CI_ROLE_PROD_ARN repository variable (T-0070)."
+  value       = module.oidc.prod_role_arn
 }
 
 output "ecr_repository_urls" {

@@ -9,7 +9,7 @@ account. Everything is off by default (`ses_enabled = false`, no SES record, no 
 
 | Where | What |
 |---|---|
-| `modules/ses`, from `envs/staging` and `envs/prod` when `ses_enabled = true` | SES domain identity for `var.domain` in `ses_region`, Easy DKIM (2048-bit), custom MAIL FROM `mail.<domain>`, configuration set `kesher-<env>` (the identity's default; reputation metrics on, bounce and complaint suppression), and the task policy |
+| `modules/ses`, from `envs/staging` and `envs/prod` when `ses_enabled = true` | SES domain identity for `var.domain` in `ses_region`, Easy DKIM (2048-bit), custom MAIL FROM `mail.<domain>`, configuration set `zuz-<env>` (the identity's default; reputation metrics on, bounce and complaint suppression), and the task policy |
 | `modules/mail-records`, from `envs/shared` | Per identity: three DKIM CNAMEs (`<token>._domainkey.<domain>` to `<token>.dkim.amazonses.com`), an MX on the MAIL FROM domain (`10 feedback-smtp.<region>.amazonses.com`) and its SPF TXT (`v=spf1 include:amazonses.com ~all`) |
 
 SPF for SES lives on the MAIL FROM subdomain, not the apex. The apex SPF still lists only Postmark (`spf.mtasv.net`); add a sender
@@ -45,7 +45,7 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
 4. **Production access** (a person, per region): until SES leaves its sandbox it sends only to verified recipients, about 200 a day. File
    the request with a use-case description (transactional one-time codes, receipts and statements to members who signed up).
 5. **Bind the adapter**: `provider_notify_email = "ses"`, `ses_region`, `ses_from` (an address under the identity's domain),
-   `ses_templates`, and `ses_configuration_set = "kesher-<env>"` (the module's `configuration_set_name`; another name is denied by the
+   `ses_templates`, and `ses_configuration_set = "zuz-<env>"` (the module's `configuration_set_name`; another name is denied by the
    policy). Same for SMS: `provider_notify_sms = "eum-sms"` with `eum_region`, `eum_origination_identity`, `eum_sms_templates`.
 6. **DMARC**: read the aggregate reports for two clean weeks, then raise `dmarc_policy` as in `docs/setup/domain.md`.
 

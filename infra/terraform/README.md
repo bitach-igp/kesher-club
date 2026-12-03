@@ -42,7 +42,7 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    ```
    cd bootstrap && terraform init && terraform apply -var shared_account_id=<id>
    ```
-   Creates `kesher-club-tfstate`, the lock table and their CMK. Keep `terraform.tfstate` from this
+   Creates `zuzime-tfstate`, the lock table and their CMK. Keep `terraform.tfstate` from this
    root in the team password manager; it is tiny and only ever changes here.
 3. `envs/shared`:
    ```
@@ -50,12 +50,12 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    terraform apply -var shared_account_id=<id> -var github_repository=<owner/repo>
    ```
    Creates the Organization, the staging and prod accounts (root e-mails in `member_accounts`),
-   the SCP, ECR, the hosted zone, the CI role, CloudTrail, Security Hub and the locked vault.
-   Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn` and the account ids into
-   the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_SHARED_ACCOUNT_ID`,
+   the SCP, ECR, the hosted zone, the two CI roles, CloudTrail, Security Hub and the locked vault.
+   Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn`, `ci_prod_role_arn` and the account ids into
+   the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_CI_ROLE_PROD_ARN`, `AWS_SHARED_ACCOUNT_ID`,
    `AWS_STAGING_ACCOUNT_ID`.
 4. `envs/staging`, then `envs/prod`. The first apply in each member account assumes the
-   Organizations-created role, because the `kesher-deploy` role is created by that apply:
+   Organizations-created role, because the `zuz-deploy` role is created by that apply:
    ```
    terraform init -backend-config=backend.hcl
    terraform apply -var assume_role_name=OrganizationAccountAccessRole \
@@ -63,9 +63,9 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
      -var ecr_registry=<id>.dkr.ecr.us-east-1.amazonaws.com -var image_tag=<sha> \
      -var locked_backup_vault_arn=<from shared> -var temporal_address=<…> -var temporal_namespace=<…> -var pager_endpoint=<https pager integration URL>
    ```
-   Later applies (and all CI applies) use the default `kesher-deploy`, which the CI role may
-   assume. Prod additionally takes `break_glass_principal_arns`.
-5. Set secret values. Terraform creates only the containers under `kesher/<env>/…`. Generate and load the
+   Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
+   assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
+5. Set secret values. Terraform creates only the containers under `zuz/<env>/…`. Generate and load the
    key material with `node tools/secrets/index.mjs --env <env> --region <region>` and load each vendor secret
    from its dashboard; `docs/setup/secrets.md` lists every container, its source and its rotation. `tfvars` never
    hold secrets and the RDS master password is generated and rotated by RDS itself.
@@ -79,9 +79,10 @@ a WAF rule that blocks `/webhooks/*` from anything else.
 
 ## How CI deploys
 
-`aws-actions/configure-aws-credentials` assumes the CI role in club-shared via GitHub OIDC
-(`repo:<owner/repo>:ref:refs/heads/main`, `pull_request`, `environment:staging|prod`). Terraform's
-providers then assume `kesher-deploy` in the target account; the backend and Route 53 use the CI
+`aws-actions/configure-aws-credentials` assumes a CI role in club-shared via GitHub OIDC: `zuz-github-ci`
+for `repo:<owner/repo>:ref:refs/heads/main`, `pull_request` and `environment:staging`, and `zuz-github-ci-prod`
+for `environment:prod` alone (T-0070; the non-prod role has no path to a prod role). Terraform's
+providers then assume `zuz-deploy` in the target account; the backend and Route 53 use the CI
 role directly. No access key exists anywhere.
 
 ## Security gates
@@ -92,14 +93,14 @@ role directly. No access key exists anywhere.
 - Encryption at rest with CMKs everywhere (RDS, Secrets, S3, CloudWatch, ECR, backups, state);
   Performance Insights, CloudTrail and DynamoDB included. S3 block-public-access is set at account
   level in every account.
-- IAM: task roles start empty; the deploy role is PowerUser plus IAM scoped to `kesher-*` roles.
+- IAM: task roles start empty; the deploy role is PowerUser plus IAM scoped to `zuz-*` roles.
 - Logging: VPC flow logs, ALB access logs, WAF logs, CloudFront logs, RDS Postgres logs, Route 53
   query logs, Organization CloudTrail with log-file validation and CloudWatch delivery.
 
 ## DR
 
 RDS PITR 35 days. AWS Backup takes a daily snapshot at 03:00 UTC, keeps it 35 days and copies it
-to `us-west-2` and to the vault-locked `kesher-locked` vault in club-shared (compliance lock,
+to `us-west-2` and to the vault-locked `zuz-locked` vault in club-shared (compliance lock,
 min 35 / max 400 days; `changeable_for_days = 3` cooling-off, after which the lock is immutable).
 
 ## Tests

@@ -1,12 +1,12 @@
 // Release scan gate (T-0049). Usage:
-//   node tools/release/check-findings.mjs --ignore <file> [--image kesher/api --findings <file.json>] [--today YYYY-MM-DD]
+//   node tools/release/check-findings.mjs --ignore <file> [--image zuz/api --findings <file.json>] [--today YYYY-MM-DD]
 // Without --findings it only validates the ignore list. With it, the findings (a JSON array of critical findings
 // that have a fix, each with an `id`) must all be excused by an unexpired entry, or the exit code is 1.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { applyIgnoreList, todayUtc, validateIgnoreList } from './ignore-list.mjs';
 
-export const USAGE = 'usage: node tools/release/check-findings.mjs --ignore <file> [--image kesher/api --findings <file.json>] [--today YYYY-MM-DD]';
+export const USAGE = 'usage: node tools/release/check-findings.mjs --ignore <file> [--image zuz/api --findings <file.json>] [--today YYYY-MM-DD]';
 
 export function parseArgs(argv) {
   if (argv.includes('--help')) return { help: 'true' };

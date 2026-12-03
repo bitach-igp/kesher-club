@@ -34,7 +34,7 @@ output "client_vpn_endpoint_id" {
 
 output "preview_parameter_prefix" {
   description = "SSM prefix infra/preview reads."
-  value       = "/kesher/staging/preview/"
+  value       = "/zuz/staging/preview/"
 }
 
 output "migrate_task" {

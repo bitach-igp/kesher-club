@@ -1,22 +1,33 @@
 variable "github_repository" {
-  description = "owner/repo that may assume the CI role."
+  description = "owner/repo that may assume the CI roles."
   type        = string
 }
 
 variable "role_name" {
-  type    = string
-  default = "kesher-github-ci"
+  description = "The non-prod CI role: main, pull requests and the staging environment. It can never reach a prod role."
+  type        = string
+  default     = "zuz-github-ci"
+}
+
+variable "prod_role_name" {
+  description = "The prod CI role: assumable only by a job on the prod GitHub environment (subject environment:prod, fixed in the module)."
+  type        = string
+  default     = "zuz-github-ci-prod"
 }
 
 variable "allowed_subjects" {
-  description = "Subject suffixes (after repo:owner/repo:) allowed to assume the role."
+  description = "Subject suffixes (after repo:owner/repo:) allowed to assume the non-prod role. Exact values, never the prod environment."
   type        = list(string)
   default = [
     "ref:refs/heads/main",
     "pull_request",
     "environment:staging",
-    "environment:prod",
   ]
+
+  validation {
+    condition     = length(var.allowed_subjects) > 0 && alltrue([for s in var.allowed_subjects : !can(regex("[*?]", s)) && !can(regex("(?i)prod", s))])
+    error_message = "allowed_subjects must be exact subjects (no * or ? wildcard) and must not name a prod subject: prod is reached only through the prod role (T-0070)."
+  }
 }
 
 variable "thumbprints" {
@@ -30,12 +41,49 @@ variable "ecr_repository_arns" {
 }
 
 variable "assumable_role_arns" {
-  description = "Deploy role ARNs in club-staging and club-prod the CI role may assume."
+  description = "Deploy role ARNs the NON-PROD CI role may assume: club-staging's only. Refused if it lists prod's deploy role."
   type        = list(string)
+
+  validation {
+    condition     = !contains(var.assumable_role_arns, var.prod_deploy_role_arn)
+    error_message = "assumable_role_arns must not list prod's deploy role: the non-prod role (main, pull requests, staging) never reaches prod (T-0070)."
+  }
+}
+
+variable "prod_deploy_role_arn" {
+  description = "Prod's deploy role ARN: only the prod CI role may assume it (it also gets assumable_role_arns, staging's, for the prod gate)."
+  type        = string
+}
+
+variable "staging_domain" {
+  description = "Staging's domain in the shared hosted zone (a subdomain, e.g. staging.example.com). The non-prod role may change records only at this name and under it."
+  type        = string
+
+  validation {
+    condition     = length(split(".", var.staging_domain)) >= 3 && !can(regex("[*?]", var.staging_domain)) && !can(regex("(?i)prod", var.staging_domain))
+    error_message = "staging_domain must be a subdomain of the zone (at least three labels, so never the zone apex), with no wildcard and no prod name (T-0070)."
+  }
+}
+
+variable "state_object_keys" {
+  description = "Terraform state object keys the non-prod role may read and write (the staging root and the per-PR previews). Never prod's."
+  type        = list(string)
+  default     = ["envs/staging.tfstate", "preview/*"]
+
+  validation {
+    condition     = !anytrue([for k in var.state_object_keys : can(regex("(?i)prod", k))])
+    error_message = "state_object_keys must not name prod's state: the prod role owns it (T-0070)."
+  }
+}
+
+variable "prod_state_object_keys" {
+  description = "Terraform state object keys the prod role may read and write."
+  type        = list(string)
+  default     = ["envs/prod.tfstate"]
 }
 
 variable "hosted_zone_arns" {
-  description = "Route 53 hosted zone ARNs the CI role may write records in (ACM validation, preview hostnames)."
+  description = "Route 53 hosted zone ARNs both CI roles may write records in (ACM validation, preview hostnames)."
   type        = list(string)
   default     = []
 }

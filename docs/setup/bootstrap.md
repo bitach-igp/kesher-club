@@ -67,16 +67,16 @@ legal line it prints is a read-only count and is expected to say `0 of 7` on a f
 
 Run it right after the first apply (the migrate task has run), before traffic is sent to the services. It uses the api task definition (image,
 `DATABASE_URL`, `PGPASSWORD` from `db-app-password`, `APP_ENV`), so it connects as `club_app`, with a command override. The
-container is named like the task family, `kesher-<env>-api-<market>`; the system accounts are not per market, run it once.
+container is named like the task family, `zuz-<env>-api-<market>`; the system accounts are not per market, run it once.
 
 ```sh
-aws ecs run-task --cluster kesher-<env> --launch-type FARGATE \
-  --task-definition kesher-<env>-api-il \
+aws ecs run-task --cluster zuz-<env> --launch-type FARGATE \
+  --task-definition zuz-<env>-api-il \
   --network-configuration '{"awsvpcConfiguration":{"subnets":[<private subnets>],"securityGroups":[<api security group>],"assignPublicIp":"DISABLED"}}' \
-  --overrides '{"containerOverrides":[{"name":"kesher-<env>-api-il","command":["node","--experimental-strip-types","--disable-warning=ExperimentalWarning","src/bootstrap/index.ts","--admin-email","<address>"]}]}'
+  --overrides '{"containerOverrides":[{"name":"zuz-<env>-api-il","command":["node","--experimental-strip-types","--disable-warning=ExperimentalWarning","src/bootstrap/index.ts","--admin-email","<address>"]}]}'
 ```
 
-`<env>` is `staging` or `prod`. `<api security group>` is not a root output: take the security group of the api service, for example `aws ecs describe-services --cluster kesher-<env> --services kesher-<env>-api-il --query 'services[0].networkConfiguration.awsvpcConfiguration'` (subnets and security groups together), or `module.api["il"]`'s security group id in the Terraform state.
+`<env>` is `staging` or `prod`. `<api security group>` is not a root output: take the security group of the api service, for example `aws ecs describe-services --cluster zuz-<env> --services zuz-<env>-api-il --query 'services[0].networkConfiguration.awsvpcConfiguration'` (subnets and security groups together), or `module.api["il"]`'s security group id in the Terraform state.
 
 The admin address is a command argument, so it is visible unmasked in the task's overrides (`describe-tasks`), in the ECS console and in CloudTrail (`RunTask`). The command prints it only masked and stores it nowhere; treat the address as an ordinary work e-mail, not a secret.
 
@@ -85,7 +85,7 @@ not start a server. A Terraform one-off task definition is not part of this card
 
 ## Verify
 
-1. The log group `/kesher/kesher-<env>-api-il` has one `created` line per account on the first run (eight) and `done` with
+1. The log group `/zuz/zuz-<env>-api-il` has one `created` line per account on the first run (eight) and `done` with
    `created: 8`. The task's stop code is `EssentialContainerExited` with exit code 0.
 2. Run it again: `done` with `created: 0, existing: 8`.
 3. In `psql` as `club_readonly`: `select type, currency from ledger.account where owner_party_id = '00000000-0000-7000-8000-000000000000' order by 1, 2;` shows eight rows.

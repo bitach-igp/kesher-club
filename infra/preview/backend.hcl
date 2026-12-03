@@ -1,4 +1,4 @@
-bucket         = "kesher-club-tfstate"
+bucket         = "zuzime-tfstate"
 region         = "us-east-1"
-dynamodb_table = "kesher-club-tfstate-lock"
+dynamodb_table = "zuzime-tfstate-lock"
 encrypt        = true

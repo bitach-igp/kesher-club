@@ -5,8 +5,8 @@ One Terraform root, applied once per PR by `.github/workflows/preview.yml`, that
 
 | Piece | What |
 |---|---|
-| `api` service | 1 Fargate task (0.5 vCPU / 1 GB) on this PR's `kesher/api:pr-<n>-<sha>` image |
-| `worker` service | 1 task on `kesher/worker:pr-<n>-<sha>`; Temporal task queues prefixed `preview-<n>` |
+| `api` service | 1 Fargate task (0.5 vCPU / 1 GB) on this PR's `zuz/api:pr-<n>-<sha>` image |
+| `worker` service | 1 task on `zuz/worker:pr-<n>-<sha>`; Temporal task queues prefixed `preview-<n>` |
 | Database | `preview_<n>` on the shared staging RDS instance, owned by `club_app`, dropped on close |
 | Hostname | `preview-<n>.staging.zuz.example` → staging ALB, host-header rule priority `1000 + n` |
 | Providers | `PROVIDER_MODE_DEFAULT=sim`: every port binds to its simulator |
@@ -14,7 +14,7 @@ One Terraform root, applied once per PR by `.github/workflows/preview.yml`, that
 Each PR has its own state object (`preview/pr-<n>.tfstate`) in the shared state bucket. The root
 reuses `infra/terraform/modules/ecs-service` unchanged and reads every staging fact (cluster,
 listener, RDS address, secret ARNs, …) from the SSM parameters `envs/staging` exports under
-`/kesher/staging/preview/`, so previews never open the staging state file.
+`/zuz/staging/preview/`, so previews never open the staging state file.
 
 ## Why the database is created by an ECS task and not the `postgresql` provider
 
@@ -39,7 +39,7 @@ Three options were considered:
 
 `DATABASE_URL` is `postgres://club_app@<host>:5432/preview_<n>?sslmode=require` with **no
 password**. `PGPASSWORD` is injected by the ECS secrets integration from the staging secret
-`kesher/staging/db-app-password`. node-postgres and libpq both fall back to `PGPASSWORD` when the
+`zuz/staging/db-app-password`. node-postgres and libpq both fall back to `PGPASSWORD` when the
 URL carries none, so the password stays in Secrets Manager only.
 
 Assumptions on the application side (owned by other task cards):
@@ -76,5 +76,5 @@ terraform apply -var pr_number=123 -var image_tag=pr-123-abc1234 \
 terraform destroy …  # same vars
 ```
 
-You need an Identity Center session in club-shared that may assume `kesher-deploy` in staging,
+You need an Identity Center session in club-shared that may assume `zuz-deploy` in staging,
 plus `aws` and `jq` on PATH for the database script.

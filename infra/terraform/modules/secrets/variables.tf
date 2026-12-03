@@ -1,5 +1,5 @@
 variable "prefix" {
-  description = "Secret name prefix, e.g. kesher/staging."
+  description = "Secret name prefix, e.g. zuz/staging."
   type        = string
 }
 

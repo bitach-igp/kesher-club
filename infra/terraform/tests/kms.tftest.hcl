@@ -9,7 +9,7 @@ mock_provider "aws" {
 }
 
 variables {
-  name        = "kesher-test-s3"
+  name        = "zuz-test-s3"
   description = "test"
 }
 

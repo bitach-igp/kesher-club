@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Generates and loads the secrets Terraform creates empty (T-0056). Usage:
 //   node tools/secrets/index.mjs --env staging [--region us-east-1] [--only name,name] [--rotate] [--dry-run]
-// For each secret under kesher/<env>/ it generates a value, checks it, and loads it with `aws secretsmanager put-secret-value`.
+// For each secret under zuz/<env>/ it generates a value, checks it, and loads it with `aws secretsmanager put-secret-value`.
 // It refuses to replace a secret that already has a value unless --rotate is given, and never replaces the PII keys (that needs a
 // re-seal job first; docs/setup/secrets.md). The admin key pair is loaded, kept or rotated as one unit. A value is never an argument, never printed and never logged: the AWS CLI reads it from this process's
 // standard input. Output names the secrets and what happened, nothing else.
@@ -50,7 +50,7 @@ function isPassword(v) {
 
 /** The AWS CLI invocations for one secret, without running anything. The value travels on stdin, never in `args`. */
 export function awsCalls(env, name, region) {
-  const id = `kesher/${env}/${name}`;
+  const id = `zuz/${env}/${name}`;
   return {
     read: { args: ['secretsmanager', 'get-secret-value', '--secret-id', id, '--region', region, '--query', 'VersionId', '--output', 'text'] },
     write: { args: ['secretsmanager', 'put-secret-value', '--secret-id', id, '--region', region, '--secret-string', 'file:///dev/stdin'] },

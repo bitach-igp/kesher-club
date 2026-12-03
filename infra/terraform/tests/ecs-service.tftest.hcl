@@ -11,18 +11,18 @@ mock_provider "aws" {
 }
 
 variables {
-  name            = "kesher-test-api"
-  cluster_arn     = "arn:aws:ecs:us-east-1:111111111111:cluster/kesher-test"
-  cluster_name    = "kesher-test"
+  name            = "zuz-test-api"
+  cluster_arn     = "arn:aws:ecs:us-east-1:111111111111:cluster/zuz-test"
+  cluster_name    = "zuz-test"
   vpc_id          = "vpc-00000000000000000"
   subnet_ids      = ["subnet-0000000000000000a", "subnet-0000000000000000b", "subnet-0000000000000000c"]
-  image           = "111111111111.dkr.ecr.us-east-1.amazonaws.com/kesher/api:test"
+  image           = "111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/api:test"
   log_kms_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000000"
   secrets = {
-    PGPASSWORD = "arn:aws:secretsmanager:us-east-1:111111111111:secret:kesher/test/db-app-password-AbCdEf"
+    PGPASSWORD = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/test/db-app-password-AbCdEf"
   }
   ingress = {
-    listener_arn          = "arn:aws:elasticloadbalancing:us-east-1:111111111111:listener/app/kesher-test/0000000000000000/0000000000000000"
+    listener_arn          = "arn:aws:elasticloadbalancing:us-east-1:111111111111:listener/app/zuz-test/0000000000000000/0000000000000000"
     alb_security_group_id = "sg-0000000000000000a"
     host_headers          = ["api.test.zuz.example"]
     priority              = 10
@@ -85,7 +85,7 @@ run "worker_without_ingress" {
   }
 
   variables {
-    name         = "kesher-test-worker"
+    name         = "zuz-test-worker"
     cpu          = 512
     memory       = 1024
     max_capacity = 6
