@@ -54,7 +54,8 @@ describe('the console config and Terraform agree (T-0914)', () => {
       it('runs on the API, reaches each market under /v1, and gates on the VPN subnets', () => {
         expect(env.get('ADMIN_DATA')).toBe('"api"');
         expect(env.get('ADMIN_API_URL_IL')).toMatch(/il\.api\}\/v1"$/);
-        expect(env.get('ADMIN_API_URL_US')).toMatch(/us\.api\}\/v1"$/);
+        // US is dormant by default (T-1179): the key is still required, so it names the US API when built and the IL API otherwise.
+        expect(env.get('ADMIN_API_URL_US')).toMatch(/admin_api_host_us\}\/v1"$/);
         expect(env.get('ADMIN_VPN_CIDRS')).toBe('join(",", module.network.client_vpn_source_cidrs)');
       });
 

@@ -139,11 +139,16 @@ run "staging_certificate" {
   }
 }
 
-run "staging_runs_one_service_per_market" {
+# The dormant path (T-1179): US is built only when the environment asks for it.
+run "staging_with_us_enabled_runs_one_service_per_market" {
   command = plan
 
   module {
     source = "./envs/staging"
+  }
+
+  variables {
+    markets = ["il", "us"]
   }
 
   assert {
@@ -225,11 +230,16 @@ run "prod_certificate" {
   }
 }
 
-run "prod_runs_one_service_per_market" {
+# The dormant path (T-1179): US is built only when the environment asks for it.
+run "prod_with_us_enabled_runs_one_service_per_market" {
   command = plan
 
   module {
     source = "./envs/prod"
+  }
+
+  variables {
+    markets = ["il", "us"]
   }
 
   assert {
@@ -271,6 +281,186 @@ run "prod_runs_one_service_per_market" {
     condition     = aws_vpc_security_group_ingress_rule.api_il_from_internal_alb.from_port == 3000 && aws_vpc_security_group_ingress_rule.api_il_from_internal_alb.to_port == 3000
     error_message = "T-0069: the IL API tasks admit the internal ALB on the container port"
   }
+}
+
+# T-1179: phase 1 builds only IL. With no `markets` set, staging plans IL services, hosts and alarms and nothing for US.
+run "staging_defaults_to_il_only" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  assert {
+    condition     = toset(keys(module.api)) == toset(["il"]) && toset(keys(module.jit)) == toset(["il"]) && toset(keys(module.worker)) == toset(["il"])
+    error_message = "T-1179: staging builds one api, jit and worker service, for IL only, by default"
+  }
+
+  assert {
+    condition     = toset(keys(aws_route53_record.alb)) == toset(["api-il.staging.zuz.example", "jit-il.staging.zuz.example", "webhooks-il.staging.zuz.example"])
+    error_message = "T-1179: only the IL API, JIT and webhook hosts get records by default"
+  }
+
+  assert {
+    condition     = toset(keys(aws_lb_listener_rule.webhooks)) == toset(["il"]) && length(aws_vpc_security_group_ingress_rule.db_from_services) == 3
+    error_message = "T-1179: no US webhook rule and no US database ingress by default"
+  }
+
+  assert {
+    condition     = output.market_codes == ["IL"] && toset(keys(output.hosts.markets)) == toset(["il"]) && toset(keys(output.api_urls)) == toset(["il"])
+    error_message = "T-1179: the alarms module, the hosts output (deploy.yml reads .markets | keys[]) and the API urls name IL only"
+  }
+
+  assert {
+    condition     = module.api["il"].environment["TOKEN_ISSUER"] == "https://api.staging.zuz.example" && module.worker["il"].environment["TOKEN_ISSUER"] == "https://api.staging.zuz.example"
+    error_message = "T-1179: the member token issuer does not depend on the markets built"
+  }
+
+  # The admin app still requires ADMIN_API_URL_US in api mode, so with US off it names the IL API.
+  assert {
+    condition     = module.admin.environment["ADMIN_API_URL_IL"] == "https://api-il.staging.zuz.example/v1" && module.admin.environment["ADMIN_API_URL_US"] == "https://api-il.staging.zuz.example/v1"
+    error_message = "T-1179: with US off, ADMIN_API_URL_US points at the IL API"
+  }
+}
+
+run "staging_with_us_enabled_names_both_markets" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    markets = ["il", "us"]
+  }
+
+  assert {
+    condition     = output.market_codes == ["IL", "US"] && toset(keys(output.hosts.markets)) == toset(["il", "us"]) && toset(keys(aws_route53_record.alb)) == toset(["api-il.staging.zuz.example", "api-us.staging.zuz.example", "jit-il.staging.zuz.example", "jit-us.staging.zuz.example", "webhooks-il.staging.zuz.example", "webhooks-us.staging.zuz.example"])
+    error_message = "T-1179: markets = [il, us] brings back the US hosts, alarms and hosts output"
+  }
+
+  assert {
+    condition     = module.admin.environment["ADMIN_API_URL_US"] == "https://api-us.staging.zuz.example/v1" && aws_lb_listener_rule.webhooks["us"].priority != aws_lb_listener_rule.webhooks["il"].priority
+    error_message = "T-1179: with US on, ADMIN_API_URL_US is the US API and its webhook rule keeps its own priority"
+  }
+}
+
+run "staging_refuses_markets_without_il" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    markets = ["us"]
+  }
+
+  expect_failures = [var.markets]
+}
+
+run "staging_refuses_an_unknown_market" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    markets = ["il", "de"]
+  }
+
+  expect_failures = [var.markets]
+}
+
+# T-1179: phase 1 builds only IL. With no `markets` set, prod plans IL services, hosts and alarms and nothing for US.
+run "prod_defaults_to_il_only" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  assert {
+    condition     = toset(keys(module.api)) == toset(["il"]) && toset(keys(module.jit)) == toset(["il"]) && toset(keys(module.worker)) == toset(["il"])
+    error_message = "T-1179: prod builds one api, jit and worker service, for IL only, by default"
+  }
+
+  assert {
+    condition     = toset(keys(aws_route53_record.alb)) == toset(["api-il.zuz.example", "jit-il.zuz.example", "webhooks-il.zuz.example"])
+    error_message = "T-1179: only the IL API, JIT and webhook hosts get records by default"
+  }
+
+  assert {
+    condition     = toset(keys(aws_lb_listener_rule.webhooks)) == toset(["il"]) && length(aws_vpc_security_group_ingress_rule.db_from_services) == 3
+    error_message = "T-1179: no US webhook rule and no US database ingress by default"
+  }
+
+  assert {
+    condition     = output.market_codes == ["IL"] && toset(keys(output.hosts.markets)) == toset(["il"]) && toset(keys(output.api_urls)) == toset(["il"])
+    error_message = "T-1179: the alarms module, the hosts output (deploy.yml reads .markets | keys[]) and the API urls name IL only"
+  }
+
+  assert {
+    condition     = module.api["il"].environment["TOKEN_ISSUER"] == "https://api.zuz.example" && module.worker["il"].environment["TOKEN_ISSUER"] == "https://api.zuz.example"
+    error_message = "T-1179: the member token issuer does not depend on the markets built"
+  }
+
+  # The admin app still requires ADMIN_API_URL_US in api mode, so with US off it names the IL API.
+  assert {
+    condition     = module.admin.environment["ADMIN_API_URL_IL"] == "https://api-il.zuz.example/v1" && module.admin.environment["ADMIN_API_URL_US"] == "https://api-il.zuz.example/v1"
+    error_message = "T-1179: with US off, ADMIN_API_URL_US points at the IL API"
+  }
+}
+
+run "prod_with_us_enabled_names_both_markets" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    markets = ["il", "us"]
+  }
+
+  assert {
+    condition     = output.market_codes == ["IL", "US"] && toset(keys(output.hosts.markets)) == toset(["il", "us"]) && toset(keys(aws_route53_record.alb)) == toset(["api-il.zuz.example", "api-us.zuz.example", "jit-il.zuz.example", "jit-us.zuz.example", "webhooks-il.zuz.example", "webhooks-us.zuz.example"])
+    error_message = "T-1179: markets = [il, us] brings back the US hosts, alarms and hosts output"
+  }
+
+  assert {
+    condition     = module.admin.environment["ADMIN_API_URL_US"] == "https://api-us.zuz.example/v1" && aws_lb_listener_rule.webhooks["us"].priority != aws_lb_listener_rule.webhooks["il"].priority
+    error_message = "T-1179: with US on, ADMIN_API_URL_US is the US API and its webhook rule keeps its own priority"
+  }
+}
+
+run "prod_refuses_markets_without_il" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    markets = ["us"]
+  }
+
+  expect_failures = [var.markets]
+}
+
+run "prod_refuses_an_unknown_market" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    markets = ["il", "de"]
+  }
+
+  expect_failures = [var.markets]
 }
 
 # T-1172: ses_enabled without ses_region would create the identity in the stack region while SES_REGION stays unset. The precondition
@@ -320,7 +510,7 @@ run "staging_ses_enabled_with_ses_region_passes_the_same_region_to_the_adapter" 
   }
 
   assert {
-    condition     = length(module.ses) == 1 && module.api["il"].environment["SES_REGION"] == "us-east-1" && module.worker["us"].environment["SES_REGION"] == "us-east-1"
+    condition     = length(module.ses) == 1 && module.api["il"].environment["SES_REGION"] == "us-east-1" && module.worker["il"].environment["SES_REGION"] == "us-east-1"
     error_message = "T-1172: the identity is built and the api and worker are told the region it lives in"
   }
 }
@@ -370,7 +560,7 @@ run "prod_ses_enabled_with_ses_region_passes_the_same_region_to_the_adapter" {
   }
 
   assert {
-    condition     = length(module.ses) == 1 && module.api["il"].environment["SES_REGION"] == "us-east-1" && module.worker["us"].environment["SES_REGION"] == "us-east-1"
+    condition     = length(module.ses) == 1 && module.api["il"].environment["SES_REGION"] == "us-east-1" && module.worker["il"].environment["SES_REGION"] == "us-east-1"
     error_message = "T-1172: the identity is built and the api and worker are told the region it lives in"
   }
 }

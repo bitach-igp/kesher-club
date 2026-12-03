@@ -107,3 +107,14 @@ variable "admin_oidc_jwks_url" {
   description = "JWKS URL the console verifies ID tokens against."
   type        = string
 }
+
+variable "markets" {
+  description = "Markets this environment builds, lower-case codes. Phase 1 launches only IL (the default); US stays dormant. Add \"us\" to build its api, jit and worker services, hosts, webhook rule and alarms. Must contain \"il\"."
+  type        = set(string)
+  default     = ["il"]
+
+  validation {
+    condition     = contains(tolist(var.markets), "il") && length(setsubtract(var.markets, ["il", "us"])) == 0
+    error_message = "markets must contain \"il\" and may only name \"il\" and \"us\"."
+  }
+}

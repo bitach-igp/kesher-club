@@ -562,3 +562,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1176](T-1176.md) | SETUP | Production must not boot with the auth simulator | — | later (PR open) |
 | [T-1177](T-1177.md) | WEB | Narrow the apple-app-site-association applinks paths to `/r` to match the Android filter | — | later (scoping, from T-0058's review) |
 | [T-1178](T-1178.md) | INFRA | Serve `.well-known` and the app links on the apex `zuzime.com` (alias, certificate, no redirect on `/.well-known/*`) | — | later (scoping, from T-0058's review) |
+| [T-1179](T-1179.md) | INFRA | Phase 1 builds only the IL market: a `markets` variable (default `["il"]`) in the prod and staging env roots | — | later (built, PR pending) |
