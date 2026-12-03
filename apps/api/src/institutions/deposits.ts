@@ -55,7 +55,7 @@ const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
  * in Crockford base 32: no I, L, O or U to misread on a statement.
  */
 export function paymentReference(institutionId: string): string {
-  const h = sha256Buf(`kesher-institution:${institutionId.toLowerCase()}`);
+  const h = sha256Buf(`zuz-institution:${institutionId.toLowerCase()}`);
   let out = '';
   for (let i = 0; i < 8; i++) out += CROCKFORD[h[i]! % 32];
   return `ZUZ-${out}`;

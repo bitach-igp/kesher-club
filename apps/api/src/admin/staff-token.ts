@@ -18,7 +18,7 @@ export const STAFF_TOKEN_TTL_MS = 5 * 60_000;
  * subject itself travels in the principal for display and audit payloads.
  */
 export function staffPartyId(subject: string): string {
-  const h = createHash('sha256').update(`kesher-staff:${subject}`).digest('hex');
+  const h = createHash('sha256').update(`zuz-staff:${subject}`).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
