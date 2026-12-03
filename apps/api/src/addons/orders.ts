@@ -5,8 +5,8 @@
 //   fee_income        −(price − cost)   (commission; negative when a credit makes us subsidise)
 // Given a $25 eSIM with $20 cost: addon_payable $20 and fee_income $5. Fulfilment is the
 // AddonWorkflow's job through the port; failure refunds to source and restores the credit.
-import { DomainError, money, uuidv7, type Currency, type Money } from '@kesher/domain';
-import type { Market } from '@kesher/ports';
+import { DomainError, money, uuidv7, type Currency, type Money } from '@zuz/domain';
+import type { Market } from '@zuz/ports';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
 import type { MembershipRef } from '../billing/entitlements.ts';
 import type { AccountService } from '../ledger/accounts.ts';

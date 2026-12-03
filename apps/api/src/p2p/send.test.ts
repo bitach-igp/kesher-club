@@ -5,9 +5,9 @@
 // first ₪600 to a new counterparty holds two hours with cancel (T-0506). TST-PAY-006: a send to a member who
 // receives in the other currency converts at the club rate with their plan markup, once, at the start (T-0515).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice, type NotifySimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice, type NotifySimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -66,7 +66,7 @@ const notifySim = () => host.simulators.notify as NotifySimulator;
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'p2p.enabled': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'p2p.enabled': true }) });
 }, 60_000);
 afterAll(async () => db.close());
 
@@ -134,7 +134,7 @@ describe('POST /transfers', () => {
     expect((await send(a, { toPartyId: b.partyId, amount: ils('40001') }, 'send-over-2')).body).toMatchObject({ code: 'LIMIT_EXCEEDED', remaining: '40000' });
     // A trusted member with a plan: the plan's cap binds.
     await app.services.p2pLimits.setTier(a.partyId, 'trusted', 'staff:ops-1', 'test', NOW);
-    await app.services.plans.ensurePlan('club', 'Kesher Club');
+    await app.services.plans.ensurePlan('club', 'Zuz');
     await app.services.plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: { 'p2p.monthlySendMinor': { limit: '100000', unit: 'minor', period: 'month' } }, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
     const m = await app.services.memberships.create({ idempotencyKey: `m-${a.partyId}`, memberPartyId: a.partyId, funderPartyId: a.partyId, funderEmail: 'a@example.com', planCode: 'club' }, NOW);
     await app.services.memberships.setStatus(m.id, 'active', NOW);
@@ -184,7 +184,7 @@ describe('POST /transfers', () => {
     await fund(a, 1_000n);
     expect((await send(a, { toPartyId: b.partyId, amount: ils('100') }, 'gate-1', { 'x-step-up': '' })).body).toMatchObject({ code: 'STEP_UP_REQUIRED' });
     expect((await send(a, { toPartyId: b.partyId, amount: ils('100') }, 'short')).status).toBe(422);
-    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+    const off = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, identity: app.services.identity, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
     const su = await off.services.stepUp.start(await off.services.tokens.verifyAccess(a.access).catch(() => ({ partyId: a.partyId, roles: ['member'], sessionId: 's', deviceId: 'd' })));
     expect(su).toBeTruthy();
     await expect(off.services.p2p.send(a.partyId, { toPartyId: b.partyId, amount: ils('100') }, 'gate-flag', NOW)).resolves.toMatchObject({ state: 'settled' }); // the service itself has no flag: the handler gates

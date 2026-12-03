@@ -1,11 +1,11 @@
 // TST-AUTH-004 / TST-AUTH-005 at the adapter layer: Sign in with Apple over a fake IdP.
 import { decodeProtectedHeader, jwtVerify } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { federatedIdPContract } from '@kesher/ports/contracts';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { federatedIdPContract } from '@zuz/ports/contracts';
 import { fakedProviders } from '../federated-idp.fake.ts';
 
-const redirectUri = 'https://app.kesher.example/auth/callback';
+const redirectUri = 'https://app.zuz.example/auth/callback';
 let clock: AdvanceableClock;
 let env: Awaited<ReturnType<typeof fakedProviders>>;
 
@@ -46,7 +46,7 @@ describe('AppleFederatedIdPAdapter', () => {
     expect(u.origin + u.pathname).toBe('https://appleid.apple.com/auth/authorize');
     expect(u.searchParams.get('response_mode')).toBe('form_post');
     expect(u.searchParams.get('scope')).toBe('name email');
-    expect(u.searchParams.get('client_id')).toBe('club.kesher.app');
+    expect(u.searchParams.get('client_id')).toBe('com.zuzime.app');
   });
 
   it('mints an ES256 client secret signed with the team key and the key id (REQ-AUTH-004)', async () => {
@@ -55,7 +55,7 @@ describe('AppleFederatedIdPAdapter', () => {
     const secret = appleFake.tokenRequests.at(-1)!['client_secret']!;
     expect(decodeProtectedHeader(secret)).toMatchObject({ alg: 'ES256', kid: 'KEY1234567' });
     const { payload } = await jwtVerify(secret, applePublicKey, { issuer: 'TEAM123456', audience: 'https://appleid.apple.com', currentDate: clock.now() });
-    expect(payload.sub).toBe('club.kesher.app');
+    expect(payload.sub).toBe('com.zuzime.app');
     expect(payload.exp! - payload.iat!).toBe(600);
   });
 
@@ -94,7 +94,7 @@ describe('AppleFederatedIdPAdapter', () => {
     })();
     const { pem } = await import('../federated-idp.fake.ts').then((m) => m.appleTestKeyPem());
     const { AppleFederatedIdPAdapter } = await import('./apple.ts');
-    const a = new AppleFederatedIdPAdapter({ clientId: 'club.kesher.app', teamId: 'TEAM123456', keyId: 'KEY1234567', privateKeyPem: pem, fetch: spliced.fetch, clock });
+    const a = new AppleFederatedIdPAdapter({ clientId: 'com.zuzime.app', teamId: 'TEAM123456', keyId: 'KEY1234567', privateKeyPem: pem, fetch: spliced.fetch, clock });
     await expect(a.exchangeCode('apple', { code: 'ok:noa', nonce: 'n1', redirectUri })).rejects.toMatchObject({ code: 'INVALID_CODE' });
     expect(appleFake.jwksFetches).toBe(2);
     void apple;
@@ -106,7 +106,7 @@ describe('AppleFederatedIdPAdapter', () => {
     const a = await apple.revoke('apple', id.refreshToken!, 'del-1');
     const b = await apple.revoke('apple', id.refreshToken!, 'del-1');
     expect(appleFake.revokeRequests).toHaveLength(1);
-    expect(appleFake.revokeRequests[0]).toMatchObject({ token: 'rt_noa', token_type_hint: 'refresh_token', client_id: 'club.kesher.app' });
+    expect(appleFake.revokeRequests[0]).toMatchObject({ token: 'rt_noa', token_type_hint: 'refresh_token', client_id: 'com.zuzime.app' });
     expect(b.auditRef).toBe(a.auditRef);
     expect(a.auditRef).not.toContain('rt_noa');
   });

@@ -2,7 +2,7 @@
 // IAM Identity Center. It is verified with an injected JWKS so this module stays pure and testable.
 import { errors, jwtVerify, type CryptoKey, type JWTVerifyGetKey } from 'jose';
 
-export const SESSION_COOKIE = 'kesher_admin_session';
+export const SESSION_COOKIE = 'zuz_admin_session';
 
 /** AMR values that count as phishing-resistant (RFC 8176): hardware key, FIDO, WebAuthn. */
 export const PHISHING_RESISTANT_AMR: ReadonlySet<string> = new Set(['hwk', 'fido', 'webauthn']);

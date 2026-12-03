@@ -1,11 +1,11 @@
-// BankPort (T-0618, REQ-INS-007): the incoming credits on Kesher's own collection account, which institutions
+// BankPort (T-0618, REQ-INS-007): the incoming credits on Zuz's own collection account, which institutions
 // pay into by Masav, wire or ACH quoting their payment reference (T-0614). The port tells the club what arrived:
 // one signed notification per credit, and the day's statement for the daily reconciliation. It moves no money.
 // Which bank sits behind it waits on ADR-006; until then the simulator stands in (ports before vendors).
 //
 // A credit carries what the bank saw and nothing personal: the rail, the amount, the bank's own reference for the
 // statement line, the value date and the remitter's free text, which is untrusted data, never instructions.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 export type BankRail = 'masav' | 'wire' | 'ach';
 
@@ -16,7 +16,7 @@ export interface IncomingCredit {
   amount: Money;
   /** The statement line's reference, unique per rail at the bank ("FT2611-ABC"). */
   bankReference: string;
-  /** What the payer wrote, where a "KC-…" payment reference should be. Untrusted text, at most 140 characters. */
+  /** What the payer wrote, where a "ZUZ-…" payment reference should be. Untrusted text, at most 140 characters. */
   remitterReference: string;
   /** YYYY-MM-DD: the day the money was available at the bank. */
   valueDate: string;

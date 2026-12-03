@@ -6,7 +6,7 @@ resource "aws_secretsmanager_secret" "this" {
   for_each = toset(var.names)
 
   name                    = "${var.prefix}/${each.key}"
-  description             = "Kesher ${var.prefix} secret ${each.key}; value managed outside Terraform"
+  description             = "Zuz ${var.prefix} secret ${each.key}; value managed outside Terraform"
   kms_key_id              = var.kms_key_arn
   recovery_window_in_days = var.recovery_window_in_days
   tags                    = merge(var.tags, { Name = "${var.prefix}/${each.key}" })

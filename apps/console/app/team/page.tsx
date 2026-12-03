@@ -3,7 +3,7 @@
 // a role and remove, a removal confirmed once; the raises go through the T-0643 API, and the person whose party id
 // the grant names or who proposed it sees no Approve.
 import { redirect } from 'next/navigation';
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import { codeOf, institutionApi } from '../../src/api.ts';
 import { getConfig } from '../../src/config.ts';
 import { t } from '../../src/i18n.ts';

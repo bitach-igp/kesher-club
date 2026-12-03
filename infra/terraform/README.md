@@ -1,4 +1,4 @@
-# infra/terraform — Kesher Club platform (T-0003, Tab 3 §9)
+# infra/terraform — Zuz platform (T-0003, Tab 3 §9)
 
 Three AWS accounts under one Organization, all managed here and only here. **No console changes.**
 Anything not in this tree does not exist; drift is a bug to fix in HCL, not in the console. The

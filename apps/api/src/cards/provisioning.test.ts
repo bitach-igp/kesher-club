@@ -3,9 +3,9 @@
 // token. TST-CRD-007: token.created / suspended / deleted webhooks update cards.card_token, deduped
 // by event id; a forged event changes nothing; an event for an unknown card waits for replay.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice, type CardIssuingPort } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice, type CardIssuingPort } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -32,7 +32,7 @@ const tokens = async () => ((await dispatch(app, { method: 'GET', url: `/v1/card
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true, 'card.pushProvisioning': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true, 'card.pushProvisioning': true }) });
   // A real member with a passkey, so a step-up token exists (REQ-AUTH-006).
   const s = app.services;
   const started = await s.otp.start({ phone: '+972501234567', locale: 'he' });

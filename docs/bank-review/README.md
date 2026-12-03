@@ -1,6 +1,6 @@
 # Bank-review package
 
-This package is for the partner bank's compliance team. It describes how Kesher Club moves money,
+This package is for the partner bank's compliance team. It describes how Zuz moves money,
 how it monitors transactions, how it handles complaints, and which legal documents and disclosures
 members see. Every statement is tied to the code or test that makes it true, so a reviewer can check
 it rather than take it on trust.
@@ -33,7 +33,7 @@ money-flows §13 (institution withdrawals, T-0927) and the recordings (T-0920 to
 | [monitoring-rules.md](monitoring-rules.md) | The four transaction monitoring rules with their exact thresholds, the flag that enables them, and the alert disposition path |
 | [complaint-process.md](complaint-process.md) | The acknowledge and resolve clocks, escalation, and the CSV export the bank receives |
 | [disclosures.md](disclosures.md) | The legal document types, how consent is recorded and re-asked, and the disclosures shown before payment |
-| [institution-kyb.md](institution-kyb.md) | What Kesher checks about an institution (a school) before its deposits, allowances, credit or payouts run, which capability each KYB outcome unlocks, and the questions the bank is asked to answer |
+| [institution-kyb.md](institution-kyb.md) | What Zuz checks about an institution (a school) before its deposits, allowances, credit or payouts run, which capability each KYB outcome unlocks, and the questions the bank is asked to answer |
 
 Suggested order: this page, then money-flows.md ("How every flow is booked" first), then the other
 four in any order.

@@ -1,7 +1,7 @@
 // Roster import (T-0601, REQ-INS-001): CSV + column mapping → per-row validation → all-or-nothing
 // commit. Every row is stored with its errors for the report; members are created only when the
 // whole file is clean and commit=true. Idempotent by key.
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
 import { ok, requireIdempotencyKey, requireRole, route, type Handler } from '../http.ts';
 

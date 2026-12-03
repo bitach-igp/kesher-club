@@ -4,8 +4,8 @@
 // past is 422; the published version appears in GET /legal/documents from its effective date and not before.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
 import { AUDIT_CHAIN_LOCK } from '../audit/service.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
@@ -49,7 +49,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   privateKey = pair.privateKey;
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', staffJwks: [jwk], clock: () => clockNow });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => clockNow });
   memberToken = (await app.services.tokens.issue({ partyId: uuidv7(t0), deviceId: 'phone-1', roles: ['member'] })).accessToken;
 }, 60_000);
 afterAll(async () => db.close());

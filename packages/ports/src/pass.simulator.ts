@@ -32,7 +32,7 @@ export class PassSimulator implements PassPort {
   }
 
   private url(platform: PassPlatform, passId: string, version: number): string {
-    return platform === 'apple' ? `https://passes.sim.kesher.example/${passId}/v${version}.pkpass` : `https://pay.google.com/gp/v/save/sim-${passId}-v${version}`;
+    return platform === 'apple' ? `https://passes.sim.zuz.example/${passId}/v${version}.pkpass` : `https://pay.google.com/gp/v/save/sim-${passId}-v${version}`;
   }
 
   private must(id: string): ClubPass {

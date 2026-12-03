@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fromWire, toWire, money } from '@kesher/domain';
+import { fromWire, toWire, money } from '@zuz/domain';
 import { ApiError, createClient, operationHeaders } from './client.ts';
 import fs from 'node:fs';
 
@@ -25,16 +25,16 @@ const headersOf = (c: Call) => Object.fromEntries(Object.entries((c.init.headers
 describe('sdk client', () => {
   it('sends the bearer token, JSON body, path and query params', async () => {
     const { fetch, calls } = fakeFetch(() => ({ status: 200, body: { items: [], nextCursor: undefined } }));
-    const api = createClient({ baseUrl: 'https://api.kesher.example/v1/', fetch, getAccessToken: () => 'tok' });
+    const api = createClient({ baseUrl: 'https://api.zuz.example/v1/', fetch, getAccessToken: () => 'tok' });
     const page = await api.get('/accounts/{id}/transactions', { path: { id: '11111111-1111-4111-8111-111111111111' }, query: { limit: 10 } });
     expect(page.items).toEqual([]);
-    expect(calls[0]!.url).toBe('https://api.kesher.example/v1/accounts/11111111-1111-4111-8111-111111111111/transactions?limit=10');
+    expect(calls[0]!.url).toBe('https://api.zuz.example/v1/accounts/11111111-1111-4111-8111-111111111111/transactions?limit=10');
     expect(headersOf(calls[0]!)['authorization']).toBe('Bearer tok');
   });
 
   it('adds Idempotency-Key and X-Step-Up exactly where the contract declares them', async () => {
     const { fetch, calls } = fakeFetch(() => ({ status: 201, body: { id: 'x', state: 'created', amount: toWire(money(5000n, 'ILS')) } }));
-    const api = createClient({ baseUrl: 'https://api.kesher.example/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su', newIdempotencyKey: () => 'generated-key' });
+    const api = createClient({ baseUrl: 'https://api.zuz.example/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su', newIdempotencyKey: () => 'generated-key' });
     const t = await api.post('/transfers', { body: { toPartyId: '11111111-1111-4111-8111-111111111111', amount: toWire(money(5000n, 'ILS')) } });
     expect(fromWire(t.amount)).toEqual(money(5000n, 'ILS'));
     const h = headersOf(calls[0]!);
@@ -50,7 +50,7 @@ describe('sdk client', () => {
   it('reuses the caller-supplied idempotency key on retry (REQ-PAY-005)', async () => {
     let n = 0;
     const { fetch, calls } = fakeFetch(() => (++n === 1 ? { status: 503, problem: true, body: { type: 'x', title: 'x', status: 503, code: 'PROVIDER_UNAVAILABLE' } } : { status: 201, body: { id: 'x', state: 'created', amount: toWire(money(1n, 'USD')) } }));
-    const api = createClient({ baseUrl: 'https://api.kesher.example/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su' });
+    const api = createClient({ baseUrl: 'https://api.zuz.example/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su' });
     const body = { toPartyId: '11111111-1111-4111-8111-111111111111', amount: toWire(money(1n, 'USD')) };
     await expect(api.post('/transfers', { body, idempotencyKey: 'client-key-1' })).rejects.toBeInstanceOf(ApiError);
     await api.post('/transfers', { body, idempotencyKey: 'client-key-1' });
@@ -58,8 +58,8 @@ describe('sdk client', () => {
   });
 
   it('maps problem+json to ApiError with the closed code set', async () => {
-    const { fetch } = fakeFetch(() => ({ status: 422, problem: true, body: { type: 'https://api.kesher.example/errors/limit-exceeded', title: 'Limit exceeded', status: 422, code: 'LIMIT_EXCEEDED', detail: 'Remaining ₪1,000', traceId: 't-1' } }));
-    const api = createClient({ baseUrl: 'https://api.kesher.example/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su' });
+    const { fetch } = fakeFetch(() => ({ status: 422, problem: true, body: { type: 'https://api.zuz.example/errors/limit-exceeded', title: 'Limit exceeded', status: 422, code: 'LIMIT_EXCEEDED', detail: 'Remaining ₪1,000', traceId: 't-1' } }));
+    const api = createClient({ baseUrl: 'https://api.zuz.example/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su' });
     try {
       await api.post('/transfers', { body: { toPartyId: '11111111-1111-4111-8111-111111111111', amount: toWire(money(120_000n, 'ILS')) } });
       throw new Error('unreachable');
@@ -75,19 +75,19 @@ describe('sdk client', () => {
 
   it('turns a non-problem failure (gateway HTML) into a typed error too', async () => {
     const f = (async () => new Response('<html>bad gateway</html>', { status: 503 })) as typeof fetch;
-    const api = createClient({ baseUrl: 'https://api.kesher.example/v1', fetch: f });
+    const api = createClient({ baseUrl: 'https://api.zuz.example/v1', fetch: f });
     await expect(api.get('/me/capabilities')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', status: 503 });
   });
 
   it('refuses to call a money operation without a step-up provider', async () => {
     const { fetch } = fakeFetch(() => ({ status: 201 }));
-    const api = createClient({ baseUrl: 'https://api.kesher.example/v1', fetch, getAccessToken: () => 'tok' });
+    const api = createClient({ baseUrl: 'https://api.zuz.example/v1', fetch, getAccessToken: () => 'tok' });
     await expect(api.post('/loads', { body: { memberPartyId: '11111111-1111-4111-8111-111111111111', amount: toWire(money(1n, 'USD')), method: 'card' } })).rejects.toThrow(/step-up/);
   });
 
   it('204 responses resolve to undefined', async () => {
     const { fetch } = fakeFetch(() => ({ status: 204 }));
-    const api = createClient({ baseUrl: 'https://api.kesher.example/v1', fetch, getAccessToken: () => 'tok' });
+    const api = createClient({ baseUrl: 'https://api.zuz.example/v1', fetch, getAccessToken: () => 'tok' });
     await expect(api.delete('/agent-grants/{id}', { path: { id: '11111111-1111-4111-8111-111111111111' } })).resolves.toBeUndefined();
   });
 
@@ -111,7 +111,7 @@ describe('sdk client', () => {
     expect(operationHeaders).toEqual(expected);
   });
 
-  it('regenerated types are in sync with the contract (run `pnpm --filter @kesher/sdk generate`)', () => {
+  it('regenerated types are in sync with the contract (run `pnpm --filter @zuz/sdk generate`)', () => {
     const generated = fs.readFileSync(new URL('./schema.generated.ts', import.meta.url), 'utf8');
     const yaml = fs.readFileSync(new URL('../../../contracts/openapi.yaml', import.meta.url), 'utf8');
     for (const op of yaml.matchAll(/operationId: (\w+)/g)) expect(generated, `missing ${op[1]}`).toContain(`${op[1]}:`);

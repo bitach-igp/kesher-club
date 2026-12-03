@@ -1,6 +1,6 @@
 // Admin configuration (T-0116, constitution art. 6): read once through Zod, crash when missing.
 // Never `process.env.X ?? 'default'`; the ESLint rule in the root config bans it as well.
-import { ConfigError, loadConfig } from '@kesher/domain';
+import { ConfigError, loadConfig } from '@zuz/domain';
 import { z } from 'zod';
 import { parseCidr, type Cidr } from './auth/vpn.ts';
 

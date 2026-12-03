@@ -73,7 +73,7 @@ describe('production bootstrap (T-0046)', () => {
 
   it('refuses an address that is not one, and masks the ones it prints', async () => {
     await expect(run(db, { appEnv: 'prod', adminEmail: 'not-an-address' })).rejects.toThrow(/not an e-mail/);
-    expect(maskEmail('zvi@kesher.co.il')).toBe('z***@k***.il');
+    expect(maskEmail('zvi@zuz.co.il')).toBe('z***@z***.il');
   });
 
   it('inserts under club_app, the role the api task definition runs as', async () => {

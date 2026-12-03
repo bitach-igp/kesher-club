@@ -30,7 +30,7 @@ export const STAFF_PERSONAS: readonly StaffPersona[] = [
 ];
 
 /** The local console's client. Not a secret: this issuer exists only on a developer's machine. */
-export const LOCAL_CLIENT = { id: 'kesher-admin-local', secret: 'local-simulator-client' } as const;
+export const LOCAL_CLIENT = { id: 'zuz-admin-local', secret: 'local-simulator-client' } as const;
 
 export interface OidcResponse {
   status: number;

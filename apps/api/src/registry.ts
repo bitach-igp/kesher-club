@@ -38,8 +38,8 @@ import {
   type KeyLedger,
   type SesClientLike,
   type SesTemplates,
-} from '@kesher/adapters';
-import { guarded, type Metrics, type Secret } from '@kesher/domain';
+} from '@zuz/adapters';
+import { guarded, type Metrics, type Secret } from '@zuz/domain';
 import {
   type AdvanceableClock,
   type BillingPort,
@@ -59,8 +59,8 @@ import {
   isMemberSubAccountPort,
   isMirrorPort,
   PORTS,
-} from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+} from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import type { SqlClient } from './db.ts';
 import { PostgresVendorKeyLedger } from './institutions/crowded-keys.ts';
 import { CROWDED_PROVIDER } from './webhooks/crowded.ts';
@@ -99,7 +99,7 @@ export interface CrowdedBankingOverride {
   /** The HTTP transport; tests inject a fake Crowded. */
   fetch?: typeof globalThis.fetch;
   /**
-   * Adapter options the config has no key for yet (T-0659 "Not done"): the sub-account contact, Kesher's collection
+   * Adapter options the config has no key for yet (T-0659 "Not done"): the sub-account contact, Zuz's collection
    * counterparty and the payer's consent. A caller such as the T-0660 e2e supplies them; production config keys come later.
    */
   subAccountEmail?: string;

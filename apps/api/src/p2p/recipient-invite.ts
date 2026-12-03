@@ -27,8 +27,8 @@
 // number is or becomes a member (that tells the sender nothing the resolve route does not), and it counts for neither limit.
 // The per-phone count is judged under a second advisory lock, on the phone's blind index, taken after the sender's lock (every create
 // takes the two in that order, so they cannot deadlock) and only under READ COMMITTED (the count reads after the lock is granted).
-import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@kesher/domain';
-import { NotifyError, type NotifyPort } from '@kesher/ports';
+import { DomainError, fromWire, isUuidShape, money, toWire, uuidv7, type Currency, type Money } from '@zuz/domain';
+import { NotifyError, type NotifyPort } from '@zuz/ports';
 import { assertNotRestricted } from '../auth/recovery.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';

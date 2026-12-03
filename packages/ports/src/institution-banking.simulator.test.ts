@@ -1,7 +1,7 @@
 // T-0647: the US-banking simulator passes the InstitutionBankingPort contract (REQ-INS-022..026), and its fixtures do
 // what its header says.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { fixedClock } from './base.ts';
 import { institutionBankingContract } from './institution-banking.contract.ts';
 import { InstitutionBankingSimulator } from './institution-banking.simulator.ts';
@@ -71,7 +71,7 @@ describe('InstitutionBankingSimulator fixtures', () => {
     const p1 = await open('platform', 'key-plat-0001');
     const p2 = await open('platform', 'key-plat-0002');
     const own = await open('institution', 'key-inst-0001');
-    const book = (fromRef: string, toRef: string, key: string) => sim.bookTransfer({ fromRef, toRef, amount: money(1_000n, 'USD'), memo: 'KC-7M4QX2HD', idempotencyKey: key });
+    const book = (fromRef: string, toRef: string, key: string) => sim.bookTransfer({ fromRef, toRef, amount: money(1_000n, 'USD'), memo: 'ZUZ-7M4QX2HD', idempotencyKey: key });
     await expect(book(p1, p2, 'key-book-0001')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     await expect(book(p1, own, 'key-book-0002')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     for (const ref of [p1, p2, own]) expect((await sim.account(ref)).balance).toEqual(money(100_000n, 'USD'));
@@ -102,14 +102,14 @@ describe('InstitutionBankingSimulator fixtures', () => {
     const sim = new InstitutionBankingSimulator();
     const entityRef = await opened(sim);
     sim.post(entityRef, 'credit', money(200_000n, 'USD'), 'Wire in');
-    const send = (counterpartyRef: string, key: string, minor = 50_000n) => sim.sendAch({ entityRef, counterpartyRef, amount: money(minor, 'USD'), addenda: 'KC-7M4QX2HD', idempotencyKey: key });
-    const a = await send('ach_returned_kesher', 'key-ach-00001');
+    const send = (counterpartyRef: string, key: string, minor = 50_000n) => sim.sendAch({ entityRef, counterpartyRef, amount: money(minor, 'USD'), addenda: 'ZUZ-7M4QX2HD', idempotencyKey: key });
+    const a = await send('ach_returned_zuz', 'key-ach-00001');
     expect((await sim.account(entityRef)).balance).toEqual(money(150_000n, 'USD'));
     expect([sim.settleAch(a.paymentRef), sim.settleAch(a.paymentRef)]).toEqual(['sent', 'returned']);
     expect((await sim.account(entityRef)).balance).toEqual(money(200_000n, 'USD'));
-    await expect(send('ach_rejected_201_kesher', 'key-ach-00002')).rejects.toMatchObject({ code: 'REJECTED' });
-    await expect(send('ach_ok_kesher', 'key-ach-00003', 200_001n)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-    await expect(sim.sendAch({ entityRef, counterpartyRef: 'ach_rejected_201_kesher', amount: money(1n, 'USD'), addenda: 'KC-7M4QX2HD', idempotencyKey: 'key-ach-00001' })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(send('ach_rejected_201_zuz', 'key-ach-00002')).rejects.toMatchObject({ code: 'REJECTED' });
+    await expect(send('ach_ok_zuz', 'key-ach-00003', 200_001n)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(sim.sendAch({ entityRef, counterpartyRef: 'ach_rejected_201_zuz', amount: money(1n, 'USD'), addenda: 'ZUZ-7M4QX2HD', idempotencyKey: 'key-ach-00001' })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
   });
 
   it('wh_dup repeats an event id in one batch and wh_bad_sig is rejected', async () => {

@@ -2,17 +2,17 @@
 // $155 load; a second pass within 24 h creates nothing; a failed load does not retry inside the window.
 // Over the API's services, the funding simulator and PGlite.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { BillingSimulator, FundingSimulator, fixedClock } from '@kesher/ports';
-import { StaticFlags } from '@kesher/api/billing/capabilities';
-import { MembershipService } from '@kesher/api/billing/memberships';
-import { PlanService } from '@kesher/api/billing/plans';
-import { AccountService } from '@kesher/api/ledger/accounts';
-import { PostgresLedger } from '@kesher/api/ledger/post';
-import { TransferService } from '@kesher/api/transfers/service';
-import { AutoReloadService, WINDOW_MS } from '@kesher/api/wallet/auto-reload';
-import { LoadService, runLoad } from '@kesher/api/wallet/loads';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator, FundingSimulator, fixedClock } from '@zuz/ports';
+import { StaticFlags } from '@zuz/api/billing/capabilities';
+import { MembershipService } from '@zuz/api/billing/memberships';
+import { PlanService } from '@zuz/api/billing/plans';
+import { AccountService } from '@zuz/api/ledger/accounts';
+import { PostgresLedger } from '@zuz/api/ledger/post';
+import { TransferService } from '@zuz/api/transfers/service';
+import { AutoReloadService, WINDOW_MS } from '@zuz/api/wallet/auto-reload';
+import { LoadService, runLoad } from '@zuz/api/wallet/loads';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { AutoReloadJob } from './auto-reload-job.ts';
 
 let db: TestDatabase;

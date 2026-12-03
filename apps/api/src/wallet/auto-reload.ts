@@ -4,9 +4,9 @@
 // once per 24 hours whatever the outcome: the attempt is claimed by stamping last_attempt_at before the
 // pull, and the load's key derives from that stamp, so a rerun inside the window neither loads twice
 // nor retries a failure. Setting the rule needs a fresh step-up: it authorises money to move later.
-import { DomainError, fromWire, money, toWire, type Currency, type Money } from '@kesher/domain';
-import type { FundingMethod, Market } from '@kesher/ports';
-import { uuidv7 } from '@kesher/domain';
+import { DomainError, fromWire, money, toWire, type Currency, type Money } from '@zuz/domain';
+import type { FundingMethod, Market } from '@zuz/ports';
+import { uuidv7 } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import type { AccountService } from '../ledger/accounts.ts';

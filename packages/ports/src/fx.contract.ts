@@ -1,6 +1,6 @@
 // FxPort contract (TST-FX-001/002 at the port layer).
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { applyRate, FxError, type FxPort } from './fx.ts';
 
 export interface FxContractOptions {

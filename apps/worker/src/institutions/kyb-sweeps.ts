@@ -6,11 +6,11 @@
 //   compliance has disposed of is not raised again every morning, and a second run on a day writes nothing;
 // - the refresh drops an approval past its review date to approved with limits (`refresh_overdue`).
 // Registry and exempt-status polling join the rescreen once a vendor is bound (out of scope here).
-import type { InstitutionKyb, KybCheck } from '@kesher/api/institutions/kyb';
-import { KYB_CHECKS_FLAG } from '@kesher/api/institutions/kyb-checks';
-import type { FeatureFlags } from '@kesher/api/billing/capabilities';
-import type { Database } from '@kesher/api/db';
-import { KybError, type KybMarket, type KybPort, type ScreeningMatch } from '@kesher/ports';
+import type { InstitutionKyb, KybCheck } from '@zuz/api/institutions/kyb';
+import { KYB_CHECKS_FLAG } from '@zuz/api/institutions/kyb-checks';
+import type { FeatureFlags } from '@zuz/api/billing/capabilities';
+import type { Database } from '@zuz/api/db';
+import { KybError, type KybMarket, type KybPort, type ScreeningMatch } from '@zuz/ports';
 
 export interface RescreenResult {
   institutions: number;

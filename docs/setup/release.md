@@ -58,7 +58,7 @@ This step creates:
 - the GitHub CI role;
 - CloudTrail, Security Hub and the locked backup vault.
 
-The defaults for the domain and the member accounts' root e-mails are placeholders on `kesher.example`, and
+The defaults for the domain and the member accounts' root e-mails are placeholders on `zuz.example`, and
 the apply refuses them (T-0057): pass your real domain and addresses you control. AWS sends each new account's
 root sign-in to that address. The domain, its delegation and the mail records are in `docs/setup/domain.md`.
 

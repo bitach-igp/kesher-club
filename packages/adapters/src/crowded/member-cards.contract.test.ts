@@ -14,8 +14,8 @@ import {
   isMirrorPort,
   type MemberCardPort,
   type MemberCardStatus,
-} from '@kesher/ports';
-import { memberCardContract } from '@kesher/ports/contracts';
+} from '@zuz/ports';
+import { memberCardContract } from '@zuz/ports/contracts';
 import { CrowdedClient } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';
 import { InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';

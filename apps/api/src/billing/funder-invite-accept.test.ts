@@ -4,8 +4,8 @@
 // answers 409; an expired invite answers 409 and charges nothing; Ben accepting his own answers 422; a declined card
 // answers 422 and leaves the invite open; a rotated link answers 404.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags } from './capabilities.ts';
@@ -39,7 +39,7 @@ const subscriptions = async () => (await db.query<{ n: number }>(`select count(*
 beforeAll(async () => {
   db = await createTestDatabase();
   sim = new SimulatorHost();
-  app = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, BILLING_ON) });
+  app = createApp({ db, registry: sim.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, BILLING_ON) });
   for (const who of ['ben', 'tal', 'dana', 'avi', 'eli']) {
     const partyId = uuidv7(NOW);
     people[who] = { partyId, token: (await app.services.tokens.issue({ partyId, deviceId: 'phone', roles: ['member'] })).accessToken };

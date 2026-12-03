@@ -1,13 +1,13 @@
 // ExpireInvitesJob (T-1135): invites and request links past their 14 days are ended by the worker, so an abandoned invite no longer keeps a
 // stranger's sealed phone. Real services on a real schema, a fake clock. Only live rows are ever written: a claimed invite or link is never
 // touched, a repeat finds nothing, and one run is bounded. Phone columns hold made-up bytes; the sweep never opens them.
-import { createApp, type App } from '@kesher/api/app';
-import { generateSigningKey } from '@kesher/api/auth/tokens';
-import { createRegistry } from '@kesher/api/registry';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
-import { INVITE_TTL_MS } from '@kesher/api/p2p/recipient-invite';
-import { LINK_TTL_MS } from '@kesher/api/p2p/request-link';
-import { createMetrics, uuidv7 } from '@kesher/domain';
+import { createApp, type App } from '@zuz/api/app';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { createRegistry } from '@zuz/api/registry';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
+import { INVITE_TTL_MS } from '@zuz/api/p2p/recipient-invite';
+import { LINK_TTL_MS } from '@zuz/api/p2p/request-link';
+import { createMetrics, uuidv7 } from '@zuz/domain';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noLock, Scheduler, type Job } from '../scheduler.ts';
 import { EXPIRE_INVITES_CYCLE_MS, ExpireInvitesJob, MAX_BATCHES } from './expire-invites.ts';
@@ -63,7 +63,7 @@ const real = () => new ExpireInvitesJob(app.services.recipientInvites, app.servi
 beforeAll(async () => {
   db = await createTestDatabase();
   const { registry } = createRegistry('sim');
-  app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => now });
+  app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now });
 }, 60_000);
 afterAll(async () => db.close());
 beforeEach(async () => {

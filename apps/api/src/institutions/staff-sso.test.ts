@@ -3,9 +3,9 @@
 // sign-in only for a live link to ACTIVE staff, uniform refusals (same answer, same reads, one latency floor), flag fail-closed, opaque errors.
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createMetrics, DomainError, uuidv7 } from '@kesher/domain';
-import { OrgIdPError, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type OrgIdPPort } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { createMetrics, DomainError, uuidv7 } from '@zuz/domain';
+import { OrgIdPError, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type OrgIdPPort } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
@@ -32,8 +32,8 @@ const OHR = uuidv7(NOW);
 const NER = uuidv7(NOW);
 const NOSSO = uuidv7(NOW);
 const SYSTEM = { actorId: '00000000-0000-7000-8000-000000000000', actorRole: 'system' };
-const CONSOLE = 'https://console.kesher.example/sso';
-const CALLBACK = 'https://api.kesher.example/v1/sso/callback';
+const CONSOLE = 'https://console.zuz.example/sso';
+const CALLBACK = 'https://api.zuz.example/v1/sso/callback';
 const ORGS = { [OHR]: { scimBearer: `scim_${OHR}` }, [NER]: { scimBearer: `scim_${NER}` } };
 const flagState: { on: boolean; throws: boolean } = { on: true, throws: false };
 const flags: FeatureFlags = {
@@ -111,7 +111,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
   host.simulators['org-idp'] = new OrgIdPSimulator(host.clock, [OHR, NER, NOSSO]);
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS, consoleUrl: CONSOLE, callbackUrl: CALLBACK, callbackFloorMs: 0 } });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS, consoleUrl: CONSOLE, callbackUrl: CALLBACK, callbackFloorMs: 0 } });
   links = new StaffIdpLinks({ db, audit: app.services.audit });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Beit Ner', 'IL'), ($3, 'No SSO School', 'IL')`, [OHR, NER, NOSSO]);
   await staffer('rivka', OHR, 'admin');
@@ -225,7 +225,7 @@ describe('staff SSO sign-in (TST-AUTH-008, T-0792)', () => {
     flagState.on = true;
     expect(await db.query("select 1 from ops.workflow_marker where kind = 'sso_state_used'").then((r) => r.rows.length)).toBe(await markerCount('sso_state_used'));
     // no console URL or binding configured: FEATURE_OFF even with the flag on
-    const bare = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS } });
+    const bare = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS } });
     const r = await dispatch(bare, { method: 'POST', url: `/v1/institutions/${OHR}/sso/start`, headers: {}, rawBody: JSON.stringify({ deviceId: 'd', challenge: p.challenge }), now: NOW });
     expect(r.status).toBe(404);
     expect(() => createApp({ db, registry: host.registry, market: 'IL', signingKey: undefined as never, issuer: 'x', flags, orgIdp: { consoleUrl: `${CONSOLE}#frag`, callbackUrl: CALLBACK } })).toThrow(/consoleUrl/);
@@ -1113,7 +1113,7 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', ()
     (noIdp.registry as unknown as { bindings: Map<string, unknown> }).bindings.delete('org-idp@IL');
     expect(noIdp.registry.bindingFor('org-idp', 'IL')).toBeUndefined();
     expect(host.registry.bindingFor('org-idp', 'IL')).toBeDefined();
-    const bare = createApp({ db, registry: noIdp.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS, consoleUrl: CONSOLE, callbackUrl: CALLBACK, callbackFloorMs: 0 } });
+    const bare = createApp({ db, registry: noIdp.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS, consoleUrl: CONSOLE, callbackUrl: CALLBACK, callbackFloorMs: 0 } });
     const token = (await bare.services.tokens.issue({ partyId: people['rivka']!.partyId, deviceId: 'web-a01', roles: ['member', 'org_admin'] })).accessToken;
     const p = pair();
     const before = await allMarkers();

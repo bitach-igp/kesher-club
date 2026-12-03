@@ -57,7 +57,7 @@ describe('boot check (T-0047)', () => {
   });
 
   it('production with an https API boots', async () => {
-    const { exit, lines } = await boot({ CONSOLE_ENVIRONMENT: 'production', CONSOLE_API_URL: 'https://api-il.kesher.example/v1' });
+    const { exit, lines } = await boot({ CONSOLE_ENVIRONMENT: 'production', CONSOLE_API_URL: 'https://api-il.zuz.example/v1' });
     expect(exit).not.toHaveBeenCalled();
     expect(lines).toEqual([]);
   });
@@ -73,7 +73,7 @@ describe('/healthz (T-0047)', () => {
   }
 
   it('answers 200 uncached when configured', async () => {
-    const r = await health({ CONSOLE_ENVIRONMENT: 'staging', CONSOLE_API_URL: 'https://api-il.kesher.example/v1' });
+    const r = await health({ CONSOLE_ENVIRONMENT: 'staging', CONSOLE_API_URL: 'https://api-il.zuz.example/v1' });
     expect(r).toEqual({ status: 200, body: '{"status":"ok"}', cache: 'no-store' });
   });
 

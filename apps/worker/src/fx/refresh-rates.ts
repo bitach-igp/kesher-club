@@ -3,9 +3,9 @@
 // one window and a single missed one still leaves a valid rate. An active manual rate wins: the service
 // publishes nothing while one stands. A port outage publishes nothing and is reported; the previous rate
 // runs out on its own and quotes refuse until the port is back (REQ-FX-004), which is the safe failure.
-import { money, type Currency } from '@kesher/domain';
-import type { FxPort } from '@kesher/ports';
-import { PAIRS, type ClubRate, type RatePair, type RateService } from '@kesher/api/fx/rates';
+import { money, type Currency } from '@zuz/domain';
+import type { FxPort } from '@zuz/ports';
+import { PAIRS, type ClubRate, type RatePair, type RateService } from '@zuz/api/fx/rates';
 
 export const REFRESH_CYCLE_MS = 5 * 60_000;
 /** One unit of the base currency: the port's rate for it is the mid, markup 0. */

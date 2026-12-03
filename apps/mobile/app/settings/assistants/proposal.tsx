@@ -3,7 +3,7 @@
 // apart as untrusted text. Approve takes the passkey; decline does not; an expired one offers neither.
 import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
-import { fromWire, uuidv7 } from '@kesher/domain';
+import { fromWire, uuidv7 } from '@zuz/domain';
 import { useApi } from '../../../src/api.ts';
 import { useNow } from '../../../src/clock.ts';
 import { Banner, Button, Card, ListRow, Screen, Skeleton, Txt } from '../../../src/components/index.ts';

@@ -2,7 +2,7 @@
 // connection. It runs only when TEST_PG_URL names a migrated Postgres 16 (the desktop checker does this, see
 // handoff/desktop/T-0544-wallet-lock-race.md); elsewhere it is skipped. Two or more real connections race debits of one wallet.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7, type Currency, type Posting } from '@kesher/domain';
+import { uuidv7, type Currency, type Posting } from '@zuz/domain';
 import { PostgresLedger } from './post.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 

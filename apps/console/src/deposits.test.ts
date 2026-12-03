@@ -66,7 +66,7 @@ describe('T-0630 Deposits', () => {
   });
 
   it('only a US institution\'s finance staff see Deposits', () => {
-    const at = (market: 'US' | 'IL', role: 'staff' | 'finance' | 'admin'): Landing => ({ kind: 'dashboard', institution: { id: 'i', name: 'Y', market }, role, paymentReference: 'KC-1' });
+    const at = (market: 'US' | 'IL', role: 'staff' | 'finance' | 'admin'): Landing => ({ kind: 'dashboard', institution: { id: 'i', name: 'Y', market }, role, paymentReference: 'ZUZ-1' });
     expect(showsDeposits(at('US', 'finance'))).toBe(true);
     expect(showsDeposits(at('IL', 'finance'))).toBe(false);
     expect(showsDeposits(at('US', 'staff'))).toBe(false);

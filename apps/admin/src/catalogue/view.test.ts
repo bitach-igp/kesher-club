@@ -2,7 +2,7 @@
 // points and the floor as minor units; the worked price equals the API's formula on its own example; the proposer
 // is never offered Approve or Reject, and support decides nothing.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { canDecide, parseRuleForm, percentToBps, workedPrice } from './view.ts';
 import type { PriceRuleRow } from '../data/types.ts';
 

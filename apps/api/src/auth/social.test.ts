@@ -4,8 +4,8 @@
 // member created for an unknown identity, and every rejected token. The audience, expiry and signature checks themselves
 // are the adapters' and run in the FederatedIdPPort contract suite; here the simulator's fixtures stand in for them.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags, type FeatureFlags } from '../billing/capabilities.ts';
 import { dispatch } from '../server.ts';
@@ -18,7 +18,7 @@ let app: App;
 let host: SimulatorHost;
 let social = false;
 const NOW = new Date('2026-11-10T09:00:00Z');
-const ISSUER = 'https://api.kesher.example';
+const ISSUER = 'https://api.zuz.example';
 const base = new StaticFlags();
 const flags: FeatureFlags = { isOn: (k) => (k === 'auth.social.enabled' ? social : base.isOn(k)), keys: () => base.keys() };
 

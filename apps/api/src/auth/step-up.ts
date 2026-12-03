@@ -3,8 +3,8 @@
 // drives the ceremony when the API answers STEP_UP_REQUIRED.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
-import { DomainError, uuidv7 } from '@kesher/domain';
-import type { AuthPort, Clock, PasskeyAuthenticationOptions, PasskeyAuthenticationResponse } from '@kesher/ports';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import type { AuthPort, Clock, PasskeyAuthenticationOptions, PasskeyAuthenticationResponse } from '@zuz/ports';
 import type { HttpRequest, Principal } from '../http.ts';
 import type { IdentityRepository } from './repository.ts';
 

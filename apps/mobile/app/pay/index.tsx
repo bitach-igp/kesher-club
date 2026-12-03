@@ -1,7 +1,7 @@
 // M12 pay home: the available balance, send, request, split, scan and my code, and how many requests
 // wait for the member. Each pay screen builds its own model; the flow travels in route params.
 import { useEffect, useMemo } from 'react';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { surfaceOn, useApi } from '../../src/api.ts';
 import { useNow } from '../../src/clock.ts';
 import { Banner, Button, Card, ListRow, Screen, Skeleton, Txt } from '../../src/components/index.ts';

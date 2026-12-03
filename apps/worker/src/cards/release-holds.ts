@@ -2,7 +2,7 @@
 // the member's pending purse until the processor clears it. This job runs every hour and releases every
 // hold nobody cleared within 7 days back to the purse that paid it. Exactly once: the release and a
 // clearing share the key `jit:{authId}:end`, so whichever posts first ends the hold.
-import { HOLD_RELEASE_MS, type CardSettlementService } from '@kesher/api/cards/settlement';
+import { HOLD_RELEASE_MS, type CardSettlementService } from '@zuz/api/cards/settlement';
 
 export const CYCLE_MS = 3_600_000;
 

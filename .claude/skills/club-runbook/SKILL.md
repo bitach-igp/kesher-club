@@ -1,6 +1,6 @@
 ---
 name: club-runbook
-description: Write a Kesher Club operational runbook from an alert name in the build-ready spec format - trigger, first five minutes, resolution path, member message - plus owner, flags and verification. Use when adding an alert, preparing on-call docs, or after an incident.
+description: Write a Zuz operational runbook from an alert name in the build-ready spec format - trigger, first five minutes, resolution path, member message - plus owner, flags and verification. Use when adding an alert, preparing on-call docs, or after an incident.
 ---
 
 # Club runbook

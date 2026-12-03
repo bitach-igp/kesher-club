@@ -2,7 +2,7 @@
 // behind one connection per organisation) and deprovisioning (WorkOS Directory Sync webhooks).
 // No SDK: REST through an injected fetch. Flag: auth.orgSso. REQ-AUTH-008.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { fixedClock, OrgIdPError, parseWebhookSignature, webhookTimestampFresh, type Clock, type DirectoryUser, type OrgIdentity, type OrgIdPPort, type OrgSsoStart, type OrgSsoStartInput, type ScimEvent, type ScimOp } from '@kesher/ports';
+import { fixedClock, OrgIdPError, parseWebhookSignature, webhookTimestampFresh, type Clock, type DirectoryUser, type OrgIdentity, type OrgIdPPort, type OrgSsoStart, type OrgSsoStartInput, type ScimEvent, type ScimOp } from '@zuz/ports';
 
 export interface WorkOsOrganisation {
   /** WorkOS organisation id (org_…), the SSO connection's owner. */

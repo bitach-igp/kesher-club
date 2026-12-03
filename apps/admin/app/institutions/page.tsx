@@ -7,7 +7,7 @@ export default async function InstitutionsPage() {
   return (
     <>
       <h1>Institutions</h1>
-      <p className="muted">Kesher finance records each bank transfer in from the statement; a second finance member approves it before it posts.</p>
+      <p className="muted">Zuz finance records each bank transfer in from the statement; a second finance member approves it before it posts.</p>
       {rows.length === 0 ? (
         <p className="muted">No institutions yet.</p>
       ) : (

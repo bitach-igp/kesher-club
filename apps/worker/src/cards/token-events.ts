@@ -3,7 +3,7 @@
 // that is still pending (a failure at receipt, a card recorded after its first event) so every token
 // row is current within 60 s. Deduped by event id end to end: the inbound store keeps one row per
 // (provider, event id) and the token row remembers the last event it applied.
-import type { InboundEvent, InboundEventStore } from '@kesher/api/webhooks/store';
+import type { InboundEvent, InboundEventStore } from '@zuz/api/webhooks/store';
 
 export const CYCLE_MS = 30_000;
 export const SLA_MS = 60_000;

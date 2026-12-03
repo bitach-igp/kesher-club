@@ -4,7 +4,7 @@
 // info" shows the reviewer's reasons and reopens the steps. Every write keeps its Idempotency-Key until it lands,
 // so a retry after a lost answer is the same write. The fields are checked here before the API is called, with
 // the API's own rules; the API checks again.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { CopyKey } from './i18n.ts';
 
 export type Application = Schemas['InstitutionApplication'];

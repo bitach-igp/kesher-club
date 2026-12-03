@@ -5,8 +5,8 @@
 // (entity_type 'member', provider 'apple' | 'google'). An identity nobody is linked to answers NOT_FOUND and creates no
 // member. Linking from settings is a later card; until then the link rows are written by support or a test.
 // The member gets the same token pair as a passkey sign-in, and a new device raises the same new_device_sign_in event.
-import { DomainError } from '@kesher/domain';
-import { FederatedIdPError, type FederatedIdPPort, type FederatedProvider } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { FederatedIdPError, type FederatedIdPPort, type FederatedProvider } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { ok, route, type Handler } from '../http.ts';

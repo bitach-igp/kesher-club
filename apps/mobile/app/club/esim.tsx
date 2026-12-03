@@ -1,6 +1,6 @@
 // M26 eSIM plans + checkout confirm. Edge: device not eSIM-capable; empty; feature off.
 import { useEffect, useMemo } from 'react';
-import { format } from '@kesher/domain';
+import { format } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Badge, Banner, Button, Card, EmptyState, ListRow, Screen, Skeleton, Txt } from '../../src/components/index.ts';
 import { useNow } from '../../src/clock.ts';
@@ -10,7 +10,7 @@ import { useOpener } from '../../src/linking.ts';
 import { useStore } from '../../src/model.ts';
 import { useRouter } from '../../src/navigation.ts';
 import { createEsimModel, type EsimModel } from './esim.model.ts';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 
 export function useEsimModel(): EsimModel {
   const api = useApi();

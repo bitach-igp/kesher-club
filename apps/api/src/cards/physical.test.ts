@@ -3,9 +3,9 @@
 // step-up makes it active and records the PIN as set, never the PIN. Also the card list and the
 // details token under step-up (REQ-CRD-002).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -31,7 +31,7 @@ type CardBody = { id: string; type: string; status: string; last4: string; shipp
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true, 'card.physical': true }) });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true, 'card.physical': true }) });
   const s = app.services;
   const started = await s.otp.start({ phone: '+972501234567', locale: 'he' });
   const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
@@ -60,7 +60,7 @@ describe('ordering (TST-CRD-009)', () => {
     expect((await db.query<{ currency: string }>(`select currency::text from ledger.account where owner_party_id = $1 and type = 'pending' order by currency`, [member])).rows.map((x) => x.currency)).toEqual(['ILS', 'USD']);
     const card = r.body as CardBody;
     expect(card).toMatchObject({ type: 'physical', status: 'inactive', shipping: { pinSet: false } });
-    expect(card.shipping?.trackingUrl).toMatch(/^https:\/\/track\.sim\.kesher\.example\//);
+    expect(card.shipping?.trackingUrl).toMatch(/^https:\/\/track\.sim\.zuz\.example\//);
     expect(card.shipping?.activatedAt).toBeUndefined();
     expect(Object.keys(card).sort()).toEqual(['controls', 'id', 'last4', 'lockedByFunder', 'shipping', 'status', 'tokens', 'type']);
     expect((await order(IL)).body).toMatchObject({ id: card.id });

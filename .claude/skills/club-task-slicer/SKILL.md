@@ -1,6 +1,6 @@
 ---
 name: club-task-slicer
-description: Turn a Kesher Club requirement (REQ) into agent-executable task cards in the repo's specs/tasks format, each at most one day and about 400 changed lines, with files, test-first ids and done criteria. Use when planning work for a REQ, splitting a large card, or adding cards to the task index.
+description: Turn a Zuz requirement (REQ) into agent-executable task cards in the repo's specs/tasks format, each at most one day and about 400 changed lines, with files, test-first ids and done criteria. Use when planning work for a REQ, splitting a large card, or adding cards to the task index.
 ---
 
 # Club task slicer

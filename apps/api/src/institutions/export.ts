@@ -4,8 +4,8 @@
 // formulas (in the CSV a leading =, +, - or @ on a text cell is neutralised; XLSX inline strings are
 // never evaluated) and never interpreted. The XLSX is a minimal OOXML package written here without a
 // library: a stored (uncompressed) zip of the five parts Excel needs, with inline strings.
-import { format, money, toWire, type Currency, type Money } from '@kesher/domain';
-import { DomainError } from '@kesher/domain';
+import { format, money, toWire, type Currency, type Money } from '@zuz/domain';
+import { DomainError } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import { SYSTEM_OWNER } from '../ledger/accounts.ts';
 import { ok, requireRole, route, type Handler } from '../http.ts';
@@ -326,7 +326,7 @@ export interface ExportFile {
 export function exportFile(e: MonthlyExport, fmt: 'csv' | 'xlsx'): ExportFile {
   const bytes = fmt === 'csv' ? new TextEncoder().encode(toCsv(e)) : toXlsx(e);
   return {
-    filename: `kesher-${e.institutionId.slice(0, 8)}-${e.month}-${e.currency}.${fmt}`,
+    filename: `zuz-${e.institutionId.slice(0, 8)}-${e.month}-${e.currency}.${fmt}`,
     contentType: fmt === 'csv' ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     base64: Buffer.from(bytes).toString('base64'),
     rows: e.rows.length,

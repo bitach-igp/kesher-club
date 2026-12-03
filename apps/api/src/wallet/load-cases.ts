@@ -2,7 +2,7 @@
 // load (`load_unknown`), the vendor refused the credit (`load_credit_refused`), and the vendor took money back after the wallet was
 // credited (`load_returned_after_release`). The three openers share one reopen statement, `reopenableCase`. Moved from LoadService with
 // the SQL, the keys and the payloads unchanged; the `refusals` counter stays on the service and counts on `openCreditCase`'s boolean.
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import type { SqlClient } from '../db.ts';
 import type { Transfer } from '../transfers/service.ts';
 

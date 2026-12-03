@@ -1,7 +1,7 @@
 'use server';
 // I11 server actions (T-0644): invite, change and approve run as the signed-in staff member of their institution.
 // Each write refuses a non-admin before it reaches the API, so the screen's rule holds even for a direct call.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from '../../src/api.ts';
 import { asStaff, requestContext } from '../../src/request.ts';
 import { canManage } from '../../src/team.ts';

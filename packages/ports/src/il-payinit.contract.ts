@@ -1,6 +1,6 @@
 // IlPayInitPort contract.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { IlPayInitError, type IlPayInitPort } from './il-payinit.ts';
 
 export interface IlPayInitContractOptions {
@@ -11,7 +11,7 @@ export interface IlPayInitContractOptions {
 
 export function ilPayInitContract(name: string, make: () => IlPayInitPort, opts: IlPayInitContractOptions): void {
   describe(`IlPayInitPort contract: ${name}`, () => {
-    const input = { amount: money(50_000n, 'ILS'), reference: 'load-1', returnUrl: 'https://app.kesher.example/return' };
+    const input = { amount: money(50_000n, 'ILS'), reference: 'load-1', returnUrl: 'https://app.zuz.example/return' };
 
     it('initiates idempotently with a redirect and an expiry', async () => {
       const port = make();

@@ -3,8 +3,8 @@
 // workflow (apps/worker/src/cards/issue-workflow.ts) and this service is its activities, each
 // idempotent by the key it receives. Reads return status, controls and wallet tokens; the PAN, CVV and
 // expiry are never here. Card details reach the app only as the processor's short-lived token.
-import { DomainError, fromWire, toWire, uuidv7, type Money } from '@kesher/domain';
-import { CardIssuingError, type Card, type CardControls, type CardIssuingPort, type CardStatus, type CardType } from '@kesher/ports';
+import { DomainError, fromWire, toWire, uuidv7, type Money } from '@zuz/domain';
+import { CardIssuingError, type Card, type CardControls, type CardIssuingPort, type CardStatus, type CardType } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import type { KycService } from '../kyc/service.ts';

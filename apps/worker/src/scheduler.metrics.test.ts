@@ -1,5 +1,5 @@
 // T-0053: the scheduler emits job.failure and job.age_s, and a broken emitter cannot stop a job's next cycle.
-import { createMetrics, type Metrics } from '@kesher/domain';
+import { createMetrics, type Metrics } from '@zuz/domain';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDLE, type Job, noLock, Scheduler } from './scheduler.ts';
 

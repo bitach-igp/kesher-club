@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { SIM_OTP_CODE, SimPasskeyDevice, type PasskeyRegistrationOptions } from '@kesher/ports';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { SIM_OTP_CODE, SimPasskeyDevice, type PasskeyRegistrationOptions } from '@zuz/ports';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
 import { createApp, type App } from '../app.ts';
 import type { Database } from '../db.ts';
@@ -64,7 +64,7 @@ beforeAll(async () => {
   const pair = await generateKeyPair('ES256');
   const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
   staff = await new SignJWT({ roles: ['support'] }).setProtectedHeader({ alg: 'ES256', kid: 'admin-1' }).setIssuer(STAFF_ISSUER).setAudience(STAFF_AUDIENCE).setSubject('ada').setIssuedAt(Math.floor(T0.getTime() / 1000)).setExpirationTime(Math.floor(T0.getTime() / 1000) + 300).sign(pair.privateKey);
-  const base = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T0, staffJwks: [jwk] };
+  const base = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0, staffJwks: [jwk] };
   app = createApp({ ...base, flags: new StaticFlags(undefined, { 'growth.referral': true }) });
   appOff = createApp({ ...base, flags: new StaticFlags() });
   for (const [k, id] of Object.entries(ids)) {
@@ -222,7 +222,7 @@ describe('T-1110: sign-up carries a code that is recorded once', () => {
   it('never blocks sign-up when attribution itself fails', async () => {
     const code = await makeCode('noa');
     const failing: Database = { query: ((sql: string, params?: readonly unknown[]) => (sql.includes('referral_attribution') ? Promise.reject(new Error('boom')) : db.query(sql, params))) as Database['query'], transaction: db.transaction.bind(db) };
-    const brokenApp = createApp({ db: failing, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T0, flags: new StaticFlags(undefined, { 'growth.referral': true }) });
+    const brokenApp = createApp({ db: failing, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0, flags: new StaticFlags(undefined, { 'growth.referral': true }) });
     const s = await signUp(brokenApp, code);
     expect(s.res.status).toBe(200);
     expect(s.partyId).toBeTruthy();

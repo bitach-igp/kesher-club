@@ -2,15 +2,15 @@
 //
 // A fee batch (T-0629) on an institution whose US account is approved and open in KYB may be "collected in the US": each item's funder gets a
 // payment page, created once per item (the provider's key `us-fee-item:<item>`), and the batch one provider collection (`us-fee-batch:<batch>`).
-// The money lands in the institution's own US account, outside Kesher's ledger: nothing here posts to `ledger.*`. The funder's name, email and
+// The money lands in the institution's own US account, outside Zuz's ledger: nothing here posts to `ledger.*`. The funder's name, email and
 // mobile are personal data the institution entered: they are sent to the provider and not stored here or logged.
 //
 // Paid comes from the provider, never from an event body: the T-0649 `collected` hint (and the nightly sweep, T-0654) re-read the entity's
 // payments through the port, and `reconcileEntity` records each one. `org.fee_external_payment` is insert-only and unique on the provider's
 // payment ref per kind, so a payment marks its item paid exactly once however often it is told. A payment of another amount, one for an item
-// Kesher's purse already paid, and a refund are not marked: each opens a case for a person. The provider's ids live in ops.external_ref.
-import { DomainError, isUuidShape, money, toWire, uuidv7, type Money } from '@kesher/domain';
-import { InstitutionBankingError, type InstitutionBankingPort, type ProviderRegistry } from '@kesher/ports';
+// Zuz's purse already paid, and a refund are not marked: each opens a case for a person. The provider's ids live in ops.external_ref.
+import { DomainError, isUuidShape, money, toWire, uuidv7, type Money } from '@zuz/domain';
+import { InstitutionBankingError, type InstitutionBankingPort, type ProviderRegistry } from '@zuz/ports';
 import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';

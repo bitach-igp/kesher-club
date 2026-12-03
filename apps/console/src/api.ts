@@ -1,6 +1,6 @@
 // The console's server-side API calls (T-0608). The browser never holds a token: the console's server
 // relays the passkey ceremony, keeps the pair in httpOnly cookies and calls the API with them.
-import { ApiError, createClient, type Schemas } from '@kesher/sdk';
+import { ApiError, createClient, type Schemas } from '@zuz/sdk';
 
 export type MyInstitution = Schemas['MyInstitution'];
 

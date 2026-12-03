@@ -5,7 +5,7 @@
 // carries `admin`, so `admin` says nothing about who may act). A suspense credit is
 // resolved only by recording it against an institution (T-0631), so here it can only be dismissed, when the money
 // went back to its sender. A payload may quote a remitter's text: it is returned as data, never interpreted.
-import { DomainError, isUuidShape } from '@kesher/domain';
+import { DomainError, isUuidShape } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { requireStaff } from './staff-token.ts';

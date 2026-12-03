@@ -163,7 +163,7 @@ describe('opening a request link in the app (the deep link)', () => {
 
   it('ignores any other URL without calling the API', async () => {
     const f = fake();
-    for (const url of [`${BASE}/legal/terms`, `${BASE}/r?t=${TOKEN}`, 'kesher://pay?to=x', '']) expect(await f.model.claimFromUrl(url)).toBe(false);
+    for (const url of [`${BASE}/legal/terms`, `${BASE}/r?t=${TOKEN}`, 'zuz://pay?to=x', '']) expect(await f.model.claimFromUrl(url)).toBe(false);
     expect(f.claimed).toEqual([]);
     expect(f.router.current()).toBe('/pay/request-link');
   });
@@ -193,7 +193,7 @@ describe('the deep-link entry', () => {
 
   it('takes only <base>/r#<token>, keeps nothing else, and claims after T1 is approved, then goes to the inbox', async () => {
     const e = entryFor();
-    for (const url of [`${BASE}/r?t=${TOKEN}`, `${BASE}/legal/terms`, 'kesher://pay', `https://evil.example.test/r#${TOKEN}`]) expect(e.entry.receive(url)).toBe(false);
+    for (const url of [`${BASE}/r?t=${TOKEN}`, `${BASE}/legal/terms`, 'zuz://pay', `https://evil.example.test/r#${TOKEN}`]) expect(e.entry.receive(url)).toBe(false);
     expect(e.entry.held()).toBe(false);
     await e.entry.settle('acct-a');
     expect(e.claimed).toEqual([]);
@@ -389,8 +389,8 @@ describe('copy', () => {
     expect(keys.length).toBeGreaterThanOrEqual(18);
     for (const k of keys) {
       expect(COPY.he[k], k).toBeTruthy();
-      expect(COPY.en[k], k).not.toMatch(/kesher/i);
-      expect(COPY.he[k], k).not.toMatch(/kesher/i);
+      expect(COPY.en[k], k).not.toMatch(/zuz|זוז/i);
+      expect(COPY.he[k], k).not.toMatch(/zuz|זוז/i);
     }
     expect(COPY.en['pay.link.shareMessage']).toContain('{url}');
     expect(COPY.he['pay.link.shareMessage']).toContain('{url}');

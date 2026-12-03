@@ -3,7 +3,7 @@
 // `importRoster` (T-0601) as a dry run. The report lists every rejected row with the API's message. Commit is
 // offered only after a clean check of the very same file and mapping (all or nothing). The file's text is
 // untrusted: it stays a string here and the screen renders it as text, never as markup.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { Result } from './api.ts';
 import type { CopyKey } from './i18n.ts';
 

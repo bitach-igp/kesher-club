@@ -1,7 +1,7 @@
 // T-0659 (REQ-INS-022): the Crowded adapter's idempotency ledger in Postgres (ops.vendor_idempotency). A restart must not
 // lose a key, or a retry creates a second organization or payment; the same key with another body is refused; the table is
 // insert-only for the app role.
-import { CrowdedClient, CrowdedInstitutionBankingAdapter, FakeCrowded } from '@kesher/adapters';
+import { CrowdedClient, CrowdedInstitutionBankingAdapter, FakeCrowded } from '@zuz/adapters';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresVendorKeyLedger } from './crowded-keys.ts';
@@ -125,7 +125,7 @@ describe('PostgresVendorKeyLedger (T-0659)', () => {
     // Through the adapter: the same legal name under two keys reuses the chapter, and the second holder is dropped, so the
     // sub-account rule still reads the first one ('institution' has no sub-accounts).
     const fake = new FakeCrowded({ token: 't-0659' });
-    const adapter = new CrowdedInstitutionBankingAdapter({ client: new CrowdedClient({ baseUrl: 'https://crowded.test/api/v1', token: 't-0659', fetch: fake.fetch }), ledger: ledger(), subAccountEmail: 'ops@kesher.test' });
+    const adapter = new CrowdedInstitutionBankingAdapter({ client: new CrowdedClient({ baseUrl: 'https://crowded.test/api/v1', token: 't-0659', fetch: fake.fetch }), ledger: ledger(), subAccountEmail: 'ops@zuz.test' });
     const base = { institutionId: 'inst-note', legalName: 'American Friends of First Wins', ein: '12-3456789' };
     const a = await adapter.createEntity({ ...base, holder: 'institution', idempotencyKey: 'key-note-first' });
     const b = await adapter.createEntity({ ...base, holder: 'platform', idempotencyKey: 'key-note-second' });

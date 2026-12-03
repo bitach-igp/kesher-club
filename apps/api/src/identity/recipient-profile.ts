@@ -6,7 +6,7 @@
 // default. Lengths count Unicode code points after NFC normalisation and trimming (an emoji is 1, "e" plus a combining accent is 1). One current row per member (`identity.recipient_profile`); every real change appends a row to
 // `identity.recipient_profile_history` (insert-only, numbered by a per-member `revision`) in the same transaction, under a per-member lock, and a PATCH that changes nothing appends nothing.
 // Behind `phase1.recipientProfile`. Bearer only; it moves no money and needs no KYC. Nothing here reaches a vendor.
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { PiiCipher } from '../crypto/pii.ts';
 import type { Database } from '../db.ts';

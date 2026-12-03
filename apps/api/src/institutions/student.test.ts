@@ -5,8 +5,8 @@
 // security agrees: the spend read sets the institution for its transaction. Another institution's staff, and a
 // member of another roster, get 404. Sums compare as bigint.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import type { Database } from '../db.ts';
@@ -29,7 +29,7 @@ const student = async (who = 'coordinator') => (await get(who)).body as Student;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Other', 'IL')`, [OHR, OTHER]);
   await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Maya', $3, 'active'), ($4, $5, 'Noa', $6, 'active')`, [MAYA, OHR, MAYA_PARTY, NOA, OTHER, uuidv7(NOW)]);
   const schedule = uuidv7(NOW);

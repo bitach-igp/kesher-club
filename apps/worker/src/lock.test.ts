@@ -1,8 +1,8 @@
 // The advisory lock against PGlite's real SQL. PGlite is one session and advisory locks are re-entrant
 // within a session, so contention between two tasks is shown with a session that reports the lock taken;
 // the Postgres side of that (a second session's try-lock answers false) is Postgres's own guarantee.
-import type { SqlClient } from '@kesher/api/db';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import type { SqlClient } from '@zuz/api/db';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { advisoryLock, lockKey } from './lock.ts';
 

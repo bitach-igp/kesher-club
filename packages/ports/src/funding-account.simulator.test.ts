@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import type { AdvanceableClock } from './base.ts';
 import { FundingAccountError } from './funding-account.ts';
 import { fundingAccountContract } from './funding-account.contract.ts';

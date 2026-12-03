@@ -4,8 +4,8 @@
 // naming the field; a second PATCH replaces the first; one member never reads another's name.
 import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -23,7 +23,7 @@ const call = (who: string, method: string, body?: unknown) => dispatch(app, { me
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   for (const [k, id] of [['avi', avi], ['noa', noa]] as const) tokens[k] = (await app.services.tokens.issue({ partyId: id, deviceId: `phone-${k}`, roles: ['member'] })).accessToken;
 }, 60_000);
 afterAll(async () => db.close());
@@ -53,7 +53,7 @@ describe('TST-PAY-008: the name others see', () => {
   it('refuses digits, a URL, an emoji, an empty or overlong name, naming the field, and changes nothing', async () => {
     for (const [body, field] of [
       [{ firstName: 'Avi2' }, 'firstName'],
-      [{ firstName: 'https://kesher.example' }, 'firstName'],
+      [{ firstName: 'https://zuz.example' }, 'firstName'],
       [{ firstName: 'Avi 🙂' }, 'firstName'],
       [{ firstName: '   ' }, 'firstName'],
       [{ firstName: 'A'.repeat(41) }, 'firstName'],
@@ -86,7 +86,7 @@ describe('listMemberships and getMany read funder-visible names together (T-0776
 
   beforeAll(async () => {
     const s = app.services;
-    await s.plans.ensurePlan('club', 'Kesher Club');
+    await s.plans.ensurePlan('club', 'Zuz');
     await s.plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
     for (const [k, id] of [['funder', funder], ['other', other], ['memberOnly', memberOnly], ['nobody', nobody]] as const) tokens[k] = (await s.tokens.issue({ partyId: id!, deviceId: `phone-${k}`, roles: ['member'] })).accessToken;
     await s.displayNames.set(avi2!, { firstName: 'Avi', lastName: 'Example' }, NOW);

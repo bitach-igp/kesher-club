@@ -1,6 +1,6 @@
 // A passkey whose ES256 key derives from a seed (T-0033): the demo's personas sign in with the same
 // credential from the seed script on Node and from the member app in a browser. Simulator only: anyone
-// holding the seed can sign, which is the point for a demo and why its RP is `kesher.example`. WebCrypto
+// holding the seed can sign, which is the point for a demo and why its RP is `zuz.example`. WebCrypto
 // throughout, with no `node:` import, so a browser bundle can carry it.
 //
 // WebCrypto cannot derive a public key from a bare private scalar (Chromium refuses a PKCS#8 key without
@@ -97,16 +97,16 @@ export class SeededPasskey {
     this.origin = origin;
   }
 
-  static async fromSeed(seed: string, origin = 'https://kesher.example'): Promise<SeededPasskey> {
+  static async fromSeed(seed: string, origin = 'https://zuz.example'): Promise<SeededPasskey> {
     // A SHA-256 digest is a valid scalar but for a chance of 2^-32; rehash in that case.
-    let d = await sha256(utf8(`kesher-demo-passkey:${seed}`));
+    let d = await sha256(utf8(`zuz-demo-passkey:${seed}`));
     while (toBigInt(d) === 0n || toBigInt(d) >= N) d = await sha256(d);
     const { x, y } = p256PublicPoint(toBigInt(d));
     const jwk: JsonWebKey = { kty: 'EC', crv: 'P-256', x: b64u(bytes32(x)), y: b64u(bytes32(y)) };
     const key = await crypto.subtle.importKey('jwk', { ...jwk, d: b64u(d) }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
     const pub = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
     const spki = new Uint8Array(await crypto.subtle.exportKey('spki', pub));
-    const credentialId = b64u((await sha256(utf8(`kesher-demo-credential:${seed}`))).subarray(0, 16));
+    const credentialId = b64u((await sha256(utf8(`zuz-demo-credential:${seed}`))).subarray(0, 16));
     return new SeededPasskey(credentialId, key, b64u(spki), origin);
   }
 

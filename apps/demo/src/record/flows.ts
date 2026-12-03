@@ -16,8 +16,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
 import { importJWK, SignJWT, type JWK } from 'jose';
-import type { PasskeyAuthenticationOptions } from '@kesher/ports';
-import { createClient } from '@kesher/sdk';
+import type { PasskeyAuthenticationOptions } from '@zuz/ports';
+import { createClient } from '@zuz/sdk';
 import { deviceIdOf, passkeyOf, PERSONAS } from '../personas.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -418,8 +418,8 @@ export async function staffApi<T>(method: string, pathname: string, opts: { subj
   const at = Math.floor((await panel.now()).getTime() / 1000);
   const token = await new SignJWT({ roles: opts.roles ?? ['support'], sid: `record:${opts.subject ?? 'staff-support-1'}` })
     .setProtectedHeader({ alg: 'ES256', kid })
-    .setIssuer('kesher-admin')
-    .setAudience('kesher-api:admin')
+    .setIssuer('zuz-admin')
+    .setAudience('zuz-api:admin')
     .setSubject(opts.subject ?? 'staff-support-1')
     .setIssuedAt(at)
     .setExpirationTime(at + 300)

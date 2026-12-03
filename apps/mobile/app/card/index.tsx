@@ -3,7 +3,7 @@
 // screen is card data.
 import { useEffect, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Badge, Banner, Button, Card, EmptyState, ListRow, Screen, Skeleton, Txt } from '../../src/components/index.ts';
 import { useDevice } from '../../src/device.ts';

@@ -7,9 +7,9 @@
 // and later becomes claimable; an expired invite cannot be claimed; the same sender inviting the same number twice
 // finds the open invite. The phone is never in a log, a response or a plain column.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { NotifyError, type NotifySimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { NotifyError, type NotifySimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -74,7 +74,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
   signingKey = await generateSigningKey();
-  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.kesher.example', clock: () => now };
+  const opts = { db, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.zuz.example', clock: () => now };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'wallet.enabled': true, 'phase1.recipientInvite': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.recipientInvite': false }) });
   for (const m of [SENDER, OTHER, RATE, S2, S2B, S3, CAT, S4, S5, S6, S7, HELD, EXISTING]) await member(m);
@@ -373,7 +373,7 @@ describe('T-1104 review round 1', () => {
           return out;
         }),
     };
-    const locked = createApp({ db: spy, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.kesher.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.recipientInvite': true }) });
+    const locked = createApp({ db: spy, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.zuz.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.recipientInvite': true }) });
     expect((await invite(S7, { phone: '+972501110063' }, locked)).status).toBe(201);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((x) => x.level === 'read committed')).toBe(true);

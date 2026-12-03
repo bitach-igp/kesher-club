@@ -6,7 +6,7 @@
 // per process and per instance, in memory only: a send SES accepted whose response was lost maps to
 // PROVIDER_UNAVAILABLE and the key is dropped, so a retry, a second ECS task or a restart can send a
 // duplicate email (SES v2 SendEmail has no idempotency key).
-import { NotifyError, type Delivery, type Notification, type NotifyPort } from '@kesher/ports';
+import { NotifyError, type Delivery, type Notification, type NotifyPort } from '@zuz/ports';
 import type { SesClientLike, SesSendInput } from './client.ts';
 
 export interface SesTemplate {
@@ -25,7 +25,7 @@ export type SesTemplates = Record<string, Record<'en' | 'he', SesTemplate>>;
 
 export interface SesOptions {
   client: SesClientLike;
-  /** Verified sender, e.g. `Kesher <club@example.org>`. */
+  /** Verified sender, e.g. `Zuz <club@example.org>`. */
   from: string;
   /** Optional: without it the send carries none and no event destination is attached (T-1154 needs it). */
   configurationSet?: string;

@@ -2,9 +2,9 @@
 // run on separate connections; the partial unique index lets exactly one membership in and the others' subscriptions are ended. It runs
 // only when TEST_PG_URL names a migrated Postgres 16 (the desktop checker does this, see handoff/desktop/T-0313-one-membership-per-member.md).
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import type { BillingPort } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import type { BillingPort } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 import { MembershipService } from './memberships.ts';
 import { PlanService } from './plans.ts';

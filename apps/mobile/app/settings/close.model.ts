@@ -3,7 +3,7 @@
 // account then shows the refunds on their way and closes when they arrive. An empty account closes at
 // once. Holds, an overdrawn purse or a failed refund block the close and say why. The close takes a
 // passkey step-up and runs once per attempt key; "already closing" is progress, not an error.
-import { format, fromWire, type Money } from '@kesher/domain';
+import { format, fromWire, type Money } from '@zuz/domain';
 import { errorIs, type Closure, type ClosureApi } from '../../src/api.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

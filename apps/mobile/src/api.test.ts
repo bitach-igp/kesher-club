@@ -1,7 +1,7 @@
 // T-0120: the SDK binding sends this install's device id with both steps of every passkey ceremony, and
 // the enrolment's purpose, so the server can key the challenge, the device row and later refreshes by it.
 import { describe, expect, it } from 'vitest';
-import { createClient } from '@kesher/sdk';
+import { createClient } from '@zuz/sdk';
 import { errorIs, sdkApi, surfaceOn } from './api.ts';
 import { memorySession } from './session.ts';
 

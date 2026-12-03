@@ -6,7 +6,7 @@
 // status and the transfer's state follow it, and a replay after a crash finishes whatever is left.
 // The receipt number is derived from the journal, so the same payment always has the same receipt.
 // Staff list a month's collections for their institution. Descriptions and roster names are data.
-import { DomainError, money, toWire, type Currency } from '@kesher/domain';
+import { DomainError, money, toWire, type Currency } from '@zuz/domain';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import { ok, requireIdempotencyKey, requirePrincipal, requireRole, route, type Handler } from '../http.ts';
@@ -84,13 +84,13 @@ interface JournalRef {
 const FEE_COLUMNS = 'f.id, f.institution_id, i.name as institution_name, f.member_party_id, f.description, f.amount_minor::text, f.currency, f.status, f.due_at';
 
 /**
- * "KC-202611-7F3A9C1B2D4E": the month the journal posted and the last twelve hex digits of the journal
+ * "ZUZ-202611-7F3A9C1B2D4E": the month the journal posted and the last twelve hex digits of the journal
  * id. A uuidv7's leading digits are its timestamp, shared by every id minted in the same minute; the
  * tail is random, so two receipts in a month collide with odds of about one in 10^14.
  */
 export function receiptNumber(journalId: string, effectiveAt: Date): string {
   const ym = effectiveAt.toISOString().slice(0, 7).replace('-', '');
-  return `KC-${ym}-${journalId.replaceAll('-', '').slice(-12).toUpperCase()}`;
+  return `ZUZ-${ym}-${journalId.replaceAll('-', '').slice(-12).toUpperCase()}`;
 }
 
 export class CollectionsService {

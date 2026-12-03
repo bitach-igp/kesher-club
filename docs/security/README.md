@@ -1,6 +1,6 @@
 # Security
 
-Where the security evidence for Kesher Club lives (T-0014, CLUB-38). Start here, then follow the link
+Where the security evidence for Zuz lives (T-0014, CLUB-38). Start here, then follow the link
 for the reader you are.
 
 | Reader | Start at |

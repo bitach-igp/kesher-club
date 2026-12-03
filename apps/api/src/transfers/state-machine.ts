@@ -4,7 +4,7 @@
 //   submitted | pending → failed
 //   settled → reversed
 // Anything else is refused: the workflow is the only writer and it never skips a step.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 
 export type TransferState = 'created' | 'submitted' | 'pending' | 'pending_hold' | 'settled' | 'failed' | 'reversed' | 'cancelled';
 export type TransferEvent = 'submit' | 'hold' | 'release_hold' | 'cancel' | 'settle' | 'fail' | 'reverse';

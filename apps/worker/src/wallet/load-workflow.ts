@@ -3,9 +3,9 @@
 // and one settlement journal. The deterministic body is `runLoad` (apps/api/src/wallet/loads.ts); this
 // side hosts it for Temporal (ADR-002) and adds what only the worker does: the sweep that asks the
 // vendor about loads whose webhook never came, so a member's money is never stuck on a lost event.
-import { applyVendorState, runLoad, type LoadInput, type LoadRun, type LoadService } from '@kesher/api/wallet/loads';
-import type { Transfer } from '@kesher/api/transfers/service';
-import { FundingError, type FundingPort } from '@kesher/ports';
+import { applyVendorState, runLoad, type LoadInput, type LoadRun, type LoadService } from '@zuz/api/wallet/loads';
+import type { Transfer } from '@zuz/api/transfers/service';
+import { FundingError, type FundingPort } from '@zuz/ports';
 
 export const SWEEP_CYCLE_MS = 60_000;
 /** A load the vendor has not confirmed within this long is asked about directly. */

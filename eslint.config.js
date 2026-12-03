@@ -91,9 +91,9 @@ export default tseslint.config(
   },
   {
     files: ['**/*.ts', '**/*.tsx'],
-    plugins: { kesher: { rules: { 'no-money-number': noMoneyNumber } } },
+    plugins: { zuz: { rules: { 'no-money-number': noMoneyNumber } } },
     rules: {
-      'kesher/no-money-number': 'error',
+      'zuz/no-money-number': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/consistent-type-imports': 'error',
       '@typescript-eslint/no-explicit-any': 'error',

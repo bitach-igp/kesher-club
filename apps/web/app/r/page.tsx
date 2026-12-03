@@ -6,7 +6,7 @@ import { Bilingual } from '../bilingual.tsx';
 import { COPY } from '../../src/copy.ts';
 import { JOIN_APP_URL, loadBuildConfig } from '../../src/site-config.ts';
 
-export const metadata = { title: 'Request · Kesher Club', robots: { index: false, follow: false }, referrer: 'no-referrer' as const };
+export const metadata = { title: 'Request · Zuz', robots: { index: false, follow: false }, referrer: 'no-referrer' as const };
 
 export default function RequestLinkPage() {
   const api = loadBuildConfig(process.env).legalApiUrl;

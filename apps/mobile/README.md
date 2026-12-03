@@ -8,11 +8,11 @@ Expo app: member mode and funder mode. Screens M01-M34 and P01-P18 (Tab 2).
   builds the model from the app contexts, the named `*View` takes a model (tests and previews).
 - `app/**/*.model.ts` — view models: plain objects over a `Store` (`src/model.ts`), driven by
   injected deps (API, authenticator, router, device, opener, clock). Tested without React.
-- `src/api.ts` — narrow API surfaces per screen, bound to the `@kesher/sdk` client in `sdkApi()`.
+- `src/api.ts` — narrow API surfaces per screen, bound to the `@zuz/sdk` client in `sdkApi()`.
   Screens never see `fetch` or vendor code. Operations the contract does not expose yet (eSIM
   usage, concierge, invites) are `extras` the shell wires.
 - `src/components/` — the Tab 2 component library on React Native primitives, themed from
-  `@kesher/tokens` (light/dark, Dynamic Type, RTL for Hebrew).
+  `@zuz/tokens` (light/dark, Dynamic Type, RTL for Hebrew).
 - `src/i18n.ts` — en + he screen copy; `{placeholders}` are filled as text, never interpreted.
 - Seams the root layout (`app/_layout.tsx`, T-0033) binds: `navigation.ts` (expo-router), `passkeys.ts`
   (WebAuthn on web, seeded passkeys in a development build; expo-passkeys on native later), `linking.ts`
@@ -32,11 +32,11 @@ Expo app: member mode and funder mode. Screens M01-M34 and P01-P18 (Tab 2).
 ## Run it in a browser (T-0033)
 
 The Expo project (`app.json`, `metro.config.js`, `app/_layout.tsx`) serves the app with Expo web against
-the local demo stack (`docs/setup/demo.md`). Start that stack and seed it (`pnpm --filter @kesher/demo dev`,
-then `pnpm --filter @kesher/demo seed`), then:
+the local demo stack (`docs/setup/demo.md`). Start that stack and seed it (`pnpm --filter @zuz/demo dev`,
+then `pnpm --filter @zuz/demo seed`), then:
 
 ```sh
-EXPO_PUBLIC_API_URL=http://localhost:3000 EXPO_PUBLIC_APP_ENV=development pnpm --filter @kesher/mobile web
+EXPO_PUBLIC_API_URL=http://localhost:3000 EXPO_PUBLIC_APP_ENV=development pnpm --filter @zuz/mobile web
 ```
 
 On Windows PowerShell, set `$env:EXPO_PUBLIC_API_URL` and `$env:EXPO_PUBLIC_APP_ENV` first.
@@ -47,7 +47,7 @@ On Windows PowerShell, set `$env:EXPO_PUBLIC_API_URL` and `$env:EXPO_PUBLIC_APP_
   origins only.
 - **Development build** (`EXPO_PUBLIC_APP_ENV=development`): sign-in shows a strip of the seeded people
   (T-0032). Pick one, or open `/?persona=dana`, and "Sign in with passkey" signs with that persona's
-  seeded passkey (`@kesher/ports/seeded`). No hardware key is needed.
+  seeded passkey (`@zuz/ports/seeded`). No hardware key is needed.
 - **Every other build** uses the browser's WebAuthn. The choice is made by the build alone: the bundler
   inlines `process.env.EXPO_PUBLIC_APP_ENV` and drops the development branch. An exported `prod` web
   bundle contains no persona and no seeded-passkey code. Nothing the API answers switches it.
@@ -59,7 +59,7 @@ On Windows PowerShell, set `$env:EXPO_PUBLIC_API_URL` and `$env:EXPO_PUBLIC_APP_
 
 ## Tests
 
-`pnpm --filter @kesher/mobile test` runs the view-model tests on Node and screen smoke tests
+`pnpm --filter @zuz/mobile test` runs the view-model tests on Node and screen smoke tests
 through react-native-web in jsdom (`// @vitest-environment jsdom`). The Maestro rows of
 TST-AUTH-001 and TST-ESIM-001 need an Expo dev build and a phone; they are not in the repo yet
 (the Expo project config and the Maestro flows come with the first dev build).

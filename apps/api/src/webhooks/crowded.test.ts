@@ -3,10 +3,10 @@
 // after a newer one leaves the state the re-read returned; an unknown event type is stored and ignored; either rotation secret works.
 // TST-WAL-003 (T-0703, REQ-WAL-002, REQ-WAL-003): hosted-load payment events of the member chapter move the load, replay-safe.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { computeCrowdedSignature, CrowdedClient, CrowdedFunding, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, FakeCrowded } from '@kesher/adapters';
-import { money, uuidv7 } from '@kesher/domain';
-import { chapterOf, fixedClock, FundingSimulator, parseSubAccountRef, subAccountRef, type AchStatus, type ApplicationStatus, type InstitutionBankingPort } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { computeCrowdedSignature, CrowdedClient, CrowdedFunding, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, FakeCrowded } from '@zuz/adapters';
+import { money, uuidv7 } from '@zuz/domain';
+import { chapterOf, fixedClock, FundingSimulator, parseSubAccountRef, subAccountRef, type AchStatus, type ApplicationStatus, type InstitutionBankingPort } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -37,7 +37,7 @@ const count = async (table: 'inbound_event' | 'inbound_rejected') => Number((awa
 beforeAll(async () => {
   db = await createTestDatabase();
   const host = new SimulatorHost();
-  const base = { db, registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example' };
+  const base = { db, registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example' };
   on = createApp({ ...base, flags: new StaticFlags(undefined, { [FLAG]: true }), crowdedWebhookSecrets: [SECRET, PREVIOUS] });
   off = createApp({ ...base, flags: new StaticFlags(), crowdedWebhookSecrets: [SECRET] });
 }, 60_000);
@@ -95,7 +95,7 @@ describe('POST /webhooks/crowded', () => {
   });
 
   it('with no secret configured every delivery is refused', async () => {
-    const none = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', flags: new StaticFlags(undefined, { [FLAG]: true }) });
+    const none = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', flags: new StaticFlags(undefined, { [FLAG]: true }) });
     const body = batch(event('none-1', 'platform.chapter.updated'));
     expect((await post(none, body, signed(body))).status).toBe(401);
   });
@@ -274,7 +274,7 @@ describe('member-chapter payment events move a hosted load (T-0703, TST-WAL-003)
     const host = new SimulatorHost();
     host.registry.register('funding', 'crowded', () => adapter);
     host.registry.bind({ capability: 'funding', market: 'US', provider: 'crowded', mode: 'sim' });
-    const base = { db, registry: host.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T, crowdedWebhookSecrets: [SECRET], crowdedMemberChapterId: chapter };
+    const base = { db, registry: host.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, crowdedWebhookSecrets: [SECRET], crowdedMemberChapterId: chapter };
     // Only the wallet flag: the route is open for member-chapter events although US banking is off.
     walletApp = createApp({ ...base, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
     walletOff = createApp({ ...base, flags: new StaticFlags(undefined, { [FLAG]: true }) });
@@ -435,7 +435,7 @@ describe('member-chapter payment events move a hosted load (T-0703, TST-WAL-003)
   });
 
   it('with both flags off the route is 404 FEATURE_OFF', async () => {
-    const none = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T, flags: new StaticFlags(), crowdedWebhookSecrets: [SECRET] });
+    const none = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, flags: new StaticFlags(), crowdedWebhookSecrets: [SECRET] });
     const body = batch(event('hl-none-1', 'collect.payment.succeeded', chapter));
     expect((await pay(none, body)).status).toBe(404);
   });
@@ -448,7 +448,7 @@ describe('member-chapter payment events move a hosted load (T-0703, TST-WAL-003)
       const host = new SimulatorHost();
       host.registry.register('funding', 'crowded', () => adapter);
       host.registry.bind({ capability: 'funding', market: 'US', provider: 'crowded', mode: 'sim' });
-      const base = { db, registry: host.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T, crowdedWebhookSecrets: [SECRET] };
+      const base = { db, registry: host.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, crowdedWebhookSecrets: [SECRET] };
       subApp = createApp({ ...base, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
       subOff = createApp({ ...base, flags: new StaticFlags(undefined, { [FLAG]: true }) });
     }, 60_000);
@@ -684,7 +684,7 @@ describe('a failed-owner sub-account is credited by neither the webhook nor the 
     const host = new SimulatorHost();
     host.registry.register('funding', PROVIDER, () => port as never);
     host.registry.bind({ capability: 'funding', market: 'US', provider: PROVIDER, mode: 'sim' });
-    app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T, crowdedWebhookSecrets: [SECRET], flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+    app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, crowdedWebhookSecrets: [SECRET], flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
     spy = vi.spyOn(sim as Required<FundingSimulator>, 'creditWallet');
     // createApp builds the LoadService without a credit port (T-0709 wires it): attach the simulator's so the credit step runs.
     (app.services.loads as unknown as { d: { credit: unknown } }).d.credit = port;
@@ -819,7 +819,7 @@ describe('a failed-owner sub-account with no credit port is neither settled nor 
     const host = new SimulatorHost();
     host.registry.register('funding', PROVIDER, () => port as never);
     host.registry.bind({ capability: 'funding', market: 'US', provider: PROVIDER, mode: 'sim' });
-    app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => T, crowdedWebhookSecrets: [SECRET], flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+    app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, crowdedWebhookSecrets: [SECRET], flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
   }, 60_000);
 
   const ref = (type: string, party: string, externalId: string) => db.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ($1, $2, $3, $4)`, [type, party, PROVIDER, externalId]);

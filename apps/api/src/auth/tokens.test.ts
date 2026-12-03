@@ -1,15 +1,15 @@
 // TST-AUTH-007: 10-minute access tokens, rotating 30-day refresh tokens bound to a device, and
 // family revocation when a rotated refresh token is replayed.
 import { describe, expect, it } from 'vitest';
-import { DomainError } from '@kesher/domain';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
+import { DomainError } from '@zuz/domain';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { InMemoryIdentityRepository } from './repository.ts';
 import { TokenService, generateSigningKey } from './tokens.ts';
 
 async function setup() {
   const clock = fixedClock() as AdvanceableClock;
   const repo = new InMemoryIdentityRepository();
-  const svc = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.kesher.example', audience: 'https://api.kesher.example', clock });
+  const svc = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
   return { clock, repo, svc };
 }
 
@@ -71,7 +71,7 @@ describe('TokenService (REQ-AUTH-007)', () => {
 
   it('tokens for a different audience or issuer are rejected', async () => {
     const { svc } = await setup();
-    const other = new TokenService(new InMemoryIdentityRepository(), await generateSigningKey(), { issuer: 'https://evil.example', audience: 'https://api.kesher.example' });
+    const other = new TokenService(new InMemoryIdentityRepository(), await generateSigningKey(), { issuer: 'https://evil.example', audience: 'https://api.zuz.example' });
     const pair = await other.issue({ partyId: 'p1', deviceId: 'd', roles: ['member'] });
     await expect(svc.verifyAccess(pair.accessToken)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
   });

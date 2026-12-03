@@ -1,14 +1,14 @@
 // InstitutionBankingPort (T-0647, REQ-INS-022..026): an institution's own US nonprofit account ("American Friends
 // of …") held at a provider, behind `institutions.usBanking`. The provider holds the institution's money, never a
 // member's balance. The port links the entity through the provider's hosted application, bills US funders on the
-// provider's payment page, sends an ACH credit to Kesher's US collection account, reads the account's transactions,
+// provider's payment page, sends an ACH credit to Zuz's US collection account, reads the account's transactions,
 // and verifies the provider's webhooks. Which provider sits behind it is Crowded first (docs/vendors/crowded);
 // until its adapter exists the simulator stands in (ports before vendors).
 //
 // Everything is USD in bigint minor units. A provider's own ids come back as `*Ref` strings for ops.external_ref,
 // never a column of their own. The account number is never returned: only its last four digits. Names, emails,
 // mobiles, descriptions and event bodies are untrusted text, shown as text and never interpreted.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 /** Who holds the account: the institution's own US entity, or the platform's company with the institution under it. */
 export type Holder = 'platform' | 'institution';
@@ -78,7 +78,7 @@ export interface InstitutionBankingPort {
   collectPayments(input: { entityRef: string; since: Date }): AsyncIterable<CollectedPayment>;
   /** What an ACH credit of this amount would cost and, where the provider says, when it would arrive (YYYY-MM-DD). */
   quoteAch(input: { entityRef: string; amount: Money }): Promise<{ fee: Money; arrivesOn?: string }>;
-  /** Sends an ACH credit to a counterparty. `addenda` is at most 80 printable ASCII characters and carries our KC- reference. */
+  /** Sends an ACH credit to a counterparty. `addenda` is at most 80 printable ASCII characters and carries our ZUZ- reference. */
   sendAch(input: { entityRef: string; counterpartyRef: string; amount: Money; addenda: string; idempotencyKey: string }): Promise<{ paymentRef: string; status: AchStatus }>;
   achStatus(paymentRef: string): Promise<AchStatus>;
   /** Cancels a payment that has not been sent. NOT_CANCELLABLE once it has. */

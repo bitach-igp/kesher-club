@@ -1,8 +1,8 @@
 // BillingPort simulator. Fixtures: email ending "@declined.example" -> CARD_DECLINED on subscribe;
 // "@outage.example" -> PROVIDER_UNAVAILABLE. Webhooks are JSON signed with header `x-sim-signature: sim`.
 // The control panel can `failNextInvoice(subscriptionId)` to drive dunning.
-import { fromWire, toWire } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { fromWire, toWire } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { addMs, type Clock, DAY, fixedClock, IdempotencyStore, Sequence } from './base.ts';
 import { BillingError, type BillingCustomer, type BillingEvent, type BillingPort, type PaymentSheet, type Subscription, type WalletButtons } from './billing.ts';
 

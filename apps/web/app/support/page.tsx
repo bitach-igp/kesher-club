@@ -2,7 +2,7 @@ import { Bilingual } from '../bilingual.tsx';
 import { COPY } from '../../src/copy.ts';
 import { SUPPORT_EMAIL } from '../../src/site-config.ts';
 
-export const metadata = { title: 'Support · Kesher Club' };
+export const metadata = { title: 'Support · Zuz' };
 
 export default function Support() {
   return (

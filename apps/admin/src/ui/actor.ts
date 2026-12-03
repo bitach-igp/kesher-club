@@ -12,4 +12,4 @@ export async function currentActor(): Promise<AdminActor> {
 
 /** Route handlers answer with problem+json like the API does. */
 export const problem = (status: number, code: string, detail: string): Response =>
-  Response.json({ type: `https://kesher.club/problems/${code.toLowerCase()}`, title: code, status, code, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
+  Response.json({ type: `https://zuz.club/problems/${code.toLowerCase()}`, title: code, status, code, detail }, { status, headers: { 'content-type': 'application/problem+json' } });

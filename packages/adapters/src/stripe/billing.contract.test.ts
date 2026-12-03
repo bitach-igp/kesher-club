@@ -1,9 +1,9 @@
 // StripeBillingAdapter passes billingContract against the in-memory fake Stripe; the same file runs
 // against the Stripe sandbox nightly when STRIPE_SANDBOX_SECRET_KEY is present (T-0301).
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { fixedClock, type AdvanceableClock } from '@kesher/ports';
-import { billingContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { billingContract } from '@zuz/ports/contracts';
 import { StripeBillingAdapter } from './billing.ts';
 import { FakeStripe } from './fake-stripe.ts';
 

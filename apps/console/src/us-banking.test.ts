@@ -1,5 +1,5 @@
 // TST-INS-022, TST-INS-024 (T-0651, REQ-INS-022, REQ-INS-024): the US bank account screen's model. Each provider status renders its own state; the
-// fund button is absent until the bank approved AND Kesher's review allows money; the person who asked cannot approve their own request; a
+// fund button is absent until the bank approved AND Zuz's review allows money; the person who asked cannot approve their own request; a
 // quote and a request carry bigint minor units as strings, never a float; the application and the request keep their Idempotency-Key across a
 // retry; English and Hebrew mirror each other.
 import { describe, expect, it, vi } from 'vitest';
@@ -8,10 +8,10 @@ import { COPY } from './i18n.ts';
 import type { Landing } from './session.ts';
 import { askQuote, bankingState, canApprove, canCancel, canFund, canStart, errorKey, fundingLine, partyIdOf, resumeBody, showsUsBanking, startBody, submitApprove, submitRequest, submitStart, type UsBanking, type UsBankingDeps, type UsFunding, type UsFundingQuote } from './us-banking.ts';
 
-const landing = (role: 'staff' | 'finance' | 'admin'): Landing => ({ kind: 'dashboard', institution: { id: 'i1', name: 'Yeshiva', market: 'IL' }, role, paymentReference: 'KC-7M4QX2HD' });
+const landing = (role: 'staff' | 'finance' | 'admin'): Landing => ({ kind: 'dashboard', institution: { id: 'i1', name: 'Yeshiva', market: 'IL' }, role, paymentReference: 'ZUZ-7M4QX2HD' });
 const banking = (status: UsBanking['status'], moneyOpen = false): UsBanking => ({ status, moneyOpen });
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
-const request = (over: Partial<UsFunding> = {}): UsFunding => ({ id: 'r1', status: 'awaiting_approval', amount: { minor: '100000', currency: 'USD' }, fee: { minor: '0', currency: 'USD' }, reference: 'KC-7M4QX2HD', holder: 'institution', requestedBy: 'me', createdAt: '2026-11-03T09:00:00Z', ...over });
+const request = (over: Partial<UsFunding> = {}): UsFunding => ({ id: 'r1', status: 'awaiting_approval', amount: { minor: '100000', currency: 'USD' }, fee: { minor: '0', currency: 'USD' }, reference: 'ZUZ-7M4QX2HD', holder: 'institution', requestedBy: 'me', createdAt: '2026-11-03T09:00:00Z', ...over });
 const quote: UsFundingQuote = { quoteId: 'q1', amount: { minor: '100000', currency: 'USD' }, fee: { minor: '2500', currency: 'USD' }, expiresAt: '2026-11-03T09:10:00Z', holder: 'institution' };
 
 function deps(over: Partial<UsBankingDeps> = {}): UsBankingDeps & { keys: string[] } {
@@ -31,7 +31,7 @@ function deps(over: Partial<UsBankingDeps> = {}): UsBankingDeps & { keys: string
 }
 
 describe('the US bank account screen (TST-INS-022, T-0651)', () => {
-  it('each provider status renders its own state, and an approved account waits for Kesher\'s review before it opens money', () => {
+  it('each provider status renders its own state, and an approved account waits for Zuz\'s review before it opens money', () => {
     expect(bankingState(banking('not_linked'))).toBe('usbank.state.not_linked');
     expect(bankingState(banking('pending'))).toBe('usbank.state.pending');
     expect(bankingState(banking('needs_info'))).toBe('usbank.state.needs_info');
@@ -78,7 +78,7 @@ describe('the US bank account screen (TST-INS-022, T-0651)', () => {
     expect(browserIp(null)).toBeUndefined();
   });
 
-  it('the application of an own entity needs a legal name and a well-formed EIN; Kesher\'s company needs neither', () => {
+  it('the application of an own entity needs a legal name and a well-formed EIN; Zuz\'s company needs neither', () => {
     expect(startBody('platform', '', '')).toEqual({ holder: 'platform' });
     expect(startBody('institution', 'American Friends of Yeshiva', '12-3456789')).toEqual({ holder: 'institution', usEntity: { legalName: 'American Friends of Yeshiva', ein: '12-3456789' } });
     expect(startBody('institution', 'American Friends of Yeshiva', '123456789')).toBeDefined();
@@ -102,7 +102,7 @@ describe('the US bank account screen (TST-INS-022, T-0651)', () => {
 });
 
 describe('funding the master account (TST-INS-024, T-0651)', () => {
-  it('the fund button is absent until the bank approved and Kesher\'s review allows money', () => {
+  it('the fund button is absent until the bank approved and Zuz\'s review allows money', () => {
     expect(canFund(banking('approved', true))).toBe(true);
     expect(canFund(banking('approved', false))).toBe(false);
     expect(canFund(banking('pending', true))).toBe(false);

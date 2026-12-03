@@ -4,9 +4,9 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { Secret, uuidv7 } from '@kesher/domain';
-import { NotifyError, type NotifySimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { Secret, uuidv7 } from '@zuz/domain';
+import { NotifyError, type NotifySimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -69,7 +69,7 @@ beforeAll(async () => {
   staffCompliance = await staffToken('carol', ['compliance']);
   staffSupport = await staffToken('sam', ['support']);
   const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
-  const opts = { db, pii, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.kesher.example', clock: () => now, staffJwks: [jwk] };
+  const opts = { db, pii, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.zuz.example', clock: () => now, staffJwks: [jwk] };
   const on = { 'p2p.enabled': true, 'wallet.enabled': true, 'phase1.recipientInvite': true, 'phase1.requestLink': true, 'phase1.phoneOptOut': true };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, on) });
   appOne = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, on), invitesPerPhone: 1 });
@@ -150,8 +150,8 @@ describe('T-1135 a phone is texted for at most N distinct senders in a rolling 7
     expect((await invite(S1, phone, appOne)).status).toBe(201);
     expect((await invite(S2, phone, appOne)).status).toBe(201);
     expect(texts(phone)).toHaveLength(1);
-    expect(() => createApp({ db, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.kesher.example', invitesPerPhone: 0 })).toThrow(/invitesPerPhone/);
-    expect(() => createApp({ db, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.kesher.example', invitesPerPhone: 2.5 })).toThrow(/invitesPerPhone/);
+    expect(() => createApp({ db, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.zuz.example', invitesPerPhone: 0 })).toThrow(/invitesPerPhone/);
+    expect(() => createApp({ db, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.zuz.example', invitesPerPhone: 2.5 })).toThrow(/invitesPerPhone/);
   });
 
   it('the cap is judged while a per-phone advisory lock (one bigint key, prefix invite-phone:, distinct from the sender lock) is held, under READ COMMITTED', async () => {
@@ -172,7 +172,7 @@ describe('T-1135 a phone is texted for at most N distinct senders in a rolling 7
           return out;
         }),
     };
-    const locked = createApp({ db: spy, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.kesher.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.recipientInvite': true }) });
+    const locked = createApp({ db: spy, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.zuz.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.recipientInvite': true }) });
     expect((await invite(PAYER, phoneN(6), locked)).status).toBe(201);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((x) => x.level === 'read committed')).toBe(true);
@@ -188,7 +188,7 @@ describe('T-1135 a phone is texted for at most N distinct senders in a rolling 7
           return fn(tx);
         }),
     };
-    const rr = createApp({ db: strict, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.kesher.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.recipientInvite': true }) });
+    const rr = createApp({ db: strict, registry: host.registry, market: 'IL', signingKey, issuer: 'https://api.zuz.example', clock: () => now, identity: app.services.identity, flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'phase1.recipientInvite': true }) });
     const before = await count('select count(*) as n from ops.recipient_invite');
     const r = await invite(S10, phoneN(7), rr);
     expect(r.status).toBe(500);

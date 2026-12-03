@@ -1,7 +1,7 @@
 // T-0119: the identity contract against both repositories, and what only Postgres has to prove:
 // nothing sensitive in clear at rest, one phone per member, and atomic OTP take.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Secret } from '@kesher/domain';
+import { Secret } from '@zuz/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { isPgError, PG } from '../db.ts';

@@ -7,16 +7,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
-import { createPgDatabase } from '@kesher/api/pg';
-import { dispatch } from '@kesher/api/server';
-import { createMigratedPGlite } from '@kesher/api/test-db';
-import { ConfigError } from '@kesher/domain';
+import { createPgDatabase } from '@zuz/api/pg';
+import { dispatch } from '@zuz/api/server';
+import { createMigratedPGlite } from '@zuz/api/test-db';
+import { ConfigError } from '@zuz/domain';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JobDeps } from './jobs.ts';
 import { main } from './main.ts';
 
 // A pass-through spy: the real pool is still created, and a test can assert that a refused start never reached it.
-vi.mock('@kesher/api/pg', async (importOriginal) => {
+vi.mock('@zuz/api/pg', async (importOriginal) => {
   const original = await importOriginal<{ createPgDatabase: typeof createPgDatabase }>();
   return { ...original, createPgDatabase: vi.fn(original.createPgDatabase) };
 });
@@ -41,7 +41,7 @@ beforeAll(async () => {
     PROVIDER_MODE_DEFAULT: 'sim',
     JWT_SIGNING_KEY: JSON.stringify(generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' })),
     JWT_SIGNING_KID: 'test-key',
-    TOKEN_ISSUER: 'https://api.kesher.test',
+    TOKEN_ISSUER: 'https://api.zuz.test',
     MARKET: 'IL',
     STAFF_JWKS: '{"keys":[{"kty":"EC","crv":"P-256","x":"x","y":"y","kid":"staff"}]}',
     PII_DATA_KEY: randomBytes(32).toString('base64'),
@@ -234,7 +234,7 @@ describe('org SSO wiring (T-1118)', () => {
     WORKOS_API_KEY: 'sk_t1118_do_not_print',
     WORKOS_WEBHOOK_SECRET: 'whsec_t1118_do_not_print',
     ORG_SSO_DIRECTORIES: JSON.stringify(record),
-    STAFF_ALERT_EMAIL: 'staff-alerts@kesher.example',
+    STAFF_ALERT_EMAIL: 'staff-alerts@zuz.example',
     ...extra,
   });
   const boot = async (e: Record<string, string>) => {
@@ -249,7 +249,7 @@ describe('org SSO wiring (T-1118)', () => {
     const withRecord = await boot(ssoEnv({ ohr1: rec('org_01A', 'directory_01A') }));
     expect(withRecord.institutions).toEqual(['ohr1']);
     const out = JSON.stringify(withRecord.lines);
-    for (const s of [BEARER, 'sk_t1118_do_not_print', 'whsec_t1118_do_not_print', 'org_01A', 'directory_01A', 'staff-alerts@kesher.example']) expect(out).not.toContain(s);
+    for (const s of [BEARER, 'sk_t1118_do_not_print', 'whsec_t1118_do_not_print', 'org_01A', 'directory_01A', 'staff-alerts@zuz.example']) expect(out).not.toContain(s);
     const today = await boot({ ...env, PROVIDER_ORG_IDP: 'workos', WORKOS_CLIENT_ID: 'c', WORKOS_API_KEY: 'k', WORKOS_WEBHOOK_SECRET: 'w' });
     expect(today.institutions).toEqual([]);
   });

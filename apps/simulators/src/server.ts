@@ -147,7 +147,7 @@ function panelHtml(host: SimulatorHost, crowded?: CrowdedHttpSimulator): string 
       return `<tr><td>${esc(p.port)}</td><td>${p.flags.map(esc).join('<br>')}</td><td><ul>${fixtures}</ul></td><td>${hooks || '<em>none</em>'}</td></tr>`;
     })
     .join('\n');
-  return `<!doctype html><meta charset="utf-8"><title>Kesher simulators</title>
+  return `<!doctype html><meta charset="utf-8"><title>Zuz simulators</title>
 <style>body{font:14px system-ui;margin:24px;color:#14233B;background:#FBF8F3}table{border-collapse:collapse;width:100%}td,th{border:1px solid #E3DCD0;padding:8px;vertical-align:top}code{background:#F3EEE5;padding:1px 4px;border-radius:4px}pre{margin:4px 0 0;white-space:pre-wrap;color:#56627A}input{width:9em}button{margin-left:4px}</style>
 <h1>Simulators <small id="clock">${esc(host.clock.now().toISOString())}</small></h1>
 <p>Every provider port, bound in <code>sim</code> mode for US and IL. Fixtures are deterministic inputs; hooks drive webhooks and decisions.

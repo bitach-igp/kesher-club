@@ -133,7 +133,7 @@
       "file": "T-0608-dashboard.png",
       "card": "T-0608",
       "app": "console",
-      "persona": "rivka (finance, Yeshivat Kesher demo)",
+      "persona": "rivka (finance, Yeshivat Zuz demo)",
       "route": "/",
       "locale": "en",
       "viewport": {
@@ -213,7 +213,7 @@
       "file": "T-0610-preview.png",
       "card": "T-0610",
       "app": "console",
-      "persona": "rivka (finance, Yeshivat Kesher demo)",
+      "persona": "rivka (finance, Yeshivat Zuz demo)",
       "route": "/allowances/{scheduleId}",
       "locale": "en",
       "viewport": {
@@ -229,7 +229,7 @@
       "file": "T-0611-collections.png",
       "card": "T-0611",
       "app": "console",
-      "persona": "rivka (finance, Yeshivat Kesher demo)",
+      "persona": "rivka (finance, Yeshivat Zuz demo)",
       "route": "/collections",
       "locale": "en",
       "viewport": {
@@ -261,7 +261,7 @@
       "file": "T-0612-bad-iban.png",
       "card": "T-0612",
       "app": "console",
-      "persona": "rivka (finance, Yeshivat Kesher demo)",
+      "persona": "rivka (finance, Yeshivat Zuz demo)",
       "route": "/payouts/new",
       "locale": "en",
       "viewport": {
@@ -278,7 +278,7 @@
       "file": "T-0612-cooling.png",
       "card": "T-0612",
       "app": "console",
-      "persona": "rivka (finance, Yeshivat Kesher demo)",
+      "persona": "rivka (finance, Yeshivat Zuz demo)",
       "route": "/payouts",
       "locale": "en",
       "viewport": {

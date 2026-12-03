@@ -3,7 +3,7 @@
 // member between cohorts moves no money. Placements are insert-only; a member's cohort is the latest. A batch of
 // up to 500 is all or nothing: one member or cohort of another institution and nobody is placed. Another
 // institution reads as not found.
-import { DomainError, isUuidShape, uuidv7 } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import { isPgError, PG, type Database } from '../db.ts';
 import { created, ok, requireIdempotencyKey, requireRole, route, type Handler } from '../http.ts';
 import type { StaffOf } from './ach.ts';

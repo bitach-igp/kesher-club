@@ -1,7 +1,7 @@
 // I03 cohorts (T-0637, REQ-INS-018): the institution's cohorts with their dates and member counts, current first,
 // then upcoming, then past; and a "New cohort" form. Each cohort opens I04 filtered to it. Dates are checked here
 // before the API is called (real calendar dates, the end after the start); a retry keeps its Idempotency-Key.
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import type { CopyKey } from './i18n.ts';
 
 export type Cohort = Schemas['Cohort'];

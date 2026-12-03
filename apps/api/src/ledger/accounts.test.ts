@@ -1,12 +1,12 @@
 // TST-WAL-001: each verified member has USD and ILS purses; available = settled − holds.
 // Given a $20 pending auth on $100, available shows $80.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import { AccountService, AUTHORISATION_SYSTEM_ACCOUNTS, CURRENCIES, ensureAccountRowReport, provisionAuthorisationSystemAccounts, provisionPendingAccounts, SYSTEM_OWNER, type LedgerAccount, type Purse } from './accounts.ts';
 import { PostgresLedger } from './post.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import type { Database, QueryResult } from '../db.ts';
-import type { Currency } from '@kesher/domain';
+import type { Currency } from '@zuz/domain';
 
 let db: TestDatabase;
 let ledger: PostgresLedger;

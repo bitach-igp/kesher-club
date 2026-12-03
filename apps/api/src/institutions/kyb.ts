@@ -16,7 +16,7 @@
 //
 // Keeping it current (T-0624): an approval is reviewed again every 12, 24 or 36 months by risk, and one past
 // that date drops to approved with limits; an open sanctions match suspends payouts and credit (the gate).
-import { DomainError, isUuidShape, uuidv7 } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import type { ApprovalRequest, ApprovalService, Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';

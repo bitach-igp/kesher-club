@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { METRIC_DEFS, METRICS_NAMESPACE } from '@kesher/domain';
+import { METRIC_DEFS, METRICS_NAMESPACE } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');

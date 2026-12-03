@@ -4,7 +4,7 @@
 // each flow's harness page. A staff key pair is made here, per run: the API trusts its public half, and the
 // console and the stack's seed sign with the private half. Nothing here is a production key or setting.
 //
-//   pnpm --filter @kesher/demo record --grep "REC-0[1-5]"
+//   pnpm --filter @zuz/demo record --grep "REC-0[1-5]"
 import { generateKeyPairSync } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,8 +66,8 @@ export default defineConfig({
         ADMIN_VPN_CIDRS: '127.0.0.0/8,::1/128',
         ADMIN_OIDC_ISSUER: `http://localhost:${PORTS.panel}/oidc`,
         ADMIN_OIDC_JWKS_URL: `http://localhost:${PORTS.panel}/oidc/jwks`,
-        ADMIN_OIDC_CLIENT_ID: 'kesher-admin-local',
-        ADMIN_OIDC_AUDIENCE: 'kesher-admin-local',
+        ADMIN_OIDC_CLIENT_ID: 'zuz-admin-local',
+        ADMIN_OIDC_AUDIENCE: 'zuz-admin-local',
         ADMIN_OIDC_CLIENT_SECRET: 'local-simulator-client',
         ADMIN_DATA: 'api',
         ADMIN_API_URL_IL: `http://localhost:${PORTS.api}/v1`,

@@ -2,7 +2,7 @@
 // units leaves as minor units (bigint, past 2^53); Masav is shekels and ACH dollars; the recorder gets no
 // Approve; support records nothing; a 409 reads as words.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { memoryAdminData } from '../data/memory.ts';
 import type { Deposit } from '../data/types.ts';
 import { canDecide, errorWords, isFinance, majorToMinor, parseDepositForm } from './view.ts';

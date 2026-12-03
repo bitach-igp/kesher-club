@@ -1,7 +1,7 @@
 // CardIssuingPort (REQ-CRD-001..005, 008, 009): outbound card lifecycle and the inbound JIT
 // authorisation path (SEQ-01). PAN/CVV never cross this port (REQ-CRD-002): the PCI component
 // is rendered by the processor from a short-lived `showDetailsToken`.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 export type CardType = 'virtual' | 'physical';
 export type CardStatus = 'inactive' | 'active' | 'frozen' | 'closed';

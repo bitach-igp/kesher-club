@@ -30,7 +30,7 @@ import {
   type MemberCardPort,
   type MemberCardResult,
   type MemberCardStatus,
-} from '@kesher/ports';
+} from '@zuz/ports';
 import { CrowdedApiError, type CrowdedClient } from './client.ts';
 import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
 import { isRecord, low, macOf, parsePerDiemRef } from './map.ts';

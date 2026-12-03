@@ -3,7 +3,7 @@
 // institution; one subject maps to one party and one party to one institution; a link is never deleted, only unlinked.
 // The grants are checked under the real `club_app` role: select, insert, and update of `unlinked_at` only.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { AuditService } from '../audit/service.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { StaffIdpLinks, checkedSubject, isValidSubject } from './staff-idp-link.ts';

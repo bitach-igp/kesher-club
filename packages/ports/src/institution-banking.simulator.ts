@@ -11,7 +11,7 @@
 //   and `wh_dup` repeats the first event id in the batch.
 // The panel's hooks: `decide` settles an application, `pay` pays a payment page, `settleAch` finishes a sent ACH,
 // `post` posts a transaction on the account, `webhook` builds a signed batch.
-import { type Money, money } from '@kesher/domain';
+import { type Money, money } from '@zuz/domain';
 import { type Clock, fixedClock, Sequence } from './base.ts';
 import {
   type AchStatus,

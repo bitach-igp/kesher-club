@@ -4,7 +4,7 @@
 // The caller reads and replaces only their own; no KYC is needed to store them. This is not the display name (T-0531): that screen's promise
 // ("people paying you see only Avi E.") stays true. `read` is the `OwnerDetailsReader` that SubAccountService (T-0752) takes: the mobile is
 // unsealed from the account row, and a member with no row (or no account) has nothing. Nothing here reaches a vendor.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { PiiCipher } from '../crypto/pii.ts';

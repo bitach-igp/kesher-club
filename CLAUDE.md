@@ -18,12 +18,12 @@ The card pipeline (scout, code, review, merge gate, revert rule) is the `club-au
 
 ## Where things live
 - Deterministic workflow bodies (`runLoad`, `runSend`, `runPayout`) live in `apps/api`; `apps/worker`
-  hosts them and the sweeps and imports them as `@kesher/api/<path>` (no `.ts` suffix across packages).
+  hosts them and the sweeps and imports them as `@zuz/api/<path>` (no `.ts` suffix across packages).
 - Every money movement is an `ops.transfer` driven through `TransferService` (create → submit → settle,
   or hold / release / fail / cancel); its idempotency key is the workflow id. Journals use the same key
   (`{key}:settle`, `{key}:hold`, …) so a replay finds its own work.
 - Vendor ids map through `ops.external_ref`, never a column of their own.
-- Simulators (`@kesher/simulators` `SimulatorHost`) stand in for every vendor in tests; fixtures such as
+- Simulators (`@zuz/simulators` `SimulatorHost`) stand in for every vendor in tests; fixtures such as
   `pm_ok` / `pm_norefund` choose the outcome.
 
 ## Tests
@@ -37,7 +37,7 @@ The card pipeline (scout, code, review, merge gate, revert rule) is the `club-au
 
 ## Contract and SDK
 - Change `contracts/openapi.yaml` (see the `club-openapi` skill), add the route, then regenerate:
-  `pnpm --filter @kesher/sdk generate`. Lint with
+  `pnpm --filter @zuz/sdk generate`. Lint with
   `npx --yes @stoplight/spectral-cli@6.15.0 lint contracts/openapi.yaml --ruleset .spectral.yaml`.
 - The server always JSON-encodes the body: a binary export travels as a base64 envelope.
 - Error codes are a closed set, the list in `packages/domain/src/errors.ts` (`UNBALANCED` is internal and not in the OpenAPI enum); the common ones: (`QUOTE_EXPIRED` 409, `LIMIT_EXCEEDED` and `INSUFFICIENT_FUNDS` 422,

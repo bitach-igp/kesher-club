@@ -1,8 +1,8 @@
 // TransferService (T-0205): the single writer of ops.transfer. Every state change is one
 // transaction that updates the row, appends a transfer_event, and enqueues an outbox message.
 // Money moves only through the ledger (journal ids are recorded here, never amounts recomputed).
-import { DomainError, guarded, stdoutMetrics, uuidv7, type Currency, type Metrics, type Money } from '@kesher/domain';
-import type { Market } from '@kesher/ports';
+import { DomainError, guarded, stdoutMetrics, uuidv7, type Currency, type Metrics, type Money } from '@zuz/domain';
+import type { Market } from '@zuz/ports';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
 import { enqueue } from './outbox.ts';
 import { next, TERMINAL_STATES, type TransferEvent, type TransferState } from './state-machine.ts';

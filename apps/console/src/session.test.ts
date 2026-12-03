@@ -2,13 +2,13 @@
 // never data; an org_finance token reaches the dashboard for its own institution only; an expired token
 // refreshes once, then signs out.
 import { describe, expect, it } from 'vitest';
-import { ApiError } from '@kesher/sdk';
+import { ApiError } from '@zuz/sdk';
 import type { ConsoleApi, MyInstitution, TokenPair } from './api.ts';
 import { cookieOptions, cookieWrites, decodeLanding, encodeLanding, resolveSession } from './session.ts';
 
 const YESHIVA = '0190a0a0-0000-7000-8000-0000000000f1';
 const OTHER = '0190a0a0-0000-7000-8000-0000000000f2';
-const mine: MyInstitution = { institution: { id: YESHIVA, name: 'Yeshivat Kesher (demo)', market: 'IL' }, role: 'finance', paymentReference: 'KC-7M4QX2HD' };
+const mine: MyInstitution = { institution: { id: YESHIVA, name: 'Yeshivat Zuz (demo)', market: 'IL' }, role: 'finance', paymentReference: 'ZUZ-7M4QX2HD' };
 const pair = (n: number): TokenPair => ({ accessToken: `access-${n}`, refreshToken: `refresh-${n}`, accessExpiresAt: '2026-11-01T09:10:00Z' });
 const problem = (status: number, code: string) => new ApiError(status, { type: 'about:blank', title: code, status, code } as never);
 
@@ -93,18 +93,18 @@ describe('console session (T-0608, TST-INS-004)', () => {
     expect(cookieOptions('local', 600).secure).toBe(false);
     const now = new Date('2026-11-01T09:00:00Z');
     expect(cookieWrites(pair(2), 'production', now).map((w) => [w.name, w.value, w.options.maxAge])).toEqual([
-      ['kesher_console_access', 'access-2', 600],
-      ['kesher_console_refresh', 'refresh-2', 30 * 24 * 3600],
+      ['zuz_console_access', 'access-2', 600],
+      ['zuz_console_refresh', 'refresh-2', 30 * 24 * 3600],
     ]);
     expect(cookieWrites('clear', 'production', now).map((w) => [w.name, w.value, w.options.maxAge])).toEqual([
-      ['kesher_console_access', '', 0],
-      ['kesher_console_refresh', '', 0],
+      ['zuz_console_access', '', 0],
+      ['zuz_console_refresh', '', 0],
     ]);
     expect(cookieWrites(undefined, 'production', now)).toEqual([]);
   });
 
   it('the landing survives the header round trip with a Hebrew name, and garbage reads as signed out', () => {
-    const landing = { kind: 'dashboard' as const, ...mine, institution: { ...mine.institution, name: 'ישיבת קשר' } };
+    const landing = { kind: 'dashboard' as const, ...mine, institution: { ...mine.institution, name: 'ישיבת זוז' } };
     const header = encodeLanding(landing);
     expect(header).toMatch(/^[\x20-\x7e]+$/);
     expect(decodeLanding(header)).toEqual(landing);

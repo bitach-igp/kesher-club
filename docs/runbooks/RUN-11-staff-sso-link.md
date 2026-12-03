@@ -18,7 +18,7 @@ RUN-10 is reserved for the staff removal path (T-1117). This alert is a page by 
 - Rotate anything that leaked. Review the audit for the same IdP identity linked at another institution.
 
 ## Member message
-"We linked your Kesher staff account to your institution's single sign-on at {time}. If that was not you, tell us now and we will remove it." · Channel: email, only when the link was not expected
+"We linked your Zuz staff account to your institution's single sign-on at {time}. If that was not you, tell us now and we will remove it." · Channel: email, only when the link was not expected
 
 ## Verify it is over
 - The unexpected identity has no live link and the party has no live session.

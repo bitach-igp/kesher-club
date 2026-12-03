@@ -2,7 +2,7 @@
 // rendering. Finance types an amount in major units and it leaves as minor units (bigint); Masav carries
 // shekels and ACH dollars; the recorder of a deposit is never offered Approve or Reject; support sees the
 // area but records nothing; an API refusal reaches the screen as words, not as a problem body.
-import { format, money, type Currency, type Money } from '@kesher/domain';
+import { format, money, type Currency, type Money } from '@zuz/domain';
 import type { AdminActor, DepositInput, DepositRail, Deposit } from '../data/types.ts';
 
 export const RAILS: readonly { rail: DepositRail; label: string; currencies: readonly Currency[] }[] = [
@@ -64,7 +64,7 @@ export function errorWords(code: string | undefined): string | undefined {
     case 'SAME_APPROVER':
       return 'You recorded this deposit, so a different finance member approves or rejects it.';
     case 'FORBIDDEN':
-      return 'Only Kesher finance can record, approve or reject deposits.';
+      return 'Only Zuz finance can record, approve or reject deposits.';
     case 'NOT_FOUND':
       return 'That institution or deposit no longer exists.';
     case 'INVALID':

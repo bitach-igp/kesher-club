@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { toProblem, type HttpRequest, type HttpResponse } from './http.ts';
 import { match } from './routes.ts';
 import type { App } from './app.ts';
-import { DomainError, ID_SHAPE, type Logger } from '@kesher/domain';
+import { DomainError, ID_SHAPE, type Logger } from '@zuz/domain';
 
 /** What an API process serves (T-0063): everything, or only the card authorisation route and the status. */
 export type ServiceRole = 'api' | 'jit';

@@ -16,7 +16,7 @@
 // - reports balances (status, balance, hold, available) in bigint cents, lists the chapter's book payments with the
 //   paymentRef bookBatch returned and the account movements, each exactly once across pages.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { type MirrorAccountStatus, type MirrorLeg, type MirrorLegResult, type MirrorMovement, type MirrorPayment, type MirrorPort, type MirrorReasonCode } from './mirror.ts';
 
 export interface MirrorContractOptions<P extends MirrorPort> {
@@ -41,7 +41,7 @@ const TO = new Date('2027-01-01T00:00:00Z');
 
 export function mirrorContract<P extends MirrorPort>(name: string, make: () => P, opts: MirrorContractOptions<P>): void {
   const chapterRef = opts.chapterRef;
-  const leg = (key: string, over: Partial<MirrorLeg> = {}): MirrorLeg => ({ direction: 'from_checking', accountRef: 'acct_m1', amount: money(2_500n, 'USD'), memo: `KC-${key}`, idempotencyKey: key, ...over });
+  const leg = (key: string, over: Partial<MirrorLeg> = {}): MirrorLeg => ({ direction: 'from_checking', accountRef: 'acct_m1', amount: money(2_500n, 'USD'), memo: `ZUZ-${key}`, idempotencyKey: key, ...over });
   const seeded = async (accountMinor = 10_000n, checkingMinor = 10_000n): Promise<P> => {
     const port = make();
     await opts.seed(port, { accountRef: 'acct_m1', accountMinor, checkingMinor });
@@ -71,7 +71,7 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
     it('books a leg each way, echoes the stored leg and moves both balances in bigint', async () => {
       const port = await seeded();
       const [out, back] = await port.bookBatch([leg('key-leg-0001', { direction: 'from_checking' }), leg('key-leg-0002', { direction: 'to_checking', amount: money(1_000n, 'USD') })], chapterRef);
-      expect(out).toMatchObject({ status: 'booked', leg: { accountRef: 'acct_m1', direction: 'from_checking', amount: money(2_500n, 'USD'), memo: 'KC-key-leg-0001' } });
+      expect(out).toMatchObject({ status: 'booked', leg: { accountRef: 'acct_m1', direction: 'from_checking', amount: money(2_500n, 'USD'), memo: 'ZUZ-key-leg-0001' } });
       expect(out?.paymentRef).toBeTruthy();
       expect(back).toMatchObject({ status: 'booked', leg: { direction: 'to_checking', amount: money(1_000n, 'USD') } });
       expect(back?.paymentRef).not.toBe(out?.paymentRef);
@@ -93,7 +93,7 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       const port = await seeded();
       const sent = leg('key-leg-0001');
       const [first] = await port.bookBatch([sent], chapterRef);
-      const other = leg('key-leg-0001', { amount: money(9_999n, 'USD'), accountRef: 'acct_m2', direction: 'to_checking', memo: 'KC-another-memo' });
+      const other = leg('key-leg-0001', { amount: money(9_999n, 'USD'), accountRef: 'acct_m2', direction: 'to_checking', memo: 'ZUZ-another-memo' });
       const [again] = await port.bookBatch([other], chapterRef);
       expect(again).toEqual(first);
       expect(again?.leg?.amount).toEqual(money(2_500n, 'USD'));
@@ -102,7 +102,7 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       expect(await bal(port)).toBe(12_500n);
       expect(await bal(port, 'acct_m2')).toBe(10_000n);
       // The second memo was never booked.
-      expect(await port.readBack({ chapterRef, memo: 'KC-another-memo' })).toEqual({ status: 'not_found' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-another-memo' })).toEqual({ status: 'not_found' });
     });
 
     it('refuses the whole batch before any call for ILS, zero, negative, empty or oversize, a bad key, memo or account, and repeats', async () => {
@@ -119,7 +119,7 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
         [leg('key leg 0001 with spaces')],
         [good, leg('key-leg-0002', { memo: '' })],
         [good, leg('key-leg-0002', { accountRef: '' })],
-        [good, leg('key-leg-0001', { memo: 'KC-other' })], // the same key twice
+        [good, leg('key-leg-0001', { memo: 'ZUZ-other' })], // the same key twice
         [good, leg('key-leg-0002', { memo: good.memo })], // the same memo twice
       ];
       for (const legs of bad) await expect(port.bookBatch(legs, chapterRef)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
@@ -177,8 +177,8 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       expect(await port.accountBalance('acct_m3')).toMatchObject({ status: 'closed' });
       // The wallet overdraw is the probed persisted case; the other refusals are unproven, so each must agree with the vendor's own list.
       expect(res[0]?.paymentRef).toBeTruthy();
-      for (const [i, k] of [[0, 'key-leg-0001'], [1, 'key-leg-0002'], [2, 'key-leg-0003'], [3, 'key-leg-0004'], [4, 'key-leg-0005']] as const) await agrees(port, res[i], `KC-${k}`);
-      expect((await listed(port)).map((p) => p.memo).includes('KC-key-leg-0006')).toBe(true);
+      for (const [i, k] of [[0, 'key-leg-0001'], [1, 'key-leg-0002'], [2, 'key-leg-0003'], [3, 'key-leg-0004'], [4, 'key-leg-0005']] as const) await agrees(port, res[i], `ZUZ-${k}`);
+      expect((await listed(port)).map((p) => p.memo).includes('ZUZ-key-leg-0006')).toBe(true);
       // A persisted refusal (the overdraw) is final for its key: a replay answers the same refusal.
       const [again] = await port.bookBatch([leg('key-leg-0001', { direction: 'to_checking', amount: money(5_000n, 'USD') })], chapterRef);
       expect(again).toMatchObject({ status: 'refused', reasonCode: 'INSUFFICIENT_FUNDS' });
@@ -191,10 +191,10 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       const [failed, unpersisted] = await port.bookBatch([leg('key-leg-0001'), leg('key-leg-0002')], chapterRef);
       expect(failed).toMatchObject({ status: 'refused', reasonCode: 'PAYMENT_FAILED' });
       expect(unpersisted).toMatchObject({ status: 'refused', reasonCode: 'VALIDATION_ERROR' });
-      await agrees(port, failed, 'KC-key-leg-0001');
+      await agrees(port, failed, 'ZUZ-key-leg-0001');
       expect(unpersisted?.paymentRef).toBeUndefined();
-      expect(await port.readBack({ chapterRef, memo: 'KC-key-leg-0002' })).toEqual({ status: 'not_found' });
-      expect((await listed(port)).map((p) => p.memo)).not.toContain('KC-key-leg-0002');
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0002' })).toEqual({ status: 'not_found' });
+      expect((await listed(port)).map((p) => p.memo)).not.toContain('ZUZ-key-leg-0002');
       expect(await bal(port)).toBe(10_000n);
     });
 
@@ -208,22 +208,22 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       expect(pending?.status).toBe('unknown');
       expect(await bal(port)).toBe(10_000n);
       // The vendor's list may carry no reason for a failed payment, so a read-back answers a reason from the closed set, not necessarily the item's.
-      expect(await port.readBack({ chapterRef, memo: 'KC-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'refused', reasonCode: expect.stringMatching(/^(INSUFFICIENT_FUNDS|PAYMENT_FAILED)$/), paymentRef: rejected?.paymentRef } });
-      expect(await port.readBack({ chapterRef, memo: 'KC-key-leg-0002' })).toMatchObject({ status: 'found', result: { status: 'unknown' } });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001' })).toMatchObject({ status: 'found', result: { status: 'refused', reasonCode: expect.stringMatching(/^(INSUFFICIENT_FUNDS|PAYMENT_FAILED)$/), paymentRef: rejected?.paymentRef } });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0002' })).toMatchObject({ status: 'found', result: { status: 'unknown' } });
       const listed: MirrorPayment[] = [];
       for await (const p of port.payments({ chapterRef, from: FROM, to: TO })) listed.push(p);
-      expect(listed.find((p) => p.paymentRef === rejected?.paymentRef)).toMatchObject({ status: 'failed', memo: 'KC-key-leg-0001' });
+      expect(listed.find((p) => p.paymentRef === rejected?.paymentRef)).toMatchObject({ status: 'failed', memo: 'ZUZ-key-leg-0001' });
     });
 
     it('recovers a leg whose answer was lost by reading it back by memo, moving nothing', async () => {
       const port = await seeded();
-      expect(await port.readBack({ chapterRef, memo: 'KC-key-leg-0001' })).toEqual({ status: 'not_found' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001' })).toEqual({ status: 'not_found' });
       opts.loseAnswer(port, 'key-leg-0001');
       const [lost] = await port.bookBatch([leg('key-leg-0001')], chapterRef);
       expect(lost?.status).toBe('unknown');
-      const read = await port.readBack({ chapterRef, memo: 'KC-key-leg-0001' });
+      const read = await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001' });
       expect(read).toMatchObject({ status: 'found', result: { status: 'booked', leg: { amount: money(2_500n, 'USD'), accountRef: 'acct_m1' } } });
-      expect(await port.readBack({ chapterRef, memo: 'KC-key-leg-0001' })).toEqual(read);
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001' })).toEqual(read);
       expect(await bal(port)).toBe(12_500n);
       // The resend of the same key and body books nothing more and answers the vendor's own payment.
       const [resent] = await port.bookBatch([leg('key-leg-0001')], chapterRef);
@@ -233,17 +233,17 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
 
     it('answers ambiguous, with every candidate, when two payments carry one memo; the leg and since narrow the match', async () => {
       const port = await seeded();
-      const [first] = await port.bookBatch([leg('key-leg-0001', { memo: 'KC-same' })], chapterRef);
-      const [second] = await port.bookBatch([leg('key-leg-0002', { memo: 'KC-same', amount: money(700n, 'USD') })], chapterRef);
-      const read = await port.readBack({ chapterRef, memo: 'KC-same' });
+      const [first] = await port.bookBatch([leg('key-leg-0001', { memo: 'ZUZ-same' })], chapterRef);
+      const [second] = await port.bookBatch([leg('key-leg-0002', { memo: 'ZUZ-same', amount: money(700n, 'USD') })], chapterRef);
+      const read = await port.readBack({ chapterRef, memo: 'ZUZ-same' });
       expect(read.status).toBe('ambiguous');
       if (read.status === 'ambiguous') expect(read.candidates.map((c) => c.paymentRef).sort()).toEqual([first?.paymentRef, second?.paymentRef].sort());
-      expect(await port.readBack({ chapterRef, memo: 'KC-same', amount: money(700n, 'USD') })).toMatchObject({ status: 'found', result: { paymentRef: second?.paymentRef } });
-      expect(await port.readBack({ chapterRef, memo: 'KC-same', amount: money(1n, 'USD') })).toEqual({ status: 'not_found' });
-      expect(await port.readBack({ chapterRef, memo: 'KC-same', accountRef: 'acct_m2' })).toEqual({ status: 'not_found' });
-      expect(await port.readBack({ chapterRef, memo: 'KC-same', direction: 'to_checking' })).toEqual({ status: 'not_found' });
-      expect(await port.readBack({ chapterRef, memo: 'KC-same', since: new Date('2099-01-01T00:00:00Z') })).toEqual({ status: 'not_found' });
-      expect(await port.readBack({ chapterRef, memo: 'KC-same', since: new Date('2000-01-01T00:00:00Z') })).toMatchObject({ status: 'ambiguous' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-same', amount: money(700n, 'USD') })).toMatchObject({ status: 'found', result: { paymentRef: second?.paymentRef } });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-same', amount: money(1n, 'USD') })).toEqual({ status: 'not_found' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-same', accountRef: 'acct_m2' })).toEqual({ status: 'not_found' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-same', direction: 'to_checking' })).toEqual({ status: 'not_found' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-same', since: new Date('2099-01-01T00:00:00Z') })).toEqual({ status: 'not_found' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-same', since: new Date('2000-01-01T00:00:00Z') })).toMatchObject({ status: 'ambiguous' });
     });
 
     it('a refused leg retried under a new key and the same memo is ambiguous, with both candidates to act on; a new memo is not', async () => {
@@ -251,12 +251,12 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       opts.vendorStatus(port, 'key-leg-0001', 'Rejected'); // the probed persisted refusal
       const [refused] = await port.bookBatch([leg('key-leg-0001', { amount: money(5_000n, 'USD') })], chapterRef);
       expect(refused).toMatchObject({ status: 'refused', reasonCode: 'INSUFFICIENT_FUNDS' });
-      await port.bookBatch([leg('key-leg-0002', { memo: 'KC-key-leg-0001', amount: money(500n, 'USD') })], chapterRef);
-      const read = await port.readBack({ chapterRef, memo: 'KC-key-leg-0001' });
+      await port.bookBatch([leg('key-leg-0002', { memo: 'ZUZ-key-leg-0001', amount: money(500n, 'USD') })], chapterRef);
+      const read = await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001' });
       expect(read.status).toBe('ambiguous');
       if (read.status === 'ambiguous') expect(read.candidates.map((c) => c.status).sort()).toEqual(['booked', 'refused']);
-      await port.bookBatch([leg('key-leg-0003', { memo: 'KC-key-leg-0001-a2', amount: money(500n, 'USD') })], chapterRef);
-      expect(await port.readBack({ chapterRef, memo: 'KC-key-leg-0001-a2' })).toMatchObject({ status: 'found', result: { status: 'booked' } });
+      await port.bookBatch([leg('key-leg-0003', { memo: 'ZUZ-key-leg-0001-a2', amount: money(500n, 'USD') })], chapterRef);
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001-a2' })).toMatchObject({ status: 'found', result: { status: 'booked' } });
     });
 
     it('a request whose answer is lost is OUTCOME_UNKNOWN; its legs are found by memo and a resend of the same keys books nothing more', async () => {
@@ -291,7 +291,7 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       expect(rows).toHaveLength(6);
       expect(new Set(rows.map((r) => r.paymentRef)).size).toBe(6);
       expect(rows.slice(0, 5).map((r) => r.paymentRef)).toEqual(res.map((r) => r.paymentRef));
-      expect(rows[0]).toMatchObject({ status: 'sent', amount: money(100n, 'USD'), memo: 'KC-key-leg-0000', sourceAccountRef: chapterRef, destinationAccountRef: 'acct_m1' });
+      expect(rows[0]).toMatchObject({ status: 'sent', amount: money(100n, 'USD'), memo: 'ZUZ-key-leg-0000', sourceAccountRef: chapterRef, destinationAccountRef: 'acct_m1' });
       expect(rows[1]).toMatchObject({ sourceAccountRef: 'acct_m1', destinationAccountRef: chapterRef });
       expect(rows[5]).toMatchObject({ status: 'failed' });
       expect(rows[5]?.paymentRef).toBe(failed?.paymentRef);
@@ -315,7 +315,7 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       expect(rows.filter((r) => r.accountRef === chapterRef)).toHaveLength(5);
       expect(rows.find((r) => r.accountRef === 'acct_m1')).toMatchObject({ direction: 'credit', counterpartyAccountRef: chapterRef, amount: money(100n, 'USD') });
       expect(rows.find((r) => r.accountRef === chapterRef)).toMatchObject({ direction: 'debit', counterpartyAccountRef: 'acct_m1' });
-      expect(rows[0]?.description).toContain('KC-key-leg-');
+      expect(rows[0]?.description).toContain('ZUZ-key-leg-');
       expect(Object.keys(rows[0] ?? {})).not.toContain('paymentRef');
     });
 
@@ -323,9 +323,9 @@ export function mirrorContract<P extends MirrorPort>(name: string, make: () => P
       const port = await seeded();
       opts.outage(port, true);
       await expect(port.bookBatch([leg('key-leg-0001')], chapterRef)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
-      await expect(port.readBack({ chapterRef, memo: 'KC-key-leg-0001' })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      await expect(port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001' })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
       opts.outage(port, false);
-      expect(await port.readBack({ chapterRef, memo: 'KC-key-leg-0001' })).toEqual({ status: 'not_found' });
+      expect(await port.readBack({ chapterRef, memo: 'ZUZ-key-leg-0001' })).toEqual({ status: 'not_found' });
       expect(await bal(port)).toBe(10_000n);
     });
   });

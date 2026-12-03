@@ -8,9 +8,9 @@
 // the context, in the send's own answer. The recipient's profile (T-1101) is private and is never read here.
 import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice, type NotifySimulator } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { money } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice, type NotifySimulator } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -72,7 +72,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
   signingKey = await generateSigningKey();
-  const base = { db, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.kesher.example', clock: () => NOW };
+  const base = { db, registry: host.registry, market: 'IL' as const, signingKey, issuer: 'https://api.zuz.example', clock: () => NOW };
   // One app (a step-up token belongs to the process that issued it); the flag and the threshold are switched under it.
   const flags = new StaticFlags(undefined, { 'wallet.enabled': true, 'p2p.enabled': true });
   app = createApp({ ...base, flags: { isOn: (k) => (k === RECIPIENT_CONTEXT_FLAG ? contextFlag : flags.isOn(k)), keys: () => flags.keys() }, recipientContextThresholds: thresholds });

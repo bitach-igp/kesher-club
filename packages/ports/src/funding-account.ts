@@ -13,7 +13,7 @@
 // FundingStatementPort), so there is no registry capability, catalogue row or provider key. Personal data (name, email, mobile,
 // date of birth) is passed through and never logged or put in an error message; the date of birth is never returned. KYC images
 // are never stored.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 /**
  * The vendor's states of a wallet account, mapped directly from its Open, Frozen and Closed. Only `open` is usable: a caller

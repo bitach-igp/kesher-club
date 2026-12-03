@@ -11,8 +11,8 @@
 // card answers 422 and leaves the invite open for the funder to update their card.
 import { randomBytes } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
-import { DomainError, isUuidShape, toWire, uuidv7 } from '@kesher/domain';
-import type { BillingPort, NotifyPort, PaymentSheet } from '@kesher/ports';
+import { DomainError, isUuidShape, toWire, uuidv7 } from '@zuz/domain';
+import type { BillingPort, NotifyPort, PaymentSheet } from '@zuz/ports';
 import type { FeatureFlags } from './capabilities.ts';
 import { isPgError, PG, type Database } from '../db.ts';
 import { created, ok, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
@@ -24,7 +24,7 @@ import { iso } from '../dates.ts';
 
 export const INVITE_TTL_MS = 7 * 86_400_000;
 /** The member app's M04 reads the token from the query (T-0309); institution invites keep `invite?token=`. */
-export const JOIN_BASE_URL = 'https://app.kesher.example/join?token=';
+export const JOIN_BASE_URL = 'https://app.zuz.example/join?token=';
 const PHONE = /^\+[1-9]\d{7,14}$/;
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,24}$/i;
 
@@ -80,7 +80,7 @@ const view = (r: Row, now: Date): FunderInvite => ({
 });
 
 /** The billing customer's address when the funder gave none: the vendor needs one, and it is never mailed. */
-export const payerEmail = (partyId: string): string => `party:${partyId}@members.kesher.example`;
+export const payerEmail = (partyId: string): string => `party:${partyId}@members.zuz.example`;
 
 export interface FunderInviteDeps {
   db: Database;

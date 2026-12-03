@@ -2,7 +2,7 @@
 // or dismissed case reopens with the earlier decision kept under `payload.reopened`; an `investigating` one is left alone; the payload
 // holds ids and amounts only. Driven directly over PGlite; the end-to-end paths stay in loads.test.ts.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
+import { money, uuidv7 } from '@zuz/domain';
 import type { Transfer } from '../transfers/service.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { creditCase, creditCaseKey, openCreditCase, openReturnedCase, openUnknownLoadCase, reopenableCase, returnedCaseKey, unknownLoadKey, unknownLoadOpen } from './load-cases.ts';

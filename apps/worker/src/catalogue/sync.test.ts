@@ -1,9 +1,9 @@
 // TST-MKT-002: prices come from price rules (cost + margin, floor, .99 rounding), never
 // hard-coded. Given a cost change in the catalogue sync, the price updates at the next sync.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
-import { EsimSimulator, InsuranceSimulator, type EsimPackage, type EsimPort } from '@kesher/ports';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { money } from '@zuz/domain';
+import { EsimSimulator, InsuranceSimulator, type EsimPackage, type EsimPort } from '@zuz/ports';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { CatalogueSync } from './sync.ts';
 
 let db: TestDatabase;

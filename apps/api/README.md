@@ -25,7 +25,7 @@ binding is ADR-001 and changes nothing in the handlers.
 ## Commands
 
 ```
-pnpm --filter @kesher/api typecheck
-pnpm --filter @kesher/api test
-pnpm --filter @kesher/api start      # node:http on PORT; missing config crashes on boot
+pnpm --filter @zuz/api typecheck
+pnpm --filter @zuz/api test
+pnpm --filter @zuz/api start      # node:http on PORT; missing config crashes on boot
 ```

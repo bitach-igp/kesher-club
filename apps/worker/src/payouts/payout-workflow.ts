@@ -3,7 +3,7 @@
 // `runPayout` (apps/api/src/payouts/service.ts); this side hosts it for Temporal (ADR-002) and adds the
 // sweep that resumes payouts whose 24 h cooling-off ended or whose second approval landed, so a payout
 // never waits on a lost timer. Settlement and failure arrive by webhook and are applied by the API.
-import { runPayout, type PayoutInput, type PayoutRun, type PayoutService } from '@kesher/api/payouts/service';
+import { runPayout, type PayoutInput, type PayoutRun, type PayoutService } from '@zuz/api/payouts/service';
 
 export const SWEEP_CYCLE_MS = 60_000;
 

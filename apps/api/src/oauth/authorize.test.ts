@@ -5,7 +5,7 @@
 // on a private address is refused; with mcp.enabled off, everything here is 404.
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SimulatorHost } from '@kesher/simulators';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
@@ -17,7 +17,7 @@ let db: TestDatabase;
 let app: App;
 let off: App;
 const NOW = new Date('2026-11-10T09:00:00Z');
-const ISSUER = 'https://api.kesher.example';
+const ISSUER = 'https://api.zuz.example';
 const RESOURCE = `${ISSUER}/mcp`;
 const CLIENT = 'https://assistant.example/oauth/client.json';
 const PRIVATE = 'https://intranet.example/client.json';
@@ -40,7 +40,7 @@ const stored = async () => (await db.query<{ n: number }>('select count(*)::int 
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  const opts = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: ISSUER, clock: () => NOW, oauth: { consentUrl: 'https://app.kesher.example/connect' }, cimd: { resolve, fetch: fetchDoc } };
+  const opts = { db, registry: new SimulatorHost().registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: ISSUER, clock: () => NOW, oauth: { consentUrl: 'https://app.zuz.example/connect' }, cimd: { resolve, fetch: fetchDoc } };
   app = createApp({ ...opts, flags: new StaticFlags(undefined, { 'mcp.enabled': true }) });
   off = createApp({ ...opts, identity: app.services.identity, flags: new StaticFlags(undefined, { 'mcp.enabled': false }) });
 }, 60_000);
@@ -60,7 +60,7 @@ describe('TST-AGT-010: the authorization request (T-1014)', () => {
     const r = await ask();
     expect(r.status).toBe(302);
     const to = location(r);
-    expect(`${to.origin}${to.pathname}`).toMatch(/^https:\/\/app\.kesher\.example\/connect\/[0-9a-f-]{36}$/);
+    expect(`${to.origin}${to.pathname}`).toMatch(/^https:\/\/app\.zuz\.example\/connect\/[0-9a-f-]{36}$/);
     const row = (await db.query<{ client_id: string; redirect_uri: string; scopes: string[]; state: string; code_challenge: string; resource: string; status: string; expires_at: Date }>('select * from agent.authorization_request where id = $1', [to.pathname.split('/').pop()])).rows[0]!;
     expect(row).toMatchObject({ client_id: CLIENT, redirect_uri: REDIRECT, scopes: ['balances:read', 'transactions:read'], state: 'xyz-123', code_challenge: challenge, resource: RESOURCE, status: 'pending' });
     expect(new Date(row.expires_at).getTime() - NOW.getTime()).toBe(10 * 60_000);

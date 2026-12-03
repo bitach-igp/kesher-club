@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { billMembers, byStudent, checkBill, decodeExport, hasBom, isZip, shiftMonth, totalsMatch, type BillDeps, type BillDraft, type Collections } from './collections.ts';
 
 const ils = (minor: string) => ({ minor, currency: 'ILS' as const });
-const receipt = (n: number, memberName: string, minor: string) => ({ receiptNumber: `KC-202611-${n}`, feeItemId: `f${n}`, institutionId: 'i', institutionName: 'Yeshiva', memberPartyId: `p-${memberName}`, description: 'Tuition', amount: ils(minor), paidAt: '2026-11-03T09:00:00Z', journalId: `j${n}`, memberName });
+const receipt = (n: number, memberName: string, minor: string) => ({ receiptNumber: `ZUZ-202611-${n}`, feeItemId: `f${n}`, institutionId: 'i', institutionName: 'Yeshiva', memberPartyId: `p-${memberName}`, description: 'Tuition', amount: ils(minor), paidAt: '2026-11-03T09:00:00Z', journalId: `j${n}`, memberName });
 const owed = (id: string, memberName: string, minor: string) => ({ feeItemId: id, memberName, description: 'Lab fee', amount: ils(minor), dueAt: '2026-11-30' });
 
 const month: Collections = {
@@ -29,9 +29,9 @@ describe('I08 collections (T-0611)', () => {
 
   it('one row per student: what they owe and what they paid this month, with the receipts, owing first', () => {
     expect(byStudent(month)).toEqual([
-      { memberName: 'Noa Example', currency: 'ILS', owed: 500_000n, paid: 9_007_199_254_752_993n, receipts: ['KC-202611-1', 'KC-202611-2'] },
+      { memberName: 'Noa Example', currency: 'ILS', owed: 500_000n, paid: 9_007_199_254_752_993n, receipts: ['ZUZ-202611-1', 'ZUZ-202611-2'] },
       { memberName: 'Maya Example', currency: 'ILS', owed: 4_500n, paid: 0n, receipts: [] },
-      { memberName: 'Eli Example', currency: 'ILS', owed: 0n, paid: 3_000n, receipts: ['KC-202611-3'] },
+      { memberName: 'Eli Example', currency: 'ILS', owed: 0n, paid: 3_000n, receipts: ['ZUZ-202611-3'] },
     ]);
   });
 

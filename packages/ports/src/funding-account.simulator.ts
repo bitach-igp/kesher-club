@@ -4,8 +4,8 @@
 // vendor. Each key is bound to a hash of its input and personal data is kept only as hashes, never in clear or in an error.
 // Controls (the vendor's side, for tests): credit, debit, setHold, setChecking, setStatus. Nothing here logs.
 import { createHash } from 'node:crypto';
-import { money } from '@kesher/domain';
-import type { Money } from '@kesher/domain';
+import { money } from '@zuz/domain';
+import type { Money } from '@zuz/domain';
 import { type Clock, fixedClock, Sequence } from './base.ts';
 import {
   FundingAccountError,

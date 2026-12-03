@@ -1,6 +1,6 @@
 // Process configuration for the API and the worker (T-0020, constitution art. 6). Both build their
 // services through createApp, so they share one shape; the API adds its port. The base shape from
-// @kesher/domain brings APP_ENV, DATABASE_URL, TEMPORAL_ADDRESS and PROVIDER_MODE_DEFAULT, and no longer
+// @zuz/domain brings APP_ENV, DATABASE_URL, TEMPORAL_ADDRESS and PROVIDER_MODE_DEFAULT, and no longer
 // refuses simulators in prod (T-0043): `simulatorFlagViolations` below does, per port. Key names are the ones Terraform passes (T-0025); the database password
 // may arrive separately as PGPASSWORD, which node-postgres reads when DATABASE_URL carries none.
 // PROVIDER_MODE_DEFAULT is `sim` or `sandbox` (T-0040). It only labels the environment: which vendor backs a port is chosen per
@@ -9,7 +9,7 @@
 // credentials, which are an all-there-or-refused set. A PROVIDER_* key the table does not list is NOT refused: Terraform injects
 // PROVIDER_WEBHOOK_SECRETS as an ECS secret that no code reads yet, and refusing it would stop the boot.
 // `loadConfig` throws ConfigError naming every missing or invalid key; secrets never print.
-import { ConfigError, defineConfig, loadConfig, secret, Secret, type Config } from '@kesher/domain';
+import { ConfigError, defineConfig, loadConfig, secret, Secret, type Config } from '@zuz/domain';
 import { createPrivateKey } from 'node:crypto';
 import type { JWK } from 'jose';
 import { z } from 'zod';
@@ -374,7 +374,7 @@ const shared = {
    * environment values, so each is refused past MAX_TEMPLATE_MAP_BYTES; the configuration-set keys are optional (T-1154 wants them).
    */
   SES_REGION: awsRegion().optional(),
-  /** The verified sender: `club@example.org` or `Kesher <club@example.org>`. No line break, so it cannot become a second header. */
+  /** The verified sender: `club@example.org` or `Zuz <club@example.org>`. No line break, so it cannot become a second header. */
   SES_FROM: z.string().regex(SES_FROM_PATTERN, 'must be an email address, or "Name <address>"').optional(),
   SES_CONFIGURATION_SET: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'must be a configuration set name (letters, digits, - and _)').optional(),
   /** Our template name to `{ "en": { subject, html, text? }, "he": { … } }`. */
@@ -407,7 +407,7 @@ const shared = {
   JWT_SIGNING_KID: z.string().min(1),
   TOKEN_ISSUER: z.string().url(),
   /** Where the member app is served on the web (T-1014): an assistant's consent request opens {MEMBER_APP_URL}/connect/{id}.
-   *  Unset, it opens the native app's kesher://connect link. */
+   *  Unset, it opens the native app's zuz://connect link. */
   MEMBER_APP_URL: z.string().url().optional(),
   /** The one web origin allowed to read the public request-link preview from a browser (T-1109): an https origin with no path, query,
    *  credentials or wildcard, spelled exactly as a browser sends it in `Origin`. Unset, the preview sends no CORS header at all. */

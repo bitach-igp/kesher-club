@@ -10,7 +10,7 @@
 // An open sanctions match (T-0624, REQ-INS-013) suspends payouts and credit draws on top of that, whatever the
 // status, until compliance disposes of it. The institution's own money keeps flowing to its members:
 // deposits and allowances within the balance stay open.
-import { DomainError } from '@kesher/domain';
+import { DomainError } from '@zuz/domain';
 import type { SqlClient } from '../db.ts';
 import type { InstitutionKyb, KybStatus } from './kyb.ts';
 

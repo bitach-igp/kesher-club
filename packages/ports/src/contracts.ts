@@ -1,4 +1,4 @@
-// Contract suites, exported on their own subpath (`@kesher/ports/contracts`) because they import
+// Contract suites, exported on their own subpath (`@zuz/ports/contracts`) because they import
 // vitest: application code never loads this file; adapter test files do.
 export * from './auth.contract.ts';
 export * from './federated-idp.contract.ts';

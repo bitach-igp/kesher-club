@@ -90,7 +90,7 @@ describe('build configuration (T-0048)', () => {
     expect(loadBuildConfig(GOOD, ok).stripeApplePayFile).toBeUndefined();
     expect(loadBuildConfig({ ...GOOD, STRIPE_APPLE_PAY_DOMAIN_FILE: '   ' }, ok).stripeApplePayFile).toBeUndefined();
     expect(() => loadBuildConfig({ ...GOOD, STRIPE_APPLE_PAY_DOMAIN_FILE: '/nonexistent/file' }, ok)).toThrow(/cannot be read/);
-    const file = path.join(mkdtempSync(path.join(tmpdir(), 'kesher-web-')), 'blob');
+    const file = path.join(mkdtempSync(path.join(tmpdir(), 'zuz-web-')), 'blob');
     writeFileSync(file, 'opaque-domain-association-blob');
     expect(loadBuildConfig({ ...GOOD, STRIPE_APPLE_PAY_DOMAIN_FILE: file }, ok).stripeApplePayFile).toBe('opaque-domain-association-blob');
     writeFileSync(file, '  \n');
@@ -112,7 +112,7 @@ describe('build configuration (T-0048)', () => {
     });
 
     it('with the file it is generated and served byte for byte', async () => {
-      const file = path.join(mkdtempSync(path.join(tmpdir(), 'kesher-web-')), 'blob');
+      const file = path.join(mkdtempSync(path.join(tmpdir(), 'zuz-web-')), 'blob');
       writeFileSync(file, 'opaque-domain-association-blob\n');
       stub({ STRIPE_APPLE_PAY_DOMAIN_FILE: file });
       expect(files()).toEqual(['apple-app-site-association', 'assetlinks.json', 'apple-developer-merchantid-domain-association']);

@@ -1,7 +1,7 @@
 // IlPayInitPort simulator. Fixtures: bankCode "000" -> PROVIDER_UNAVAILABLE; reference starting
 // "REJECT" is rejected at the bank callback. Initiations expire after 15 minutes.
 import { addMs, type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 import { IlPayInitError, type IlPayInitPort, type PayInitiation, type PayInitStatus } from './il-payinit.ts';
 
 export class IlPayInitSimulator implements IlPayInitPort {
@@ -22,7 +22,7 @@ export class IlPayInitSimulator implements IlPayInitPort {
     if (!/^https:\/\//.test(input.returnUrl)) throw new IlPayInitError('VALIDATION_FAILED', 'returnUrl must be https');
     return this.idem.run(key, async () => {
       const paymentId = this.ids.next();
-      const p = { paymentId, amount: input.amount, status: 'redirect' as const, redirectUrl: `https://bank.sim.kesher.example/authorise/${paymentId}`, expiresAt: addMs(this.clock.now(), 15 * 60_000).toISOString(), reference: input.reference };
+      const p = { paymentId, amount: input.amount, status: 'redirect' as const, redirectUrl: `https://bank.sim.zuz.example/authorise/${paymentId}`, expiresAt: addMs(this.clock.now(), 15 * 60_000).toISOString(), reference: input.reference };
       this.payments.set(paymentId, p);
       const { reference: _r, ...out } = p;
       return out;

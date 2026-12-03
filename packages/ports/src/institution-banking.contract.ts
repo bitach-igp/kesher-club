@@ -12,7 +12,7 @@
 // - verifies a webhook batch (a bad signature or body is a rejection, not an exception) and surfaces outages as
 //   PROVIDER_UNAVAILABLE.
 import { describe, expect, it } from 'vitest';
-import { money } from '@kesher/domain';
+import { money } from '@zuz/domain';
 import { type Holder, InstitutionBankingError, type InstitutionBankingPort } from './institution-banking.ts';
 
 export interface InstitutionBankingContractOptions<P extends InstitutionBankingPort> {
@@ -80,12 +80,12 @@ export function institutionBankingContract<P extends InstitutionBankingPort>(nam
       const entityRef = await approved(port);
       await expect(port.createCollection({ entityRef, title: 'Trip', amount: money(10_000n, 'ILS'), idempotencyKey: 'key-col-00001' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
       await expect(port.quoteAch({ entityRef, amount: money(10_000n, 'ILS') })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-      const send = (addenda: string, minor = 10_000n, currency: 'USD' | 'ILS' = 'USD') => port.sendAch({ entityRef, counterpartyRef: 'cp_kesher', amount: money(minor, currency), addenda, idempotencyKey: `key-ach-${addenda.length}-${currency}` });
+      const send = (addenda: string, minor = 10_000n, currency: 'USD' | 'ILS' = 'USD') => port.sendAch({ entityRef, counterpartyRef: 'cp_zuz', amount: money(minor, currency), addenda, idempotencyKey: `key-ach-${addenda.length}-${currency}` });
       await opts.fund(port, entityRef, 100_000n);
-      await expect(send('KC-7M4QX2HD', 10_000n, 'ILS')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      await expect(send('ZUZ-7M4QX2HD', 10_000n, 'ILS')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
       await expect(send('x'.repeat(81))).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-      await expect(send('KC-שלום')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-      await expect(send('KC-7M4QX2HD', 0n)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      await expect(send('ZUZ-שלום')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      await expect(send('ZUZ-7M4QX2HD', 0n)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
       await expect(send('x'.repeat(80))).resolves.toMatchObject({ paymentRef: expect.any(String) });
     });
 
@@ -120,7 +120,7 @@ export function institutionBankingContract<P extends InstitutionBankingPort>(nam
       const q = await port.quoteAch({ entityRef, amount: money(120_000n, 'USD') });
       expect(q.fee.currency).toBe('USD');
       if (q.arrivesOn !== undefined) expect(q.arrivesOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-      const input = { entityRef, counterpartyRef: 'cp_kesher', amount: money(120_000n, 'USD'), addenda: 'KC-7M4QX2HD', idempotencyKey: 'key-ach-00001' };
+      const input = { entityRef, counterpartyRef: 'cp_zuz', amount: money(120_000n, 'USD'), addenda: 'ZUZ-7M4QX2HD', idempotencyKey: 'key-ach-00001' };
       const a = await port.sendAch(input);
       expect(await port.sendAch(input)).toEqual(a);
       await expect(port.sendAch({ ...input, amount: money(1n, 'USD') })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
@@ -172,7 +172,7 @@ export function institutionBankingContract<P extends InstitutionBankingPort>(nam
       const entityRef = await approved(port);
       await opts.fund(port, entityRef, 500_000n);
       const sub = await port.createSubAccount({ entityRef, institutionId: '0190a0a0-0000-7000-8000-000000000101', idempotencyKey: 'key-sub-00001' });
-      const book = (minor: bigint, key: string, memo = 'KC-7M4QX2HD', currency: 'USD' | 'ILS' = 'USD') => port.bookTransfer({ fromRef: entityRef, toRef: sub.subAccountRef, amount: money(minor, currency), memo, idempotencyKey: key });
+      const book = (minor: bigint, key: string, memo = 'ZUZ-7M4QX2HD', currency: 'USD' | 'ILS' = 'USD') => port.bookTransfer({ fromRef: entityRef, toRef: sub.subAccountRef, amount: money(minor, currency), memo, idempotencyKey: key });
       if (!sub.hasOwnAccountNumber) {
         await expect(book(120_000n, 'key-book-0001')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
         await expect(port.account(sub.subAccountRef)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
@@ -184,9 +184,9 @@ export function institutionBankingContract<P extends InstitutionBankingPort>(nam
       expect((await port.account(sub.subAccountRef)).balance).toEqual(money(120_000n, 'USD'));
       expect((await port.account(entityRef)).balance).toEqual(money(380_000n, 'USD'));
       await expect(book(380_001n, 'key-book-0002')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-      await expect(book(1n, 'key-book-0003', 'KC-שלום')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-      await expect(book(1n, 'key-book-0004', 'KC-7M4QX2HD', 'ILS')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
-      await expect(port.bookTransfer({ fromRef: entityRef, toRef: entityRef, amount: money(1n, 'USD'), memo: 'KC-7M4QX2HD', idempotencyKey: 'key-book-0005' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      await expect(book(1n, 'key-book-0003', 'ZUZ-שלום')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      await expect(book(1n, 'key-book-0004', 'ZUZ-7M4QX2HD', 'ILS')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      await expect(port.bookTransfer({ fromRef: entityRef, toRef: entityRef, amount: money(1n, 'USD'), memo: 'ZUZ-7M4QX2HD', idempotencyKey: 'key-book-0005' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
       expect((await port.account(entityRef)).balance).toEqual(money(380_000n, 'USD'));
     });
 

@@ -17,7 +17,7 @@
 // a proposal or approval dated before an already scheduled version of the same document is therefore refused.
 // Texts are plain text, never markup. Limits count code points.
 import { createHash } from 'node:crypto';
-import { DomainError, isUuidShape, uuidv7 } from '@kesher/domain';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import { requireStaff } from '../admin/staff-token.ts';
 import { ApprovalService, type ApprovalRequest, type Approver } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';

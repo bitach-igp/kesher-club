@@ -15,8 +15,8 @@ variable "member_accounts" {
     email = string
   }))
   default = {
-    staging = { name = "club-staging", email = "aws+club-staging@kesher.example" }
-    prod    = { name = "club-prod", email = "aws+club-prod@kesher.example" }
+    staging = { name = "club-staging", email = "aws+club-staging@zuz.example" }
+    prod    = { name = "club-prod", email = "aws+club-prod@zuz.example" }
   }
 
   # AWS sends each new account's root sign-in to this address. The defaults are placeholders on a reserved domain nobody owns.
@@ -29,7 +29,7 @@ variable "member_accounts" {
 variable "root_domain" {
   description = "Public hosted zone managed in club-shared. Pass the real domain: the .example placeholder is refused."
   type        = string
-  default     = "kesher.example"
+  default     = "zuz.example"
 
   validation {
     condition     = !endswith(lower(var.root_domain), ".example")

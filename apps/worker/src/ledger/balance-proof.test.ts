@@ -1,10 +1,10 @@
 // T-0203: balance materialisation + nightly proof (ledger invariant 2). account_balance must
 // equal the sum of postings for every account; a drift opens an ops case and never self-heals.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { AccountService } from '@kesher/api/ledger/accounts';
-import { PostgresLedger } from '@kesher/api/ledger/post';
-import { createTestDatabase, type TestDatabase } from '@kesher/api/test-db';
+import { uuidv7 } from '@zuz/domain';
+import { AccountService } from '@zuz/api/ledger/accounts';
+import { PostgresLedger } from '@zuz/api/ledger/post';
+import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { BalanceProof, rebuildBalanceCache } from './balance-proof.ts';
 
 let db: TestDatabase;

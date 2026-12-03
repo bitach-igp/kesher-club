@@ -2,7 +2,7 @@
 // The capture itself runs in the card partner's SDK with the one-time client token; nothing from it
 // is shown or stored here.
 import { useEffect, useMemo, type ReactElement } from 'react';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Banner, Button, Card, EmptyState, ListRow, Screen, Skeleton, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';

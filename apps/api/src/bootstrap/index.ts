@@ -1,6 +1,6 @@
 // One-off production bootstrap (T-0046):
 //   node --experimental-strip-types apps/api/src/bootstrap/index.ts --admin-email <addr>
-//   pnpm --filter @kesher/api bootstrap --admin-email <addr>
+//   pnpm --filter @zuz/api bootstrap --admin-email <addr>
 // Reads APP_ENV and DATABASE_URL (PGPASSWORD when the URL carries no password) like the API and crashes when either is missing.
 // Prints what it created and what already existed, one JSON line per fact; never a secret, never an unmasked address, and never
 // an argument's value (a stray address on the command line must not reach the log).

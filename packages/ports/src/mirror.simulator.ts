@@ -19,7 +19,7 @@
 // NOT_FOUND for an account the vendor does not know, ACCOUNT_UNAVAILABLE when either side is frozen or closed, and
 // VALIDATION_ERROR for a memo over 80 printable ASCII characters (the vendor never saw it: not stored, nothing to read back).
 // Only a persisted refusal is kept as a failed payment; a replay of a key that was refused before persistence is decided afresh.
-import { type Money, money } from '@kesher/domain';
+import { type Money, money } from '@zuz/domain';
 import { type Clock, fixedClock, Sequence } from './base.ts';
 import {
   type MirrorAccountStatus,

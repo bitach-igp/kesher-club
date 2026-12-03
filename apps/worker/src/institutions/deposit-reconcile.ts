@@ -1,11 +1,11 @@
-// Daily deposit reconciliation (T-0618, REQ-INS-007): Kesher's bank statement for yesterday (Israel time) against
+// Daily deposit reconciliation (T-0618, REQ-INS-007): Zuz's bank statement for yesterday (Israel time) against
 // the institution deposits. Every credit on the statement is applied as its notification would have been, so a
 // notification that never came still posts, once, or opens its suspense case (the deposits service decides). Every
 // deposit recorded for that day that the statement does not show opens a `deposit_not_on_statement` case: a typo,
 // or money that never came. Runs only while the bank feed is on; a bank outage fails the run, and the daily
 // scheduler retries it on its next tick because nothing was recorded.
-import type { InstitutionDeposits } from '@kesher/api/institutions/deposits';
-import type { BankPort } from '@kesher/ports';
+import type { InstitutionDeposits } from '@zuz/api/institutions/deposits';
+import type { BankPort } from '@zuz/ports';
 import { israelClock } from '../scheduler.ts';
 
 export interface DepositReconcileReport {

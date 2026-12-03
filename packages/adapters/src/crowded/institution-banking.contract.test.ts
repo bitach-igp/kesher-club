@@ -3,12 +3,12 @@
 // mode in its docs, so the pooled setup is not run here. A real-sandbox run needs a human to approve the bank
 // application, so sandbox.test.ts is a read-only smoke test (skipped without CROWDED_SANDBOX_TOKEN).
 import { describe, expect, it, vi } from 'vitest';
-import { money } from '@kesher/domain';
-import { institutionBankingContract } from '@kesher/ports/contracts';
+import { money } from '@zuz/domain';
+import { institutionBankingContract } from '@zuz/ports/contracts';
 import { CrowdedClient, redact } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';
 import { CrowdedInstitutionBankingAdapter, InMemoryKeyLedger, type CrowdedInstitutionBankingOptions, type KeyLedger } from './institution-banking.ts';
-import { InstitutionBankingError } from '@kesher/ports';
+import { InstitutionBankingError } from '@zuz/ports';
 
 const TOKEN = 'crowded_test_token_not_a_secret';
 const BASE = 'https://sandbox.fake.invalid/api/v1';
@@ -20,8 +20,8 @@ function harness(extra: Partial<CrowdedInstitutionBankingOptions> = {}, token = 
   const adapter = new CrowdedInstitutionBankingAdapter({
     client: new CrowdedClient({ baseUrl: BASE, token, fetch: fake.fetch, onAuthFailure: onAuth }),
     ledger: new InMemoryKeyLedger(),
-    subAccountEmail: 'ops@kesher.example',
-    collectionCounterpartyRef: 'cp_kesher',
+    subAccountEmail: 'ops@zuz.example',
+    collectionCounterpartyRef: 'cp_zuz',
     payer: { ip: '203.0.113.9', consented: true },
     verifyWebhookSignature: verify,
     ...extra,
@@ -136,7 +136,7 @@ describe('CrowdedInstitutionBankingAdapter over the fake', () => {
     const h = harness();
     const entityRef = await approvedEntity(h);
     h.fake.fund(entityRef, 100_000n);
-    await expect(h.adapter.sendAch({ entityRef, counterpartyRef: 'ach_rejected_201_kesher', amount: money(10_000n, 'USD'), addenda: 'KC-7M4QX2HD', idempotencyKey: 'key-ach-00001' })).rejects.toMatchObject({ code: 'REJECTED' });
+    await expect(h.adapter.sendAch({ entityRef, counterpartyRef: 'ach_rejected_201_zuz', amount: money(10_000n, 'USD'), addenda: 'ZUZ-7M4QX2HD', idempotencyKey: 'key-ach-00001' })).rejects.toMatchObject({ code: 'REJECTED' });
   });
 
   it('never returns the account number: last four only, and nothing is logged', async () => {
@@ -212,7 +212,7 @@ describe('CrowdedInstitutionBankingAdapter over the fake', () => {
     h.fake.decide(platform.entityRef);
     h.fake.fund(platform.entityRef, 500_000n);
     const sub = await h.adapter.createSubAccount({ entityRef: platform.entityRef, institutionId: '0190a0a0-0000-7000-8000-000000000101', idempotencyKey: 'key-sub-00001' });
-    const book = (fromRef: string, toRef: string, key: string) => h.adapter.bookTransfer({ fromRef, toRef, amount: money(1_000n, 'USD'), memo: 'KC-7M4QX2HD', idempotencyKey: key });
+    const book = (fromRef: string, toRef: string, key: string) => h.adapter.bookTransfer({ fromRef, toRef, amount: money(1_000n, 'USD'), memo: 'ZUZ-7M4QX2HD', idempotencyKey: key });
     await expect(book(sub.subAccountRef, platform.entityRef, 'key-book-0001')).rejects.toBeInstanceOf(Error);
     await book(platform.entityRef, sub.subAccountRef, 'key-book-0002');
     expect(h.fake.calls.filter((c) => c.path.endsWith('/subaccounts/fund'))).toHaveLength(1);
@@ -227,7 +227,7 @@ describe('idempotency keys on the wire (T-0734)', () => {
     h.fake.decide(platform.entityRef);
     h.fake.fund(platform.entityRef, 500_000n);
     const sub = await h.adapter.createSubAccount({ entityRef: platform.entityRef, institutionId: '0190a0a0-0000-7000-8000-000000000101', idempotencyKey: 'key-sub-00734' });
-    await h.adapter.bookTransfer({ fromRef: platform.entityRef, toRef: sub.subAccountRef, amount: money(1_000n, 'USD'), memo: 'KC-7M4QX2HD', idempotencyKey: 'key-book-00734' });
+    await h.adapter.bookTransfer({ fromRef: platform.entityRef, toRef: sub.subAccountRef, amount: money(1_000n, 'USD'), memo: 'ZUZ-7M4QX2HD', idempotencyKey: 'key-book-00734' });
     await expect(h.adapter.sendAch(ach(platform.entityRef, 'key-ach-00734'))).resolves.toMatchObject({ status: expect.any(String) });
     const body = (c: { body: unknown }) => (c.body as { data: unknown }).data;
     const sent = h.fake.calls.filter((c) => c.method === 'POST').map((c) => {
@@ -248,7 +248,7 @@ describe('idempotency keys on the wire (T-0734)', () => {
       const r = await h.fake.fetch(`${BASE}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ data }) });
       return { status: r.status, body: (await r.json()) as { message: string; type: string } };
     };
-    const pay = await post(`/chapters/${platform.entityRef}/payments`, { type: 'achCounterparty', payments: [{ counterpartyId: 'cp_kesher', amount: Number(10_000n), description: 'KESHER', addenda: 'KC-7M4QX2HD', sameDay: false, applyFee: true, idempotencyKey: v5 }] });
+    const pay = await post(`/chapters/${platform.entityRef}/payments`, { type: 'achCounterparty', payments: [{ counterpartyId: 'cp_zuz', amount: Number(10_000n), description: 'ZUZ', addenda: 'ZUZ-7M4QX2HD', sameDay: false, applyFee: true, idempotencyKey: v5 }] });
     expect(pay).toMatchObject({ status: 400, body: { type: 'ValidationError', message: 'Idempotency key must be a valid UUID v4' } });
     const sub = await post(`/chapters/${platform.entityRef}/subaccounts`, { name: 'x', email: 'a@b.example', idempotencyKey: v5 });
     expect(sub).toMatchObject({ status: 400, body: { type: 'ValidationError' } });
@@ -264,13 +264,13 @@ function restarted(h: Harness, hook?: (url: string, init: RequestInit | undefine
   return new CrowdedInstitutionBankingAdapter({
     client: new CrowdedClient({ baseUrl: BASE, token: TOKEN, fetch }),
     ledger: new InMemoryKeyLedger(),
-    subAccountEmail: 'ops@kesher.example',
-    collectionCounterpartyRef: 'cp_kesher',
+    subAccountEmail: 'ops@zuz.example',
+    collectionCounterpartyRef: 'cp_zuz',
     ...extra,
   });
 }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
-const ach = (entityRef: string, key = 'key-ach-00001', minor = 10_000n) => ({ entityRef, counterpartyRef: 'cp_kesher', amount: money(minor, 'USD'), addenda: 'KC-7M4QX2HD', idempotencyKey: key });
+const ach = (entityRef: string, key = 'key-ach-00001', minor = 10_000n) => ({ entityRef, counterpartyRef: 'cp_zuz', amount: money(minor, 'USD'), addenda: 'ZUZ-7M4QX2HD', idempotencyKey: key });
 const paid = async (h: Harness, entityRef: string) => {
   const { collectionRef } = await h.adapter.createCollection({ entityRef, title: 'Trip', amount: money(45_000n, 'USD'), idempotencyKey: 'key-col-00001' });
   const { intentRef } = await h.adapter.createPaymentPage({ collectionRef, funder: { name: 'Dana Levi', email: 'dana@example.com', mobile: '+12125550123' }, idempotencyKey: 'key-page-0001' });
@@ -436,7 +436,7 @@ describe('hardening', () => {
       const { subAccountRef } = await h.adapter.createSubAccount({ entityRef, institutionId: 'inst-0001', idempotencyKey: 'key-sub-00001' });
       let seen = 0;
       const b = restarted(h, (url, init) => (init?.method === 'POST' && url.endsWith('/subaccounts/fund') ? (seen++, json(409, { message: 'dup', code: 'DUPLICATE_REQUEST' })) : undefined), { sleep: s.sleep });
-      await expect(b.bookTransfer({ fromRef: entityRef, toRef: subAccountRef, amount: money(5_000n, 'USD'), memo: 'KC-1', idempotencyKey: 'key-book-0409' })).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN' });
+      await expect(b.bookTransfer({ fromRef: entityRef, toRef: subAccountRef, amount: money(5_000n, 'USD'), memo: 'ZUZ-1', idempotencyKey: 'key-book-0409' })).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN' });
       expect(seen).toBe(1);
       expect(s.waits).toEqual([]);
     });
@@ -466,7 +466,7 @@ describe('hardening', () => {
     h.fake.decide(platform.entityRef);
     h.fake.fund(platform.entityRef, 500_000n);
     const sub = await h.adapter.createSubAccount({ entityRef: platform.entityRef, institutionId: '0190a0a0-0000-7000-8000-000000000101', idempotencyKey: 'key-sub-00001' });
-    const move = { fromRef: platform.entityRef, toRef: sub.subAccountRef, amount: money(1_000n, 'USD'), memo: 'KC-7M4QX2HD' };
+    const move = { fromRef: platform.entityRef, toRef: sub.subAccountRef, amount: money(1_000n, 'USD'), memo: 'ZUZ-7M4QX2HD' };
     const fund = (url: string, init: RequestInit | undefined) => init?.method === 'POST' && url.endsWith('/subaccounts/fund');
     await expect(restarted(h, (u, i) => (fund(u, i) ? json(200, { data: {} }) : undefined)).bookTransfer({ ...move, idempotencyKey: 'key-book-0001' })).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN' });
     await expect(restarted(h, (u, i) => (fund(u, i) ? json(200, { data: [{ id: 'x', status: 'failed', error: 'no' }] }) : undefined)).bookTransfer({ ...move, idempotencyKey: 'key-book-0002' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
@@ -574,7 +574,7 @@ describe('createSubAccount looks a sub-account up by name (T-0696)', () => {
   it('the live shape: the same key twice at the fake answers 500, and the list finds a sub-account by search', async () => {
     const h = harness();
     const entityRef = await platformEntity(h);
-    const body = { data: { name: NAME, email: 'ops@kesher.example', idempotencyKey: '0190a0a0-0000-4000-8000-0000000000aa' } };
+    const body = { data: { name: NAME, email: 'ops@zuz.example', idempotencyKey: '0190a0a0-0000-4000-8000-0000000000aa' } };
     const post = () => h.fake.fetch(`${BASE}/chapters/${entityRef}/subaccounts`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });
     expect((await post()).status).toBe(201);
     expect((await post()).status).toBe(500);

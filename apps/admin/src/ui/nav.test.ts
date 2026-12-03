@@ -70,7 +70,7 @@ describe('the pages do not rely on the navigation for security (T-1139)', () => 
     const { privateKey } = await generateKeyPair('ES256', { extractable: true });
     const signer = await staffSigner(await exportJWK(privateKey), 'admin-1');
     const fetchImpl: typeof globalThis.fetch = async () => Response.json({ type: 'about:blank', title: 'Forbidden', status: 403, code: 'FORBIDDEN', detail: 'Needs one of: compliance' }, { status: 403, headers: { 'content-type': 'application/problem+json' } });
-    return httpAdminData({ apis: { IL: 'https://api-il.kesher.example/v1', US: 'https://api-us.kesher.example/v1' }, signer, actor: async () => ({ subject: 'zvi', roles: ['support'] }), fetch: fetchImpl });
+    return httpAdminData({ apis: { IL: 'https://api-il.zuz.example/v1', US: 'https://api-us.zuz.example/v1' }, signer, actor: async () => ({ subject: 'zvi', roles: ['support'] }), fetch: fetchImpl });
   };
 
   it('a staff member without the role gets FORBIDDEN from the qualification and referral calls, never rows', async () => {
@@ -94,7 +94,7 @@ describe('admin shell styles (T-0677)', () => {
   it('the layout builds no stylesheet and has no colour literal; it imports the token variables, the stylesheet and the area list', () => {
     expect(layout).not.toMatch(/<style\b/);
     expect(layout).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
-    expect(layout).toMatch(/import '@kesher\/tokens\/css';/);
+    expect(layout).toMatch(/import '@zuz\/tokens\/css';/);
     expect(layout).toMatch(/import '\.\/styles\.css';/);
     expect(layout).toMatch(/from '\.\.\/src\/ui\/nav\.ts'/);
     // T-1139: the shell shows only the areas the signed-in staff member's roles allow.

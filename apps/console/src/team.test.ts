@@ -2,7 +2,7 @@
 // an admin cannot approve their own request; removal asks once to confirm; a retry keeps its key; the invite draft
 // needs a role and exactly one address; 403 reads as a sentence; the last admin stays.
 import { describe, expect, it } from 'vitest';
-import type { Schemas } from '@kesher/sdk';
+import type { Schemas } from '@zuz/sdk';
 import { COPY } from './i18n.ts';
 import {
   attemptFor,

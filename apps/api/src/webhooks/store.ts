@@ -5,8 +5,8 @@
 // A delivery whose signature fails claims nothing (T-0207, REQ-LED-005): it is kept for forensics in
 // ops.inbound_rejected, keyed by an id of ours, never by the provider's event id. Were it stored here, a forged
 // delivery that arrived first would hold the genuine event's key and get the genuine delivery refused for good.
-import { guarded, stdoutMetrics, uuidv7, webhookRejectReason, type Metrics } from '@kesher/domain';
-import type { Market } from '@kesher/ports';
+import { guarded, stdoutMetrics, uuidv7, webhookRejectReason, type Metrics } from '@zuz/domain';
+import type { Market } from '@zuz/ports';
 import { isPgError, PG, type Database } from '../db.ts';
 
 export interface InboundEvent {

@@ -26,7 +26,7 @@
 // - Personal data is passed through and never persisted in clear: the KeyLedger holds only HMAC-SHA256 values under `hmacKey`, the party
 //   id and vendor ids. The account number and routing number are never read into anything returned, logged or thrown. Errors carry fixed
 //   text; Crowded's own message (which can echo what we sent) is never passed on. Crowded's text is untrusted data.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 import {
   MemberSubAccountError,
   type EnsuredSubAccount,
@@ -37,7 +37,7 @@ import {
   type MemberSubAccountView,
   type SubAccountOwner,
   type SubAccountOwnerStatus,
-} from '@kesher/ports';
+} from '@zuz/ports';
 import { CrowdedApiError, CrowdedTransportError, type CrowdedClient } from './client.ts';
 import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
 import { E164, EMAIL, fromCents, isRecord, low, macOf, parseSubAccountRef, str, subAccountRef, text, USD, uuidFromKey, validDate } from './map.ts';

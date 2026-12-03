@@ -4,8 +4,8 @@
 // filter narrows the list. 60 members sharing one name page 50 then the rest, with no repeats. Every row's keys are
 // pinned: nothing about spending. Another institution's staff get 404; a cursor the API never gave, 422.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -31,7 +31,7 @@ async function card(party: string, status: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Other', 'IL')`, [OHR, OTHER]);
   const roster: [string, string][] = [['Avi', 'active'], ['Bina', 'active'], ['Chana', 'active'], ['Dov', 'active'], ['Eli', 'active'], ['Gila', 'invited'], ['Hadas', 'invited'], ['Ido', 'invited'], ['Kobi', 'verified'], ['Lea', 'verified']];
   for (const [name, status] of roster) {

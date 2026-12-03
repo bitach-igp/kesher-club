@@ -26,8 +26,8 @@ prints them.
 
 ## What it will NOT do
 
-- **Create the first Kesher admin.** The owner decided (T-0072) that the first Kesher admin lives only in the identity provider:
-  no stored Kesher-admin record, nothing to build. A Kesher admin has no database account. Staff sign in by SSO and the API
+- **Create the first Zuz admin.** The owner decided (T-0072) that the first Zuz admin lives only in the identity provider:
+  no stored Zuz-admin record, nothing to build. A Zuz admin has no database account. Staff sign in by SSO and the API
   verifies a token the admin console signs (`staff-token.ts`); the identity provider decides who is an admin. A stored record
   would have the same first-admin problem (who approves the first one?). T-0924's `staff_grant` approval is something else: it
   makes a signed-up *member* staff of an *institution* (`org.staff`). So `--admin-email` is required, validated and printed
@@ -80,7 +80,7 @@ aws ecs run-task --cluster kesher-<env> --launch-type FARGATE \
 
 The admin address is a command argument, so it is visible unmasked in the task's overrides (`describe-tasks`), in the ECS console and in CloudTrail (`RunTask`). The command prints it only masked and stores it nowhere; treat the address as an ordinary work e-mail, not a secret.
 
-From a checkout, `pnpm --filter @kesher/api bootstrap --admin-email <address>` runs the same file (no `--` is needed; one is tolerated). The working directory is the image's `/app/apps/api`. The task terminates by itself; it does
+From a checkout, `pnpm --filter @zuz/api bootstrap --admin-email <address>` runs the same file (no `--` is needed; one is tolerated). The working directory is the image's `/app/apps/api`. The task terminates by itself; it does
 not start a server. A Terraform one-off task definition is not part of this card.
 
 ## Verify

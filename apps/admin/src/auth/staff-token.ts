@@ -1,10 +1,10 @@
 // Staff token the console presents to the API (T-0906, ADR-013): 5 minutes, ES256, signed with the
-// console's own key, aud kesher-api:admin, sub = the Identity Center subject, roles from the SSO
+// console's own key, aud zuz-api:admin, sub = the Identity Center subject, roles from the SSO
 // session. The API holds only the public JWKS; nothing here ever sees a member token.
 import { importJWK, SignJWT, type CryptoKey, type JWK } from 'jose';
 
-export const STAFF_AUDIENCE = 'kesher-api:admin';
-export const STAFF_ISSUER = 'kesher-admin';
+export const STAFF_AUDIENCE = 'zuz-api:admin';
+export const STAFF_ISSUER = 'zuz-admin';
 export const STAFF_TOKEN_TTL_MS = 5 * 60_000;
 
 export interface StaffSigner {

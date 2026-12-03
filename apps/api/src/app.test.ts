@@ -2,8 +2,8 @@
 // table that matches the contract, problem+json everywhere, FEATURE_OFF for gated operations.
 import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SIM_OTP_CODE, SimPasskeyDevice, type PasskeyRegistrationOptions } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { SIM_OTP_CODE, SimPasskeyDevice, type PasskeyRegistrationOptions } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from './auth/tokens.ts';
 import { createApp, type App } from './app.ts';
 import { ROUTES, match } from './routes.ts';
@@ -17,7 +17,7 @@ const call = (method: string, url: string, body?: unknown, headers: Record<strin
 beforeAll(async () => {
   db = await createTestDatabase();
   const host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example' });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example' });
 }, 60_000);
 afterAll(async () => db.close());
 

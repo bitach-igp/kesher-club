@@ -1,6 +1,6 @@
 // IlPayInitPort (flag il.payinit): Israeli pay-by-bank through a licensed PISP (future). Defined now
 // so the FundingPort ACH/RTP shape has an ILS sibling; the simulator is the only implementation.
-import type { Money } from '@kesher/domain';
+import type { Money } from '@zuz/domain';
 
 export type PayInitStatus = 'redirect' | 'authorised' | 'settled' | 'rejected' | 'expired';
 

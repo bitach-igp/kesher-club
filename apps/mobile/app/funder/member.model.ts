@@ -2,7 +2,7 @@
 // category as bars (in the currency shown, dollars first with shekels one tap away: the spec's "insights in ₪ and $"),
 // their recent transactions in plain words, and their cards, each opening P09 (T-0412). A P2P reads "Sent to a friend"
 // or "Received from a friend": the API carries no names or notes, and the screen invents none.
-import { fromWire, type Currency, type Money } from '@kesher/domain';
+import { fromWire, type Currency, type Money } from '@zuz/domain';
 import { errorIs, type FunderApi, type MemberActivity } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';

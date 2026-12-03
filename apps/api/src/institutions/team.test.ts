@@ -5,9 +5,9 @@
 // The last admin cannot be demoted; a single-admin institution's grant waits in the admin console's queue.
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@kesher/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@kesher/ports';
-import { SimulatorHost } from '@kesher/simulators';
+import { uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import type { Database } from '../db.ts';
@@ -52,7 +52,7 @@ async function person(name: string, phone: string, roles: string[]): Promise<voi
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost();
-  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Ohr', 'IL'), ($2, 'Solo School', 'IL')`, [OHR, SOLO]);
   for (const [name, phone, inst, role] of [['rivka', '+972501230001', OHR, 'admin'], ['avi', '+972501230002', OHR, 'admin'], ['coordinator', '+972501230003', OHR, 'staff'], ['dov', '+972501230004', undefined, undefined], ['sole', '+972501230005', SOLO, 'admin'], ['tal', '+972501230006', undefined, undefined]] as const) {
     await person(name, phone, role ? ['member', `org_${role}`] : ['member']);

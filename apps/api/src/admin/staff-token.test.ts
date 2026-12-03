@@ -2,7 +2,7 @@
 // yield a staff principal; member tokens never reach /admin/*, staff tokens never pass as members.
 import { describe, expect, it } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { fixedClock } from '@kesher/ports';
+import { fixedClock } from '@zuz/ports';
 import { makeRequest } from '../test-http.ts';
 import { looksLikeStaffToken, requireStaff, STAFF_AUDIENCE, STAFF_ISSUER, staffBearerMiddleware, staffPartyId, StaffTokenVerifier } from './staff-token.ts';
 
@@ -40,7 +40,7 @@ describe('StaffTokenVerifier', () => {
     const other = await keys();
     const v = new StaffTokenVerifier({ jwks: [jwk], clock: fixedClock(NOW.toISOString()) });
     for (const t of [
-      await sign({}, { aud: 'https://api.kesher.example' }),
+      await sign({}, { aud: 'https://api.zuz.example' }),
       await sign({}, { iss: 'https://evil.example' }),
       await sign({}, { key: other.privateKey }),
       await sign({}, { exp: new Date(NOW.getTime() - 1000) }),
@@ -55,7 +55,7 @@ describe('StaffTokenVerifier', () => {
   it('the middleware only intercepts bearers that claim the staff audience, and 401s when staff access is off', async () => {
     const { jwk, sign } = await keys();
     const staff = await sign({});
-    const memberLike = await sign({}, { aud: 'https://api.kesher.example' });
+    const memberLike = await sign({}, { aud: 'https://api.zuz.example' });
     expect(looksLikeStaffToken(staff)).toBe(true);
     expect(looksLikeStaffToken(memberLike)).toBe(false);
     expect(looksLikeStaffToken('garbage')).toBe(false);

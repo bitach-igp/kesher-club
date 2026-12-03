@@ -1,8 +1,8 @@
 // MCP tools (T-1004, REQ-AGT-007): T0 read tools generated from the OpenAPI operations they wrap,
 // with input schemas derived from the contract. Every string that came from a merchant, a note or
 // another member is returned under `untrusted`, never inside `data`, and never interpreted.
-import { toWire, type Money } from '@kesher/domain';
-import { SCOPES, type ScopeTier, type ToolResult } from '@kesher/ports';
+import { toWire, type Money } from '@zuz/domain';
+import { SCOPES, type ScopeTier, type ToolResult } from '@zuz/ports';
 import type { AgentPrincipal } from '../auth.ts';
 
 export interface ToolDefinition {

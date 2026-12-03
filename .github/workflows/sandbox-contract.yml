@@ -55,7 +55,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.gate.outputs.run == 'true'
         name: Run the stripe sandbox suite
-        run: pnpm --filter @kesher/adapters exec vitest run src/sandbox.contract.test.ts -t "Stripe sandbox smoke"
+        run: pnpm --filter @zuz/adapters exec vitest run src/sandbox.contract.test.ts -t "Stripe sandbox smoke"
       - if: failure()
         name: Open or update the issue
         env:
@@ -113,7 +113,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.gate.outputs.run == 'true'
         name: Run the twilio sandbox suite
-        run: pnpm --filter @kesher/adapters exec vitest run src/sandbox.contract.test.ts -t "twilio sandbox"
+        run: pnpm --filter @zuz/adapters exec vitest run src/sandbox.contract.test.ts -t "twilio sandbox"
       - if: failure()
         name: Open or update the issue
         env:
@@ -171,7 +171,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.gate.outputs.run == 'true'
         name: Run the postmark sandbox suite
-        run: pnpm --filter @kesher/adapters exec vitest run src/sandbox.contract.test.ts -t "postmark sandbox"
+        run: pnpm --filter @zuz/adapters exec vitest run src/sandbox.contract.test.ts -t "postmark sandbox"
       - if: failure()
         name: Open or update the issue
         env:
@@ -224,7 +224,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.gate.outputs.run == 'true'
         name: Run the expo sandbox suite
-        run: pnpm --filter @kesher/adapters exec vitest run src/sandbox.contract.test.ts -t "expo sandbox"
+        run: pnpm --filter @zuz/adapters exec vitest run src/sandbox.contract.test.ts -t "expo sandbox"
       - if: failure()
         name: Open or update the issue
         env:
@@ -278,7 +278,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.gate.outputs.run == 'true'
         name: Run the crowded sandbox suite
-        run: pnpm --filter @kesher/adapters exec vitest run src/crowded/sandbox.test.ts src/sandbox.contract.test.ts -t Crowded
+        run: pnpm --filter @zuz/adapters exec vitest run src/crowded/sandbox.test.ts src/sandbox.contract.test.ts -t Crowded
       - if: failure()
         name: Open or update the issue
         env:

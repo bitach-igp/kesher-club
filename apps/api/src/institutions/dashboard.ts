@@ -5,7 +5,7 @@
 // - fees still due.
 // Counts and sums only: no member names, member balances or spend. Another institution's staff get 404, so an
 // institution's existence is not confirmed to strangers; a token with no institution role gets 403.
-import { DomainError, money, toWire, type Currency } from '@kesher/domain';
+import { DomainError, money, toWire, type Currency } from '@zuz/domain';
 import type { Database } from '../db.ts';
 import { ok, requireRole, route, type Handler } from '../http.ts';
 import type { AccountService } from '../ledger/accounts.ts';

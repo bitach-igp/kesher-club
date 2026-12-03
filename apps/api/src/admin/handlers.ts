@@ -1,8 +1,8 @@
 // /admin/* handlers (T-0906, T-0907, T-0908, ADR-013): flags with the two-person flip, provider
 // bindings, audit, customer search and the Customer 360 read model, complaints and alerts.
 // Every handler needs a staff principal; the services do the real work and the auditing.
-import { PORTS, type Market, type ProviderRegistry } from '@kesher/ports';
-import { DomainError } from '@kesher/domain';
+import { PORTS, type Market, type ProviderRegistry } from '@zuz/ports';
+import { DomainError } from '@zuz/domain';
 import type { ApprovalRequest, ApprovalService } from '../approvals/service.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { FlagService } from '../flags/service.ts';

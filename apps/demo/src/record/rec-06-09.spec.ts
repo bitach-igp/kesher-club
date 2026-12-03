@@ -3,7 +3,7 @@
 // proposal screen, and the new-pair hold with its cancel and its release. Each asserts that the amounts on
 // the member's screen and in Customer 360 equal the worked example in docs/bank-review/money-flows.md, in
 // minor units. REC-06 runs last: it moves the shared clock, past what the console's own sign-in accepts.
-import { applyBps, money as m } from '@kesher/domain';
+import { applyBps, money as m } from '@zuz/domain';
 import { expect, test } from '@playwright/test';
 import { PERSONAS } from '../personas.ts';
 import { assistantPropose, backToHome, customerByApi, homeAvailable, minorOf, money, openPath, openRecording, panel, partyByPhone, reopenMember, sendFromHome, signInMember, switchMember } from './flows.ts';
@@ -123,7 +123,7 @@ test('REC-09 send proposed by an assistant', async ({ browser }) => {
   await rec.member.getByTestId('proposal-sentence').waitFor();
   const sentence = (await rec.member.getByTestId('proposal-sentence').innerText()).replace(/\s+/g, ' ');
   expect(minorOf(sentence)).toBe(2_000n);
-  await rec.caption(`The proposal, in Kesher's words: "${sentence}". Only Dana, with a passkey step-up, can approve it, within 24 hours.`);
+  await rec.caption(`The proposal, in Zuz's words: "${sentence}". Only Dana, with a passkey step-up, can approve it, within 24 hours.`);
 
   await rec.member.getByTestId('proposal-approve').click();
   await rec.member.getByTestId('proposal-done').waitFor({ timeout: 60_000 });

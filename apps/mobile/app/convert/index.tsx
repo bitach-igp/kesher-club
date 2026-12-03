@@ -1,7 +1,7 @@
 // M11 convert: amount and direction, a quote with rate, markup and total counting down 30 seconds,
 // convert under the passkey step-up; an expired quote is replaced on its own.
 import { useEffect, useMemo } from 'react';
-import { uuidv7 } from '@kesher/domain';
+import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { useNow } from '../../src/clock.ts';
 import { Banner, Button, Card, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';

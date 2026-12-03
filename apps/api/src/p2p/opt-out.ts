@@ -14,7 +14,7 @@
 //
 // Honouring one is not behind the flag. `isOptedOut` is asked by the invite before it sends any text, whatever the flag says: a number
 // that has been recorded is never texted, and switching the recording route off must not start texting people who asked us to stop.
-import { DomainError, uuidv7 } from '@kesher/domain';
+import { DomainError, uuidv7 } from '@zuz/domain';
 import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { PiiCipher } from '../crypto/pii.ts';

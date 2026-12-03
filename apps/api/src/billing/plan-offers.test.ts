@@ -3,8 +3,8 @@
 // once a second finance member approves it, it is the one offered. A market other than IL or US answers 422; signed
 // out answers 401. A version made before T-0932 names no market and is listed by its currency.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@kesher/domain';
-import { SimulatorHost } from '@kesher/simulators';
+import { money, uuidv7 } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
@@ -24,7 +24,7 @@ const propose = async (planCode: string, market: 'IL' | 'US', minor: bigint, rea
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.kesher.example', clock: () => NOW });
+  app = createApp({ db, registry: new SimulatorHost().registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW });
   ben = (await app.services.tokens.issue({ partyId: uuidv7(NOW), deviceId: 'phone', roles: ['member'] })).accessToken;
   await app.services.planCatalogue.approve('demo-club-us', (await propose('demo-club-us', 'US', 4_900n, 'Demo price')).version, FINANCE_B, NOW);
   await app.services.planCatalogue.approve('demo-club-il', (await propose('demo-club-il', 'IL', 18_000n, 'Demo price')).version, FINANCE_B, NOW);
