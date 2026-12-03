@@ -113,6 +113,11 @@ in the set. Listener rule priorities keep each market's fixed offset, so adding 
 nothing. `ADMIN_API_URL_US` is still required by the admin app in api mode, so with US off it names
 the IL API.
 
+`api.<domain>` (T-1174) is the public API host of the apps and the member token issuer. For phase 1 it is an A record to the public ALB
+(`aws_route53_record.api_public`; the `*.<domain>` certificate already covers it) and only IL's api listener rule matches it, beside
+`api-il.<domain>` (`output.api_host_headers`). Adding US does not move it. The record appears on the next apply of each env root. The WAF
+large-body exemption for roster imports still names `api-il.<domain>` only.
+
 To bring US back, set `markets = ["il", "us"]` in the environment's tfvars and plan: the US services,
 records, rules and alarms are created and no IL resource changes (the alarms dashboard widget is edited in place, because its
 `webhook.lag_s` metric list is built from the markets).

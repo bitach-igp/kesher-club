@@ -9,7 +9,7 @@ Nothing here was run: no build has been made, no store was contacted, no device 
 
 | Blocker | What it stops | Card |
 |---|---|---|
-| `https://api.zuzime.com` does not exist: Terraform creates only `api-<market>.<domain>` (`infra/terraform/envs/prod/main.tf:34`) and names the token issuer `https://api.<domain>` | **A `production` build is BLOCKED** (it would point at a host that does not resolve). The owner confirmed `api.zuzime.com`; the mobile config enforces it | T-1174 |
+| `https://api.zuzime.com` is created by Terraform since T-1174 (an alias of the IL API for phase 1, the member token issuer's name) but the record exists only after the owner's next apply of `envs/prod` | **A `production` build is BLOCKED** until that apply has run and the smoke suite has passed against `https://api.zuzime.com` (it would otherwise point at a host that does not resolve). The owner confirmed `api.zuzime.com`; the mobile config enforces it | T-1174 (built; apply is the owner's) |
 | The `.well-known` files and the app links are served only at `app.<domain>`, the entitlements name the apex `zuzime.com` | **Blocks T-0059**: passkeys and universal links cannot work or be verified on a device | T-1178 |
 | The staging site must serve the same app id for the `review` build | The review build's passkeys and links | T-1178 |
 | The reviewer cannot sign in: the simulator's passkey ceremony cannot complete with a real passkey (section 8) | **Blocks the store submission** as drafted | T-1175, T-0059 |
@@ -88,8 +88,11 @@ they differ, change `eas.json` and `STAGING_API_URL` (`src/config.ts`); a test c
 a port (except on this machine), a query, a fragment or a path other than `/v1`, refuses any `zuzime.com` host outside a `prod` build
 unless it is under `staging.zuzime.com`, and in `staging` and `preview` builds requires a host under `staging.zuzime.com`.
 
-**A `production` build is BLOCKED** until T-1174 creates `api.zuzime.com` and decides what it fronts: do not build, submit or
-release `production` before then. (The token issuer already names `https://api.<domain>`; only the host itself is missing.)
+**A `production` build is BLOCKED** until the owner has applied `envs/prod` with T-1174: `api.zuzime.com` is an A record to the public ALB,
+whose IL API rule also matches it (phase 1 launches IL only; a later market router is a separate decision). The record appears on that apply
+and DNS then needs a few minutes; the prod deploy's smoke suite checks `https://api.zuzime.com` once it exists. Do not build, submit or
+release `production` before then. The staging twin is `api.staging.zuzime.com`, which staging builds still do not use (they use `api-il.staging.zuzime.com`).
+The WAF's large-body exemption for roster imports names `api-il.<domain>` only, so an import over 8 KB through `api.<domain>` is refused; mobile and web do not import rosters.
 
 **Over-the-air updates.** `expo.runtimeVersion` is `{ "policy": "appVersion" }`, so an update can only reach a binary with the same
 app version, and each profile has its own channel, so a `preview` update never reaches `production`. Only JavaScript and assets may
@@ -248,6 +251,6 @@ Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout p
 - The staging API host in `eas.json`; the EAS CLI version pinned in `mobile-build.yml` (`EAS_CLI_VERSION`) against what EAS requires.
 - That both GitHub environments exist WITH their protections (section 6, step 2) and the tag ruleset is on, before the first run;
   that `EXPO_TOKEN` is on each and `mobile-prod` has required reviewers and administrator bypass off.
-- That `api.zuzime.com` resolves and serves the API (T-1174) before any `production` build.
+- That `api.zuzime.com` resolves and serves the API (T-1174: created by the owner's apply of `envs/prod`) before any `production` build.
 - Account deletion truly deletes or anonymises (rollout plan 3.2).
 - One `eas build` per platform for the `review` profile, installed on a real device, before the cohort sees anything.

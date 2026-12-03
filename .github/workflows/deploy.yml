@@ -339,7 +339,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/tools/release/deploy/check-services.sh" "$cluster" ecs-service-names.json
 
       # The documented command that can pass today (docs/setup/deploy.md): not --strict, no --console-url, no --openapi-url. The
-      # tag check is given the tag; it skips until the API reports one. Each market's API and JIT; admin and the portal once.
+      # tag check is given the tag; it skips until the API reports one. Each market's API and JIT; admin, the portal and the public API host (api.<domain>) once.
       - name: Smoke suite
         env:
           PREVIOUS: ${{ steps.previous.outputs.value }}
@@ -369,6 +369,12 @@ jobs:
               failed=1
             fi
           done
+          # T-1174: the public API host the apps and the token issuer name (an alias of the IL market for phase 1): API only, once.
+          apihost="$(field '.api')"
+          echo "== smoke ${apihost}"
+          if ! node "$GITHUB_WORKSPACE/tools/smoke/index.mjs" --base-url "https://${apihost}" --expected-tag "$TAG"; then
+            failed=1
+          fi
           if [ "$failed" -ne 0 ]; then
             case "$PREVIOUS" in
               sha-*) hint="The previous tag was ${PREVIOUS}: run this workflow with image_tag=${PREVIOUS} to roll back." ;;

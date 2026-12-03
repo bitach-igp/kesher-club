@@ -564,3 +564,96 @@ run "prod_ses_enabled_with_ses_region_passes_the_same_region_to_the_adapter" {
     error_message = "T-1172: the identity is built and the api and worker are told the region it lives in"
   }
 }
+
+# T-1174: api.<domain> is the public API host of the apps and the member token issuer. For phase 1 it is an alias of the IL market: its own
+# A record to the public ALB, the IL api rule matching it beside api-il.<domain>, and no other market's rule matching it. The ACM
+# certificate's wildcard SAN already covers it. The per-market record keys are asserted unchanged above.
+run "staging_api_host_fronts_the_il_api" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  assert {
+    condition     = aws_route53_record.api_public.name == "api.staging.zuz.example" && aws_route53_record.api_public.type == "A" && output.hosts.api == "api.staging.zuz.example"
+    error_message = "T-1174: api.<domain> has its own A record and is in the hosts output"
+  }
+
+  assert {
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.staging.zuz.example", "api.staging.zuz.example"] }) && output.hosts.markets.il.api == "api-il.staging.zuz.example"
+    error_message = "T-1174: the IL api rule matches api-il.<domain> and api.<domain>; the market host stays"
+  }
+
+  assert {
+    condition     = contains(tolist(aws_acm_certificate.this.subject_alternative_names), "*.staging.zuz.example") && !contains(keys(aws_route53_record.alb), "api.staging.zuz.example")
+    error_message = "T-1174: the wildcard certificate covers api.<domain>, and the per-market record set does not carry it"
+  }
+
+  assert {
+    condition     = module.api["il"].environment["TOKEN_ISSUER"] == "https://${output.hosts.api}"
+    error_message = "T-1174: the member token issuer names the host that now exists"
+  }
+}
+
+run "staging_api_host_is_not_matched_by_the_us_rule" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    markets = ["il", "us"]
+  }
+
+  assert {
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.staging.zuz.example", "api.staging.zuz.example"], us = ["api-us.staging.zuz.example"] })
+    error_message = "T-1174: only the IL rule also matches api.<domain>; the US rule has its own host only"
+  }
+}
+
+run "prod_api_host_fronts_the_il_api" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  assert {
+    condition     = aws_route53_record.api_public.name == "api.zuz.example" && aws_route53_record.api_public.type == "A" && output.hosts.api == "api.zuz.example"
+    error_message = "T-1174: api.<domain> has its own A record and is in the hosts output"
+  }
+
+  assert {
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.zuz.example", "api.zuz.example"] }) && output.hosts.markets.il.api == "api-il.zuz.example"
+    error_message = "T-1174: the IL api rule matches api-il.<domain> and api.<domain>; the market host stays"
+  }
+
+  assert {
+    condition     = contains(tolist(aws_acm_certificate.this.subject_alternative_names), "*.zuz.example") && !contains(keys(aws_route53_record.alb), "api.zuz.example")
+    error_message = "T-1174: the wildcard certificate covers api.<domain>, and the per-market record set does not carry it"
+  }
+
+  assert {
+    condition     = module.api["il"].environment["TOKEN_ISSUER"] == "https://${output.hosts.api}"
+    error_message = "T-1174: the member token issuer names the host that now exists"
+  }
+}
+
+run "prod_api_host_is_not_matched_by_the_us_rule" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    markets = ["il", "us"]
+  }
+
+  assert {
+    condition     = jsonencode(output.api_host_headers) == jsonencode({ il = ["api-il.zuz.example", "api.zuz.example"], us = ["api-us.zuz.example"] })
+    error_message = "T-1174: only the IL rule also matches api.<domain>; the US rule has its own host only"
+  }
+}

@@ -376,3 +376,21 @@ describe('the console calls the API over the internal ALB (T-0069)', () => {
     expect(alb).toMatch(/https_internal[\s\S]*count\s*=\s*var\.internal && length\(var\.allowed_security_group_ids\) == 0 \? 1 : 0/);
   });
 });
+
+// T-1174: api.<domain> is the host the apps and the member token issuer name. Phase 1 fronts the IL API with it: an A record to the public
+// ALB and the IL api rule matching it beside api-il.<domain>. (The behaviour is asserted in infra/terraform/tests/markets.tftest.hcl.)
+describe('api.<domain> fronts the IL API (T-1174)', () => {
+  for (const file of ['infra/terraform/envs/staging/main.tf', 'infra/terraform/envs/prod/main.tf']) {
+    it(`${file}: the token issuer, the DNS record and the IL listener rule name the same host`, () => {
+      const hcl = read(file);
+      expect(hcl).toMatch(/\bapi\s*=\s*"api\.\$\{var\.domain\}"/);
+      expect(hcl).toMatch(/token_issuer\s*=\s*"https:\/\/api\.\$\{var\.domain\}"/);
+      const slice = (start: string) => hcl.slice(hcl.indexOf(start), hcl.indexOf('\n}\n', hcl.indexOf(start)));
+      const rec = slice('resource "aws_route53_record" "api_public" {');
+      expect(rec).toMatch(/name\s*=\s*local\.hosts\.api/);
+      expect(rec).toMatch(/name\s*=\s*module\.alb\.dns_name/);
+      expect(hcl).toMatch(/k == "il" \? local\.hosts\.api : null/);
+      expect(hcl).toMatch(/host_headers\s*=\s*local\.api_host_headers\[each\.key\]/);
+    });
+  }
+});
