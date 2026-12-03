@@ -10,7 +10,7 @@ import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import type { Router } from '../../src/navigation.ts';
 
-export type JoinMode = 'signin' | 'loading' | 'open' | 'expired' | 'accepted' | 'error' | 'done';
+export type JoinMode = 'signin' | 'loading' | 'open' | 'expired' | 'accepted' | 'error' | 'off' | 'done';
 
 export interface JoinState {
   mode: JoinMode;
@@ -53,6 +53,7 @@ export function createJoinModel(deps: JoinDeps): JoinModel {
       try {
         await preview();
       } catch (e) {
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
         store.patch({ mode: 'error', error: errorIs(e, { code: 'NOT_FOUND' }) ? 'join.invalid' : 'common.error.generic' });
       }
     },
@@ -74,6 +75,7 @@ export function createJoinModel(deps: JoinDeps): JoinModel {
         }
         if (errorIs(e, { code: 'NOT_FOUND' })) return store.patch({ busy: false, mode: 'error', error: 'join.invalid' });
         if (errorIs(e, { code: 'VALIDATION_FAILED' })) return store.patch({ busy: false, error: 'join.declined' });
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', busy: false, error: undefined });
         store.patch({ busy: false, error: errorIs(e, { status: 503 }) ? 'common.error.unavailable' : 'common.error.generic' });
       }
     },

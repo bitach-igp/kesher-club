@@ -79,9 +79,12 @@ describe('T-0535 P05 family dashboard', () => {
     expect(empty.routed).toEqual(['/funder/plans']);
   });
 
-  it('with the wallet off, the household reads as a sentence', async () => {
+  it('with the feature off, the screen is the calm off state (no error to retry), and any other failure stays an error', async () => {
     const { model } = setup(new Problem('FEATURE_OFF', 404));
     await model.load();
-    expect([model.store.get().mode, model.store.get().error]).toEqual(['error', 'family.off']);
+    expect(model.store.get()).toMatchObject({ mode: 'off', error: undefined });
+    const down = setup(new Problem('PROVIDER_UNAVAILABLE', 503));
+    await down.model.load();
+    expect([down.model.store.get().mode, down.model.store.get().error]).toEqual(['error', 'common.error.generic']);
   });
 });

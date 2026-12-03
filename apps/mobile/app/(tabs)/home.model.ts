@@ -9,7 +9,7 @@
 // member's tier still lacks: a T1 member is told about the card, never that payments are locked. T-0532: a
 // "Your name" row reads the name others see, or "Not set", and opens the screen that sets it.
 import { format, fromWire, money, type Currency, type Money } from '@kesher/domain';
-import { errorIs, type Account, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ReferralApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
+import { errorIs, type Account, type Capabilities, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ReferralApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
 import { PROFILE_HREF, PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
 import { safeReturnTo } from '../../src/consent.ts';
 
@@ -67,6 +67,8 @@ export interface HomeState {
   profileAvailable: boolean;
   /** The 'My referral code' row (T-1137) shows only while the referral read answers (`growth.referral` on); FEATURE_OFF or any failure hides it. */
   referralAvailable: boolean;
+  /** The family and funder rows (T-1173) show only while `billing.stripe` is on in the member's capabilities, the flag the funder writes answer FEATURE_OFF on; off, unknown or any failure hides them. */
+  funderAvailable: boolean;
 }
 
 export interface HomeDeps {
@@ -79,6 +81,8 @@ export interface HomeDeps {
   recipientProfile?: Pick<RecipientProfileApi, 'get'>;
   /** The probe for the referral row: `mine` makes nothing. */
   referral?: Pick<ReferralApi, 'mine'>;
+  /** The probe for the family and funder rows: the capabilities read the app already makes (flags the client may see). */
+  capabilities?: () => Promise<Pick<Capabilities, 'features'>>;
   router: Router;
   now: () => Date;
   locale?: Locale;
@@ -260,7 +264,7 @@ export interface HomeModel {
 
 export function createHomeModel(deps: HomeDeps): HomeModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false, referralAvailable: false });
+  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false, referralAvailable: false, funderAvailable: false });
   const page = async (accountId: string, cursor?: string): Promise<void> => {
     try {
       const p = await deps.wallet.listTransactions(accountId, cursor);
@@ -290,9 +294,11 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         const profileAvailable = profileRead.available;
         // And the referral code: its Settings row shows only while the read answers (flag on).
         const referralAvailable = deps.referral ? await deps.referral.mine().then(() => true, () => false) : false;
+        // And the funder surface: its rows show only while the billing flag reads on; an unknown or failed read hides them.
+        const funderAvailable = deps.capabilities ? await deps.capabilities().then((c) => c.features['billing.stripe'] === true, () => false) : false;
         const rows = purseRows(accounts.items);
         const selected = store.get().selectedAccountId ?? rows[0]?.accountId;
-        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable });
+        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable, funderAvailable });
         if (selected) await page(selected);
         // T-1138: the profile step comes before the intent choice (consent, profile, intent, dashboard). Offered once: the flag is set
         // before the replace, and the profile screen sets it too. A store that fails answers no; nothing here ever blocks Home.

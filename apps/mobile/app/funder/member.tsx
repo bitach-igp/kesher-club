@@ -3,7 +3,7 @@
 import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { useApi } from '../../src/api.ts';
-import { Banner, Button, Card, ListRow, Screen, Skeleton, Txt } from '../../src/components/index.ts';
+import { Banner, Button, Card, EmptyState, ListRow, Screen, Skeleton, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
 import { useParams, useRouter } from '../../src/navigation.ts';
@@ -29,6 +29,13 @@ export function MemberView({ model }: { model: MemberModel }) {
     return (
       <Screen title={t('member.title', locale)} testID="screen-member">
         <Skeleton />
+      </Screen>
+    );
+  }
+  if (s.mode === 'off') {
+    return (
+      <Screen title={t('member.title', locale)} testID="screen-member-off">
+        <EmptyState title={t('funder.off.title', locale)} body={t('family.off', locale)} />
       </Screen>
     );
   }
