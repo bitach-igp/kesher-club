@@ -134,7 +134,9 @@ test('the deploy job runs on the GitHub environment named by the input', () => {
 
 test('credentials come from OIDC; every aws call names a deploy-role profile', () => {
   assert.doesNotMatch(text, /aws-access-key-id|aws-secret-access-key|secrets\.AWS_/i);
-  assert.match(deploy.lines.join('\n'), /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
+  // T-0070: the deploy job's role is chosen by environment (see the prod-trust tests below); verify keeps the non-prod role.
+  assert.match(deploy.lines.join('\n'), /role-to-assume: \$\{\{ env\.DEPLOY_CI_ROLE \}\}/);
+  assert.match(verify.lines.join('\n'), /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
   const sources = [
     ...[verify, deploy].flatMap((j) => runSteps(j).map((s) => [s.name, s.props['run']])),
     ...scripts.map((f) => [f, fs.readFileSync(path.join(scriptDir, f), 'utf8')]),
@@ -231,16 +233,55 @@ test('the tag and time are recorded last, then the in-progress mark is cleared',
   assert.equal(deploy.steps.indexOf(rec), stepIndex(deploy, /Smoke suite/) + 1);
 });
 
-test('the prod gate runs in verify, before the reviewers are asked, and again after they approve', () => {
-  const gate = verify.steps[stepIndex(verify, /Prod gate/)];
-  assert.equal(gate.props['if'], "${{ inputs.environment == 'prod' }}");
-  assert.match(gate.props['run'], /prod-gate\.sh/);
-  assert.ok(stepIndex(verify, /deploy-role profiles/) < stepIndex(verify, /Prod gate/));
+test('the prod gate runs after the reviewers approved and before anything changes (it needs prod\'s own role, so not in verify)', () => {
+  assert.equal(verify.steps.findIndex((s) => /Prod gate/.test(s.name)), -1, 'verify has no prod gate: its role cannot reach prod');
   const again = stepIndex(deploy, /Prod gate again/);
   assert.equal(deploy.steps[again].props['if'], "${{ inputs.environment == 'prod' }}");
   assert.match(deploy.steps[again].props['run'], /prod-gate\.sh/);
+  assert.ok(stepIndex(deploy, /Configure the deploy-role profiles/) < again);
   assert.ok(again < stepIndex(deploy, /Mark the deploy in progress/));
   assert.ok(again < stepIndex(deploy, /Terraform init/));
+});
+
+// ---- prod is reachable only from the prod environment job (T-0070) -----------------------------------------------------------
+
+const wf = (name) => fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8');
+const tf = (rel) => fs.readFileSync(path.join(root, 'infra/terraform', rel), 'utf8');
+
+test('T-0070: only a job on the GitHub environment gets prod\'s CI role; verify and every other workflow hold the non-prod role', () => {
+  const expr = /DEPLOY_CI_ROLE: \$\{\{ inputs\.environment == 'prod' && vars\.AWS_CI_ROLE_PROD_ARN \|\| vars\.AWS_CI_ROLE_ARN \}\}/;
+  assert.match(deploy.lines.join('\n'), expr);
+  assert.match(wf('deploy-web.yml'), expr);
+  // The jobs that assume the prod role run on the environment named by the input, so the OIDC subject is environment:prod for prod.
+  assert.match(deploy.lines.join('\n'), /^ {4}environment: \$\{\{ inputs\.environment \}\}$/m);
+  assert.match(wf('deploy-web.yml'), /^ {4}environment: \$\{\{ inputs\.environment \}\}$/m);
+  // No other job or workflow names the prod role: pull_request (preview), main (release) and verify get the non-prod role only.
+  assert.doesNotMatch(verify.lines.join('\n'), /AWS_CI_ROLE_PROD_ARN|DEPLOY_CI_ROLE|--profile deploy|PROD_ACCOUNT_ID.*profile/);
+  for (const name of ['preview.yml', 'release.yml', 'ci.yml']) {
+    assert.doesNotMatch(wf(name), /AWS_CI_ROLE_PROD_ARN/, name);
+  }
+  const preview = wf('preview.yml');
+  assert.match(preview, /^ {2}pull_request:$/m);
+  assert.doesNotMatch(preview, /environment:\s*prod|AWS_PROD_ACCOUNT_ID/);
+  assert.match(preview, /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
+  assert.doesNotMatch(wf('release.yml'), /^\s+environment:\s*prod/m);
+  // The deploy job refuses a prod run whose prod role variable is empty or equal to the non-prod role (the expression would fall back to it).
+  const check = deploy.steps[stepIndex(deploy, /Check the inputs, the variables and the secrets/)];
+  assert.match(check.props['run'], /CI_ROLE_PROD" = "\$CI_ROLE"/);
+});
+
+test('T-0070: prod\'s deploy role trusts the prod CI role alone; staging trusts the non-prod role and the prod role', () => {
+  const trust = (hcl) => /data "aws_iam_policy_document" "deploy_trust" \{[\s\S]*?identifiers = (\[[^\]]*\])/.exec(hcl)?.[1];
+  assert.equal(trust(tf('envs/prod/main.tf')), '[local.ci_prod_role_arn]');
+  assert.equal(trust(tf('envs/staging/main.tf')), '[local.ci_role_arn, local.ci_prod_role_arn]');
+  assert.doesNotMatch(tf('envs/prod/main.tf'), /ci_role_arn\b/);
+  assert.match(tf('envs/prod/main.tf'), /ci_prod_role_arn = "arn:aws:iam::\$\{var\.shared_account_id\}:role\/kesher-github-ci-prod"/);
+  const shared = tf('envs/shared/main.tf');
+  assert.match(shared, /assumable_role_arns\s+= \[local\.deploy_role_arns\["staging"\]\]/);
+  assert.match(shared, /prod_assumable_role_arns = \[local\.deploy_role_arns\["prod"\], local\.deploy_role_arns\["staging"\]\]/);
+  const mod = tf('modules/oidc/main.tf');
+  assert.match(mod, /prod_subject = "repo:\$\{var\.github_repository\}:environment:prod"/);
+  assert.match(mod, /variable = "token\.actions\.githubusercontent\.com:sub"\n\s+values {3}= \[local\.prod_subject\]/);
 });
 
 test('a failed deploy says how to roll back only when the services were applied', () => {

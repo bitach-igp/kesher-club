@@ -80,6 +80,7 @@ from `envs/shared`, or under Settings → Secrets and variables → Actions → 
 
 ```sh
 gh variable set AWS_CI_ROLE_ARN        --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_role_arn)"
+gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_prod_role_arn)"
 gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/kesher-club --body "<shared id>"
 gh variable set AWS_STAGING_ACCOUNT_ID --repo bitach-igp/kesher-club --body "$(terraform output -json member_account_ids | jq -r .staging)"
 gh variable set AWS_PROD_ACCOUNT_ID    --repo bitach-igp/kesher-club --body "$(terraform output -json member_account_ids | jq -r .prod)"
@@ -89,14 +90,51 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Variable | Where the value comes from | Used by |
 |---|---|---|
-| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` | release, preview |
+| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: `main`, pull requests, staging) | release, preview, deploy (`verify`, staging), deploy-web (staging) |
+| `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: subject `environment:prod` only) | deploy and deploy-web, prod jobs only |
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
 | `AWS_STAGING_ACCOUNT_ID` | `envs/shared` output `member_account_ids.staging` | preview, deploy |
 | `AWS_PROD_ACCOUNT_ID` | `envs/shared` output `member_account_ids.prod` | deploy |
 
+## Two CI roles: prod is reachable only from the prod environment job (T-0070)
+
+`envs/shared` creates two roles in club-shared through one OIDC provider:
+
+| Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
+|---|---|---|---|
+| `kesher-github-ci` (`AWS_CI_ROLE_ARN`) | `ref:refs/heads/main`, `pull_request`, `environment:staging` | staging's `kesher-deploy` only | `envs/staging.tfstate`, `preview/*` |
+| `kesher-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | `environment:prod` only | prod's and staging's `kesher-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
+
+Prod's `kesher-deploy` trusts only `kesher-github-ci-prod`. AWS therefore issues credentials that reach prod only to a job whose
+OIDC subject is `repo:<owner>/<repo>:environment:prod`, and GitHub gives a job that subject only after the `prod` environment's
+rules passed (required reviewers, wait timer, deployment branches). A `pull_request` run, a run on `main` and a staging job
+cannot assume a prod role. Previews (`pull_request`) keep exactly what they need: ECR push, the previews' state and staging's deploy role.
+
+Know the limits: (1) the **deployment branches rule on the `prod` environment (selected branches: `main` only) is now load
+bearing**: a workflow file on another branch or a pull request can name `environment: prod`, and only that rule stops GitHub from
+starting the job; (2) the non-prod role (and so any pull request in this repository) can still change staging and write to
+the previews' state; (3) the prod role can assume staging's deploy role (the prod gate needs it); (4) the state lock table is shared, so a pull request can hold or break a prod state lock (denial of service, not a way into prod).
+
+### Roll-out (needs a person with AWS admin: nothing here is applied by the pull request)
+
+This card only changes code. Do the steps in this order, in a quiet window with no deploy running. Staging deploys and PR previews
+keep working throughout. **Prod deploys stop between step 2 and step 5**, because the old role loses its prod access when
+the shared root applies and prod's deploy role trusts the new role only after step 5; do steps 2 to 5 back to back. The break-glass role is unchanged if
+something goes wrong.
+
+1. Merge the pull request. Until the variable of step 3 exists, a prod deploy refuses with "Set the repository variable AWS_CI_ROLE_PROD_ARN"; staging deploys, `release.yml` and previews are unaffected (they use `AWS_CI_ROLE_ARN`, whose ARN does not change).
+2. **Apply `envs/shared` first** (club-shared admin session, the same command as in step 3 above). It creates `kesher-github-ci-prod`, narrows `kesher-github-ci` (drops the `environment:prod` trust, prod's deploy role and prod's state object). Review the plan: expect one new role and its policy, and edits to the existing role's trust and policy; nothing is destroyed.
+3. **Then set the repository variable**: `gh variable set AWS_CI_ROLE_PROD_ARN --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_prod_role_arn)"` (from `envs/shared`). `AWS_CI_ROLE_ARN` stays as it is.
+4. **Apply `envs/staging`** by hand with an operator session that may assume `kesher-deploy` (or `OrganizationAccountAccessRole`), same variables as before. Its deploy role now trusts both CI roles: the plan is one trust-policy change.
+5. **Apply `envs/prod`** likewise. Prod's deploy role now trusts `kesher-github-ci-prod` only: one trust-policy change. From here a prod deploy works again, through the `prod` environment.
+6. **GitHub, `prod` environment**: confirm "Deployment branches" is limited to `main`, the required reviewers and the wait timer are set (`docs/setup/deploy.md`, Human steps).
+7. **Prove it** (the card's check): from a throwaway branch with a workflow on `pull_request` that runs `aws-actions/configure-aws-credentials` with `role-to-assume: <AWS_CI_ROLE_PROD_ARN>`, the step must fail with `Not authorized to perform sts:AssumeRoleWithWebIdentity`; the same with the non-prod role then `aws sts assume-role --role-arn arn:aws:iam::<prod id>:role/kesher-deploy` must fail with AccessDenied. Then run `deploy.yml` for staging (must pass) and, when a release is due, for prod. Delete the throwaway branch.
+
+Rollback: re-apply the previous commit's `envs/shared`, `envs/staging` and `envs/prod` in that order; the old role returns with `environment:prod` trusted.
+
 ## Release a commit
 
-The CI role trusts runs from `main` only (`infra/terraform/modules/oidc`). Start the workflow from `main`
+The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts a job without an environment from `main` only (`infra/terraform/modules/oidc`). Start the workflow from `main`
 and pass the commit to build as `ref`. The workflow refuses a commit that is not on `main`.
 
 ```sh
