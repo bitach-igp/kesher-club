@@ -1,7 +1,7 @@
 # Preparing a deployed database (T-0044)
 
 The RDS instance of staging and prod is in isolated subnets: nothing outside the VPC reaches it, so nobody applies
-migrations from a laptop or a GitHub runner. A one-off Fargate task does it, from the `kesher/migrate` image
+migrations from a laptop or a GitHub runner. A one-off Fargate task does it, from the `zuz/migrate` image
 (`tools/migrate/Dockerfile`; `release.yml` builds it with api, worker and admin). It runs `db/prepare.mjs`, three steps,
 each safe to repeat:
 
@@ -26,7 +26,7 @@ database log as holding that password and rotate it.
 Terraform creates the containers; a person loads the values once, before the first run (`infra/terraform/README.md`
 step 5, and the generator tool of T-0056 when it lands). Four passwords, each a long random string:
 
-| Secret (`kesher/<env>/…`) | Used by |
+| Secret (`zuz/<env>/…`) | Used by |
 |---|---|
 | `db-app-password` | the api and worker services (`club_app`) |
 | `db-jit-password` | the JIT service (`club_jit`, wired by T-0045) |
@@ -45,7 +45,7 @@ aws ecs run-task --cluster <cluster> --task-definition <task_definition> --launc
   --network-configuration '{"awsvpcConfiguration":{"subnets":[<subnets>],"securityGroups":[<security_groups>],"assignPublicIp":"DISABLED"}}'
 ```
 
-The task's log group is `/kesher/kesher-<env>-migrate`. It prints `ok   <step>` per step and exits non-zero on the first
+The task's log group is `/zuz/zuz-<env>-migrate`. It prints `ok   <step>` per step and exits non-zero on the first
 failure (`FAIL <step>`); psql and Atlas print their own errors, never a password.
 
 ## Rules that still hold

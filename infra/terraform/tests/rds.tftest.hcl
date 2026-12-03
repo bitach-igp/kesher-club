@@ -10,7 +10,7 @@ mock_provider "aws" {
 }
 
 variables {
-  name        = "kesher-test"
+  name        = "zuz-test"
   vpc_id      = "vpc-00000000000000000"
   subnet_ids  = ["subnet-0000000000000000a", "subnet-0000000000000000b", "subnet-0000000000000000c"]
   kms_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000000"

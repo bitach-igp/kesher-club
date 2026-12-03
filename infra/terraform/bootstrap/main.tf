@@ -6,7 +6,7 @@ provider "aws" {
   allowed_account_ids = [var.shared_account_id]
   default_tags {
     tags = {
-      Project   = "kesher-club"
+      Project   = "zuz"
       ManagedBy = "terraform"
       Root      = "bootstrap"
     }
@@ -15,7 +15,7 @@ provider "aws" {
 
 module "state_key" {
   source      = "../modules/kms"
-  name        = "kesher-terraform-state"
+  name        = "zuz-terraform-state"
   description = "Terraform state bucket and lock table"
 }
 

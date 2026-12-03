@@ -30,9 +30,9 @@ mock_provider "aws" {
 
 variables {
   github_repository    = "acme/club"
-  ecr_repository_arns  = ["arn:aws:ecr:us-east-1:111111111111:repository/kesher/api"]
-  assumable_role_arns  = ["arn:aws:iam::222222222222:role/kesher-deploy"]
-  prod_deploy_role_arn = "arn:aws:iam::333333333333:role/kesher-deploy"
+  ecr_repository_arns  = ["arn:aws:ecr:us-east-1:111111111111:repository/zuz/api"]
+  assumable_role_arns  = ["arn:aws:iam::222222222222:role/zuz-deploy"]
+  prod_deploy_role_arn = "arn:aws:iam::333333333333:role/zuz-deploy"
   staging_domain       = "staging.example.com"
   hosted_zone_arns     = ["arn:aws:route53:::hostedzone/Z000000000000"]
   state_bucket_arn     = "arn:aws:s3:::tfstate"
@@ -105,7 +105,7 @@ run "a_pull_request_or_main_subject_cannot_assume_prod" {
   }
 
   assert {
-    condition     = aws_iam_role.ci.name != aws_iam_role.ci_prod.name && aws_iam_role.ci_prod.name == "kesher-github-ci-prod"
+    condition     = aws_iam_role.ci.name != aws_iam_role.ci_prod.name && aws_iam_role.ci_prod.name == "zuz-github-ci-prod"
     error_message = "prod has its own role"
   }
 }
@@ -120,7 +120,7 @@ run "the_non_prod_role_has_no_path_to_prod" {
   assert {
     condition = toset(one([
       for s in data.aws_iam_policy_document.ci.statement : s.resources if s.sid == "AssumeDeployRoles"
-    ])) == toset(["arn:aws:iam::222222222222:role/kesher-deploy"])
+    ])) == toset(["arn:aws:iam::222222222222:role/zuz-deploy"])
     error_message = "the non-prod role may assume staging's deploy role only"
   }
 
@@ -147,7 +147,7 @@ run "the_prod_role_assumes_prod_and_reads_only_prod_state" {
   assert {
     condition = toset(one([
       for s in data.aws_iam_policy_document.ci_prod.statement : s.resources if s.sid == "AssumeDeployRoles"
-    ])) == toset(["arn:aws:iam::333333333333:role/kesher-deploy", "arn:aws:iam::222222222222:role/kesher-deploy"])
+    ])) == toset(["arn:aws:iam::333333333333:role/zuz-deploy", "arn:aws:iam::222222222222:role/zuz-deploy"])
     error_message = "the prod role assumes prod's deploy role and staging's (the prod gate reads staging's record)"
   }
 
@@ -214,7 +214,7 @@ run "the_two_roles_must_differ" {
   }
 
   variables {
-    prod_role_name = "kesher-github-ci"
+    prod_role_name = "zuz-github-ci"
   }
 
   expect_failures = [aws_iam_role.ci_prod]
@@ -228,7 +228,7 @@ run "the_non_prod_role_cannot_list_prod_s_deploy_role" {
   }
 
   variables {
-    assumable_role_arns = ["arn:aws:iam::222222222222:role/kesher-deploy", "arn:aws:iam::333333333333:role/kesher-deploy"]
+    assumable_role_arns = ["arn:aws:iam::222222222222:role/zuz-deploy", "arn:aws:iam::333333333333:role/zuz-deploy"]
   }
 
   expect_failures = [var.assumable_role_arns]

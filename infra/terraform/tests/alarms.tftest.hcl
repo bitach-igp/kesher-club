@@ -4,7 +4,7 @@
 
 mock_provider "aws" {
   mock_resource "aws_sns_topic" {
-    defaults = { arn = "arn:aws:sns:il-central-1:111111111111:kesher-test" }
+    defaults = { arn = "arn:aws:sns:il-central-1:111111111111:zuz-test" }
   }
   mock_data "aws_iam_policy_document" {
     defaults = {
@@ -23,29 +23,29 @@ mock_provider "aws" {
 }
 
 variables {
-  name                   = "kesher-test"
+  name                   = "zuz-test"
   pager_endpoint         = "https://events.pager.example/integration/test/enqueue"
   budget_limit_usd       = 1000
-  db_instance_identifier = "kesher-test"
-  db_replica_identifier  = "kesher-test-replica"
+  db_instance_identifier = "zuz-test"
+  db_replica_identifier  = "zuz-test-replica"
   certificate_arns       = { platform = "arn:aws:acm:il-central-1:111111111111:certificate/00000000-0000-0000-0000-000000000000" }
 
   ingress_services = {
     api-il = {
-      load_balancer_arn = "arn:aws:elasticloadbalancing:il-central-1:111111111111:loadbalancer/app/kesher-test/0123456789abcdef"
-      target_group_arn  = "arn:aws:elasticloadbalancing:il-central-1:111111111111:targetgroup/kesher-test-api-il/0123456789abcdef"
+      load_balancer_arn = "arn:aws:elasticloadbalancing:il-central-1:111111111111:loadbalancer/app/zuz-test/0123456789abcdef"
+      target_group_arn  = "arn:aws:elasticloadbalancing:il-central-1:111111111111:targetgroup/zuz-test-api-il/0123456789abcdef"
       run               = "RUN-05"
     }
     jit-il = {
-      load_balancer_arn = "arn:aws:elasticloadbalancing:il-central-1:111111111111:loadbalancer/app/kesher-test/0123456789abcdef"
-      target_group_arn  = "arn:aws:elasticloadbalancing:il-central-1:111111111111:targetgroup/kesher-test-jit-il/fedcba9876543210"
+      load_balancer_arn = "arn:aws:elasticloadbalancing:il-central-1:111111111111:loadbalancer/app/zuz-test/0123456789abcdef"
+      target_group_arn  = "arn:aws:elasticloadbalancing:il-central-1:111111111111:targetgroup/zuz-test-jit-il/fedcba9876543210"
       run               = "RUN-02"
     }
   }
 
   ecs_services = {
-    api-il = { cluster_name = "kesher-test", service_name = "kesher-test-api-il", run = "RUN-05" }
-    jit-il = { cluster_name = "kesher-test", service_name = "kesher-test-jit-il", run = "RUN-02" }
+    api-il = { cluster_name = "zuz-test", service_name = "zuz-test-api-il", run = "RUN-05" }
+    jit-il = { cluster_name = "zuz-test", service_name = "zuz-test-jit-il", run = "RUN-02" }
   }
 }
 
@@ -189,7 +189,7 @@ run "metrics_match_exactly" {
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.alb_5xx["jit-il"].dimensions["TargetGroup"] == "targetgroup/kesher-test-jit-il/fedcba9876543210" && aws_cloudwatch_metric_alarm.alb_5xx["jit-il"].dimensions["LoadBalancer"] == "app/kesher-test/0123456789abcdef"
+    condition     = aws_cloudwatch_metric_alarm.alb_5xx["jit-il"].dimensions["TargetGroup"] == "targetgroup/zuz-test-jit-il/fedcba9876543210" && aws_cloudwatch_metric_alarm.alb_5xx["jit-il"].dimensions["LoadBalancer"] == "app/zuz-test/0123456789abcdef"
     error_message = "ALB alarms use the ARN suffixes CloudWatch expects as dimensions"
   }
 

@@ -1,10 +1,10 @@
 # GitHub Actions OIDC trust: one identity provider and TWO CI roles (T-0070). No long-lived access keys
 # exist anywhere in the platform.
 #
-#   kesher-github-ci       (var.role_name)       subjects: main, pull_request, environment:staging.
+#   zuz-github-ci       (var.role_name)       subjects: main, pull_request, environment:staging.
 #                          Pushes images to the listed ECR repositories, manages records in the listed hosted zones,
 #                          reads/writes the staging and preview Terraform state and assumes ONLY the staging deploy role.
-#   kesher-github-ci-prod  (var.prod_role_name)  subject: environment:prod and nothing else.
+#   zuz-github-ci-prod  (var.prod_role_name)  subject: environment:prod and nothing else.
 #                          Reads/writes prod's Terraform state, manages records in the listed hosted zones and assumes the
 #                          prod deploy role (and staging's, which the prod gate reads).
 #

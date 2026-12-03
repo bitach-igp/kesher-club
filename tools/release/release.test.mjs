@@ -13,7 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const TODAY = '2026-11-10';
 const entry = (over = {}) => ({
   id: 'CVE-2026-0001',
-  image: 'kesher/api',
+  image: 'zuz/api',
   reason: 'not reachable: the library is only used at build time',
   owner: '@zvi',
   signedOn: '2026-11-05',
@@ -55,18 +55,18 @@ test('malformed entries fail', () => {
 });
 
 test('an active entry excuses its finding; an expired one does not; the image must match', () => {
-  const doc = { entries: [entry(), entry({ id: 'CVE-2026-0002', signedOn: '2026-10-01', expires: '2026-10-31' }), entry({ id: 'CVE-2026-0003', image: 'kesher/worker' }), entry({ id: 'CVE-2026-0004', image: '*' })] };
+  const doc = { entries: [entry(), entry({ id: 'CVE-2026-0002', signedOn: '2026-10-01', expires: '2026-10-31' }), entry({ id: 'CVE-2026-0003', image: 'zuz/worker' }), entry({ id: 'CVE-2026-0004', image: '*' })] };
   assert.deepEqual(validateIgnoreList(doc, TODAY), []);
   const findings = ['CVE-2026-0001', 'CVE-2026-0002', 'CVE-2026-0003', 'CVE-2026-0004', 'CVE-2026-0005'].map((id) => ({ id }));
-  const { ignored, blocking } = applyIgnoreList(doc, 'kesher/api', findings, TODAY);
+  const { ignored, blocking } = applyIgnoreList(doc, 'zuz/api', findings, TODAY);
   assert.deepEqual(ignored.map((f) => f.id), ['CVE-2026-0001', 'CVE-2026-0004']);
   assert.deepEqual(blocking.map((f) => f.id), ['CVE-2026-0002', 'CVE-2026-0003', 'CVE-2026-0005']);
 });
 
 test('an entry is still in force on its expiry day', () => {
   const doc = { entries: [entry({ expires: TODAY })] };
-  assert.equal(applyIgnoreList(doc, 'kesher/api', [{ id: 'CVE-2026-0001' }], TODAY).blocking.length, 0);
-  assert.equal(applyIgnoreList(doc, 'kesher/api', [{ id: 'CVE-2026-0001' }], '2026-11-11').blocking.length, 1);
+  assert.equal(applyIgnoreList(doc, 'zuz/api', [{ id: 'CVE-2026-0001' }], TODAY).blocking.length, 0);
+  assert.equal(applyIgnoreList(doc, 'zuz/api', [{ id: 'CVE-2026-0001' }], '2026-11-11').blocking.length, 1);
 });
 
 test('the CLI exit codes', () => {
@@ -81,9 +81,9 @@ test('the CLI exit codes', () => {
   const excused = write('excused.json', [{ id: 'CVE-2026-0001' }]);
   const bad = write('bad.json', [{ id: 'CVE-2026-9999', package: 'openssl', fixedIn: '3.0.1' }]);
   assert.equal(run({ ignore: list, today: TODAY }).code, 0);
-  assert.equal(run({ ignore: list, image: 'kesher/api', findings: none, today: TODAY }).code, 0);
-  assert.equal(run({ ignore: list, image: 'kesher/api', findings: excused, today: TODAY }).code, 0);
-  const blocked = run({ ignore: list, image: 'kesher/api', findings: bad, today: TODAY });
+  assert.equal(run({ ignore: list, image: 'zuz/api', findings: none, today: TODAY }).code, 0);
+  assert.equal(run({ ignore: list, image: 'zuz/api', findings: excused, today: TODAY }).code, 0);
+  const blocked = run({ ignore: list, image: 'zuz/api', findings: bad, today: TODAY });
   assert.equal(blocked.code, 1);
   assert.match(blocked.lines.join('\n'), /CVE-2026-9999 in openssl \(fixed in 3\.0\.1\)/);
   assert.equal(run({ ignore: write('malformed.json', '{nope'), today: TODAY }).code, 1);
@@ -117,7 +117,7 @@ test('ids and images are checked for typos', () => {
   assert.deepEqual(validateIgnoreList({ entries: [entry({ id: 'GHSA-cfgh-2345-wxrv' }), entry({ image: '*' })] }, TODAY), []);
   assert.equal(validateIgnoreList({ entries: [entry({ id: 'cve-2026-0001' })] }, TODAY).length, 1);
   assert.equal(validateIgnoreList({ entries: [entry({ id: 'CVE-26-1' })] }, TODAY).length, 1);
-  assert.equal(validateIgnoreList({ entries: [entry({ image: 'kesher/apii' })] }, TODAY).length, 1);
+  assert.equal(validateIgnoreList({ entries: [entry({ image: 'zuz/apii' })] }, TODAY).length, 1);
 });
 
 test('--help prints the usage and exits 0', () => {
@@ -133,7 +133,7 @@ test('a failing check fails a `| tee` pipeline under pipefail, as the release st
   fs.writeFileSync(ignore, '{"entries":[]}');
   fs.writeFileSync(findings, '[{"id":"CVE-2026-9999"}]');
   const cli = path.join(root, 'tools/release/check-findings.mjs');
-  const pipeline = `node "${cli}" --ignore "${ignore}" --image kesher/api --findings "${findings}" | tee /dev/null`;
+  const pipeline = `node "${cli}" --ignore "${ignore}" --image zuz/api --findings "${findings}" | tee /dev/null`;
   assert.equal(spawnSync('bash', ['-e', '-c', pipeline]).status, 0, 'without pipefail the failure is lost');
   assert.notEqual(spawnSync('bash', ['-e', '-c', `set -o pipefail; ${pipeline}`]).status, 0);
 });

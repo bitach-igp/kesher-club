@@ -15,18 +15,18 @@ The decisions are small scripts in `tools/release/deploy/` that the workflow cal
 
 | # | Job / step | What |
 |---|---|---|
-| 1 | `verify` | The tag is valid, the run is from `main`, and `kesher/{api,worker,admin,console,migrate}:<tag>` all exist in club-shared's ECR. One missing image fails the run. |
+| 1 | `verify` | The tag is valid, the run is from `main`, and `zuz/{api,worker,admin,console,migrate}:<tag>` all exist in club-shared's ECR. One missing image fails the run. |
 | 2 | `deploy` starts | Runs on the GitHub environment `staging` or `prod`. For prod, GitHub holds the job until the environment's required reviewers approve and its wait timer ends. |
-| 3 | prod gate (prod only, `prod-gate.sh`) | Runs once the reviewers approved, before anything changes (the `verify` job's role cannot reach prod, so the gate no longer runs there: a tag that has not soaked now fails after the approval, not before it). The tag must be one staging has run, **alone**, for an hour: staging has no `/kesher/staging/deploy-in-progress` marker, `/kesher/staging/deployed-image-tag` names this tag, and that parameter was last written at least 3600 seconds ago (its own `LastModifiedDate`). Staging's record is read through the staging deploy role, prod's own history through the prod deploy role; any read error other than "no such parameter" (AccessDenied...) fails the gate. One exception, for rollback: a tag in the history of prod's own `deployed-image-tag` (written only after a deploy passed its smoke suite) needs no staging soak. |
-| 4 | credentials | The environment's CI role through GitHub OIDC, no access key anywhere (T-0070): `AWS_CI_ROLE_PROD_ARN` for prod (trusts only the subject `environment:prod`), `AWS_CI_ROLE_ARN` for staging and for `verify` (which has no environment; that role reaches no prod role). Terraform's providers then assume `kesher-deploy` in the environment's account. The AWS CLI steps use a profile chained to the same deploy role (`--profile deploy`). |
+| 3 | prod gate (prod only, `prod-gate.sh`) | Runs once the reviewers approved, before anything changes (the `verify` job's role cannot reach prod, so the gate no longer runs there: a tag that has not soaked now fails after the approval, not before it). The tag must be one staging has run, **alone**, for an hour: staging has no `/zuz/staging/deploy-in-progress` marker, `/zuz/staging/deployed-image-tag` names this tag, and that parameter was last written at least 3600 seconds ago (its own `LastModifiedDate`). Staging's record is read through the staging deploy role, prod's own history through the prod deploy role; any read error other than "no such parameter" (AccessDenied...) fails the gate. One exception, for rollback: a tag in the history of prod's own `deployed-image-tag` (written only after a deploy passed its smoke suite) needs no staging soak. |
+| 4 | credentials | The environment's CI role through GitHub OIDC, no access key anywhere (T-0070): `AWS_CI_ROLE_PROD_ARN` for prod (trusts only the subject `environment:prod`), `AWS_CI_ROLE_ARN` for staging and for `verify` (which has no environment; that role reaches no prod role). Terraform's providers then assume `zuz-deploy` in the environment's account. The AWS CLI steps use a profile chained to the same deploy role (`--profile deploy`). |
 | 5 | checks | Secrets and variables are present (`PAGER_ENDPOINT` must be an `https://` URL on **both** environments: the roots take `pager_endpoint` with no default and `modules/alarms` requires https). `check-account.sh` then proves that Terraform's account (`account_id` and `shared_account_id` in `TERRAFORM_VARS`), the CLI's `deploy` profile (built from `AWS_*_ACCOUNT_ID`) and the repository variables all name the same accounts, before anything changes. |
-| 6 | previous tag, in-progress mark | `/kesher/<env>/deployed-image-tag` is read (`none` on a first deploy), then `/kesher/<env>/deploy-in-progress` is set to the tag. The mark stays if the deploy dies and is cleared only by the success record, so a record left by an earlier success is not trusted while a later deploy is unsettled. |
+| 6 | previous tag, in-progress mark | `/zuz/<env>/deployed-image-tag` is read (`none` on a first deploy), then `/zuz/<env>/deploy-in-progress` is set to the tag. The mark stays if the deploy dies and is cleared only by the success record, so a record left by an earlier success is not trusted while a later deploy is unsettled. |
 | 7 | `terraform init`, migrate plan | A plan limited to `module.migrate` (`-target`), written to the job summary. `check-plan.sh` reads it as JSON and fails if it changes anything outside the module. |
-| 8 | migrate apply and run | The targeted plan is applied (a new revision of the migrate task definition, running `kesher/migrate:<tag>`), then `run-migrate.sh` verifies that revision runs the tag, starts it with `aws ecs run-task` and the network configuration from `terraform output migrate_task`, and waits (30 minutes at most). It **fails the deploy unless the container exits 0**. A failed `describe-tasks` is retried five times; if the script ends for any reason before the task stopped (polling gave up, the deadline, a cancelled run) it stops the task, so a re-run never starts a second migration beside a first. No service has been touched yet. |
+| 8 | migrate apply and run | The targeted plan is applied (a new revision of the migrate task definition, running `zuz/migrate:<tag>`), then `run-migrate.sh` verifies that revision runs the tag, starts it with `aws ecs run-task` and the network configuration from `terraform output migrate_task`, and waits (30 minutes at most). It **fails the deploy unless the container exits 0**. A failed `describe-tasks` is retried five times; if the script ends for any reason before the task stopped (polling gave up, the deadline, a cancelled run) it stops the task, so a re-run never starts a second migration beside a first. No service has been touched yet. |
 | 9 | whole-root plan and apply | Planned after step 8, so the saved plan is not stale; shown in the job summary; the saved plan (`-out`) is what is applied, with no `-auto-approve`. This is the step that rolls the services. |
 | 10 | stability | `check-services.sh`: `aws ecs wait services-stable` for each service in `terraform output ecs_service_names` (api, jit and worker per market, admin, console), then each service must have a single `COMPLETED` deployment whose task definition runs only images ending in the tag. The wait alone is not enough: the circuit breaker in `modules/ecs-service` rolls a failed task set back, and a rolled-back service is "stable" too. |
 | 11 | smoke | `tools/smoke/index.mjs` for each market (the non-strict command in the next section; admin and the portal once, with the IL market), with `--expected-tag`. On failure the run fails and the message names the previous tag (or says there is none to roll back to). |
-| 12 | record | Only when everything above passed: `aws ssm put-parameter --overwrite` writes `/kesher/<env>/deployed-image-tag` (the tag) and `/kesher/<env>/deployed-at` (UTC time), then the in-progress mark is deleted. |
+| 12 | record | Only when everything above passed: `aws ssm put-parameter --overwrite` writes `/zuz/<env>/deployed-image-tag` (the tag) and `/zuz/<env>/deployed-at` (UTC time), then the in-progress mark is deleted. |
 
 A failure after step 9 ends with a summary that names the previous tag and how to roll back. A failure before it ends with "nothing rolled": the services were not applied, so there is nothing to roll back.
 
@@ -44,7 +44,7 @@ resources of one apply. Two applies are needed, and the first must be unable to 
   apply is otherwise how a service could roll early, so the check is what makes the order a guarantee. If it trips (for example, a change to the secrets or network
   that the migrate module depends on is waiting on `main`), apply that change by hand first (`infra/terraform/README.md`), then run the workflow again.
 - The whole-root plan is made after the targeted apply, because a plan saved before it would be stale and Terraform would refuse it.
-- The migrate task runs the exact task definition revision it just verified (`kesher/migrate:<tag>`), not "the latest".
+- The migrate task runs the exact task definition revision it just verified (`zuz/migrate:<tag>`), not "the latest".
 - If the migration fails, no service has rolled; the schema may be partly ahead, which is safe: the steps are idempotent and re-runnable (`docs/setup/database.md`), and
   migrations are expand-only (`db/README.md`), so the running (old) services keep working on it.
 - If a later step fails, the newer schema stays. Old and new images both run on it for the same reason.
@@ -55,7 +55,7 @@ This workflow needs the environment to exist, including the `migrate_task` and `
 ## Roll back
 
 Rolling back is the same workflow with the previous tag: environment `<env>`, `image_tag` = the tag the failed run printed (or read it:
-`aws ssm get-parameter --name /kesher/<env>/deployed-image-tag`; older values: `aws ssm get-parameter-history --name /kesher/<env>/deployed-image-tag`).
+`aws ssm get-parameter --name /zuz/<env>/deployed-image-tag`; older values: `aws ssm get-parameter-history --name /zuz/<env>/deployed-image-tag`).
 The migrate task runs again (nothing to do, it is idempotent), the services roll back to the old images, smoke runs. Migrations are expand-only, so the old
 image runs on the newer schema; a **contract** migration ships one release after the code stopped reading the old shape, which is what keeps this true. Prod accepts the
 old tag without a new staging soak because prod already ran it (step 2). If a deploy was stopped halfway by the circuit breaker, the services already
@@ -74,10 +74,10 @@ These need an owner or admin; the workflow cannot do them. Nothing was verified 
    (`account_id`, `shared_account_id`, `hosted_zone_id`, `ecr_registry`, `locked_backup_vault_arn`, `temporal_address`, `temporal_namespace`, `admin_oidc_issuer`,
    `admin_oidc_client_id`, `admin_oidc_jwks_url`, and any default you override, such as `domain`). The workflow writes it to `deploy.auto.tfvars`; `image_tag` is passed on the command line and wins.
 4. **Environment secret `PAGER_ENDPOINT`** on **both** `staging` and `prod`: the pager integration's `https://` URL (both roots take `pager_endpoint` with no default and `modules/alarms` requires https). The workflow passes it as `TF_VAR_pager_endpoint` and refuses to start without it.
-5. **Deploy roles.** `kesher-deploy` exists in each member account once the root was applied by hand (it is `PowerUserAccess` plus IAM on `kesher-*` roles, so it already may
-   `ssm:PutParameter` on `/kesher/<env>/*`, run ECS tasks and pass the migrate execution role). **Who may assume them (T-0070):** prod's `kesher-deploy` trusts only
-   `kesher-github-ci-prod`, which AWS issues only to a job whose OIDC subject is `environment:prod`, so a pull request or a run on `main` cannot assume a prod role and the `prod`
-   environment's rules (required reviewers, wait timer, deployment branches) decide who gets that subject. Staging's `kesher-deploy` trusts `kesher-github-ci` (main, pull requests,
+5. **Deploy roles.** `zuz-deploy` exists in each member account once the root was applied by hand (it is `PowerUserAccess` plus IAM on `zuz-*` roles, so it already may
+   `ssm:PutParameter` on `/zuz/<env>/*`, run ECS tasks and pass the migrate execution role). **Who may assume them (T-0070):** prod's `zuz-deploy` trusts only
+   `zuz-github-ci-prod`, which AWS issues only to a job whose OIDC subject is `environment:prod`, so a pull request or a run on `main` cannot assume a prod role and the `prod`
+   environment's rules (required reviewers, wait timer, deployment branches) decide who gets that subject. Staging's `zuz-deploy` trusts `zuz-github-ci` (main, pull requests,
    staging; the previews need it) and the prod role (the prod gate). **That is not the same as "a pull request cannot reach prod":** the `prod` environment's "Deployment branches:
    main only" and required reviewers are load bearing (set them, step 1; "Allow administrators to bypass" off), a deleted or renamed `prod` environment is recreated unprotected by any
    workflow that names it, a pull request job can push an image under an unreleased commit's tag (T-0075), and it can write staging's deploy record, so the soak gate is not evidence
@@ -172,7 +172,7 @@ directly with `node:tls` and does not go through an HTTP proxy.
 ### Deviations from the card (T-0051)
 
 - **The API reports no deployed tag.** `GET /v1/status` returns the capabilities and an optional incident only, and nothing sets a
-  version header. `apps/api` is outside the card's files, so the tag check reads `x-kesher-version` or a `version` or `tag` field in the
+  version header. `apps/api` is outside the card's files, so the tag check reads `x-zuz-version` or a `version` or `tag` field in the
   status body if the API ever sends one, and otherwise SKIPs with that message (a failure under `--strict`). A follow-up should
   have the API return its `IMAGE_TAG`.
 - **The API serves no OpenAPI document.** The same reasoning: `openapi-operations` needs `--openapi-url`, and skips without it.

@@ -10,10 +10,10 @@ variable "shared_account_id" {
 
 variable "state_bucket_name" {
   type    = string
-  default = "kesher-club-tfstate"
+  default = "zuzime-tfstate"
 }
 
 variable "lock_table_name" {
   type    = string
-  default = "kesher-club-tfstate-lock"
+  default = "zuzime-tfstate-lock"
 }

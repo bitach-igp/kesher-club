@@ -22,7 +22,7 @@ describe('AuthSimulator specifics', () => {
   it('refuses a passkey ceremony from a foreign origin', async () => {
     const sim = new AuthSimulator();
     const options = await sim.registrationOptions({ id: 'u', name: 'n' });
-    const phishing = new SimPasskeyDevice('https://kesher-club-login.example');
+    const phishing = new SimPasskeyDevice('https://zuz-login.example');
     await expect(sim.verifyRegistration(options, await phishing.register(options))).rejects.toMatchObject({ code: 'CHALLENGE_MISMATCH' });
   });
 });

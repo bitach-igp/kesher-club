@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Name of the SES configuration set, e.g. kesher-staging. Set the environment's ses_configuration_set to the same value so sends name it."
+  description = "Name of the SES configuration set, e.g. zuz-staging. Set the environment's ses_configuration_set to the same value so sends name it."
   type        = string
 }
 
@@ -9,7 +9,7 @@ variable "domain" {
 
   validation {
     condition     = can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$", var.domain))
-    error_message = "domain must be a lowercase DNS name such as staging.kesher.club."
+    error_message = "domain must be a lowercase DNS name such as staging.zuzime.com."
   }
 }
 

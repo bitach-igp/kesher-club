@@ -2,7 +2,7 @@
 
 `.github/workflows/release.yml` (T-0030) builds the `api`, `worker`, `admin`, `console` and `migrate` images (the last prepares the database, `docs/setup/database.md`) for one commit that
 is already on `main`. It pushes them to club-shared's ECR as `sha-<first 12 characters of the commit>`.
-That tag is what staging and prod deploy: their roots run `${ecr_registry}/kesher/{api,worker,admin,console}:${image_tag}`; the database task runs `kesher/migrate:${image_tag}`.
+That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{api,worker,admin,console}:${image_tag}`; the database task runs `zuz/migrate:${image_tag}`.
 
 - **Credentials.** The workflow gets them from GitHub OIDC, the way `preview.yml` does, so no access key
   exists anywhere.
@@ -11,7 +11,7 @@ That tag is what staging and prod deploy: their roots run `${ecr_registry}/keshe
 - **Scan gate, SBOM and base images (T-0049).** After each push (and on a rerun that skipped the push) the job
   generates a CycloneDX SBOM with Syft, uploads it as the run artifact `sbom-<app>` and attaches it to the ECR image as an OCI
   referrer (`application/vnd.cyclonedx+json`, `oras attach`). It then waits up to 20 minutes for the Amazon Inspector enhanced scan
-  (`envs/shared`: `aws_inspector2_enabler` and `aws_ecr_registry_scanning_configuration`, scan on push for `kesher/*`) and
+  (`envs/shared`: `aws_inspector2_enabler` and `aws_ecr_registry_scanning_configuration`, scan on push for `zuz/*`) and
   fails on any CRITICAL finding (active or suppressed) that has a full or partial fix, unless the exception list below excuses it. The images are built
   `FROM node:22.22.0-bookworm-slim@sha256:<index digest>`; a test (`tools/release/release.test.mjs`) fails if the Dockerfiles disagree.
   A run that fails the gate leaves its image in ECR (the tags are immutable) but prints no deploy line: do not deploy that tag.
@@ -53,7 +53,7 @@ Keep this root's `terraform.tfstate` in the team password manager (`infra/terraf
 
 This step creates:
 - the Organization, the staging and prod accounts and the SCP;
-- ECR with `kesher/api`, `kesher/worker`, `kesher/admin`, `kesher/console` and `kesher/migrate`, all `IMMUTABLE`;
+- ECR with `zuz/api`, `zuz/worker`, `zuz/admin`, `zuz/console` and `zuz/migrate`, all `IMMUTABLE`;
 - the hosted zone;
 - the GitHub CI role;
 - CloudTrail, Security Hub and the locked backup vault.
@@ -102,10 +102,10 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
 |---|---|---|---|
-| `kesher-github-ci` (`AWS_CI_ROLE_ARN`) | `ref:refs/heads/main`, `pull_request`, `environment:staging` | staging's `kesher-deploy` only | `envs/staging.tfstate`, `preview/*` |
-| `kesher-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | `environment:prod` only | prod's and staging's `kesher-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
+| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | `ref:refs/heads/main`, `pull_request`, `environment:staging` | staging's `zuz-deploy` only | `envs/staging.tfstate`, `preview/*` |
+| `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | `environment:prod` only | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
 
-Prod's `kesher-deploy` trusts only `kesher-github-ci-prod`. AWS therefore issues credentials that reach prod only to a job whose
+Prod's `zuz-deploy` trusts only `zuz-github-ci-prod`. AWS therefore issues credentials that reach prod only to a job whose
 OIDC subject is `repo:<owner>/<repo>:environment:prod`, and GitHub gives a job that subject only after the `prod` environment's
 rules passed (required reviewers, wait timer, deployment branches). A `pull_request` run, a run on `main` and a staging job
 cannot assume a prod role. Previews (`pull_request`) keep what they need: ECR push, the previews' state and staging's deploy role.
@@ -120,11 +120,11 @@ and what the roll-out and the follow-up cards below deal with:
    only the environment's deployment-branch rule (selected branches: `main` only) and its required reviewers stop that job. If the
    environment is deleted or renamed, a writer's workflow naming `environment: prod` creates it again with no protection and gets the
    prod subject. Treat edits to `.github/workflows/**` as security changes (step 6).
-2. **Image-tag squatting.** The non-prod role (so any pull request job) has ECR `PutImage` on `kesher/*`. `release.yml` skips the build
+2. **Image-tag squatting.** The non-prod role (so any pull request job) has ECR `PutImage` on `zuz/*`. `release.yml` skips the build
    when the tag `sha-<12 hex>` already exists, and the deploy `verify` job only checks that the tag exists. A pull request job could
    push a malicious image under the tag of a main commit that has not been released yet, and the reviewers would approve a tag string.
    Follow-up: T-0075.
-3. **The soak gate can be forged.** `/kesher/staging/deployed-image-tag` and `deploy-in-progress` are written by staging's `kesher-deploy`,
+3. **The soak gate can be forged.** `/zuz/staging/deployed-image-tag` and `deploy-in-progress` are written by staging's `zuz-deploy`,
    which any pull request job can assume, so the staging-soak check is not evidence. Required reviewers are the only remaining gate for
    prod. Follow-up: T-0076.
 4. **Fork pull requests.** If "Send write tokens to workflows from fork pull requests" is enabled, a fork's `pull_request` run gets the
@@ -141,14 +141,14 @@ the shared root applies and prod's deploy role trusts the new role only after st
 something goes wrong.
 
 1. Merge the pull request. Until the variable of step 3 exists, a prod deploy refuses with "Set the repository variable AWS_CI_ROLE_PROD_ARN"; staging deploys, `release.yml` and previews are unaffected (they use `AWS_CI_ROLE_ARN`, whose ARN does not change).
-2. **Apply `envs/shared` first** (club-shared admin session, the same command as in step 3 above). It creates `kesher-github-ci-prod`, narrows `kesher-github-ci` (drops the `environment:prod` trust, prod's deploy role, prod's state object and lock items, and every DNS name outside `staging.<root_domain>`). Review the plan: expect one new role and its policy, and edits to the existing role's trust and policy; nothing is destroyed. Check first that staging's `domain` lies under `staging.<root_domain>`, or staging's and the previews' DNS and certificate steps fail.
+2. **Apply `envs/shared` first** (club-shared admin session, the same command as in step 3 above). It creates `zuz-github-ci-prod`, narrows `zuz-github-ci` (drops the `environment:prod` trust, prod's deploy role, prod's state object and lock items, and every DNS name outside `staging.<root_domain>`). Review the plan: expect one new role and its policy, and edits to the existing role's trust and policy; nothing is destroyed. Check first that staging's `domain` lies under `staging.<root_domain>`, or staging's and the previews' DNS and certificate steps fail.
 3. **Then set the repository variable**: `gh variable set AWS_CI_ROLE_PROD_ARN --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_prod_role_arn)"` (from `envs/shared`). `AWS_CI_ROLE_ARN` stays as it is.
-4. **Apply `envs/staging`** by hand with an operator session that may assume `kesher-deploy` (or `OrganizationAccountAccessRole`), same variables as before. Its deploy role now trusts both CI roles: the plan is one trust-policy change.
-5. **Apply `envs/prod`** likewise. Prod's deploy role now trusts `kesher-github-ci-prod` only: one trust-policy change. From here a prod deploy works again, through the `prod` environment.
+4. **Apply `envs/staging`** by hand with an operator session that may assume `zuz-deploy` (or `OrganizationAccountAccessRole`), same variables as before. Its deploy role now trusts both CI roles: the plan is one trust-policy change.
+5. **Apply `envs/prod`** likewise. Prod's deploy role now trusts `zuz-github-ci-prod` only: one trust-policy change. From here a prod deploy works again, through the `prod` environment.
 6. **GitHub settings** (Settings, Environments and Rules). On `prod`: "Deployment branches" limited to `main`, required reviewers (at least two, "Prevent self-review" ON), the wait timer, and **"Allow administrators to bypass" OFF**. On `staging`: deployment branches limited to `main`. Require review for changes under `.github/workflows/**` (a ruleset, or a CODEOWNERS entry with "Require review from Code Owners"). Leave "Send write tokens to workflows from fork pull requests" off.
 7. **Prove it** (the card's check), from a throwaway branch and pull request, then delete the branch:
    - a `pull_request` workflow that runs `aws-actions/configure-aws-credentials` with `role-to-assume: <AWS_CI_ROLE_PROD_ARN>` must fail with `Not authorized to perform sts:AssumeRoleWithWebIdentity`;
-   - the same with the non-prod role, then `aws sts assume-role --role-arn arn:aws:iam::<prod id>:role/kesher-deploy`, must fail with AccessDenied;
+   - the same with the non-prod role, then `aws sts assume-role --role-arn arn:aws:iam::<prod id>:role/zuz-deploy`, must fail with AccessDenied;
    - a `pull_request` job that declares `environment: prod` must be refused by GitHub's deployment-branch policy before it starts (the job never gets a token);
    - with the non-prod role, a Route 53 change of a record outside `staging.<root_domain>` must fail with AccessDenied;
    - then run `deploy.yml` for staging (must pass) and, when a release is due, for prod.
@@ -182,7 +182,7 @@ request, one owner who signs it.
   "entries": [
     {
       "id": "CVE-2026-12345",
-      "image": "kesher/api",
+      "image": "zuz/api",
       "reason": "Why it cannot be exploited here, and the card that removes it.",
       "owner": "@github-handle-of-the-person-who-accepts-the-risk",
       "signedOn": "2026-11-10",
@@ -192,7 +192,7 @@ request, one owner who signs it.
 }
 ```
 
-- `id` is a `CVE-YYYY-NNNN…` or `GHSA-xxxx-xxxx-xxxx` id (GHSA in its own lower case); `image` is one of `kesher/api`, `kesher/worker`, `kesher/admin`, `kesher/console`, `kesher/migrate` or `*`. A typo fails the release.
+- `id` is a `CVE-YYYY-NNNN…` or `GHSA-xxxx-xxxx-xxxx` id (GHSA in its own lower case); `image` is one of `zuz/api`, `zuz/worker`, `zuz/admin`, `zuz/console`, `zuz/migrate` or `*`. A typo fails the release.
 - `expires` is at most 30 days after `signedOn`, and `signedOn` is not in the future. An entry is in force through its
   `expires` day (UTC). To extend one, sign a new entry with a new reason; there is no renewal in place.
 - An expired entry excuses nothing: the finding blocks the release again. A malformed entry, or one that lasts
@@ -210,12 +210,12 @@ tag, resolve its digest (`docker buildx imagetools inspect node:<tag> --format '
 
 ```sh
 for app in api worker admin console migrate; do
-  aws ecr describe-images --registry-id <shared id> --repository-name "kesher/${app}" \
+  aws ecr describe-images --registry-id <shared id> --repository-name "zuz/${app}" \
     --image-ids imageTag=sha-<12 characters> --query 'imageDetails[0].imagePushedAt' --output text
 done
 ```
 
-Each line prints a push time. A referrer exists too: `oras discover --artifact-type application/vnd.cyclonedx+json <registry>/kesher/api@<digest>`
+Each line prints a push time. A referrer exists too: `oras discover --artifact-type application/vnd.cyclonedx+json <registry>/zuz/api@<digest>`
 lists the SBOM, and the finished run has `sbom-api` and the other artifacts. Run the workflow again for the same commit: each image's job reports
 "already there, skipped", and the run is green.
 

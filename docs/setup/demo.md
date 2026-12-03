@@ -149,7 +149,7 @@ lets you connect a persona the way a real assistant would. You need the member a
    which says what was granted. It never shows a token.
    - `GET http://localhost:4010/assistant/status` says whether the demo assistant is connected.
 
-The assistant's client id is `https://assistant.kesher.test/client.json`, on a reserved `.test` host. The demo
+The assistant's client id is `https://assistant.zuz.test/client.json`, on a reserved `.test` host. The demo
 process answers that host itself, so the API's client-metadata guard (T-1003) stays as strict as anywhere else.
 The client's redirect URI is the panel's `http://localhost:4010/assistant/callback`. Loopback http redirect URIs
 are allowed for native and command-line clients (RFC 8252). Grants show under Settings, Assistants in the app,

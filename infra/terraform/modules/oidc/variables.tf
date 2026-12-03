@@ -6,13 +6,13 @@ variable "github_repository" {
 variable "role_name" {
   description = "The non-prod CI role: main, pull requests and the staging environment. It can never reach a prod role."
   type        = string
-  default     = "kesher-github-ci"
+  default     = "zuz-github-ci"
 }
 
 variable "prod_role_name" {
   description = "The prod CI role: assumable only by a job on the prod GitHub environment (subject environment:prod, fixed in the module)."
   type        = string
-  default     = "kesher-github-ci-prod"
+  default     = "zuz-github-ci-prod"
 }
 
 variable "allowed_subjects" {

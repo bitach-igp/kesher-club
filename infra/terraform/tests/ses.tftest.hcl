@@ -15,8 +15,8 @@ mock_provider "aws" {
 }
 
 variables {
-  name   = "kesher-test"
-  domain = "staging.kesher.club"
+  name   = "zuz-test"
+  domain = "staging.zuzime.com"
 }
 
 run "identity_dkim_mail_from_and_configuration_set" {
@@ -27,17 +27,17 @@ run "identity_dkim_mail_from_and_configuration_set" {
   }
 
   assert {
-    condition     = aws_sesv2_email_identity.this.email_identity == "staging.kesher.club" && aws_sesv2_email_identity.this.dkim_signing_attributes[0].next_signing_key_length == "RSA_2048_BIT"
+    condition     = aws_sesv2_email_identity.this.email_identity == "staging.zuzime.com" && aws_sesv2_email_identity.this.dkim_signing_attributes[0].next_signing_key_length == "RSA_2048_BIT"
     error_message = "the identity is the domain, signed with Easy DKIM at 2048 bits"
   }
 
   assert {
-    condition     = aws_sesv2_email_identity_mail_from_attributes.this.mail_from_domain == "mail.staging.kesher.club" && aws_sesv2_email_identity_mail_from_attributes.this.behavior_on_mx_failure == "USE_DEFAULT_VALUE"
+    condition     = aws_sesv2_email_identity_mail_from_attributes.this.mail_from_domain == "mail.staging.zuzime.com" && aws_sesv2_email_identity_mail_from_attributes.this.behavior_on_mx_failure == "USE_DEFAULT_VALUE"
     error_message = "the custom MAIL FROM is a subdomain of the identity and falls back to SES's own rather than rejecting"
   }
 
   assert {
-    condition     = aws_sesv2_configuration_set.this.configuration_set_name == "kesher-test" && aws_sesv2_configuration_set.this.sending_options[0].sending_enabled == true
+    condition     = aws_sesv2_configuration_set.this.configuration_set_name == "zuz-test" && aws_sesv2_configuration_set.this.sending_options[0].sending_enabled == true
     error_message = "the configuration set carries the environment name and sends"
   }
 }
@@ -60,7 +60,7 @@ run "the_email_policy_names_the_identity_and_the_configuration_set_and_nothing_e
   }
 
   assert {
-    condition     = toset(jsondecode(output.task_policy_json).Statement[0].Resource) == toset(["arn:aws:ses:il-central-1:111111111111:identity/staging.kesher.club", "arn:aws:ses:il-central-1:111111111111:configuration-set/kesher-test"])
+    condition     = toset(jsondecode(output.task_policy_json).Statement[0].Resource) == toset(["arn:aws:ses:il-central-1:111111111111:identity/staging.zuzime.com", "arn:aws:ses:il-central-1:111111111111:configuration-set/zuz-test"])
     error_message = "SendEmail is scoped to the identity and the configuration set"
   }
 

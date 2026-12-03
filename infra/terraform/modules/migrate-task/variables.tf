@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Prefix for every resource, e.g. kesher-staging-migrate."
+  description = "Prefix for every resource, e.g. zuz-staging-migrate."
   type        = string
 }
 
@@ -18,7 +18,7 @@ variable "vpc_cidr" {
 }
 
 variable "image" {
-  description = "The kesher/migrate image with its tag."
+  description = "The zuz/migrate image with its tag."
   type        = string
 }
 
