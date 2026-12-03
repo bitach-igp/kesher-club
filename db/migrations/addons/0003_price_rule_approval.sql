@@ -1,4 +1,4 @@
--- T-0928 add-on price rules from the admin API (REQ-MKT-002, REQ-ADM-003): Zuz finance proposes a rule, a
+-- T-0928 add-on price rules from the admin API (REQ-MKT-002, REQ-ADM-003): Kesher finance proposes a rule, a
 -- second finance member approves it, and only then is it active. A proposal is a row with active = false; the
 -- columns below say who proposed it, why, which approval decides it, and whether it was rejected. Rules written
 -- before this have none of them. The app may now insert a rule and move its state; it may not change a rule's

@@ -1,4 +1,4 @@
--- T-0614 institution deposits (REQ-INS-007): a bank transfer into Zuz's account, recorded by Zuz
+-- T-0614 institution deposits (REQ-INS-007): a bank transfer into Kesher's account, recorded by Kesher
 -- finance against an institution and approved by a second finance member (ops.approval_request, kind
 -- 'institution_deposit'), then posted once as journal 'deposit': Dr partner_settlement, Cr the
 -- institution's own account. One statement line is one deposit: the rail and the bank reference are

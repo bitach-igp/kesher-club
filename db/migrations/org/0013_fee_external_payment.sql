@@ -1,5 +1,5 @@
 -- T-0652 fees to US funders (REQ-INS-023): a fee item may be collected on the provider's payment page, into the institution's own US account.
--- That money never touches Zuz's ledger. `fee_us_collect` marks the items collected in the US (insert-only, one row an item); the provider's
+-- That money never touches Kesher's ledger. `fee_us_collect` marks the items collected in the US (insert-only, one row an item); the provider's
 -- ids for the collection and each payment page live in ops.external_ref. `fee_external_payment` is the insert-only record of what the provider
 -- says was paid or refunded, unique on the provider's payment ref per kind so a payment marks its item paid exactly once. The funder's name,
 -- email and mobile are sent to the provider and not stored.

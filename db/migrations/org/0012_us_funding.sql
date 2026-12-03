@@ -2,7 +2,7 @@
 -- second finance user or admin approves. The quote is spent by the request that uses it (unique quote_id), so a late approval cannot fail on
 -- an expired quote. A request's life is an insert-only event log: requested, approved, sent (the provider's payment ref lives in ops.external_ref,
 -- not here), ach_status, book_transferred, deposit_recorded, linked, cancelled, failed. Nothing here posts money: the master account is credited
--- only by the existing deposit path (T-0614, T-0618) when the money arrives with the institution's ZUZ- reference.
+-- only by the existing deposit path (T-0614, T-0618) when the money arrives with the institution's KC- reference.
 create table org.us_funding_quote (
   id              uuid primary key,
   institution_id  uuid not null references org.institution(id),
@@ -23,7 +23,7 @@ create table org.us_funding_request (
   holder           text not null check (holder in ('platform', 'institution')),
   amount_minor     bigint not null check (amount_minor > 0),
   currency         text not null check (currency = 'USD'),
-  -- The institution's payment reference ("ZUZ-7M4QX2HD"), the one its deposits are found by.
+  -- The institution's payment reference ("KC-7M4QX2HD"), the one its deposits are found by.
   reference        text not null,
   requested_by     uuid not null,
   created_at       timestamptz not null,
