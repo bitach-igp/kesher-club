@@ -5,7 +5,7 @@ import { ConfigError, Secret } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SimulatorHost } from '@zuz/simulators';
-import { assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
+import { assertAuthNotSimulated, assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
 
 const SIGNING_JWK = '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"super-secret-d"}';
 const DATA_KEY = randomBytes(32).toString('base64');
@@ -698,6 +698,15 @@ describe('simulators in production (T-0043)', () => {
   it('refuses to boot, naming the port and the flag', () => {
     expect(() => assertNoLiveFlagOnSimulator([{ port: 'payout', flag: 'payouts.nium' }])).toThrow(/payout.*payouts\.nium/);
     expect(() => assertNoLiveFlagOnSimulator([])).not.toThrow();
+  });
+
+  it('the auth port, which has no flag, is refused as a simulator and allowed once bound to anything else (T-1176)', () => {
+    expect('auth' in PORT_FLAGS).toBe(false);
+    expect(() => assertAuthNotSimulated((p) => (p === 'auth' ? 'sim' : 'live'), 'IL')).toThrow(/^Production refuses to start: port auth \(IL\) is a simulator.*fixed one-time code/);
+    expect(() => assertAuthNotSimulated(() => 'sim', 'US')).toThrow(/port auth \(US\)/);
+    expect(() => assertAuthNotSimulated((p) => (p === 'auth' ? 'sandbox' : 'sim'), 'US')).not.toThrow();
+    expect(() => assertAuthNotSimulated((p) => (p === 'auth' ? 'live' : 'sim'), 'US')).not.toThrow();
+    expect(() => assertAuthNotSimulated(() => undefined, 'US')).not.toThrow();
   });
 
   it('every gated flag is in config/flags.json and every port is a simulator capability', async () => {

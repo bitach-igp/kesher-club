@@ -206,9 +206,7 @@ review question.
 ## 8. How an Apple or Google reviewer sees the app (decision D4, taken 2026-12-03)
 
 **Approach:** submit the **`review`** build, which is a store-distribution build **pointed at staging, with the simulators on**,
-together with plain review notes. The app has no knowledge of simulators; staging runs them. (Production does not reliably forbid them: only a port whose live flag is on is refused a simulator,
-and the `auth` port has no such flag, so a production boot today still binds the simulated `auth` port; that is T-1176, read from
-`apps/api/src/config.ts` and `registry.ts`, not run.) On staging a reviewer could use every screen that is on, without real money,
+together with plain review notes. The app has no knowledge of simulators; staging runs them. (Production refuses to boot with the simulated `auth` port, which has no flag of its own and accepts one fixed code for every phone number: T-1176, in `assertProdSimulatorsSafe`. Other simulator ports may still run in production while their live flags are off. Production therefore cannot start until a real `auth` adapter exists.) On staging a reviewer could use every screen that is on, without real money,
 real KYC or a real bank, **once they can sign in, which is blocked (below)**.
 
 What the reviewer sees:
