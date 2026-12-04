@@ -2,7 +2,7 @@
 // /admin/* through the typed SDK with a fresh staff token per call. The API stamps actors from the
 // token and timestamps from its own clock, so the `by` and `now` the screens pass stay local.
 // One API runs per market on one shared database (T-0026, T-0913): club-wide data comes from the
-// HOME_MARKET API, provider bindings from each market's own, and `apiFor(market)` is the route a
+// HOME_MARKET API, provider bindings from each configured market's own, and `apiFor(market)` is the route a
 // provider-calling staff action takes to the member's market.
 import { fromWire } from '@zuz/domain';
 import { ApiError, createClient, type Client, type Schemas } from '@zuz/sdk';
@@ -11,13 +11,14 @@ import type { Market } from '@zuz/ports';
 import { gatesFor } from '../providers/release-gates.ts';
 import { AdminDataError, type AdminActor, type AdminData, type Alert, type Complaint, type CustomerRecord, type CustomerSummary, type Deposit, type FlagState, type InstitutionDetail, type InstitutionRow, type KybStatus, type KybView, type OpsCase, type PlanVersionRow, type PriceRuleRow, type ProviderBinding, type Risk } from './types.ts';
 
+/** Every market the club knows; the console serves only those with an API URL (`httpAdminData(...).markets`). */
 export const MARKETS: readonly Market[] = ['IL', 'US'];
 /** Club-wide reads and writes go here; any market's API serves them from the shared database, so the choice is fixed. */
 export const HOME_MARKET: Market = 'IL';
 
 export interface HttpAdminDataOptions {
-  /** Each market's API base URL, with its `/v1` prefix. */
-  apis: Readonly<Record<Market, string>>;
+  /** Each configured market's API base URL, with its `/v1` prefix. IL is required; a market left out is not available (T-1180). */
+  apis: Readonly<Record<typeof HOME_MARKET, string> & Partial<Record<Market, string>>>;
   signer: StaffSigner;
   /** Who is acting on this request (from the proxy's headers). */
   actor: () => Promise<AdminActor>;
@@ -193,15 +194,20 @@ const mapError = (e: unknown): never => {
   throw e;
 };
 
-export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(market: Market): Client } {
+export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(market: Market): Client; markets: readonly Market[] } {
   const clientFor = (baseUrl: string): Client =>
     createClient({
       baseUrl,
       ...(o.fetch ? { fetch: o.fetch } : {}),
       getAccessToken: async () => o.signer.sign(await o.actor(), o.clock ? await o.clock() : undefined),
     });
-  const clients: Readonly<Record<Market, Client>> = { IL: clientFor(o.apis.IL), US: clientFor(o.apis.US) };
-  const client = clients[HOME_MARKET];
+  const clients: Partial<Record<Market, Client>> = {};
+  for (const m of MARKETS) {
+    const url = o.apis[m];
+    if (url) clients[m] = clientFor(url);
+  }
+  const configured = MARKETS.filter((m) => clients[m] !== undefined);
+  const client = clients[HOME_MARKET]!;
   const run = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
       return await fn();
@@ -262,7 +268,7 @@ export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(mar
 
     async listBindings(): Promise<ProviderBinding[]> {
       // Each market's API reports its own bindings, labelled with the market it serves.
-      const perMarket = await Promise.all(MARKETS.map((m) => run(() => clients[m].get('/admin/bindings'))));
+      const perMarket = await Promise.all(configured.map((m) => run(() => clients[m]!.get('/admin/bindings'))));
       return perMarket.flatMap((r) => r.items.map((b) => ({ capability: b.capability, market: b.market, binding: !b.provider || b.provider === 'simulator' ? 'simulator' : b.provider, degraded: false, contractGreenNights: 0 })));
     },
     async listFlags(): Promise<FlagState[]> {
@@ -406,5 +412,13 @@ export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(mar
       return out.sort((a, b) => b.at.localeCompare(a.at));
     },
   };
-  return { ...data, apiFor: (market) => clients[market] };
+  return {
+    ...data,
+    markets: configured,
+    apiFor(market) {
+      const c = clients[market];
+      if (!c) throw new AdminDataError('UNAVAILABLE', `Market ${market} is not available: no API is configured for it`);
+      return c;
+    },
+  };
 }

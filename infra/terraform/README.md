@@ -110,8 +110,8 @@ Phase 1 launches only IL; US stays dormant. Each env root (`envs/prod`, `envs/st
 only `il` and `us` (anything else fails the plan on the variable). One api, jit and worker service,
 three hosts, a webhook rule, a database ingress rule and the per-market alarms exist for each market
 in the set. Listener rule priorities keep each market's fixed offset, so adding `us` later moves
-nothing. `ADMIN_API_URL_US` is still required by the admin app in api mode, so with US off it names
-the IL API.
+nothing. `ADMIN_API_URL_US` (T-1180) is set on the admin app only when `us` is in the set; without it the
+admin app has no US market and refuses a US request (it never falls back to the IL API).
 
 `api.<domain>` (T-1174) is the public API host of the apps and the member token issuer. For phase 1 it is an A record to the public ALB
 (`aws_route53_record.api_public`; the `*.<domain>` certificate already covers it) and only IL's api listener rule matches it, beside

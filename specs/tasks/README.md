@@ -563,3 +563,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1177](T-1177.md) | WEB | Narrow the apple-app-site-association applinks paths to `/r` to match the Android filter | — | later (scoping, from T-0058's review) |
 | [T-1178](T-1178.md) | INFRA | Serve `.well-known` and the app links on the apex `zuzime.com` (alias, certificate, no redirect on `/.well-known/*`) | — | later (PR open) |
 | [T-1179](T-1179.md) | INFRA | Phase 1 builds only the IL market: a `markets` variable (default `["il"]`) in the prod and staging env roots | — | later (built, PR pending) |
+| [T-1180](T-1180.md) | ADMIN | Make `ADMIN_API_URL_US` optional so an IL-only phase 1 does not need a US API | — | later (PR open) |
