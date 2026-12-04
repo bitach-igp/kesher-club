@@ -17,3 +17,8 @@ output "bucket_name" {
 output "distribution_arn" {
   value = aws_cloudfront_distribution.this.arn
 }
+
+# T-1178: the hostnames the distribution answers on (var.domain_names), so a root test can assert the apex is one of them.
+output "aliases" {
+  value = aws_cloudfront_distribution.this.aliases
+}

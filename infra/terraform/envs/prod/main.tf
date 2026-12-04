@@ -14,9 +14,12 @@ locals {
 
   hosts = {
     # T-1174: the public API host of the apps and the member token issuer. Phase 1 fronts the IL API with it (see the api rule below).
-    api     = "api.${var.domain}"
-    admin   = "admin.${var.domain}"
-    app     = "app.${var.domain}"
+    api   = "api.${var.domain}"
+    admin = "admin.${var.domain}"
+    app   = "app.${var.domain}"
+    # T-1178: the zone apex of this environment. The .well-known association files are fetched from it (no redirect), so it is an
+    # alias of the web distribution beside app.<domain>.
+    apex    = var.domain
     console = "console.${var.domain}"
     vpn     = "vpn.${var.domain}"
   }
@@ -822,7 +825,7 @@ module "web" {
   source                            = "../../modules/cloudfront-waf"
   name                              = "${local.name}-web"
   bucket_name                       = "${local.name}-web-${var.account_id}"
-  domain_names                      = [local.hosts.app]
+  domain_names                      = [local.hosts.app, local.hosts.apex]
   certificate_arn                   = aws_acm_certificate_validation.this.certificate_arn
   kms_key_arn                       = module.kms_s3.key_arn
   s3_access_log_bucket              = module.logs_bucket.bucket_name
@@ -912,6 +915,24 @@ resource "aws_route53_record" "web_hosts" {
     name                   = each.value.dns_name
     zone_id                = each.value.zone_id
     evaluate_target_health = each.value.evaluate_target_health
+  }
+}
+
+# T-1178: the apex serves the same static site, for the .well-known association files that Apple and Google fetch from it without
+# following a redirect. A and AAAA (the distribution is dual-stack). The ACM certificate's domain_name is var.domain itself and its
+# *.<domain> SAN covers the subdomains, so one certificate (us-east-1, DNS-validated above) covers both aliases. There is deliberately
+# no redirect from the apex to app.<domain>, and the distribution has no function on /.well-known/*.
+resource "aws_route53_record" "web_apex" {
+  provider = aws.dns
+  for_each = toset(["A", "AAAA"])
+
+  zone_id = var.hosted_zone_id
+  name    = local.hosts.apex
+  type    = each.key
+  alias {
+    name                   = module.web.distribution_domain_name
+    zone_id                = module.web.distribution_hosted_zone_id
+    evaluate_target_health = false
   }
 }
 
