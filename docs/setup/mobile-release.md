@@ -10,8 +10,8 @@ Nothing here was run: no build has been made, no store was contacted, no device 
 | Blocker | What it stops | Card |
 |---|---|---|
 | `https://api.zuzime.com` is created by Terraform since T-1174 (an alias of the IL API for phase 1, the member token issuer's name) but the record exists only after the owner's next apply of `envs/prod` | **A `production` build is BLOCKED** until that apply has run and the smoke suite has passed against `https://api.zuzime.com` (it would otherwise point at a host that does not resolve). The owner confirmed `api.zuzime.com`; the mobile config enforces it | T-1174 (built; apply is the owner's) |
-| The `.well-known` files and the app links are served only at `app.<domain>`, the entitlements name the apex `zuzime.com` | **Blocks T-0059**: passkeys and universal links cannot work or be verified on a device | T-1178 |
-| The staging site must serve the same app id for the `review` build | The review build's passkeys and links | T-1178 |
+| The apex `zuzime.com` serves the site and the `.well-known` files since T-1178, but only after the owner's apply of `envs/staging` and `envs/prod`, a deploy of the web site with the real Apple Team ID and Android fingerprint in `apps/web/src/app-ids.ts` (placeholders today), and no other CloudFront distribution holding the alias | **Blocks T-0059**: passkeys and universal links cannot be verified on a device until then | owner apply + `app-ids.ts` (T-1178 built) |
+| The staging apex `staging.zuzime.com` needs the same apply and the same `app-ids.ts` values for the `review` build | The review build's passkeys and links | owner apply (T-1178 built) |
 | The reviewer cannot sign in: the simulator's passkey ceremony cannot complete with a real passkey (section 8) | **Blocks the store submission** as drafted | T-1175, T-0059 |
 | Production now refuses to boot on the simulated `auth` port (T-1176); it cannot start at all until a real `auth` adapter is bound | Any prod build | a real `auth` adapter (vendor decision) |
 | The AASA file claims more paths than the Android filter (`/r` only) | Consistency; before T-0059 tests links | T-1177 |
@@ -53,16 +53,12 @@ and redeploy the site with `deploy-web`. `mobile-build.yml` refuses a `productio
 `PLACEHOLDER`.
 
 **The files must be served at `https://zuzime.com/.well-known/...`** (the apex), because that is the domain in the entitlements.
-Today the site is published at `app.<domain>` (`infra/terraform/envs/prod/main.tf`), and the apex web record is explicitly not
-written (`docs/setup/domain.md`). **Named blocker T-1178 (infra), which blocks T-0059:** serve the same files on the apex with no redirect (or change the
-associated domains to `app.zuzime.com`, which would need a new decision, since that is not what was confirmed). Until the apex
-serves them, passkeys and links on a device do not work. The `review` build needs the real ids on the **staging** site too (the
-host that serves the files for its app id), so staging needs the same alias and the same `app-ids.ts` values. Apple also requires the AASA file over HTTPS with no redirect, as
+Since T-1178 the Terraform serves the apex as an alias of the web distribution, with no redirect, in both environments (`docs/setup/domain.md`, section on the apex). **Until the owner applies it** (and deploys the site with the real ids), the apex serves nothing and passkeys and links on a device do not work. The `review` build needs the real ids on the **staging** site too (`staging.zuzime.com`), so staging needs the same apply and the same `app-ids.ts` values. Apple also requires the AASA file over HTTPS with no redirect, as
 `application/json` (**verify**); `deploy-web.yml` already sets that content type.
 
 Related and also open: `EXPO_PUBLIC_LEGAL_BASE_URL` (optional) is the web base the app builds request links and legal links on.
 It is deliberately **not** set in `eas.json`: it must be the apex (`https://zuzime.com`) for a request link to open the app, and
-the apex serves nothing yet. Set it per profile once it does.
+the apex serves nothing until the T-1178 apply and a web deploy. Set it per profile once it does.
 
 The Android filter claims only `/r` (the request link, `/r#token`). The AASA file claims every path except `/`, `/support` and
 `/legal*`. They are wider on iOS than on Android; narrowing the AASA file to `/r` is **T-1177** (`apps/web/src/well-known.ts`).
