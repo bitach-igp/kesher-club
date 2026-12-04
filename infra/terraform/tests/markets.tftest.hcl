@@ -657,3 +657,73 @@ run "prod_api_host_is_not_matched_by_the_us_rule" {
     error_message = "T-1174: only the IL rule also matches api.<domain>; the US rule has its own host only"
   }
 }
+
+# T-1178: Apple and Google fetch /.well-known/apple-app-site-association and assetlinks.json from the apex with no redirect, so the apex
+# is an alias of the web distribution (beside app.<domain>), has A and AAAA alias records to it, and the one ACM certificate covers it
+# (domain_name is the apex itself, the wildcard SAN covers the subdomains). No redirect: the distribution declares none and the records
+# are plain aliases. Compared with jsonencode: a list-valued object does not equal an object literal on type.
+run "staging_apex_serves_the_web_distribution" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  assert {
+    condition     = output.hosts.apex == "staging.zuz.example" && output.hosts.app == "app.staging.zuz.example"
+    error_message = "T-1178: the apex is the environment's domain itself and app. stays"
+  }
+
+  assert {
+    condition     = jsonencode(module.web.aliases) == jsonencode(["app.staging.zuz.example", "staging.zuz.example"])
+    error_message = "T-1178: the web distribution answers on app.<domain> and on the apex"
+  }
+
+  assert {
+    condition     = aws_acm_certificate.this.domain_name == "staging.zuz.example" && contains(tolist(aws_acm_certificate.this.subject_alternative_names), "*.staging.zuz.example")
+    error_message = "T-1178: the certificate's name is the apex and its SAN covers the subdomains, so one certificate covers both aliases"
+  }
+
+  assert {
+    condition     = toset(keys(aws_route53_record.web_apex)) == toset(["A", "AAAA"]) && alltrue([for t, r in aws_route53_record.web_apex : r.name == "staging.zuz.example" && r.type == t && length(r.alias) == 1])
+    error_message = "T-1178: the apex has an A and an AAAA alias record"
+  }
+
+  assert {
+    condition     = contains(keys(aws_route53_record.web_hosts), "app.staging.zuz.example") && !contains(keys(aws_route53_record.web_hosts), "staging.zuz.example")
+    error_message = "T-1178: the app. record keeps its place; the apex has its own resource"
+  }
+}
+
+run "prod_apex_serves_the_web_distribution" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  assert {
+    condition     = output.hosts.apex == "zuz.example" && output.hosts.app == "app.zuz.example"
+    error_message = "T-1178: the apex is the environment's domain itself and app. stays"
+  }
+
+  assert {
+    condition     = jsonencode(module.web.aliases) == jsonencode(["app.zuz.example", "zuz.example"])
+    error_message = "T-1178: the web distribution answers on app.<domain> and on the apex"
+  }
+
+  assert {
+    condition     = aws_acm_certificate.this.domain_name == "zuz.example" && contains(tolist(aws_acm_certificate.this.subject_alternative_names), "*.zuz.example")
+    error_message = "T-1178: the certificate's name is the apex and its SAN covers the subdomains, so one certificate covers both aliases"
+  }
+
+  assert {
+    condition     = toset(keys(aws_route53_record.web_apex)) == toset(["A", "AAAA"]) && alltrue([for t, r in aws_route53_record.web_apex : r.name == "zuz.example" && r.type == t && length(r.alias) == 1])
+    error_message = "T-1178: the apex has an A and an AAAA alias record"
+  }
+
+  assert {
+    condition     = contains(keys(aws_route53_record.web_hosts), "app.zuz.example") && !contains(keys(aws_route53_record.web_hosts), "zuz.example")
+    error_message = "T-1178: the app. record keeps its place; the apex has its own resource"
+  }
+}
