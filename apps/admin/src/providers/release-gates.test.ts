@@ -61,4 +61,12 @@ describe('release gates (T-0902)', () => {
     const esim = rows.find((r) => r.capability === 'esim' && r.market === 'IL')!;
     expect(esim).toMatchObject({ binding: 'simulator', status: 'simulator', flags: [expect.objectContaining({ key: 'esim.airalo', on: false, gatesTicked: 0, gatesTotal: 8 }), expect.anything()] });
   });
+
+  it('a market with no bindings (no API configured for it) has no rows, so IL-only shows no US simulator rows (T-1180)', async () => {
+    const data = memoryAdminData();
+    const ilOnly = (await data.listBindings()).filter((b) => b.market === 'IL');
+    const rows = providerRows(ilOnly, await data.listFlags());
+    expect(rows).toHaveLength(PORTS.length);
+    expect(new Set(rows.map((r) => r.market))).toEqual(new Set(['IL']));
+  });
 });

@@ -51,9 +51,11 @@ locals {
   api_host_headers = {
     for k, h in local.market_hosts : k => compact([h.api, k == "il" ? local.hosts.api : null])
   }
-  # The admin app still requires ADMIN_API_URL_US in api mode (apps/admin/src/config.ts), so while US is not built it is pointed at
-  # the IL API rather than at a host that does not exist. A later card makes the key optional; then this falls away.
-  admin_api_host_us = try(local.market_hosts.us.api, local.market_hosts.il.api)
+  # The admin app has a US market only when ADMIN_API_URL_US is set (T-1180), so the key exists only while US is built; it never
+  # falls back to the IL API. A map(string), empty without us.
+  admin_us_env = {
+    for k, h in local.market_hosts : "ADMIN_API_URL_US" => "https://${h.api}/v1" if k == "us"
+  }
   # The member token issuer names the club, not a host: both markets' APIs mint and accept the same tokens.
   token_issuer = "https://api.${var.domain}"
 
@@ -701,7 +703,7 @@ module "admin" {
   max_capacity  = 2
   # Everything the console reads in `api` mode (T-0914; apps/admin/src/config.ts): club-wide data from the
   # IL API, bindings from both (T-0913); its IP gate passes only the Client VPN's own subnets.
-  environment = {
+  environment = merge(local.admin_us_env, {
     NODE_ENV              = "production"
     APP_ENV               = local.env
     ADMIN_ENVIRONMENT     = "production"
@@ -713,9 +715,8 @@ module "admin" {
     ADMIN_OIDC_JWKS_URL   = var.admin_oidc_jwks_url
     ADMIN_DATA            = "api"
     ADMIN_API_URL_IL      = "https://${local.market_hosts.il.api}/v1"
-    ADMIN_API_URL_US      = "https://${local.admin_api_host_us}/v1"
     ADMIN_API_SIGNING_KID = "zuz-${local.env}-admin-1"
-  }
+  })
   secrets = {
     ADMIN_API_SIGNING_KEY    = module.secrets.arns["admin-api-signing-key"]
     ADMIN_OIDC_CLIENT_SECRET = module.secrets.arns["admin-oidc-client-secret"]

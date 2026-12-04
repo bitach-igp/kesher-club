@@ -7,6 +7,7 @@ import { STAFF_AUDIENCE, STAFF_ISSUER, staffSigner } from '../auth/staff-token.t
 import { complaintSla, exportForBank } from '../compliance/sla.ts';
 import { customer360 } from '../customers/customer360.ts';
 import { flagState, httpAdminData, panelClock } from './http.ts';
+import { AdminDataError } from './types.ts';
 
 const NOA = '01932e5a-0000-7000-8000-000000000001';
 const cmp1 = { id: '01932e5a-0000-7000-8000-00000000c001', partyId: NOA, channel: 'phone', category: 'card_decline', summary: 'Card declined at pharmacy twice', status: 'open', openedAt: '2026-10-28T10:00:00Z', loggedBy: 'ops-1', escalatedToBank: false };
@@ -229,6 +230,26 @@ describe('httpAdminData', () => {
     calls.length = 0;
     await data.apiFor('US').get('/admin/bindings');
     expect(calls).toEqual([expect.objectContaining({ host: 'api-us.zuz.example', url: '/admin/bindings' })]);
+    expect((await setup()).data.markets).toEqual(['IL', 'US']);
+  });
+
+  it('with no US API configured the console has no US market: bindings come from IL only and a US request is refused, never sent to IL (T-1180)', async () => {
+    const { privateKey } = await generateKeyPair('ES256', { extractable: true });
+    const signer = await staffSigner(await exportJWK(privateKey), 'admin-1');
+    const hosts: string[] = [];
+    const fetchImpl: typeof globalThis.fetch = async (input) => {
+      hosts.push(new URL(String(input)).host);
+      return Response.json({ items: [{ capability: 'billing', port: 'BillingPort', direction: 'out', vendors: ['stripe'], flags: ['billing.stripe'], market: 'IL', provider: 'stripe', mode: 'sandbox' }] });
+    };
+    const data = httpAdminData({ apis: { IL: 'https://api-il.zuz.example/v1' }, signer, actor: async () => ({ subject: 'zvi', roles: ['ops'] }), fetch: fetchImpl });
+    expect(data.markets).toEqual(['IL']);
+    expect((await data.listBindings()).map((b) => b.market)).toEqual(['IL']);
+    expect(hosts).toEqual(['api-il.zuz.example']);
+    expect(() => data.apiFor('US')).toThrow(AdminDataError);
+    expect(() => data.apiFor('US')).toThrow(/Market US is not available/);
+    expect(() => data.apiFor('US')).toThrowError(expect.objectContaining({ code: 'UNAVAILABLE' }));
+    expect(data.apiFor('IL')).toBeDefined();
+    expect(hosts).toEqual(['api-il.zuz.example']);
   });
 
   it('reads an institution with its deposits in bigint, sends the form key as the Idempotency-Key, and serves the page with deposits off (T-0615)', async () => {

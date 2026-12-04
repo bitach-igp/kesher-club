@@ -24,7 +24,9 @@ const MARKETS: readonly Market[] = ['IL', 'US'];
 
 export function providerRows(bindings: readonly ProviderBinding[], flags: readonly FlagState[]): ProviderRow[] {
   const byKey = new Map(flags.map((f) => [f.key, f]));
-  return PORTS.flatMap((p) => MARKETS.map((market) => {
+  // Only markets the console has a binding for (T-1180): a market with no API configured has no rows, not simulator rows.
+  const markets = MARKETS.filter((m) => bindings.some((x) => x.market === m));
+  return PORTS.flatMap((p) => markets.map((market) => {
     const b = bindings.find((x) => x.capability === p.capability && x.market === market);
     const rows = p.flags.map((key) => {
       const f = byKey.get(key);

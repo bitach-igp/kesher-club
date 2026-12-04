@@ -101,8 +101,12 @@ describe('admin proxy (TST-AUTH-009)', () => {
     expect(bad).not.toContain('vpn-range-typo');
     // ADR-013: the API binding needs its URL and signing key; the seeded store is for local and preview only.
     expect(() => parseAdminConfig({ ...env, ADMIN_API_SIGNING_KEY: undefined })).toThrow(/ADMIN_API_SIGNING_KEY/);
-    // One API per market (T-0913): both are required, and boot names the one missing.
-    expect(() => parseAdminConfig({ ...env, ADMIN_API_URL_US: undefined })).toThrow(/ADMIN_API_URL_US/);
+    // One API per market (T-0913): IL is required and boot names it when missing; US is optional (T-1180), and both set keep both.
+    expect(parseAdminConfig(env)).toMatchObject({ ADMIN_API_URL_IL: 'https://api-il.zuz.example/v1', ADMIN_API_URL_US: 'https://api-us.zuz.example/v1' });
+    const ilOnly = parseAdminConfig({ ...env, ADMIN_API_URL_US: undefined });
+    expect(ilOnly.ADMIN_DATA === 'api' && ilOnly.ADMIN_API_URL_US).toBeUndefined();
+    expect(ilOnly).toMatchObject({ ADMIN_API_URL_IL: 'https://api-il.zuz.example/v1' });
+    expect(() => parseAdminConfig({ ...env, ADMIN_API_URL_US: 'not a url' })).toThrow(/ADMIN_API_URL_US/);
     expect(() => parseAdminConfig({ ...env, ADMIN_API_URL_IL: undefined })).toThrow(/ADMIN_API_URL_IL/);
     expect(() => parseAdminConfig({ ...env, ADMIN_API_SIGNING_KEY: JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'a', y: 'b' }) })).toThrow(/private/);
     expect(() => parseAdminConfig({ ...env, ADMIN_DATA: 'memory' })).toThrow(/local and preview/);

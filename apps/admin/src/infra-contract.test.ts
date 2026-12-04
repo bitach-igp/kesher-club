@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { PROXY_MATCHER } from './auth/proxy.ts';
-import { adminConfigSchema, API_MODE_KEYS } from './config.ts';
+import { adminConfigSchema, API_MODE_KEYS, API_MODE_OPTIONAL_KEYS } from './config.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -36,7 +36,10 @@ describe('the console config and Terraform agree (T-0914)', () => {
   for (const file of ['infra/terraform/envs/staging/main.tf', 'infra/terraform/envs/prod/main.tf']) {
     describe(file, () => {
       const admin = bodyAfter(fs.readFileSync(path.join(ROOT, file), 'utf8'), /^module "admin" \{/m);
-      const env = entries(bodyAfter(admin, /^\s*environment\s*=\s*\{/m));
+      // The environment is the fixed map merged over `local.admin_us_env`, which holds ADMIN_API_URL_US only when US is built (T-1180).
+      const hcl = fs.readFileSync(path.join(ROOT, file), 'utf8');
+      expect(admin).toMatch(/^\s*environment\s*=\s*merge\(local\.admin_us_env,\s*\{/m);
+      const env = entries(bodyAfter(admin, /^\s*environment\s*=\s*merge\(local\.admin_us_env,\s*\{/m));
       const secrets = entries(bodyAfter(admin, /^\s*secrets\s*=\s*\{/m));
 
       it('passes every key the console requires in api mode', () => {
@@ -54,8 +57,12 @@ describe('the console config and Terraform agree (T-0914)', () => {
       it('runs on the API, reaches each market under /v1, and gates on the VPN subnets', () => {
         expect(env.get('ADMIN_DATA')).toBe('"api"');
         expect(env.get('ADMIN_API_URL_IL')).toMatch(/il\.api\}\/v1"$/);
-        // US is dormant by default (T-1179): the key is still required, so it names the US API when built and the IL API otherwise.
-        expect(env.get('ADMIN_API_URL_US')).toMatch(/admin_api_host_us\}\/v1"$/);
+        // US is dormant by default (T-1179) and its URL is optional (T-1180): the fixed map never carries it, it is never pointed
+        // at the IL API, and it comes only from the us entry of the market hosts.
+        expect(env.has('ADMIN_API_URL_US')).toBe(false);
+        expect(hcl).not.toContain('admin_api_host_us');
+        expect(bodyAfter(hcl, /^\s*admin_us_env\s*=\s*\{/m)).toMatch(/"ADMIN_API_URL_US"\s*=>\s*"https:\/\/\$\{h\.api\}\/v1"\s+if k == "us"/);
+        expect(API_MODE_OPTIONAL_KEYS).toEqual(['ADMIN_API_URL_US']);
         expect(env.get('ADMIN_VPN_CIDRS')).toBe('join(",", module.network.client_vpn_source_cidrs)');
       });
 

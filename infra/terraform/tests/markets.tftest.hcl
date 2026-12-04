@@ -316,10 +316,10 @@ run "staging_defaults_to_il_only" {
     error_message = "T-1179: the member token issuer does not depend on the markets built"
   }
 
-  # The admin app still requires ADMIN_API_URL_US in api mode, so with US off it names the IL API.
+  # The admin app has no US market without ADMIN_API_URL_US (T-1180): the key is absent, not pointed at the IL API.
   assert {
-    condition     = module.admin.environment["ADMIN_API_URL_IL"] == "https://api-il.staging.zuz.example/v1" && module.admin.environment["ADMIN_API_URL_US"] == "https://api-il.staging.zuz.example/v1"
-    error_message = "T-1179: with US off, ADMIN_API_URL_US points at the IL API"
+    condition     = module.admin.environment["ADMIN_API_URL_IL"] == "https://api-il.staging.zuz.example/v1" && !contains(keys(module.admin.environment), "ADMIN_API_URL_US")
+    error_message = "T-1180: with US off, ADMIN_API_URL_US is not set (no fallback to the IL API)"
   }
 }
 
@@ -406,10 +406,10 @@ run "prod_defaults_to_il_only" {
     error_message = "T-1179: the member token issuer does not depend on the markets built"
   }
 
-  # The admin app still requires ADMIN_API_URL_US in api mode, so with US off it names the IL API.
+  # The admin app has no US market without ADMIN_API_URL_US (T-1180): the key is absent, not pointed at the IL API.
   assert {
-    condition     = module.admin.environment["ADMIN_API_URL_IL"] == "https://api-il.zuz.example/v1" && module.admin.environment["ADMIN_API_URL_US"] == "https://api-il.zuz.example/v1"
-    error_message = "T-1179: with US off, ADMIN_API_URL_US points at the IL API"
+    condition     = module.admin.environment["ADMIN_API_URL_IL"] == "https://api-il.zuz.example/v1" && !contains(keys(module.admin.environment), "ADMIN_API_URL_US")
+    error_message = "T-1180: with US off, ADMIN_API_URL_US is not set (no fallback to the IL API)"
   }
 }
 

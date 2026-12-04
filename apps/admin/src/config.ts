@@ -44,7 +44,9 @@ export function oidcUrlProblem(environment: string, raw: string): string | undef
 }
 
 /** Keys optional in the schema but required when ADMIN_DATA=api; Terraform's contract test reads this list (T-0914). */
-export const API_MODE_KEYS = ['ADMIN_API_URL_IL', 'ADMIN_API_URL_US', 'ADMIN_API_SIGNING_KEY', 'ADMIN_API_SIGNING_KID'] as const;
+export const API_MODE_KEYS = ['ADMIN_API_URL_IL', 'ADMIN_API_SIGNING_KEY', 'ADMIN_API_SIGNING_KID'] as const;
+/** Read in api mode but not required: without ADMIN_API_URL_US the console has no US market (T-1180). */
+export const API_MODE_OPTIONAL_KEYS = ['ADMIN_API_URL_US'] as const;
 
 export const adminConfigSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'preview', 'staging', 'production']),
@@ -61,7 +63,7 @@ export const adminConfigSchema = z.object({
   ADMIN_OIDC_JWKS_URL: z.string().url(),
   /** `api` talks to /admin/* (ADR-013); `memory` is the seeded store, allowed in local and preview only. */
   ADMIN_DATA: z.enum(['api', 'memory']),
-  /** Each market's API, with its `/v1` prefix (T-0913). Club-wide data comes from IL; bindings from both. */
+  /** Each market's API, with its `/v1` prefix (T-0913). Club-wide data comes from IL; bindings from each configured market. IL is required; US is optional (T-1180). */
   ADMIN_API_URL_IL: z.string().url().optional(),
   ADMIN_API_URL_US: z.string().url().optional(),
   /** Private ES256 JWK (JSON) that signs 5-minute staff tokens; its public half is the API's staff JWKS. */
@@ -93,8 +95,8 @@ export const adminConfigSchema = z.object({
 });
 
 type ParsedAdminConfig = z.infer<typeof adminConfigSchema>;
-/** After the refinement, `api` mode carries its four settings. */
-export type AdminConfig = (ParsedAdminConfig & { ADMIN_DATA: 'memory' }) | (ParsedAdminConfig & { ADMIN_DATA: 'api'; ADMIN_API_URL_IL: string; ADMIN_API_URL_US: string; ADMIN_API_SIGNING_KEY: Record<string, unknown>; ADMIN_API_SIGNING_KID: string });
+/** After the refinement, `api` mode carries its three required settings (and the optional US URL). */
+export type AdminConfig = (ParsedAdminConfig & { ADMIN_DATA: 'memory' }) | (ParsedAdminConfig & { ADMIN_DATA: 'api'; ADMIN_API_URL_IL: string; ADMIN_API_SIGNING_KEY: Record<string, unknown>; ADMIN_API_SIGNING_KID: string });
 
 /** The keys this app reads. Listed explicitly so the edge bundle inlines them. */
 export const readAdminEnv = (): Record<string, string | undefined> => ({
