@@ -408,7 +408,9 @@ Everything below is TEAM-REPORTED: said by a team member on the call, not by Cro
 - Not recorded here: the personal and family conversation at the start of the call.
 
 ## Owner-reported, 2026-12-04 (not from Crowded in writing)
-- **Deleting a sub-account (WhatsApp, a Crowded contact, 2026-12-04 03:12; OWNER-REPORTED).** Asked what happens to funds on cards or per diem cards when a sub-account is deleted: "They book to the main checking account unless you withdraw them first before you delete the account." So a delete sweeps any remainder to the master's main checking; it does not strand or return it to the member. Zuz must drain (withdraw or settle) a member's per diem balance before asking Crowded to delete, or its own projection will show money that has moved to the master. Not yet checked: whether card balances move the same way, and whether the sweep appears as a transaction we can read. Add to the questions for Crowded's developers.
+- **Deleting a sub-account (WhatsApp, a Crowded contact, 2026-12-04 03:12; OWNER-REPORTED).** Asked what happens to funds on cards or per diem cards when a subaccount is deleted, the answer was: "They book to the main checking account unless you withdraw them first before you delete the account." Read as: "the account" is the sub-account asked about; the quote does not say where a withdrawal goes.
+  - *Consequence for Zuz (our inference, not Crowded's):* a delete moves any remainder to the master's main checking rather than back to the member, so Zuz should empty a member's per diem balance (a withdrawal) before it asks Crowded to delete, or its own projection will show money that has already moved to the master.
+  - *Not yet checked (add to "For Crowded's developers", above):* whether card balances move the same way, where a withdrawal may go, and whether the sweep shows up as a transaction we can read.
 
 ## Webhook registration
 `node tools/crowded-webhooks.mjs list | create --url … | delete --id … --yes`, with `--dry-run` to print the request
