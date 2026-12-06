@@ -76,6 +76,24 @@
 | [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
 | [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
 | [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
+| [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline |
+| [T-0078](T-0078.md) | SETUP | Shared-account roles for the AWS prod pipeline: the prod CI role stops trusting GitHub, and a handoff role may only start the pipeline (split from T-0096; after T-0074, T-0094, T-0096) | — | 17 pipeline |
+| [T-0079](T-0079.md) | SETUP | GitHub side of the release chain: staging deploys and smokes on every release, then hands the tag to the AWS prod pipeline; no prod path left in GitHub (split from T-0096; after T-0078, T-0082, T-0096) | — | 17 pipeline |
+| [T-0080](T-0080.md) | SETUP | Push-to-main audit: an issue for every commit on main that did not arrive through a reviewed pull request (early warning only) (split from T-0098; after T-0098) | — | 17 pipeline |
+| [T-0081](T-0081.md) | SETUP | Prod pipeline root: artifact store, deploy parameters, GitHub read token and the named approvers, each scoped by resource policy (split from T-0096) | — | 17 pipeline |
+| [T-0082](T-0082.md) | SETUP | Prod gate scripts embedded in the pipeline, not read from the release: verify, commit provenance and soak (split from T-0096; after T-0076) | — | 17 pipeline |
+| [T-0083](T-0083.md) | SETUP | Audit every IAM principal in the shared prod account for reach into the prod pipeline (split from T-0096; after T-0085) | — | 17 pipeline |
+| [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline |
+| [T-0085](T-0085.md) | SETUP | Prod pipeline guard: an explicit deny on the pipeline's resources for every other principal in the shared prod account, prod's deploy role included (split from T-0096; after T-0081, T-0095) | — | 17 pipeline |
+| [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
+| [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline |
+| [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
+| [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline |
+| [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline |
+| [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
+| [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline |
+| [T-0098](T-0098.md) | SETUP | Autopilot v2: review verdict posted as a status record, procedural REST merge gate, three lanes, per-card logs, a bot identity (after T-0091..T-0097, T-0078, T-0079) | — | 17 pipeline |
+| [T-0099](T-0099.md) | SETUP | Port the ledger, billing and addons probes of the desktop handoff results into the real-Postgres suite (split from T-0092; after T-0092) | — | 17 pipeline |
 | [T-0110](T-0110.md) | AUTH | OTP start/verify + passkey register | REQ-AUTH-001 | 1 |
 | [T-0111](T-0111.md) | AUTH | Passkey authenticate + device binding | REQ-AUTH-002 | 2 |
 | [T-0112](T-0112.md) | AUTH | Token service: 10-min access, rotating refresh, family revocation | REQ-AUTH-007 | 2 |
@@ -566,3 +584,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1180](T-1180.md) | ADMIN | Make `ADMIN_API_URL_US` optional so an IL-only phase 1 does not need a US API | — | later (PR open) |
 | [T-1181](T-1181.md) | OPS | Repo rename to zuzime and model routing for the autopilot (subagent definitions) | — | later (built, PR pending) |
 | [T-1187](T-1187.md) | PAY | DEFERRED, scope marker only: receive direction, full home choice, wallet, card, eSIM and insurance surfaces | REQ-PAY-011 | later · DEFERRED (no build) |
+| [T-1182](T-1182.md) | OPS | Create the zuz-autopilot GitHub App through the manifest flow (desktop handoff) | — | later (built, PR pending) |
