@@ -50,6 +50,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-PAY-008 | P2 | Members set the name others see when paying them; only the first name and last initial are kept, sealed |
 | REQ-PAY-009 | P2 | The recipient type is one of a closed set that includes camper |
 | REQ-PAY-010 | P2 | The send wizard collects, in order, the recipient's name, type, Israel connection, qualification basis and organization before the funds move |
+| REQ-PAY-011 | P3 | DEFERRED (not built in v1): the receive-money direction, the full home choice screen and the wallet, card, eSIM and insurance surfaces are not part of the send wizard |
 | REQ-INS-001 | P1 | Roster CSV import, all or nothing |
 | REQ-INS-002 | P1 | Invites and onboarding funnel |
 | REQ-INS-003 | P2 | Allowance runs with dry run, one workflow per date |

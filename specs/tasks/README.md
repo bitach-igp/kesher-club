@@ -570,3 +570,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1184](T-1184.md) | PAY | Send wizard contract: new context fields and the organizations list (OpenAPI, SDK) (after T-1183) | REQ-PAY-010 | later · SCOPED, build-ready after T-1183 |
 | [T-1185](T-1185.md) | UX | Mobile send wizard, steps 1 to 3: recipient name, type and Israel connection (EN/HE) (after T-1184) | REQ-PAY-010, REQ-PAY-009 | later · SCOPED, build-ready after T-1184 |
 | [T-1186](T-1186.md) | UX | Mobile send wizard, steps 4 and 5: qualification basis and organization, then amount and confirm (EN/HE) (after T-1185) | REQ-PAY-010 | later · SCOPED, build-ready after T-1185 |
+| [T-1187](T-1187.md) | PAY | DEFERRED, scope marker only: receive direction, full home choice, wallet, card, eSIM and insurance surfaces | REQ-PAY-011 | later · DEFERRED (no build) |
