@@ -128,7 +128,7 @@ A flag flips only when its row is fully ticked. Source: `docs/ops/phase-1-gap-an
 
 | Gate | Needs | Owner | Status |
 |---|---|---|---|
-| Crowded production account and sandbox access | Keys, base URL, a named IT contact (the call named Kyle and Daniel) | Ezra, Zvi | Open |
+| Crowded production account and IT contact | Production keys, base URL, a named IT contact (the call named Kyle and Daniel). The sandbox is reachable with our key since 2026-12-06 (README probe block). | Ezra, Zvi | Open (sandbox done) |
 | Crowded answers in writing (README Q49 to Q76, ADR-019 section 7) | Per-diem endpoints, fund holding, returns and reserve, white-label terms, platform-charges, receipt API | Ezra | Open; all second-hand today |
 | i3 bank approval of the structure | Crowded sends the checklist once compliance confirms | Crowded, Ezra | Open; a launch gate (T-1114) |
 | Counsel | Section 25F and what a donor may claim, whether the foundation qualifies, whose money is in a sub-account, fee authorization, closure | Ezra | Open; none of it verified |
@@ -142,7 +142,7 @@ A flag flips only when its row is fully ticked. Source: `docs/ops/phase-1-gap-an
 
 | Window | Track A | Track B |
 |---|---|---|
-| **Dec 2 to 5** | D1, D2, D5 decided. W0 started: enrol Apple and Google, buy the domain, GitHub and AWS setup | IT call with Daniel and Kyle: sandbox access, white-label terms, written answers requested |
+| **Dec 2 to 5** | D1, D2, D5 decided. W0 started: enrol Apple and Google, buy the domain, GitHub and AWS setup | IT call with Daniel and Kyle: white-label terms, production account, written answers requested (sandbox already works) |
 | **Dec 6 to 12** | T-0070; staging up (1.2 to 1.4); T-0058 merged | Counsel engaged on 25F and the foundation |
 | **Dec 13 to 19** | T-0059 merged; first signed builds on two real phones (2.4); T-0060 recorded | Crowded sandbox run against our adapter begins |
 | **Dec 20 to 24** | Device pass (2.3); listing, labels, review notes (W3); TestFlight external, Play closed testing | i3 checklist received |

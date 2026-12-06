@@ -102,7 +102,7 @@ waits on which question is in `specs/tasks/T-0655.md`.
 | 12 ILS API | Zvi | — | — | — |
 | 13 Amounts | Zvi | — | — | — |
 | 14 Idempotency | Zvi | — | 2026-11-10 (the published docs, view `2sBYArTsS6`; Crowded to confirm) | ACH and wire payments: a second request with the same key while the first is in flight is `409 DUPLICATE_REQUEST` ("retry shortly"); after the first completes, a repeat with the same key returns the payment it produced. Counterparty create and delete: 409 `DUPLICATE_REQUEST` while another is in flight. Book payments: a reused key is the per-item error `DUPLICATE_PAYMENT` ("Idempotency key already used"), not an HTTP 409. Keys are scoped to the chapter. Still open: a reused key with a different body, retention beyond about 48 hours, and the sub-account fund call (its response is undocumented). Crowded has no key on organization, chapter, contact or collection creates. |
-| 15 Sandbox | Zvi | — | — | — |
+| 15 Sandbox | Zvi | — | 2026-12-06 (our key, observed) | Reachable, and per diem accounts, digital cards and book transfers work there: see "Per diem and card probe, sandbox 2026-12-06". Simulation of card and ACH collections and of ILS transfers is still undocumented. |
 | 16 Rate limits | Zvi | — | — | — |
 | 17 Data | Zvi | — | — | — |
 
@@ -427,6 +427,15 @@ Run against the sandbox with the API key held by the network proxy (Node needs `
 with the token and secret redacted. Run by a person on the desktop, never from CI. It needs `CROWDED_BASE_URL`,
 `CROWDED_API_TOKEN` and `CROWDED_WEBHOOK_SECRET` in the environment; none is ever printed. Crowded has no test
 delivery in sandbox: use the replay endpoint on a delivered event to exercise the receiver.
+
+## Run the sandbox smoke test (key held by the network proxy)
+In a session whose network proxy holds the sandbox key, Node reaches it only with the proxy variables, and the token the client sends is replaced by the proxy, so any placeholder works:
+
+```
+NODE_USE_ENV_PROXY=1 NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt CROWDED_SANDBOX_TOKEN=placeholder \
+  pnpm --filter @zuz/adapters exec vitest run src/crowded/sandbox.test.ts
+```
+The per-diem and member-card blocks in `packages/adapters/src/sandbox.contract.test.ts` are skipped on purpose; a person un-skips them locally and points `CROWDED_SANDBOX_CHAPTER_ID` at an institution chapter (never commit them un-skipped).
 
 ## Run it locally (no sandbox key needed)
 The Crowded HTTP simulator (T-0660, `apps/simulators/src/crowded-http.ts`) serves the in-memory Crowded under
