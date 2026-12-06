@@ -329,6 +329,13 @@
     "turnOnTrigger": "Ledger migration 0038 is applied on real Postgres and its desktop handoff has passed; compliance knows how a stranger's request to stop reaches them until the inbound-SMS card exists (T-1135)"
   },
   {
+    "key": "phase1.sendWizard",
+    "defaultProd": false,
+    "owner": "Zvi",
+    "gates": "The narrow send wizard (v1): recipient name, type, Israel connection, qualification basis and organization link are all required on a send before money moves (not a money flag: it refuses a send that lacks them; it changes no amount, fee or limit)",
+    "turnOnTrigger": "T-1182 to T-1186 are merged; phase1.recipientContext is on; the owner has answered T-1106 (what the organization link means, the fallback for a person who fits no category) and T-1112 (the evidence basis list); ledger migration for T-1183 is applied on real Postgres and its desktop handoff has passed"
+  },
+  {
     "key": "ui.hebrew",
     "defaultProd": true,
     "owner": "Kathleen",
