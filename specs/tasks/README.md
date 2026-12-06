@@ -76,15 +76,16 @@
 | [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
 | [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
 | [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
+| [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline |
 | [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
 | [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline |
 | [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline |
-| [T-0096](T-0096.md) | SETUP | Auto-deploy chain: staging after every release, smoke and record; production only through `promote` on the `production` environment (after T-0095, T-0094) | — | 17 pipeline · owner decision: required reviewers on a private repository |
+| [T-0096](T-0096.md) | SETUP | Auto-deploy chain: staging after every release, smoke and record; production only through `promote` on the `production` environment (after T-0074, T-0075, T-0076, T-0094, T-0095) | — | 17 pipeline · owner decision: required reviewers on a private repository |
 | [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline |
 | [T-0098](T-0098.md) | SETUP | Autopilot v2: review verdict as a required status, REST merges, three lanes, per-card logs, a bot identity (after T-0091..T-0097) | — | 17 pipeline · owner GitHub settings needed |
-| [T-0099](T-0099.md) | SETUP | Port the per-migration probes of the desktop handoff results into the real-Postgres suite (split from T-0092; after T-0092) | — | 17 pipeline |
+| [T-0099](T-0099.md) | SETUP | Port the ledger, billing and addons probes of the desktop handoff results into the real-Postgres suite (split from T-0092; after T-0092) | — | 17 pipeline |
 | [T-0110](T-0110.md) | AUTH | OTP start/verify + passkey register | REQ-AUTH-001 | 1 |
 | [T-0111](T-0111.md) | AUTH | Passkey authenticate + device binding | REQ-AUTH-002 | 2 |
 | [T-0112](T-0112.md) | AUTH | Token service: 10-min access, rotating refresh, family revocation | REQ-AUTH-007 | 2 |
