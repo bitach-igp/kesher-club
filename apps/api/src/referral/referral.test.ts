@@ -769,7 +769,9 @@ describe('T-1137: the staff list picks the page of codes first and counts only t
   it('orders by creation time then code, so codes made in the same instant never reorder or repeat across pages', async () => {
     const svc = app.services.referral;
     const tied = await Promise.all([newMember(), newMember(), newMember(), newMember(), newMember()]);
-    for (const t of tied) await svc.getOrCreate(t.partyId, at(7 * 24 * 60));
+    // Far enough ahead that rows an earlier test stamps with the real now() never sort above these (a fixed T0 + 7 days stopped being ahead on 2026-12-06).
+    const tieAt = new Date('2099-01-01T00:00:00Z');
+    for (const t of tied) await svc.getOrCreate(t.partyId, tieAt);
     const seen: string[] = [];
     let cursor: string | undefined;
     do {
