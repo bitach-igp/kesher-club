@@ -453,3 +453,53 @@ receiver URL's shape is the same for both schemes: host, optional `/v1`, then `/
 here is `CROWDED_WEBHOOK_SECRET`, singular, as above.
 The simulator's control panel (`/`, when the Crowded simulator is mounted) can decide an application, pay a collection,
 settle or return an ACH, send a batch again, hold batches and release them newest first, and sign with a wrong key.
+
+## Sandbox probe 2026-12-07 (our key held by the network proxy; sandbox host only)
+Run against `https://sandbox-api.crowdedfinance.com/api/v1` only, about 45 calls, no load. The server clock read 2026-12-06 22:37 to 22:40 UTC (the 12-07 date is the owner's local date). These are OBSERVED sandbox results, not documentation; `CONFLICT` marks a result that differs from the docs, `NEW` one the docs do not cover. Earlier probes (2026-11-09, 11-11, 12-06) were not repeated.
+- **Throwaway:** sub-account `probe-0712`, id `8a3743e5-ec04-4fbd-b9c5-fca85ff5acb5`, created under the master chapter `f3ff4984` (`POST /chapters/{id}/subaccounts`, body wrapped in `data`, 201). Its owner came back `status: Failed`, `error: "Invalid batch create users request"`: the fake mobile I sent had one digit too many (a probe error), and the sub-account was still created (matches the docs, which say owner failure does not fail the create). Its account is checking `24942131`.
+- **NEW: only a master chapter may create sub-accounts.** The same create on `aca07507` ("JZ Online Marketplace") answered `400 ResourceInputError`, "Chapter is not an organization manager". `GET /chapters` marks `f3ff4984` (name `null`) with `isMasterSubAccount: true`; the other four chapters have it false. A sub-account's own `GET` carries `masterChapterId` (its parent), `ein` (the parent's), `collectBalance: 0`.
+- **NEW: a sub-account whose owner failed has no account owner.** `GET /chapters/{sub}/cards`, `.../applications/form` and `.../transactions` all answered `403 ForbiddenError`, "No account owner found for chapter <id>". `GET /chapters/{sub}`, `.../accounts` and the quotes work without an owner.
+
+### 1. Rename: not possible
+| Call | Status | Body |
+|---|---|---|
+| `PATCH /chapters/{sub}` `{"data":{"name":"probe-0712-b"}}` | **404** | `NotFoundException`, "Cannot PATCH /api/v1/chapters/{sub}" |
+| `PATCH /chapters/{sub}` `{"name":"probe-0712-b"}` (no wrapper) | 404 | same |
+| `PUT /chapters/{sub}` (same body) | 404 | "Cannot PUT ..." |
+| `PATCH /organizations/{org}` `{"data":{"name":"x"}}` | **404** | "Cannot PATCH /api/v1/organizations/{org}" |
+| `GET /chapters/{sub}` after the PATCH | 200 | `name` still `probe-0712` |
+- **CONFLICT:** the docs' Chapters overview lists "Patch Chapter" (`postman-2sBYArTsS6.md:61`), but the route does not exist in the sandbox: it answers the router's own "Cannot PATCH", not a validation or permission error. Neither does an organization rename. A name is set at create and cannot be changed through the API we can see.
+- **`platform.chapter.updated`: not observed, and nothing could fire it.** The rename never succeeded. `GET /webhooks` returned an empty list (total 0), and I registered none (a webhook is partner-level state, outside the one throwaway). The docs list the event but no route that causes it.
+
+### 2. Fees: flat, the same on every chapter
+`POST /chapters/{id}/payments/quotes/{ach|wire}` with `data {amount, applyFee: true, routingNumber, accountNumber (ACH)}`, all 200 unless noted. Amounts are cents; $1 = 100, $100 = 10000, $10,000 = 1000000. The master and the throwaway gave identical fees; only `balance.sufficient` differs (master true, throwaway false, 0 balance).
+| Amount | ACH fee (`originatedACH`) | ACH `totalDebit` | Wire fee (`outgoingWire`) | Wire `totalDebit` |
+|---|---|---|---|---|
+| $1 (100) | 249 | 349 | **400** "Amount must be at least 10000 cents ($100.00)" | n/a |
+| $100 (10000) | 249 | 10249 | 2700 | 12700 |
+| $10,000 (1000000) | 249 | 1000249 | 2700 | 1002700 |
+- The ACH fee is a fixed $2.49 (`calculationRules: [{type: fixed, amount: 249}]`), the wire fee a fixed $27.00, whatever the amount or chapter; `waiverApplied` false, `convertsToInstantTransfer` false, `sameDayAchSupported` true, `minAmount` null for ACH and 10000 for wire. The $2.49 and `totalDebit` 349 agree with the 2026-11-10 write probe and the docs example.
+- **NEW:** the quote also returns the **return fee**: `returnFee` is `returnedACH` $1.30 (130) and `returnedOutgoingWire` $27.00 (2700), plus `quotedAt`. The inventory lists neither.
+- **No fee field anywhere else.** `GET /chapters/{id}` (master and sub-account), `GET /chapters/{id}/accounts?include=limits` (both) and `GET /chapters/{sub}/accounts/{accountId}` have no key matching fee, price, plan, tier or charge; the chapter object is `id, name, organization, organizationId, status, businessVertical, ein, createdAt, masterChapterId, isMasterSubAccount, isMasterSubEntity, collectBalance, collectCaptured, collectInTransit`. So per-chapter pricing, if any exists, is not visible through the API; the only fee data is the quote.
+- Not probed: `applyFee: false`, `sameDay`, book transfers (no fee seen 2026-11-11), collection payments (`fee`, `feeCovered`).
+
+### 3. Fund unit: cents
+`POST /chapters/{master}/subaccounts/fund` with `data: [{id: sub, amount: 1, description, idempotencyKey (v4)}]` answered **200** and `data: [{idempotencyKey, id, error: false, balance: 1, available: 1, description, amount: 1}]` (one object per item, echoing the sent fields plus the sub-account's new `balance` and `available`; the docs document no response).
+- The sub-account's checking `24942131` read `balance 1, available 1` at once and again 3 seconds later, and the master checking `24507720` fell from 4,898,252 to 4,898,251. So **the unit is cents** (`amount: 1` is one cent, not one dollar). It is instant, with no lag seen.
+- Not probed: a minimum other than 1, an overdraw of the parent, a replayed key, a failing item (`error: true` shape), a negative or zero amount.
+- Left behind: one cent in the throwaway.
+
+### 4. Response headers (six calls on five routes, all through Cloudflare)
+Matching on rate, limit, version, request, retry, trace and correlation:
+- **Rate limit (NEW, the docs say the headers are not documented):** `x-ratelimit-limit: 1000`, `x-ratelimit-remaining` (971, 970, 969, ... counting down by one per call, 400 and 404 responses included) and `x-ratelimit-reset` (epoch seconds, 1796596740 = 22:39:00 UTC, the next whole minute, so the window is per minute). They were on `GET /chapters`, `GET /chapters/{sub}/accounts`, `POST .../quotes/ach`, a 404 and a 400. **Absent on `GET /webhooks/event-types`** (the public route, no auth). No `retry-after` seen; no 429 was provoked.
+- **Version: none.** No header carries an API or build version (consistent with the docs: only the `/api/v1` prefix and the webhook body `version: "1.0"`).
+- **Request id: not a header.** No `x-request-id` or similar on any call. The id (`requestId`, a UUID) appears only in the JSON body of **error** responses (400, 403, 404) and never on a 200.
+- Other headers that look related: `x-envoy-upstream-service-time` (milliseconds, 4 to 172), `cf-ray` (Cloudflare), `via: 1.1 google`, `server: cloudflare`, `etag` on reads. `strict-transport-security` and a CSP are also present.
+
+### 5. Tokens: not run
+- I hold one credential only, injected by the network proxy; the session has no `api_token` or `partner_jwt` variable and I send a placeholder, so I cannot tell which of the two it is. The `GET /chapters` versus onboarding-route comparison needs both and was not run.
+- **Observed, weakly:** the same key passes authentication on routes the docs mark as `partner_jwt` (`GET .../cards`, `.../applications/form`, `.../transactions` answered 403 "No account owner found", a route rule, not 401). So the single key is accepted on both kinds of route. It does not show the two tokens are the same credential, and the docs still do not say how either is issued.
+- No onboarding link was minted (a write outside the throwaway).
+
+### Left in the sandbox
+Sub-account `8a3743e5-ec04-4fbd-b9c5-fca85ff5acb5` (name `probe-0712`, owner Failed, checking `24942131` holding 1 cent). There is no delete route, as before. No webhook, counterparty or payment was created.
