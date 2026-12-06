@@ -19,6 +19,9 @@ jobs:
   checks:
     name: lint · typecheck · unit · trace
     runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -39,6 +42,9 @@ jobs:
   openapi:
     name: Spectral + oasdiff
     runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,6 +66,9 @@ jobs:
   semgrep:
     name: Semgrep
     runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
     # Pinned 2026-12-07 to 1.187.0, the release `latest` pointed at (was untagged, T-0091).
     container:
       image: semgrep/semgrep:1.187.0
@@ -74,6 +83,9 @@ jobs:
   postgres:
     name: postgres 16 · roles · migrate twice
     runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
     services:
       postgres:
         image: postgres:16
@@ -141,6 +153,9 @@ jobs:
   tfsec:
     name: tfsec (infra/terraform)
     runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       # Not tfsec-action: it resolves the release through api.github.com, which is rate-limited for
@@ -163,6 +178,9 @@ jobs:
   audit:
     name: pnpm audit
     runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -176,6 +194,9 @@ jobs:
   terraform:
     name: terraform validate + test
     runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3

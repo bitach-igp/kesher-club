@@ -225,3 +225,21 @@ test('the job leaves TEST_PG_URL exported for the integration suite (T-0092)', (
   assert.match(pgEnv.TEST_PG_URL ?? '', /^postgres:\/\/postgres:[^@]+@(localhost|127\.0\.0\.1):5432\/\w+\?sslmode=disable$/);
   assert.ok(pgSteps.some((s) => /--url "\$TEST_PG_URL"/.test(s.run)), 'the applies use it');
 });
+
+/** Job-level `permissions:` as a plain object (block form only). */
+function permissionsOf(jobLines) {
+  const perms = section(jobLines, 'permissions', 4);
+  if (!perms) return undefined;
+  const out = {};
+  for (const l of perms) {
+    const m = /^ {6}([a-z-]+):\s*([a-z]+)\s*$/.exec(l);
+    if (m) out[m[1]] = m[2];
+  }
+  return out;
+}
+
+test('every ci.yml job declares contents: read and nothing more, so none inherits the workflow-level security-events: write', () => {
+  assert.ok(pg, 'ci.yml has a job `postgres`');
+  assert.deepEqual(permissionsOf(pg), { contents: 'read' }, 'the postgres job');
+  for (const [id, jobLines] of Object.entries(ciJobs)) assert.deepEqual(permissionsOf(jobLines), { contents: 'read' }, `ci.yml job ${id}`);
+});
