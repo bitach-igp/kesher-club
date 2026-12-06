@@ -1,5 +1,7 @@
 # CI (T-0002, Tab 3 §9): lint, typecheck, unit + contract tests, trace, Spectral + oasdiff,
-# Semgrep, tfsec and pnpm audit. Every job runs on each PR; nothing here needs a secret.
+# Semgrep, tfsec and pnpm audit, and (T-0091) roles plus every migration applied twice on a real Postgres 16. Every job
+# runs on each PR; nothing here needs a secret. Every container image carries a version tag or a digest, never :latest
+# (tools/release/ci-workflow.test.mjs).
 # Pull requests only (T-0029): a merge to main re-ran the same jobs on the tree its PR had just
 # passed, which doubled the Actions minutes. Run it on main by hand from the Actions tab when needed.
 name: ci
@@ -46,23 +48,95 @@ jobs:
           node-version: 22
       - name: Lint OpenAPI
         run: npx --yes @stoplight/spectral-cli@6.15.0 lint contracts/openapi.yaml --ruleset .spectral.yaml
+      # oasdiff pinned 2026-12-07 to v1.42.0, the release `stable` pointed at (was :latest, T-0091).
       - name: Breaking-change check against the base branch (PRs only)
         if: github.event_name == 'pull_request'
         run: |
           git show "origin/${{ github.base_ref }}:contracts/openapi.yaml" > /tmp/base-openapi.yaml
           docker run --rm -v /tmp/base-openapi.yaml:/base.yaml:ro -v "$PWD/contracts/openapi.yaml:/rev.yaml:ro" \
             -v "$PWD/contracts/oasdiff-ignore.txt:/ignore.txt:ro" \
-            tufin/oasdiff:latest breaking /base.yaml /rev.yaml --fail-on ERR --err-ignore /ignore.txt
+            tufin/oasdiff:v1.42.0 breaking /base.yaml /rev.yaml --fail-on ERR --err-ignore /ignore.txt
 
   semgrep:
     name: Semgrep
     runs-on: ubuntu-latest
+    # Pinned 2026-12-07 to 1.187.0, the release `latest` pointed at (was untagged, T-0091).
     container:
-      image: semgrep/semgrep
+      image: semgrep/semgrep:1.187.0
     steps:
       - uses: actions/checkout@v4
       # p/typescript + p/nodejs + the weak-crypto and secrets rules from the §8 insecure-default gates.
       - run: semgrep scan --config p/typescript --config p/nodejs --config p/secrets --config p/jwt --error --exclude .claude .
+
+  # T-0091: every migration proven on a real Postgres 16 on each PR, the step the desktop handoff used to run. Roles first,
+  # then db/migrate.mjs twice: the second run must report "No migration files to execute" for every schema. Then each
+  # schema's atlas.sum is validated (a hand-edited sum fails here). TEST_PG_URL stays exported for the integration suite (T-0092).
+  postgres:
+    name: postgres 16 · roles · migrate twice
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # A throwaway literal for a container that lives as long as the job; not a secret.
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: club
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d club"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_PG_URL: postgres://postgres:postgres@localhost:5432/club?sslmode=disable
+      # db/migrate.mjs SCHEMA_ORDER (the test holds the two equal).
+      SCHEMAS: ledger identity org billing legal addons notify audit agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The version ARG ATLAS_IMAGE pins in tools/migrate/Dockerfile (and ATLAS_IMAGE in db/migrate.mjs), downloaded from
+      # Ariga's release site, checked against the digest pinned here and the one Ariga publishes; no install script.
+      - name: Install Atlas
+        env:
+          ATLAS_VERSION: v1.3.8
+          ATLAS_SHA256: 00bbb0a28e41198ae4507f0130b7151ce002404ebe4b6a0c0e27c12ddb95bc86
+        run: |
+          bin="atlas-linux-amd64-${ATLAS_VERSION}"
+          base="https://release.ariga.io/atlas"
+          curl -sSfL -o "$bin" "${base}/${bin}"
+          curl -sSfL -o "${bin}.sha256" "${base}/${bin}.sha256"
+          published="$(awk '{print $1}' "${bin}.sha256")"
+          if [ "$published" != "$ATLAS_SHA256" ]; then
+            echo "::error::Ariga publishes ${published} for ${bin}, the workflow pins ${ATLAS_SHA256}."
+            exit 1
+          fi
+          echo "${ATLAS_SHA256}  ${bin}" | sha256sum -c -
+          install -m 0755 "$bin" /usr/local/bin/atlas
+          rm "$bin" "${bin}.sha256"
+          atlas version
+      - name: Roles
+        run: psql "$TEST_PG_URL" -v ON_ERROR_STOP=1 -f db/roles.sql
+      - name: Apply every migration
+        run: node db/migrate.mjs --url "$TEST_PG_URL"
+      - name: Apply again, nothing pending
+        run: |
+          out="$(node db/migrate.mjs --url "$TEST_PG_URL" 2>&1)" || { echo "$out"; exit 1; }
+          echo "$out"
+          expected="$(wc -w <<<"$SCHEMAS")"
+          got="$(grep -c 'No migration files to execute' <<<"$out" || true)"
+          if grep -q 'Migrating to version' <<<"$out" || [ "$got" -ne "$expected" ]; then
+            echo "::error::The second apply was not a no-op: ${got} of ${expected} schemas reported no pending migration."
+            exit 1
+          fi
+      - name: Validate every migration directory
+        run: |
+          for schema in $SCHEMAS; do
+            atlas migrate validate --dir "file://db/migrations/${schema}"
+            echo "valid ${schema}"
+          done
 
   tfsec:
     name: tfsec (infra/terraform)
