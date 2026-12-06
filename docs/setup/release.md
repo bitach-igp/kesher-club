@@ -162,6 +162,52 @@ Rollback: re-apply the previous commit's roots in this order: `envs/prod`, then 
 
 Follow-up cards (not built here): [T-0074](../../specs/tasks/T-0074.md) customise the OIDC subject claim (owner decision), [T-0075](../../specs/tasks/T-0075.md) split ECR so a pull request cannot squat a release tag, [T-0076](../../specs/tasks/T-0076.md) make the staging deploy record unwritable by the PR role.
 
+## Terraform plan on pull requests (T-0094)
+
+`.github/workflows/terraform-plan.yml` runs `terraform plan -lock=false` of `infra/terraform/envs/staging` on every pull request that
+touches `infra/**` (or the workflow itself) and posts the plan as one pull-request comment, updated in place on every push (a hidden
+marker finds it; a long plan is truncated and the comment points at the run, whose summary holds the whole plan). It never applies,
+never saves a plan file and never plans prod: prod is planned only inside the AWS prod pipeline after its manual approval (T-0096).
+
+It runs with its own read-only roles, not with the CI roles:
+
+| Role | Where | Trusted by | May |
+|---|---|---|---|
+| `zuz-github-plan` (`TF_PLAN_ROLE_ARN`, `envs/shared` output `plan_role_arn`) | club-shared | OIDC subject `pull_request` only | read staging's state object (`s3:GetObject`, the lock table's digest item, `kms:Decrypt` on the state key; no `PutObject`, no lock write), read the listed hosted zones, assume staging's `zuz-plan` and nothing else |
+| `zuz-plan` | staging | `zuz-github-plan` only | `ReadOnlyAccess`, with an explicit deny on every action in it that returns data rather than configuration (secret and parameter values, object bodies, table items, log events, queue messages, image layers, code downloads, credentials; the list is in `envs/staging/main.tf`) |
+
+`ssm:GetParameter*` stays allowed on `zuz-plan` for `/zuz/staging/deployed-image-tag` (the workflow plans with the tag staging runs,
+so the plan shows no image diff) and for the `/zuz/staging/preview/` exports the root manages. The refresh still reads the pager
+subscription's endpoint and the task definitions' environment, so a pull request could print those.
+
+**Threat model.** A `pull_request` run executes the pull request's own copy of this workflow, so anyone who can push a branch can
+make the job do anything `zuz-github-plan` and `zuz-plan` allow. The roles guard against mistakes, not against a hostile pull request;
+their permissions are the whole control. Adding `pull_request` to the plan role's trust widens no other role. The non-prod CI role
+(`zuz-github-ci`) still trusts `pull_request` too (previews need it), so a pull request can already assume it; narrowing that is
+T-0074's subject scoping, which this does not fix. Forks are skipped.
+
+Inputs, all optional until you want the plan (without `TF_PLAN_ROLE_ARN`, `AWS_REGION` or `TERRAFORM_VARS_STAGING` the job ends
+green with a `::warning::` and a comment saying no plan was made):
+
+| Name | Kind | Value |
+|---|---|---|
+| `TF_PLAN_ROLE_ARN` | repository variable | `envs/shared` output `plan_role_arn` (never the CI role's ARN: the job refuses it) |
+| `AWS_REGION` | repository variable | staging's region (the `region` Terraform variable) |
+| `TERRAFORM_VARS_STAGING` | repository variable | the same HCL as the `staging` environment's `TERRAFORM_VARS` (`docs/setup/deploy.md`), including `account_id`; no secrets. A repository variable because the job deliberately has no `environment: staging` (that subject belongs to the read-write CI role) and so cannot read the environment's variables |
+| `STAGING_PAGER_ENDPOINT` | repository secret (optional) | staging's `PAGER_ENDPOINT`; without it the plan uses a placeholder and the comment says so |
+
+Roll-out (a person with AWS admin; the pull request applies nothing):
+
+1. Merge the pull request. Until the variables exist, infra pull requests get the "no plan was made" comment.
+2. **Apply `envs/shared`** (club-shared admin session). Expect one new role, `zuz-github-plan`, and its inline policy; nothing else changes.
+3. **Apply `envs/staging`** (operator session that may assume `zuz-deploy`, or a deploy run). Expect one new role, `zuz-plan`, with the
+   `ReadOnlyAccess` attachment and the deny policy. Its trust names `zuz-github-plan`, so step 2 must come first.
+4. Set the inputs: `gh variable set TF_PLAN_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw plan_role_arn)"` (from
+   `envs/shared`), `gh variable set AWS_REGION ...`, `gh variable set TERRAFORM_VARS_STAGING ... < staging.tfvars`, and optionally
+   `gh secret set STAGING_PAGER_ENDPOINT ...`.
+5. Push to any infra pull request: the comment shows the plan. If the refresh fails with AccessDenied on an action the deny list holds,
+   that action is needed by the refresh: move it out of the deny list in its own reviewed pull request, saying why.
+
 ## Release a commit
 
 The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts a job without an environment from `main` only (`infra/terraform/modules/oidc`). Start the workflow from `main`

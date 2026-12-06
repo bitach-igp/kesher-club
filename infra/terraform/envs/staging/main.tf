@@ -9,6 +9,8 @@ locals {
   name             = "zuz-${local.env}"
   ci_role_arn      = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci"
   ci_prod_role_arn = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci-prod"
+  # T-0094: the read-only plan role in club-shared (envs/shared, modules/oidc), the only principal staging's zuz-plan trusts.
+  plan_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/zuz-github-plan"
   tags = {
     Project     = "zuz"
     Environment = local.env
@@ -1128,6 +1130,178 @@ resource "aws_iam_role_policy" "deploy_iam" {
   name   = "zuz-iam-scope"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.deploy_iam.json
+}
+
+# ---- plan role (assumed by the read-only plan role in club-shared, T-0094) -----------------------------------------------
+# terraform-plan.yml plans this root from a pull request as zuz-plan (-var assume_role_name=zuz-plan). ReadOnlyAccess lets the
+# refresh describe everything; the explicit deny below takes back every action in it that returns data rather than configuration
+# (secret values, parameters, object bodies, items, log events, queue messages, image layers, code downloads, credentials).
+# A pull request's code runs with this role, so this list is the control. ssm:GetParameter* is spared for two paths: the deployed
+# image tag the workflow reads, and the String exports under /zuz/staging/preview/ that this root manages (aws_ssm_parameter.preview,
+# names and ARNs, no secrets), whose refresh is a GetParameter. Two reads stay allowed because the refresh needs them and they return
+# configuration a pull request could print: sns:GetSubscriptionAttributes (the pager subscription's endpoint URL) and
+# ecs:DescribeTaskDefinition (container environment variables; secrets reach tasks only through Secrets Manager references).
+# The list was diffed against ReadOnlyAccess v192; a later version can add data reads, so re-diff it when AWS updates the policy.
+
+data "aws_iam_policy_document" "plan_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = [local.plan_role_arn]
+    }
+  }
+}
+
+resource "aws_iam_role" "plan" {
+  name                 = "zuz-plan"
+  assume_role_policy   = data.aws_iam_policy_document.plan_trust.json
+  max_session_duration = 3600
+}
+
+resource "aws_iam_role_policy_attachment" "plan_read_only" {
+  role       = aws_iam_role.plan.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/ReadOnlyAccess"
+}
+
+locals {
+  plan_denied_actions = [
+    # Secret and parameter values, and the keys that decrypt anything.
+    "secretsmanager:GetSecretValue",
+    "secretsmanager:BatchGetSecretValue",
+    "kms:Decrypt",
+    "ssm:GetCommandInvocation",
+    "ssm:GetAccessToken",
+    "ec2messages:GetMessages",
+    # Object bodies.
+    "s3:GetObject*",
+    "s3-object-lambda:GetObject*",
+    "s3express:CreateSession",
+    "glacier:GetJobOutput",
+    "s3:GetDataAccess",
+    "s3-outposts:GetObject*",
+    "s3tables:GetTableData",
+    "s3vectors:QueryVectors",
+    "mediastore:GetObject",
+    "mediapackagev2:GetObject",
+    "mediapackagev2:GetHeadObject",
+    # Table items and streams.
+    "dynamodb:GetItem",
+    "dynamodb:BatchGetItem",
+    "dynamodb:Query",
+    "dynamodb:Scan",
+    "dynamodb:PartiQL*",
+    "dynamodb:GetRecords",
+    "dynamodb:GetShardIterator",
+    "dynamodb:ReadDataForReplication",
+    "dynamodb:SearchVectors",
+    "dax:GetItem",
+    "dax:BatchGetItem",
+    "dax:Query",
+    "dax:Scan",
+    "cassandra:Select",
+    "sdb:Select*",
+    "cognito-sync:QueryRecords",
+    "datapipeline:QueryObjects",
+    "qldb:GetBlock",
+    "healthlake:ReadResource",
+    "healthlake:SearchWith*",
+    "es:ESHttpGet",
+    "es:ESHttpHead",
+    "kendra:Query",
+    "bedrock:Retrieve",
+    "bedrock:GetDocumentContent",
+    "bedrock-agentcore:RetrieveMemoryRecords",
+    "iot:GetRetainedMessage",
+    "iotsitewise:GetAssetPropertyValue*",
+    "iotanalytics:SampleChannelData",
+    # Log events and query results.
+    "logs:GetLogEvents",
+    "logs:FilterLogEvents",
+    "logs:StartQuery",
+    "logs:GetQueryResults",
+    "logs:StartLiveTail",
+    "logs:GetLogRecord",
+    "logs:GetLogObject",
+    "logs:Unmask",
+    "athena:GetQueryResults",
+    "athena:GetQueryResultsStream",
+    "xray:BatchGetTraces",
+    "states:GetExecutionHistory",
+    "xray:GetTraceSummaries",
+    "elasticbeanstalk:RetrieveEnvironmentInfo",
+    # Code and configuration downloads (a function's environment holds settings).
+    "lambda:GetFunction",
+    "lambda:GetFunctionConfiguration",
+    "lambda:GetLayerVersion",
+    "appconfig:GetConfiguration",
+    "appconfig:GetLatestConfiguration",
+    # Instance data.
+    "ec2:GetPasswordData",
+    "ec2:GetConsoleOutput",
+    "ec2:GetConsoleScreenshot",
+    "ec2:GetLaunchTemplateData",
+    # Messages and streams.
+    "sqs:ReceiveMessage",
+    "kinesis:GetRecords",
+    "kinesis:GetShardIterator",
+    "kinesisvideo:GetMedia*",
+    "kinesisvideo:GetClip",
+    "kinesisvideo:GetImages",
+    "kinesisvideo:GetHLSStreamingSessionURL",
+    "kinesisvideo:GetDASHStreamingSessionURL",
+    # Database logs and statement text (Performance Insights returns the full SQL of a statement).
+    "rds:DownloadDBLogFilePortion",
+    "rds:DownloadCompleteDBLogFile",
+    "pi:GetDimensionKeyDetails",
+    "lightsail:GetRelationalDatabaseLogEvents",
+    # Image layers and registry tokens.
+    "ecr:GetDownloadUrlForLayer",
+    "ecr:BatchGetImage",
+    "ecr:GetAuthorizationToken",
+    "ecr-public:GetAuthorizationToken",
+    # Credentials and repository contents.
+    "cognito-identity:GetCredentialsForIdentity",
+    "cognito-identity:GetOpenIdToken",
+    "cognito-identity:GetOpenIdTokenForDeveloperIdentity",
+    "connect:GetFederationToken",
+    "lightsail:GetBucketAccessKeys",
+    "codeartifact:GetAuthorizationToken",
+    "codeartifact:ReadFromRepository",
+    "codecommit:GitPull",
+    "codecommit:GetBlob",
+    "codecommit:GetFile",
+  ]
+
+  # Parameters zuz-plan may still read (see above). Everything else under ssm:GetParameter* is denied.
+  plan_readable_parameters = [
+    "arn:${data.aws_partition.current.partition}:ssm:${var.region}:${var.account_id}:parameter/zuz/staging/deployed-image-tag",
+    "arn:${data.aws_partition.current.partition}:ssm:${var.region}:${var.account_id}:parameter/zuz/staging/preview/*",
+  ]
+}
+
+data "aws_iam_policy_document" "plan_deny" {
+  # A deny over every resource: there is nothing a narrower ARN would leave readable that should be.
+  #tfsec:ignore:aws-iam-no-policy-wildcards
+  statement {
+    sid       = "DenyDataReads"
+    effect    = "Deny"
+    actions   = local.plan_denied_actions
+    resources = ["*"]
+  }
+
+  statement {
+    sid           = "DenyParameterValues"
+    effect        = "Deny"
+    actions       = ["ssm:GetParameter*"]
+    not_resources = local.plan_readable_parameters
+  }
+}
+
+resource "aws_iam_role_policy" "plan_deny" {
+  name   = "zuz-plan-deny-data-reads"
+  role   = aws_iam_role.plan.name
+  policy = data.aws_iam_policy_document.plan_deny.json
 }
 
 # ---- services the deploy waits on (T-0050) -----------------------------------------------------------------------------
