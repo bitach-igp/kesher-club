@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+// Card graph: which task cards are ready, and which may run side by side (T-0097).
+//
+//   node tools/cards/graph.mjs ready [--tasks specs/tasks] [--git-log <file|->] [--in-flight T-0001 T-0002] [--json]
+//   node tools/cards/graph.mjs lanes --max 3 [same options]
+//
+// Pass `git log --format=%s origin/main` as --git-log; without it only a card's own STATUS can mark it done.
+// The `[P]` marker is reported but never trusted: lanes are decided by the Files: lists.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ID = /T-\d{4}/;
+const HELD = [
+  ['SCOPING', /SCOPING/],
+  ['BLOCKED', /BLOCKED/],
+  ['OWNER DECISION', /OWNER DECISION/],
+  ['RETIRE UNLESS', /RETIRE UNLESS/],
+  ['needs-human', /needs-human/i],
+];
+const DONE_STATUS = /^(DONE|RETIRED|DECIDED)\b/;
+
+const SHARED_PREFIXES = ['db/migrations/'];
+const SHARED_FILES = ['contracts/openapi.yaml', 'apps/api/src/routes.ts', 'apps/api/src/app.ts', 'packages/sdk/src/client.ts', 'docs/ops/autopilot-log.md'];
+
+function num(id) {
+  return Number(id.slice(2));
+}
+function idOf(n) {
+  return `T-${String(n).padStart(4, '0')}`;
+}
+
+/** Split on commas that are not inside parentheses. */
+function splitTop(text) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of text) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  parts.push(cur);
+  return parts;
+}
+
+function parseAfter(reqLine) {
+  const found = new Set();
+  const re = /\bafter\s+([^;)·]*)/g;
+  let m;
+  while ((m = re.exec(reqLine)) !== null) {
+    const seg = m[1];
+    const tok = /(T-\d{4})(?:\.\.(T-\d{4}))?/g;
+    let t;
+    while ((t = tok.exec(seg)) !== null) {
+      if (t[2]) {
+        for (let n = num(t[1]); n <= num(t[2]); n += 1) found.add(idOf(n));
+      } else found.add(t[1]);
+    }
+  }
+  return [...found].sort();
+}
+
+export function parseCard(text) {
+  const lines = text.split(/\r?\n/);
+  const head = /^#\s+(?:T-)?(T-\d{4})\s+((?:\[[^\]]*\]\s*)*)(.*)$/.exec(lines[0] ?? '');
+  if (!head) throw new Error(`not a card: ${(lines[0] ?? '').slice(0, 60)}`);
+  const marks = [...head[2].matchAll(/\[([^\]]*)\]/g)].map((x) => x[1]);
+  const reqLine = lines.find((l) => l.startsWith('REQ:')) ?? '';
+  const statusLine = lines.find((l) => /^STATUS\b/.test(l));
+  const filesLine = lines.find((l) => l.startsWith('Files:'));
+  let status = '';
+  if (statusLine) status = statusLine.replace(/^STATUS\s*(?:\([^)]*\))?\s*:?\s*/, '').trim();
+  let files = null;
+  if (filesLine) {
+    files = splitTop(filesLine.slice('Files:'.length))
+      .map((e) => e.replace(/\([^)]*\)/g, '').replace(/`/g, '').trim().replace(/[.;]$/, ''))
+      .filter((e) => e !== '' && !/\s/.test(e));
+  }
+  return {
+    id: head[1],
+    title: head[3].trim(),
+    parallel: marks.includes('P'),
+    module: marks.find((x) => x !== 'P') ?? '',
+    after: parseAfter(reqLine),
+    files,
+    status,
+  };
+}
+
+export function loadCards(dir) {
+  return readdirSync(dir)
+    .filter((f) => /^T-\d{4}\.md$/.test(f))
+    .sort()
+    .map((f) => parseCard(readFileSync(join(dir, f), 'utf8')));
+}
+
+/** Cards whose merge subject ends with [T-NNNN] or [T-NNNN] (#N). */
+export function doneFromLog(log) {
+  const done = new Set();
+  for (const line of String(log ?? '').split(/\r?\n/)) {
+    const m = /\[(T-\d{4})\](?:\s*\(#\d+\))?\s*$/.exec(line);
+    if (m) done.add(m[1]);
+  }
+  return done;
+}
+
+function globToRegExp(glob) {
+  let re = '';
+  for (let i = 0; i < glob.length; i += 1) {
+    const ch = glob[i];
+    if (ch === '*') {
+      if (glob[i + 1] === '*') {
+        i += 1;
+        if (glob[i + 1] === '/') {
+          i += 1;
+          re += '(?:.*/)?';
+        } else re += '.*';
+      } else re += '[^/]*';
+    } else if (ch === '?') re += '[^/]';
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
+function normal(p) {
+  const q = p.replace(/^\.\//, '');
+  return q.endsWith('/') ? `${q}**` : q;
+}
+
+export function filesOverlap(a, b) {
+  const x = normal(a);
+  const y = normal(b);
+  if (x === y) return true;
+  const gx = /[*?]/.test(x);
+  const gy = /[*?]/.test(y);
+  if (!gx && !gy) return false;
+  if (gx && !gy) return globToRegExp(x).test(y);
+  if (gy && !gx) return globToRegExp(y).test(x);
+  // Two globs: overlap unless their literal directory prefixes diverge (conservative).
+  const px = x.slice(0, x.search(/[*?]/));
+  const py = y.slice(0, y.search(/[*?]/));
+  return px.startsWith(py) || py.startsWith(px);
+}
+
+function sharedKey(p) {
+  const q = normal(p);
+  const literal = q.search(/[*?]/) < 0 ? q : q.slice(0, q.search(/[*?]/));
+  for (const pre of SHARED_PREFIXES) if (literal.startsWith(pre) || (literal !== '' && pre.startsWith(literal))) return pre;
+  return SHARED_FILES.find((f) => f === q || (/[*?]/.test(q) && globToRegExp(q).test(f))) ?? null;
+}
+
+function lanePaths(card) {
+  const own = `specs/tasks/${card.id}.md`;
+  return (card.files ?? []).filter((f) => f !== own && f !== 'specs/tasks/README.md');
+}
+
+function conflict(a, b) {
+  const pa = lanePaths(a);
+  const pb = lanePaths(b);
+  const sa = new Set(pa.map(sharedKey).filter(Boolean));
+  for (const k of pb.map(sharedKey)) if (k && sa.has(k)) return `shared ${k}`;
+  for (const x of pa) for (const y of pb) if (filesOverlap(x, y)) return `${x} overlaps ${y}`;
+  return null;
+}
+
+function findCycle(cards) {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const state = new Map();
+  const stack = [];
+  const visit = (id) => {
+    state.set(id, 1);
+    stack.push(id);
+    for (const next of byId.get(id)?.after ?? []) {
+      if (!byId.has(next)) continue;
+      if (state.get(next) === 1) return stack.slice(stack.indexOf(next));
+      if (!state.has(next)) {
+        const c = visit(next);
+        if (c) return c;
+      }
+    }
+    stack.pop();
+    state.set(id, 2);
+    return null;
+  };
+  for (const c of cards) if (!state.has(c.id)) {
+    const cyc = visit(c.id);
+    if (cyc) return cyc;
+  }
+  return null;
+}
+
+export function analyse(cards, { log = '', inFlight = [], max = 3 } = {}) {
+  const cycle = findCycle(cards);
+  if (cycle) throw new Error(`dependency cycle: ${[...cycle, cycle[0]].join(' -> ')}`);
+
+  const merged = doneFromLog(log);
+  const known = new Set(cards.map((c) => c.id));
+  const isDone = (c) => merged.has(c.id) || DONE_STATUS.test(c.status);
+  const done = new Set(cards.filter(isDone).map((c) => c.id));
+  const flying = new Set(inFlight);
+
+  const ready = [];
+  const blocked = [];
+  for (const c of cards) {
+    if (done.has(c.id)) continue;
+    const held = HELD.find(([, re]) => re.test(c.status));
+    const open = c.after.filter((a) => !done.has(a));
+    let reason = null;
+    if (held) reason = `STATUS says ${held[0]}`;
+    else if (flying.has(c.id)) reason = 'in flight';
+    else if (open.length > 0) reason = `after ${open.map((a) => (known.has(a) ? a : `${a} (no such card)`)).join(', ')} not done`;
+    if (reason) blocked.push({ id: c.id, reason });
+    else ready.push(c);
+  }
+
+  const lanes = [];
+  for (const c of ready) {
+    if (lanes.length >= max) break;
+    if (c.files === null || c.files.length === 0) continue;
+    if (lanes.every((l) => conflict(l, c) === null)) lanes.push(c);
+  }
+  return { ready, lanes, blocked };
+}
+
+function brief(c) {
+  return { id: c.id, parallel: c.parallel, module: c.module, title: c.title, files: c.files };
+}
+
+function parseArgs(argv) {
+  const opts = { command: argv[0], tasks: 'specs/tasks', gitLog: null, inFlight: [], max: 3, json: false };
+  for (let i = 1; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--json') opts.json = true;
+    else if (a === '--tasks') opts.tasks = argv[++i];
+    else if (a === '--git-log') opts.gitLog = argv[++i];
+    else if (a === '--max') opts.max = Number(argv[++i]);
+    else if (a === '--in-flight') {
+      while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) opts.inFlight.push(...argv[++i].split(/[,\s]+/).filter(Boolean));
+    } else throw new Error(`unknown argument ${a}`);
+  }
+  if (!['ready', 'lanes'].includes(opts.command)) throw new Error('usage: graph.mjs ready|lanes [--tasks dir] [--git-log file|-] [--in-flight T-NNNN...] [--max n] [--json]');
+  if (!Number.isInteger(opts.max) || opts.max < 1) throw new Error('--max must be a positive integer');
+  for (const id of opts.inFlight) if (!ID.test(id)) throw new Error(`--in-flight wants card ids, got ${id}`);
+  return opts;
+}
+
+export function main(argv) {
+  const opts = parseArgs(argv);
+  const log = opts.gitLog === null ? '' : readFileSync(opts.gitLog === '-' ? 0 : opts.gitLog, 'utf8');
+  const result = analyse(loadCards(opts.tasks), { log, inFlight: opts.inFlight, max: opts.max });
+  if (opts.json) {
+    return JSON.stringify({ ready: result.ready.map(brief), lanes: result.lanes.map(brief), blocked: result.blocked }, null, 2);
+  }
+  const row = (c) => `${c.id}${c.parallel ? ' [P]' : '    '} ${c.module.padEnd(7)} ${c.title}`;
+  const out = [`ready (${result.ready.length}):`, ...result.ready.map(row)];
+  if (opts.command === 'lanes') out.push('', `lanes (max ${opts.max}):`, ...result.lanes.map(row));
+  out.push('', `blocked: ${result.blocked.length}`);
+  return out.join('\n');
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    process.stdout.write(`${main(process.argv.slice(2))}\n`);
+  } catch (e) {
+    process.stderr.write(`graph: ${e.message}\n`);
+    process.exit(1);
+  }
+}
