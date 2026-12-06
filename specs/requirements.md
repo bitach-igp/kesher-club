@@ -74,6 +74,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-INS-024 | P3 | A linked institution funds its master account from the US account held for it, by ACH or book transfer, carrying its ZUZ- payment reference, after a quote and a second finance approver; the deposit posts only when the credit arrives |
 | REQ-INS-025 | P3 | Provider webhooks are accepted only with a valid HMAC-SHA256 signature over the raw body, deduplicated by event id, and payment state is re-read from the provider before it changes anything |
 | REQ-INS-026 | P3 | Nightly reconciliation of a linked US account's transactions and collected payments against Zuz's records opens a case for any break by 06:00 IL |
+| REQ-INS-027 | P3 | Chapter names and fee settings at the banking provider are changed only through its API from reviewed configuration, each change audited |
 | REQ-FX-001 | P2 | Quotes lock 30 s with rate, markup, total |
 | REQ-FX-002 | P2 | Markup from plan config stored on the journal |
 | REQ-FX-003 | P2 | Conversions use the club-published, versioned rate; the version is on the quote and the journal |

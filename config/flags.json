@@ -329,6 +329,13 @@
     "turnOnTrigger": "Ledger migration 0038 is applied on real Postgres and its desktop handoff has passed; compliance knows how a stranger's request to stop reaches them until the inbound-SMS card exists (T-1135)"
   },
   {
+    "key": "crowded.chapterSettings",
+    "defaultProd": false,
+    "owner": "Zvi",
+    "gates": "Apply chapter names and fee settings at the banking provider through its API from reviewed configuration (never typed into the provider's front end); a settings change is audited with before and after",
+    "turnOnTrigger": "Crowded confirms in writing which API routes set a chapter name and a fee (README question 70, T-1115); the adapter passes the contract suite against the fake; an admin approval path for a change exists (T-1189)"
+  },
+  {
     "key": "ui.hebrew",
     "defaultProd": true,
     "owner": "Kathleen",
