@@ -567,3 +567,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1181](T-1181.md) | OPS | Repo rename to zuzime and model routing for the autopilot (subagent definitions) | — | later (built, PR pending) |
 | [T-1193](T-1193.md) | FX | FxPort carries the provider on quotes and conversions; FxSimulator configurable (name, rates, lifetime, outage) | REQ-FX-005, REQ-FX-006 | later · SCOPED, build-ready (money port) |
 | [T-1194](T-1194.md) | FX | FxRouter: one FxPort over several providers; primary-with-fallback and exclusive modes; quote routing (after T-1193) | REQ-FX-005, REQ-FX-006, REQ-FX-007 | later · SCOPED, build-ready after T-1193 (money port) |
+| [T-1196](T-1196.md) | FX | FxService and the rates job use the router: hedge re-quote once, provider on the journal and the club rate (after T-1194) | REQ-FX-006, REQ-FX-007, REQ-FX-008 | later · SCOPED, build-ready after T-1194 (money path) |
