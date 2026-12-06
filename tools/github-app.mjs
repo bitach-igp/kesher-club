@@ -6,11 +6,11 @@
 // It serves one local page that posts a manifest to GitHub's "new app" screen; an org admin clicks
 // "Create GitHub App"; GitHub redirects back here with a one-time code, which is exchanged for the
 // app's id, slug and private key. The key goes only to --key-out (never stdout, never the repo);
-// stdout gets the id, slug, bot login, key fingerprint and the install URL. Node >= 22, no deps.
+// stdout gets the id, slug, bot login, key file name, key fingerprint and the install URL. Node >= 22, no deps.
 import { createHash, randomBytes } from 'node:crypto';
 import { writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 
@@ -87,7 +87,7 @@ export function summary(app, keyPath) {
     bot_login: `${app.slug}[bot]`,
     owner: app.owner?.login ?? null,
     permissions: app.permissions ?? null,
-    key_path: keyPath,
+    key_file: basename(keyPath),
     key_fingerprint: fingerprint(app.pem),
     install_url: `https://github.com/apps/${app.slug}/installations/new`,
   };
@@ -106,35 +106,50 @@ function parseArgs(argv) {
   return out;
 }
 
+export function writeKey(keyPath, pem) {
+  writeFileSync(keyPath, pem, { mode: 0o600, flag: 'wx' });
+  try { chmodSync(keyPath, 0o600); } catch { /* Windows: the handoff step sets the ACL */ }
+}
+
+// One request handler for the local server, with its effects injected so tests can drive it.
+export function makeHandler({ org, manifest, state, port, keyPath, convertImpl = convert, writeKeyImpl = writeKey, onDone, onError }) {
+  const host = `127.0.0.1:${port}`;
+  return async (req, res) => {
+    // Only the loopback host: a page on another origin that rebinds DNS to 127.0.0.1 is refused.
+    if (req.headers?.host !== host) return void res.writeHead(421).end();
+    const url = new URL(req.url ?? '/', `http://${host}`);
+    if (url.pathname === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(formPage({ org, manifest, state }));
+      return;
+    }
+    if (url.pathname !== '/callback') return void res.writeHead(404).end();
+    try {
+      if (url.searchParams.get('state') !== state) throw new Error('state mismatch');
+      const app = await convertImpl(url.searchParams.get('code') ?? '');
+      writeKeyImpl(keyPath, app.pem);
+      const info = summary(app, keyPath);
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+        .end(`Created ${info.slug} (id ${info.app_id}). Next: install it on zuzime only:\n${info.install_url}\n`);
+      onDone(info);
+    } catch (err) {
+      res.writeHead(400, { 'content-type': 'text/plain' }).end(String(err.message));
+      onError(err);
+    }
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const keyPath = checkKeyPath(args.keyOut);
   const manifest = buildManifest(args);
   const state = randomBytes(16).toString('hex');
   const done = new Promise((resolveDone, rejectDone) => {
-    const server = createServer(async (req, res) => {
-      const url = new URL(req.url ?? '/', `http://127.0.0.1:${args.port}`);
-      if (url.pathname === '/') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(formPage({ org: args.org, manifest, state }));
-        return;
-      }
-      if (url.pathname !== '/callback') return void res.writeHead(404).end();
-      try {
-        if (url.searchParams.get('state') !== state) throw new Error('state mismatch');
-        const app = await convert(url.searchParams.get('code') ?? '');
-        writeFileSync(keyPath, app.pem, { mode: 0o600, flag: 'wx' });
-        try { chmodSync(keyPath, 0o600); } catch { /* Windows: ACL is set by the handoff step */ }
-        const info = summary(app, keyPath);
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
-          .end(`Created ${info.slug} (id ${info.app_id}). Next: install it on zuzime only:\n${info.install_url}\n`);
-        server.close();
-        resolveDone(info);
-      } catch (err) {
-        res.writeHead(400, { 'content-type': 'text/plain' }).end(String(err.message));
-        server.close();
-        rejectDone(err);
-      }
-    });
+    let server;
+    const finish = (fn) => (v) => { server.close(); fn(v); };
+    server = createServer(makeHandler({
+      org: args.org, manifest, state, port: args.port, keyPath,
+      onDone: finish(resolveDone), onError: finish(rejectDone),
+    }));
     server.listen(args.port, '127.0.0.1', () => {
       console.error(`Open http://127.0.0.1:${args.port}/ in a browser signed in as a ${args.org} owner, then click "Create GitHub App".`);
     });
