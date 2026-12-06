@@ -567,3 +567,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1181](T-1181.md) | OPS | Repo rename to zuzime and model routing for the autopilot (subagent definitions) | — | later (built, PR pending) |
 | [T-1188](T-1188.md) | INS | ChapterSettingsPort: read and apply a chapter's name and fee settings, with simulator and contract suite | REQ-INS-027 | later · SCOPED, build-ready (port and simulator only) |
 | [T-1189](T-1189.md) | INS | CrowdedChapterSettings: the Crowded adapter for ChapterSettingsPort against FakeCrowded (after T-1188) | REQ-INS-027 | later · SCOPED, build-ready after T-1188; real routes wait on Crowded (T-1115) |
+| [T-1190](T-1190.md) | CRD | Ship-to countries come from the card issuer: a Crowded-issued physical card ships to a US address only | REQ-CRD-010, REQ-CRD-009 | later · SCOPED, build-ready (money-adjacent: independent review) |
