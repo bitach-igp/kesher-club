@@ -67,11 +67,16 @@ cd infra/terraform/envs/shared
 terraform init -backend-config=backend.hcl
 terraform apply \
   -var shared_account_id=<shared id> \
-  -var github_repository=bitach-igp/kesher-club \
+  -var github_repository=bitach-igp/zuzime \
   -var root_domain=<your domain> \
   -var dmarc_report_address=<mailbox that receives DMARC reports> \
   -var 'member_accounts={staging={name="club-staging",email="<staging root e-mail>"},prod={name="club-prod",email="<prod root e-mail>"}}'
 ```
+
+The repository was renamed from `bitach-igp/kesher-club` to `bitach-igp/zuzime` (T-1181). `github_repository` has no
+default, and the CI role trusts `repo:<github_repository>:...` subjects, so an environment applied under the old name
+keeps trusting the old name until `envs/shared` is applied again with `-var github_repository=bitach-igp/zuzime`. Until
+then the workflows' OIDC role assumption fails under the new name.
 
 ### 4. Set the repository variables
 
@@ -79,11 +84,11 @@ These are repository variables, not secrets: none of them is a credential. Set t
 from `envs/shared`, or under Settings → Secrets and variables → Actions → Variables:
 
 ```sh
-gh variable set AWS_CI_ROLE_ARN        --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_role_arn)"
-gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_prod_role_arn)"
-gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/kesher-club --body "<shared id>"
-gh variable set AWS_STAGING_ACCOUNT_ID --repo bitach-igp/kesher-club --body "$(terraform output -json member_account_ids | jq -r .staging)"
-gh variable set AWS_PROD_ACCOUNT_ID    --repo bitach-igp/kesher-club --body "$(terraform output -json member_account_ids | jq -r .prod)"
+gh variable set AWS_CI_ROLE_ARN        --repo bitach-igp/zuzime --body "$(terraform output -raw ci_role_arn)"
+gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/zuzime --body "$(terraform output -raw ci_prod_role_arn)"
+gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/zuzime --body "<shared id>"
+gh variable set AWS_STAGING_ACCOUNT_ID --repo bitach-igp/zuzime --body "$(terraform output -json member_account_ids | jq -r .staging)"
+gh variable set AWS_PROD_ACCOUNT_ID    --repo bitach-igp/zuzime --body "$(terraform output -json member_account_ids | jq -r .prod)"
 ```
 
 The deploy workflow also needs the GitHub environments `staging` and `prod` (required reviewers and a wait timer on prod), the environment variable `TERRAFORM_VARS` and the environment secret `PAGER_ENDPOINT` (on both): `docs/setup/deploy.md`, "Human steps".
@@ -142,7 +147,7 @@ something goes wrong.
 
 1. Merge the pull request. Until the variable of step 3 exists, a prod deploy refuses with "Set the repository variable AWS_CI_ROLE_PROD_ARN"; staging deploys, `release.yml` and previews are unaffected (they use `AWS_CI_ROLE_ARN`, whose ARN does not change).
 2. **Apply `envs/shared` first** (club-shared admin session, the same command as in step 3 above). It creates `zuz-github-ci-prod`, narrows `zuz-github-ci` (drops the `environment:prod` trust, prod's deploy role, prod's state object and lock items, and every DNS name outside `staging.<root_domain>`). Review the plan: expect one new role and its policy, and edits to the existing role's trust and policy; nothing is destroyed. Check first that staging's `domain` lies under `staging.<root_domain>`, or staging's and the previews' DNS and certificate steps fail.
-3. **Then set the repository variable**: `gh variable set AWS_CI_ROLE_PROD_ARN --repo bitach-igp/kesher-club --body "$(terraform output -raw ci_prod_role_arn)"` (from `envs/shared`). `AWS_CI_ROLE_ARN` stays as it is.
+3. **Then set the repository variable**: `gh variable set AWS_CI_ROLE_PROD_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw ci_prod_role_arn)"` (from `envs/shared`). `AWS_CI_ROLE_ARN` stays as it is.
 4. **Apply `envs/staging`** by hand with an operator session that may assume `zuz-deploy` (or `OrganizationAccountAccessRole`), same variables as before. Its deploy role now trusts both CI roles: the plan is one trust-policy change.
 5. **Apply `envs/prod`** likewise. Prod's deploy role now trusts `zuz-github-ci-prod` only: one trust-policy change. From here a prod deploy works again, through the `prod` environment.
 6. **GitHub settings** (Settings, Environments and Rules). On `prod`: "Deployment branches" limited to `main`, required reviewers (at least two, "Prevent self-review" ON), the wait timer, and **"Allow administrators to bypass" OFF**. On `staging`: deployment branches limited to `main`. Require review for changes under `.github/workflows/**` (a ruleset, or a CODEOWNERS entry with "Require review from Code Owners"). Leave "Send write tokens to workflows from fork pull requests" off.
@@ -163,7 +168,7 @@ The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts a job without an environment fro
 and pass the commit to build as `ref`. The workflow refuses a commit that is not on `main`.
 
 ```sh
-gh workflow run release.yml --repo bitach-igp/kesher-club --ref main -f ref=<commit sha or tag>
+gh workflow run release.yml --repo bitach-igp/zuzime --ref main -f ref=<commit sha or tag>
 ```
 
 In the Actions tab, this is release → Run workflow, with "Use workflow from" set to `main`. The run's
