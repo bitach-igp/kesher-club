@@ -3,7 +3,7 @@
 `.github/workflows/deploy.yml` rolls one release tag onto staging or prod. Run it from `main` (Actions tab, deploy, Run workflow, "Use workflow from: main"):
 
 ```sh
-gh workflow run deploy.yml --repo bitach-igp/kesher-club --ref main -f environment=staging -f image_tag=sha-0123456789ab
+gh workflow run deploy.yml --repo bitach-igp/zuzime --ref main -f environment=staging -f image_tag=sha-0123456789ab
 ```
 
 `image_tag` is the tag `release.yml` printed (`sha-` and 12 lowercase hex characters); anything else is refused before AWS is touched. The infrastructure code

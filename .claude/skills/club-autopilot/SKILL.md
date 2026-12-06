@@ -11,21 +11,23 @@ Read `AGENTS.md` and `CLAUDE.md` first. This skill is the loop, not the rules.
 - Commit with `git -c user.name="Zvi Landsman" -c user.email="spl13@columbia.edu" commit`.
 - Message: `feat(scope): what [T-NNNN]`. One card per commit and per PR.
 - PRs and merges use the GitHub REST API through `gh api` (never GraphQL). Squash merge:
-  `gh api -X PUT repos/bitach-igp/kesher-club/pulls/N/merge -f merge_method=squash`.
-  Bring a PR up to date: `gh api -X PUT repos/bitach-igp/kesher-club/pulls/N/update-branch`.
-- Check runs: `gh api repos/bitach-igp/kesher-club/commits/<sha>/check-runs`.
+  `gh api -X PUT repos/bitach-igp/zuzime/pulls/N/merge -f merge_method=squash`.
+  Bring a PR up to date: `gh api -X PUT repos/bitach-igp/zuzime/pulls/N/update-branch`.
+- Check runs: `gh api repos/bitach-igp/zuzime/commits/<sha>/check-runs`.
 - Never force-push to main, bypass protection, or merge a stacked PR before its base.
 
 ## Per card
-1. **Scout** (Haiku subagent, read-only): card, review finding, cited code. Report files to change, prior art,
+1. **Scout** (the `scout` subagent, Haiku, read-only): card, review finding, cited code. Report files to change, prior art,
    exact types/APIs, risks, at most 60 lines with paths. Verify its claims before relying on them.
 2. **Code** (you): test first, then the fix. Touch only the card's files (shared plumbing: `apps/api/src/app.ts`,
    `apps/api/src/routes.ts`, `HEADER_OPS` in `packages/sdk/src/client.ts`; say so in the PR). Run
    `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm trace` (plus `pnpm db:lint` for a migration) before pushing.
-3. **Review**: a fresh subagent given the card and the PR diff only, never your reasoning. Opus for money paths
-   (as of 2026-11-04: T-0539..T-0546, T-0312, T-0658, T-1018, T-0659, T-0660; any card that moves money or touches auth), Sonnet otherwise. It reports: does it do what the
-   card asks, bugs and edge cases, weak tests, changes outside the card; then `APPROVE` or `CHANGES NEEDED`.
-   At most two fix rounds; then label the PR `needs-human`, leave it open, move on.
+3. **Review**: a fresh subagent given the card and the PR diff only, never your reasoning: `reviewer-money` (Opus)
+   for every card that moves money or touches auth (ledger, wallet, card, p2p, payouts, fx, auth, agent; as of
+   2026-11-04 this included T-0539..T-0546, T-0312, T-0658, T-1018, T-0659, T-0660), `reviewer` (Sonnet) for every
+   other card. It reports: does it do what the card asks, bugs and edge cases, weak tests, changes outside the card;
+   then `APPROVE` or `CHANGES NEEDED`. At most two fix rounds; then triage with Opus (see Cost control), and if that
+   does not resolve it label the PR `needs-human`, leave it open, move on.
 4. **Parallelism**: scout the next card while CI runs on the current one; code one card at a time, each on its
    own branch.
 
@@ -53,8 +55,18 @@ per `handoff/README.md`, push, wait for the checker's PASS on the branch before 
 
 ## Cost control
 A session's credits are shared across a five-hour window; spend them deliberately.
-- Scouts and mechanical work (renames, doc edits, log rows, CI reading) go to Haiku. Reviews default to Sonnet. On 2026-11-04 the user asked to throttle credit use, which relaxes the Opus-for-money-paths rule above until they say otherwise: money-path cards are reviewed by Sonnet, and Opus is used only when the user asks for it.
+
+Model routing (2026-12-06: the owner upgraded the Claude plan, so the 2026-11-04 credit throttle is lifted and the
+original Opus-for-money-paths rule is restored). Subagent definitions live in `.claude/agents/` and pin the model:
+
+| Model | Used for | Agent |
+|---|---|---|
+| Haiku | scouts, mechanical edits (renames, doc edits), log rows, CI log reading | `scout` |
+| Sonnet | default coder; reviewer for cards that neither move money nor touch auth | `reviewer` |
+| Opus | reviewer for every money-path or auth card; card slicing and planning (`club-task-slicer`); Terraform and infra cards; triage after a card fails two fix rounds, before labelling `needs-human` | `reviewer-money`, `slicer` |
+| Fable (Mythos tier) | not in the default loop; only when the owner asks (for example a ledger or money-movement architecture review) | none |
+
 - Give a reviewer the card and the diff only, and ask for a report under 300 words. After a fix commit the reviewer that approves reads the full final diff; the delta since the last round only tells it where to look first.
 - Run the whole check set (`pnpm typecheck`, `lint`, `test`, `trace`) before pushing, including other packages' tests when a shared behaviour changed; a CI-only failure costs a round trip.
 - Do not poll. Subscribe to the PR and end the turn; the CI event wakes the session. Events for an older head are not the current head's result.
-- One card at a time. Throttling means cheaper models and fewer round trips, not pausing: on 2026-11-05 the user said autopilot keeps running, card after card, until they say stop. Pause only on an explicit stop, or when every remaining card needs a decision from the user (then list the decisions and wait).
+- One card at a time. Autopilot keeps running, card after card, until the user says stop (stated 2026-11-05). Pause only on an explicit stop, or when every remaining card needs a decision from the user (then list the decisions and wait).
