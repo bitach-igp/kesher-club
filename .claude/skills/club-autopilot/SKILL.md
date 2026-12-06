@@ -24,8 +24,8 @@ Read `AGENTS.md` and `CLAUDE.md` first. This skill is the loop, not the rules.
    `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm trace` (plus `pnpm db:lint` for a migration) before pushing.
 3. **Review**: a fresh subagent given the card and the PR diff only, never your reasoning: `reviewer-money` (Opus)
    for every card that moves money or touches auth (ledger, wallet, card, p2p, payouts, fx, auth, agent; as of
-   2026-11-04 this included T-0539..T-0546, T-0312, T-0658, T-1018, T-0659, T-0660), `reviewer` (Sonnet) for every
-   other card. It reports: does it do what the card asks, bugs and edge cases, weak tests, changes outside the card;
+   2026-11-04 this included T-0539..T-0546, T-0312, T-0658, T-1018, T-0659, T-0660) and for every Terraform or infra
+   card (`infra/`, `.github/workflows/`, IAM, KMS, deploy tooling), `reviewer` (Sonnet) for every other card. It reports: does it do what the card asks, bugs and edge cases, weak tests, changes outside the card;
    then `APPROVE` or `CHANGES NEEDED`. At most two fix rounds; then triage with Opus (see Cost control), and if that
    does not resolve it label the PR `needs-human`, leave it open, move on.
 4. **Parallelism**: scout the next card while CI runs on the current one; code one card at a time, each on its
@@ -62,8 +62,8 @@ original Opus-for-money-paths rule is restored). Subagent definitions live in `.
 | Model | Used for | Agent |
 |---|---|---|
 | Haiku | scouts, mechanical edits (renames, doc edits), log rows, CI log reading | `scout` |
-| Sonnet | default coder; reviewer for cards that neither move money nor touch auth | `reviewer` |
-| Opus | reviewer for every money-path or auth card; card slicing and planning (`club-task-slicer`); Terraform and infra cards; triage after a card fails two fix rounds, before labelling `needs-human` | `reviewer-money`, `slicer` |
+| Sonnet | default coder (except infra cards); reviewer for cards that neither move money, touch auth nor change infra | `reviewer` |
+| Opus | reviewer for every money-path, auth, Terraform or infra card; coder for Terraform and infra cards; card slicing and planning (`club-task-slicer`); triage after a card fails two fix rounds, before labelling `needs-human` | `reviewer-money`, `slicer` |
 | Fable (Mythos tier) | not in the default loop; only when the owner asks (for example a ledger or money-movement architecture review) | none |
 
 - Give a reviewer the card and the diff only, and ask for a report under 300 words. After a fix commit the reviewer that approves reads the full final diff; the delta since the last round only tells it where to look first.
