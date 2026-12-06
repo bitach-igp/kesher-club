@@ -5,7 +5,9 @@
 // directory after the first is applied with --allow-dirty (its revisions table starts empty while
 // earlier schemas already exist). Usage:
 //   node db/migrate.mjs --url "$ATLAS_URL" [--dry-run] [--docker] [--schemas ledger,org]
-//   --docker runs the official Atlas image instead of a local binary (Windows without winget Atlas).
+//   --docker runs the official Atlas image instead of a local binary (Windows without winget Atlas). The image is pinned to
+//   the version tools/migrate/Dockerfile uses (T-0091), and CI's `postgres` job installs the same version's binary, so a
+//   developer, CI and the deploy image run one Atlas.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +20,8 @@ export const ROOT = path.resolve(path.dirname(SELF), '..');
 /** Dependency order. db/atlas.hcl `locals.schemas` and apps/api/src/test-db.ts must list the same. */
 export const SCHEMA_ORDER = ['ledger', 'identity', 'org', 'billing', 'legal', 'addons', 'notify', 'audit', 'agent'];
 
-export const ATLAS_IMAGE = 'arigaio/atlas:latest';
+/** Keep equal to `ARG ATLAS_IMAGE=` in tools/migrate/Dockerfile and ATLAS_VERSION in ci.yml (db/migrate.test.mjs checks the first). */
+export const ATLAS_IMAGE = 'arigaio/atlas:1.3.8';
 
 /** Reads `schemas = [ ... ]` out of atlas.hcl so a drift between the two lists fails the tests. */
 export function schemasFromAtlasHcl(text) {
