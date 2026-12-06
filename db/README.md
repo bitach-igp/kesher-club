@@ -8,7 +8,7 @@ plus the roles every environment needs. Rules come from the constitution (art. 3
 |---|---|
 | `roles.sql` | `club_migrator`, `club_app`, `club_jit`, `club_readonly`. Run once as a superuser before the first migration. |
 | `atlas.hcl` | Atlas envs `local`, `preview`, `staging`, `prod`; one instance per schema via `for_each` (settings and lint policy only; apply goes through `migrate.mjs`). |
-| `migrate.mjs` | Applies every schema in dependency order with the per-schema baseline (`--allow-dirty` after the first). `--docker` uses the Atlas image. Tests: `node --test db/`. |
+| `migrate.mjs` | Applies every schema in dependency order with the per-schema baseline (`--allow-dirty` after the first). `--docker` uses the Atlas image, pinned to the version `tools/migrate/Dockerfile` uses. Tests: `node --test db/`. |
 | `migrations/<schema>/NNNN_slug.sql` | Versioned migrations. `ledger/0001_init.sql` is the money core. |
 | `lint.mjs` | Migration lint: the house rules R1–R8 plus Squawk for destructive and locking changes (CI step `pnpm db:lint`). Tests: `node --test db/`. |
 
@@ -28,6 +28,18 @@ order, so `addons` ran before `ledger` and failed on the missing schema. The sch
 database, and Atlas refuses a "dirty" database the first time it sees a directory, so every schema
 after `ledger` is applied with `--allow-dirty`. `--docker` runs `arigaio/atlas` with the repo mounted
 for machines without an Atlas binary.
+
+## Proven on Postgres 16 in CI (T-0091)
+
+Every pull request runs the `postgres` job in `.github/workflows/ci.yml` (`postgres 16 · roles · migrate twice`): a
+`postgres:16` service container, `db/roles.sql` with `psql -v ON_ERROR_STOP=1`, `node db/migrate.mjs --url "$TEST_PG_URL"`,
+the same again (it fails unless every schema reports "No migration files to execute"), and `atlas migrate validate` for
+each directory in `SCHEMA_ORDER` (a hand-edited `atlas.sum` fails there). The Atlas binary is the version pinned by
+`ARG ATLAS_IMAGE` in `tools/migrate/Dockerfile` (also `ATLAS_IMAGE` in `migrate.mjs`, held equal by `migrate.test.mjs`),
+downloaded from Ariga's release site and checked against its SHA-256. A migration therefore no longer needs a desktop
+handoff to prove that it applies; one is still needed for behaviour the job does not exercise (grants, constraint
+violations, races) until the integration suite (T-0092) covers it. To move Atlas, change the Dockerfile's `ARG`,
+`ATLAS_IMAGE`, and `ATLAS_VERSION` plus `ATLAS_SHA256` in `ci.yml` together.
 
 ## Safety lint (T-0012)
 
