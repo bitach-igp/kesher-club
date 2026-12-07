@@ -897,6 +897,7 @@ describe('T-1234: one quote per conversion key', () => {
     const q2 = await svc.quote(m1, usd('2500'), 'k34-race-q2', t0);
     const usd0 = await avail(m1, 'USD');
     const g = hold(m1, 'k34-race');
+    const converts0 = port.converts;
     const a = svc.convert(m1, { quoteId: q1.quoteId }, 'k34-race', at(1_000));
     await g.reached;
     await expect(svc.convert(m1, { quoteId: q2.quoteId }, 'k34-race', at(1_000))).rejects.toMatchObject(conflict(q2.quoteId));
@@ -908,6 +909,7 @@ describe('T-1234: one quote per conversion key', () => {
     expect(await transfersUnder('k34-race')).toBe(1);
     expect(await count(reserveKey('k34-race'))).toBe(1);
     expect(await count(settleKey('k34-race'))).toBe(1);
+    expect(port.converts).toBe(converts0 + 1);
     expect(await avail(m1, 'USD')).toBe(usd0 - 1_000n);
     expect((await app.services.transfers.byKey('k34-race'))!.amount).toEqual(money(1_000n, 'USD'));
   });
@@ -920,6 +922,7 @@ describe('T-1234: one quote per conversion key', () => {
     port.mode = 'outage';
     await expect(svc.convert(m1, { quoteId: q1.quoteId }, 'k34-wrong', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
     port.mode = 'ok';
+    const converts1 = port.converts;
     for (const id of ['cq_nope', other.quoteId, spent.quoteId]) {
       await expect(svc.convert(m1, { quoteId: id }, 'k34-wrong', at(2_000))).rejects.toMatchObject(conflict(id));
     }
@@ -927,7 +930,31 @@ describe('T-1234: one quote per conversion key', () => {
     expect(await count('k34-wrong:unreserve')).toBe(0);
     expect(await posted(m1, 'pending', 'USD')).toBe(-1_000n);
     expect(await spentKey(other.quoteId)).toBeNull();
+    expect(await spentKey(spent.quoteId)).toBe('k34-wrong-spender');
+    expect(port.converts).toBe(converts1);
     expect(await svc.convert(m1, { quoteId: q1.quoteId }, 'k34-wrong', at(3_000))).toMatchObject({ status: 'settled' });
+  });
+
+  it('a submitted transfer under the key with no quote carrying it: any presented quote answers 409; nothing is claimed, voided, reserved, asked or posted', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-nospent-q1', t0);
+    port.mode = 'outage';
+    await expect(svc.convert(m1, { quoteId: q1.quoteId }, 'k34-nospent', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    port.mode = 'ok';
+    // The key's claim is gone (set up directly): the transfer is submitted and reserved, but no quote carries the key.
+    await db.query(`update ops.fx_quote set spent_key = null, spent_at = null where id = $1`, [q1.quoteId]);
+    const own = await svc.quote(m1, usd('2500'), 'k34-nospent-q2', t0);
+    const before = port.converts;
+    const pending = await posted(m1, 'pending', 'USD');
+    for (const id of [own.quoteId, q1.quoteId, 'cq_nope']) {
+      await expect(svc.convert(m1, { quoteId: id }, 'k34-nospent', at(2_000))).rejects.toMatchObject(conflict(id));
+    }
+    expect(await spentKey(own.quoteId)).toBeNull();
+    expect(await spentKey(q1.quoteId)).toBeNull();
+    expect(await app.services.transfers.byKey('k34-nospent')).toMatchObject({ state: 'submitted', amount: money(1_000n, 'USD') });
+    expect(await count('k34-nospent:unreserve')).toBe(0);
+    expect(await count(settleKey('k34-nospent'))).toBe(0);
+    expect(await posted(m1, 'pending', 'USD')).toBe(pending);
+    expect(port.converts).toBe(before);
   });
 
   it('terminal replays are unchanged: a settled key answers its view and a failed key its failed replay, with the other quote unclaimed', async () => {

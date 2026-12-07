@@ -164,16 +164,16 @@ export class FxService {
         if (posted) return this.settledView(await this.d.transfers.apply(existing.id, 'settle', now, { journalId: posted }));
       }
     }
-    // Under a key already in flight the only quote that may be presented is the one the key spent (T-1234): any other answers 409 before
+    // Under a key already in flight the only quote that may be presented is the one the key spent (T-1234); a submitted conversion that no
+    // quote carries (its claim is gone) takes none, so nothing is claimed against its reserve. Any other answers 409 before
     // anything is claimed, voided, reserved, asked of the vendor or posted.
     if (existing) {
       const spent = await this.spentQuoteId(partyId, key);
-      if (spent !== undefined && spent !== b.quoteId) throw otherQuote(b.quoteId);
+      if ((spent === undefined && existing.state === 'submitted') || (spent !== undefined && spent !== b.quoteId)) throw otherQuote(b.quoteId);
     }
     const held = await this.quoteById(b.quoteId);
     if (!held || held.partyId !== partyId || (held.spentKey !== undefined && held.spentKey !== key)) {
-      // Unknown, another member's, or spent by another conversion: no retry can settle on it, so close it.
-      if (existing?.state === 'submitted') await this.void(existing, 'QUOTE_EXPIRED', 'quote no longer available', now);
+      // Unknown, another member's, or spent by another conversion. (Under an in-flight key this is answered above, never closed.)
       throw new DomainError('QUOTE_EXPIRED', 'This quote is no longer available; get a fresh one', { quoteId: b.quoteId });
     }
     if (now.getTime() > Date.parse(held.quote.expiresAt)) {
