@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { Secret } from '@zuz/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type PasskeyAuthenticationResponse } from '@zuz/ports';
 import { makeRequest } from '../test-http.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
@@ -74,6 +74,32 @@ describe('StepUpService (REQ-AUTH-006)', () => {
     const assertion = await s.device.authenticate(step1.options);
     await s.stepUp.complete(s.principal, assertion);
     await expect(s.stepUp.complete(s.principal, assertion)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
+});
+
+describe('StepUpService with WebAuthn JSON responses (T-1210, REQ-AUTH-006)', () => {
+  const webAuthn = (id: string): PasskeyAuthenticationResponse => ({ id, rawId: id, type: 'public-key', response: { clientDataJSON: 'e30', authenticatorData: 'AAAA', signature: 'MEUC' }, clientExtensionResults: {} });
+
+  it('finds the stored passkey by the WebAuthn id, reaches verifyAuthentication, and is refused by the simulator without a token', async () => {
+    const s = await setup();
+    const step1 = await s.stepUp.start(s.principal);
+    let seen: PasskeyAuthenticationResponse | undefined;
+    const real = s.port.verifyAuthentication.bind(s.port);
+    s.port.verifyAuthentication = async (o, r, stored) => {
+      seen = r;
+      return real(o, r, stored);
+    };
+    const id = step1.options.allowCredentials[0]!.id;
+    await expect(s.stepUp.complete(s.principal, webAuthn(id))).rejects.toMatchObject({ code: 'UNAUTHENTICATED', message: 'Step-up assertion rejected' });
+    expect(seen).toMatchObject({ id });
+  });
+
+  it('a WebAuthn id of no stored passkey, or a malformed body, is refused', async () => {
+    const s = await setup();
+    for (const body of [webAuthn('nope'), 'x', 7, {}, { credentialId: 'A'.repeat(1_000_000) }]) {
+      await s.stepUp.start(s.principal);
+      await expect(s.stepUp.complete(s.principal, body as PasskeyAuthenticationResponse)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    }
   });
 });
 

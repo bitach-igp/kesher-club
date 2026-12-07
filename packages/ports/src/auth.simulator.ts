@@ -16,6 +16,10 @@ import {
   type PasskeyCredential,
   type PasskeyRegistrationOptions,
   type PasskeyRegistrationResponse,
+  type SimulatorAuthenticationResponse,
+  type SimulatorRegistrationResponse,
+  isSimulatorAuthentication,
+  isSimulatorRegistration,
 } from './auth.ts';
 
 const OTP_TTL_MS = 5 * 60_000;
@@ -87,6 +91,10 @@ export class AuthSimulator implements AuthPort {
       rpName: 'Zuz',
       userId: user.id,
       userName: user.name,
+      rp: { id: RP_ID, name: 'Zuz' },
+      user: { id: b64u(utf8(user.id)), name: user.name, displayName: user.name },
+      attestation: 'none',
+      timeout: 60_000,
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 },
         { type: 'public-key', alg: -8 },
@@ -97,6 +105,8 @@ export class AuthSimulator implements AuthPort {
   }
 
   async verifyRegistration(options: PasskeyRegistrationOptions, response: PasskeyRegistrationResponse): Promise<PasskeyCredential> {
+    // The simulator speaks only its own form; a WebAuthn JSON (or any other) body is refused, never parsed.
+    if (!isSimulatorRegistration(response)) throw new AuthError('BAD_SIGNATURE', 'Registration response is not in the simulator form');
     this.consumeChallenge(options.challenge, response.clientDataJSON);
     const key = await importKey(response.publicKey);
     const ok = await crypto.subtle.verify(SIGN, key, fromB64u(response.attestation), utf8(options.challenge));
@@ -115,6 +125,7 @@ export class AuthSimulator implements AuthPort {
       challenge: this.newChallenge(),
       rpId: RP_ID,
       timeoutMs: 60_000,
+      timeout: 60_000,
       userVerification: 'required',
       allowCredentials: allow.map((c) => ({ id: c.credentialId, type: 'public-key' as const })),
     };
@@ -125,6 +136,7 @@ export class AuthSimulator implements AuthPort {
     response: PasskeyAuthenticationResponse,
     stored: PasskeyCredential,
   ): Promise<{ verified: true; newCounter: number } | { verified: false; reason: string }> {
+    if (!isSimulatorAuthentication(response)) return { verified: false, reason: 'assertion is not in the simulator form' };
     if (response.credentialId !== stored.credentialId) return { verified: false, reason: 'credential mismatch' };
     try {
       this.consumeChallenge(options.challenge, response.clientDataJSON);
@@ -147,7 +159,14 @@ export class AuthSimulator implements AuthPort {
   }
 
   private consumeChallenge(challenge: string, clientDataJSON: string): void {
-    const data = JSON.parse(Buffer.from(clientDataJSON, 'base64url').toString('utf8')) as { challenge?: string; origin?: string };
+    let data: { challenge?: string; origin?: string };
+    try {
+      const parsed: unknown = JSON.parse(Buffer.from(clientDataJSON, 'base64url').toString('utf8'));
+      if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
+      data = parsed as { challenge?: string; origin?: string };
+    } catch {
+      throw new AuthError('CHALLENGE_MISMATCH', 'clientDataJSON is not valid');
+    }
     if (data.challenge !== challenge || !this.issuedChallenges.has(challenge)) throw new AuthError('CHALLENGE_MISMATCH', 'Challenge unknown or reused');
     if (data.origin !== `https://${RP_ID}` && data.origin !== `https://app.${RP_ID}`) throw new AuthError('CHALLENGE_MISMATCH', 'Origin not allowed');
     this.issuedChallenges.delete(challenge);
@@ -173,14 +192,14 @@ export class SimPasskeyDevice {
     this.origin = origin;
   }
 
-  async register(options: PasskeyRegistrationOptions): Promise<PasskeyRegistrationResponse> {
+  async register(options: PasskeyRegistrationOptions): Promise<SimulatorRegistrationResponse> {
     this.keys = await crypto.subtle.generateKey(ES256, true, ['sign', 'verify']);
     const publicKey = b64u(await crypto.subtle.exportKey('spki', this.keys.publicKey));
     const attestation = b64u(await crypto.subtle.sign(SIGN, this.keys.privateKey, utf8(options.challenge)));
     return { credentialId: this.credentialId, publicKey, clientDataJSON: this.clientData(options.challenge, 'webauthn.create'), attestation, transports: ['internal'] };
   }
 
-  async authenticate(options: PasskeyAuthenticationOptions): Promise<PasskeyAuthenticationResponse> {
+  async authenticate(options: PasskeyAuthenticationOptions): Promise<SimulatorAuthenticationResponse> {
     if (!this.keys) throw new Error('register first');
     this.counter += 1;
     const clientDataJSON = this.clientData(options.challenge, 'webauthn.get');
