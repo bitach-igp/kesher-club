@@ -164,6 +164,12 @@ const primaryEmail = (u: WorkOsDirectoryUser): string | undefined => {
 };
 const displayName = (first: string | null | undefined, last: string | null | undefined, email: string): string => [first, last].filter(Boolean).join(' ') || email.split('@')[0]!;
 
+/** Keep-worthiness of one directory entry: active 2, doubtful 1, positively inactive 0. */
+function directoryRank(e: DirectoryUser): number {
+  if (e.active) return 2;
+  return e.rawState === 'inactive' ? 0 : 1;
+}
+
 export class WorkOsOrgIdPAdapter implements OrgIdPPort {
   private readonly fetchImpl: typeof fetch;
   private readonly base: string;
@@ -259,8 +265,8 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
         const learnedInactive = learned.includes(u.idp_id);
         const entry: DirectoryUser = { subject: u.idp_id, email: primaryEmail(u) ?? '', active: rawState === 'active' && !learnedInactive, rawState: learnedInactive ? 'inactive' : rawState };
         const prior = out.get(u.idp_id);
-        // Listed twice: in doubt, the active entry wins.
-        if (!prior || !prior.active) out.set(u.idp_id, entry);
+        // Listed twice: in doubt, do not remove, in either order. Active beats a doubtful state (suspended, unknown, missing), which beats a positive inactive.
+        if (!prior || directoryRank(entry) > directoryRank(prior)) out.set(u.idp_id, entry);
       }
       if (next === null) break;
       if (seenCursors.has(next)) throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS directory cursor repeats');
