@@ -138,4 +138,26 @@ describe('the shared subject rule (T-1122)', () => {
     expect(checkedSubject('x'.repeat(255))).toBe('x'.repeat(255));
     expect(() => checkedSubject('x'.repeat(256))).toThrow(/1 to 255/);
   });
+
+  it('a lone UTF-16 surrogate is refused (T-1129): two subjects differing only by one would collapse to U+FFFD in Postgres', async () => {
+    const hi = 'idp-\uD800-x';
+    const lo = 'idp-\uDC00-x';
+    for (const bad of [hi, lo, '\uD83D', 'a\uDE00']) expect(isValidSubject(bad), bad).toBe(false);
+    for (const ok of ['idp-\u{1F600}', 'a\uD83D\uDE00b']) expect(isValidSubject(ok), ok).toBe(true);
+    const before = (await rows()).length;
+    await expect(links.link(OHR, hi, AVI, SYSTEM, NOW)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(links.link(OHR, lo, AVI, SYSTEM, NOW)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect((await rows()).length).toBe(before);
+  });
+
+  it('find and unlink refuse a lone surrogate instead of matching the U+FFFD form the driver would send (T-1129)', async () => {
+    const real = 'idp-\uFFFD-x';
+    await links.link(NER, real, TAL, SYSTEM, NOW);
+    for (const bad of ['idp-\uD800-x', 'idp-\uDC00-x']) {
+      expect(await links.find(NER, bad), bad).toBeUndefined();
+      expect(await links.unlink(NER, bad, SYSTEM, LATER), bad).toBe(false);
+    }
+    expect(await links.find(NER, real)).toBe(TAL);
+    expect(await links.unlink(NER, real, SYSTEM, LATER)).toBe(true);
+  });
 });

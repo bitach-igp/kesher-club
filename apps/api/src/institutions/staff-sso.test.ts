@@ -241,6 +241,22 @@ describe('staff SSO sign-in (TST-AUTH-008, T-0792)', () => {
   });
 });
 
+describe('device id hygiene (T-1129)', () => {
+  it('a deviceId with NUL or another control character answers 422 at sign-in and link start, and nothing is written', async () => {
+    await staffer('hana', OHR, 'staff');
+    const p = pair();
+    const before = await allMarkers();
+    for (const deviceId of ['web\u0000x', 'web\nx', 'web\u007Fx', '\u001F']) {
+      const r = await post(`/institutions/${OHR}/sso/start`, { deviceId, challenge: p.challenge });
+      expect(r.status, deviceId).toBe(422);
+      const l = await post(`/institutions/${OHR}/sso/link/start`, { deviceId, challenge: p.challenge }, as('hana'));
+      expect(l.status, deviceId).toBe(422);
+    }
+    expect(await allMarkers()).toBe(before);
+    expect((await startIn(OHR)).status).toBe(200);
+  });
+});
+
 describe('state rules', () => {
   it('the cookie binds the state: no cookie, a wrong cookie or another flow\'s cookie is refused WITHOUT burning the state; the right one still works', async () => {
     await staffer('hal', OHR, 'staff', 'idp-hal');
@@ -987,6 +1003,157 @@ describe('invite path: accept and link are one transaction, the subject is check
     expect((await app.services.team.read(OHR, NOW)).pendingGrants.some((g) => (g.payload as { partyId?: string }).partyId === h.party)).toBe(true);
   });
 
+  describe('a settle that fails after the commit is healed (T-1128)', () => {
+    /** The real team, except that `settle` throws: the commit has happened, the token role and the grant have not. */
+    const failing = () =>
+      mk({
+        team: {
+          acceptById: async (...a) => ({ ...(await app.services.team.acceptById(...a)), settle: async () => { throw new Error('identity store down'); } }),
+          healRole: (p) => app.services.team.healRole(p),
+        },
+      });
+    const halfState = async (role: 'staff' | 'finance', subject: string) => {
+      const h = await holder(role);
+      const svc = failing();
+      const s = await svc.startLink({ partyId: h.party, sessionId: people[h.name]!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge, inviteToken: h.token }, NOW);
+      expect((await svc.callback({ code: idp(subject), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(`${CONSOLE}#error=unavailable`);
+      // the half state: a staff row, an acceptance and a link, but no org_staff role
+      expect(await h.staffRows()).toBe(1);
+      expect(await h.accepted()).toBe(1);
+      expect(await linkRows(h.party)).toBe(1);
+      expect((await app.services.identity.findUser(h.party))?.roles).not.toContain('org_staff');
+      return h;
+    };
+    const inviteId = async (token: string) => (await db.query<{ id: string }>('select id from org.staff_invite where token_hash = $1', [createHash('sha256').update(token).digest('hex')])).rows[0]!.id;
+
+    it('the next SSO sign-in heals the role: the token carries org_staff and /me/institution answers 200', async () => {
+      const h = await halfState('staff', 'idp-t1128-signin');
+      const r = await signIn(OHR, idp('idp-t1128-signin'));
+      expect(r.f).toMatch(/^code=/);
+      const done = await ex(r.f.slice(5), r.p.verifier);
+      expect(done.status).toBe(200);
+      const access = (done.body as { tokens: { accessToken: string } }).tokens.accessToken;
+      expect((await app.services.tokens.verifyAccess(access)).roles).toContain('org_staff');
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+      const mine = await dispatch(app, { method: 'GET', url: '/v1/me/institution', headers: { authorization: `Bearer ${access}` }, rawBody: '', now: NOW });
+      expect(mine.status).toBe(200);
+    });
+
+    it("the heal keeps the staff row's own role: an admin whose token role was lost gets org_admin, never org_staff", async () => {
+      const party = await staffer('t1128-admin', OHR, 'admin', 'idp-t1128-admin');
+      await app.services.identity.setUserRoles(party, ['member']);
+      const r = await signIn(OHR, idp('idp-t1128-admin'));
+      const done = await ex(r.f.slice(5), r.p.verifier);
+      const access = (done.body as { tokens: { accessToken: string } }).tokens.accessToken;
+      expect((await app.services.tokens.verifyAccess(access)).roles).toEqual(['member', 'org_admin']);
+    });
+
+    it('a replayed accept heals the role and opens the grant that settle never opened', async () => {
+      const h = await halfState('finance', 'idp-t1128-replay');
+      const id = await inviteId(h.token);
+      const again = await app.services.team.acceptById(id, h.party, NOW);
+      expect(again.staff).toMatchObject({ role: 'staff', active: true });
+      expect(again.grant?.status).toBe('awaiting_second_approval');
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+      expect(await h.staffRows()).toBe(1);
+      expect(await h.accepted()).toBe(1);
+    });
+
+    it('a replayed accept inside a transaction heals through its settle', async () => {
+      const h = await halfState('staff', 'idp-t1128-tx');
+      const id = await inviteId(h.token);
+      const done = await db.transaction(async (raw) => app.services.team.acceptById(id, h.party, NOW, { query: raw.query, transaction: async (fn) => fn(raw) } as Database));
+      await done.settle!();
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+    });
+
+    it('a removal that lands between the heal\'s read and its write is not undone: no org role in the token, the exchange is refused, the role is cleared', async () => {
+      const h = await halfState('staff', 'idp-t1128-race');
+      const r = await signIn(OHR, idp('idp-t1128-race'));
+      const real = app.services.identity.setUserRoles.bind(app.services.identity);
+      let armed = true;
+      app.services.identity.setUserRoles = async (p, roles) => {
+        if (armed) {
+          armed = false;
+          await app.services.team.deactivate(OHR, h.party);
+          await app.services.team.clearOrgRole(h.party);
+        }
+        return real(p, roles);
+      };
+      try {
+        expect((await ex(r.f.slice(5), r.p.verifier)).status).toBe(401);
+      } finally {
+        app.services.identity.setUserRoles = real;
+      }
+      expect((await app.services.identity.findUser(h.party))?.roles.filter((x) => x.startsWith('org_'))).toEqual([]);
+    });
+
+    it('a replay of the accept by a removed member is refused, from the id and from the public token route, and the row stays inactive', async () => {
+      const h = await halfState('staff', 'idp-t1128-removed');
+      await app.services.team.deactivate(OHR, h.party);
+      await app.services.team.clearOrgRole(h.party);
+      await expect(app.services.team.acceptById(await inviteId(h.token), h.party, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      await expect(app.services.team.accept(h.token, h.party, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      expect((await db.query<{ active: boolean }>('select active from org.staff where party_id = $1', [h.party])).rows).toEqual([{ active: false }]);
+      expect((await app.services.identity.findUser(h.party))?.roles).not.toContain('org_staff');
+    });
+
+    it('a removal that lands during a replayed accept (direct, or through its settle) is honoured: the accept is refused and no org role is left', async () => {
+      for (const viaTx of [false, true]) {
+        const h = await halfState('staff', `idp-t1128-acc-${viaTx}`);
+        const id = await inviteId(h.token);
+        const real = app.services.identity.setUserRoles.bind(app.services.identity);
+        let armed = true;
+        app.services.identity.setUserRoles = async (p, roles) => {
+          if (armed) {
+            armed = false;
+            await app.services.team.deactivate(OHR, h.party);
+            await app.services.team.clearOrgRole(h.party);
+          }
+          return real(p, roles);
+        };
+        try {
+          const run = async () => {
+            if (!viaTx) return app.services.team.acceptById(id, h.party, NOW);
+            const done = await db.transaction(async (raw) => app.services.team.acceptById(id, h.party, NOW, { query: raw.query, transaction: async (fn) => fn(raw) } as Database));
+            return done.settle!();
+          };
+          await expect(run()).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+        } finally {
+          app.services.identity.setUserRoles = real;
+        }
+        expect((await app.services.identity.findUser(h.party))?.roles.filter((x) => x.startsWith('org_'))).toEqual([]);
+      }
+    });
+
+    it('a second link start still answers 409 for a linked account, before and after the sign-in heals the role', async () => {
+      const h = await halfState('staff', 'idp-t1128-409');
+      expect((await linkIn(h.name, OHR)).status).toBe(409);
+      const r = await signIn(OHR, idp('idp-t1128-409'));
+      expect((await ex(r.f.slice(5), r.p.verifier)).status).toBe(200);
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+      expect((await linkIn(h.name, OHR)).status).toBe(409);
+    });
+
+    it('a healthy sign-in writes no role, and a removed member is not healed back in', async () => {
+      const party = await staffer('t1128-ok', OHR, 'staff', 'idp-t1128-ok');
+      const writes: string[][] = [];
+      const real = app.services.identity.setUserRoles.bind(app.services.identity);
+      app.services.identity.setUserRoles = async (p, r) => { writes.push([...r]); return real(p, r); };
+      try {
+        const r = await signIn(OHR, idp('idp-t1128-ok'));
+        expect((await ex(r.f.slice(5), r.p.verifier)).status).toBe(200);
+        expect(writes).toEqual([]);
+      } finally {
+        app.services.identity.setUserRoles = real;
+      }
+      await db.query('update org.staff set active = false where party_id = $1', [party]);
+      await app.services.identity.setUserRoles(party, ['member']);
+      await app.services.team.healRole(party);
+      expect((await app.services.identity.findUser(party))?.roles).toEqual(['member']);
+    });
+  });
+
   it('two callbacks for one invite (two states, two parties): exactly one wins, the other is refused, no half state', async () => {
     const a = await holder();
     const b = await holder();
@@ -1172,6 +1339,45 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', ()
     await expect(svc.startLink(principal, OHR, { challenge: pair().challenge, inviteToken: token }, new Date(expires.getTime()))).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(svc.startLink(principal, OHR, { challenge: pair().challenge, inviteToken: token }, new Date(expires.getTime() + 1))).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect((await svc.startLink(principal, OHR, { challenge: pair().challenge, inviteToken: token }, new Date(expires.getTime() - 1))).body.state).toHaveLength(43);
+  });
+
+  /** An invite to a fresh invitee, its raw token and its expiry instant. */
+  async function invited(name: string) {
+    await person(name, ['member']);
+    await app.services.team.invite(OHR, people['rivka']!.partyId, { role: 'staff', email: `${name}@example.com` }, `key-${name}-invite`, NOW);
+    const token = String(host.simulators.notify.sent.filter((n) => n.to === `${name}@example.com`).at(-1)!.data['inviteUrl']).split('token=')[1]!;
+    const expires = (await db.query<{ expires_at: Date }>('select expires_at from org.staff_invite where token_hash = $1', [createHash('sha256').update(token).digest('hex')])).rows[0]!.expires_at;
+    return { token, expires, principal: { partyId: people[name]!.partyId, sessionId: people[name]!.sessionId, deviceId: 'web' } };
+  }
+
+  it('T-1132 expiry: an invite that expires between the link start and the callback is refused BEFORE any transaction opens (completeLink re-checks pendingInvite)', async () => {
+    const inv = await invited('t1132-exp');
+    const spy = spyTx();
+    const svc = mk({ db: spy.db });
+    const s = await svc.startLink(inv.principal, OHR, { challenge: pair().challenge, inviteToken: inv.token }, new Date(inv.expires.getTime() - 1));
+    const cookie = s.setCookie.split(';')[0];
+    expect((await svc.callback({ code: idp('idp-t1132-exp'), state: s.body.state }, cookie, new Date(inv.expires.getTime()))).location).toBe(uniform);
+    expect(spy.n.tx).toBe(0);
+    expect(await linkRows(inv.principal.partyId)).toBe(0);
+    expect(await links.find(OHR, 'idp-t1132-exp')).toBeUndefined();
+    expect((await db.query('select 1 from org.staff where party_id = $1', [inv.principal.partyId])).rows).toHaveLength(0);
+    // the same start one millisecond before the expiry completes, so the refusal above is the expiry and nothing else
+    const ok = await svc.startLink(inv.principal, OHR, { challenge: pair().challenge, inviteToken: inv.token }, new Date(inv.expires.getTime() - 2));
+    expect((await svc.callback({ code: idp('idp-t1132-exp'), state: ok.body.state }, ok.setCookie.split(';')[0], new Date(inv.expires.getTime() - 1))).location).toMatch(/#code=/);
+    expect(spy.n.tx).toBe(1);
+  });
+
+  it('T-1132 accepted: an invite accepted by someone else between the link start and the callback is refused BEFORE any transaction opens', async () => {
+    const inv = await invited('t1132-acc');
+    await person('t1132-acc-other', ['member']);
+    const spy = spyTx();
+    const svc = mk({ db: spy.db });
+    const s = await svc.startLink(inv.principal, OHR, { challenge: pair().challenge, inviteToken: inv.token }, NOW);
+    await app.services.team.accept(inv.token, people['t1132-acc-other']!.partyId, NOW);
+    expect((await svc.callback({ code: idp('idp-t1132-acc'), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(uniform);
+    expect(spy.n.tx).toBe(0);
+    expect(await linkRows(inv.principal.partyId)).toBe(0);
+    expect(await links.find(OHR, 'idp-t1132-acc')).toBeUndefined();
   });
 
   it('M16: the device row of a first SSO sign-in carries firstSeenAt = lastSeenAt = the exchange time; a later sign-in moves lastSeenAt only', async () => {
