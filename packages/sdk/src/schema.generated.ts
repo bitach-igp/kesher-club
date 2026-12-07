@@ -3532,6 +3532,66 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/per-diem": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * List my per-diem accounts
+         * @description REQ-CRD-004. The caller's own enrolments that hold a per-diem account, behind wallet.perDiem (FEATURE_OFF while it is off). No balance and no vendor id; hasCard says whether a card has been issued.
+         */
+        readonly get: operations["listMyPerDiems"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/per-diem/{id}/card": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Status of my per-diem card
+         * @description REQ-CRD-004. The status only, never card data. Another member's enrolment, an unknown id and an enrolment with no card all answer NOT_FOUND. Behind wallet.perDiem.
+         */
+        readonly get: operations["getPerDiemCard"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/per-diem/{id}/card/status": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Freeze or unfreeze my per-diem card
+         * @description REQ-CRD-005. Freezing is immediate and needs no step-up; unfreezing (status active) requires a step-up token younger than 5 minutes (REQ-AUTH-006). Closing, lost and stolen are not offered here. Behind wallet.perDiem. Idempotent.
+         */
+        readonly post: operations["setPerDiemCardStatus"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/plans": {
         readonly parameters: {
             readonly query?: never;
@@ -5306,7 +5366,7 @@ export interface components {
             readonly summary: string;
         };
         /** @enum {string} */
-        readonly OpsCaseKind: "suspense" | "deposit_not_on_statement" | "payout_account_mismatch" | "balance_break" | "system_total_break" | "unbalanced_journal" | "kyb_application" | "subaccount_owner_failed";
+        readonly OpsCaseKind: "suspense" | "deposit_not_on_statement" | "payout_account_mismatch" | "balance_break" | "system_total_break" | "unbalanced_journal" | "kyb_application" | "subaccount_owner_failed" | "card_dispute";
         readonly OtpStart: {
             readonly attemptsAllowed: number;
             /** Format: date-time */
@@ -5444,6 +5504,10 @@ export interface components {
         readonly PendingLegalDocument: components["schemas"]["LegalDocument"] & {
             /** @enum {string} */
             readonly reason: "first" | "material_change";
+        };
+        readonly PerDiemCard: {
+            /** @enum {string} */
+            readonly status: "active" | "frozen" | "closed" | "lost" | "stolen";
         };
         readonly PhoneOptOut: {
             /** Format: uuid */
@@ -11630,6 +11694,94 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["InstitutionPayout"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listMyPerDiems: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description My per-diems */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly {
+                            /** Format: uuid */
+                            readonly enrolmentId: string;
+                            readonly hasCard: boolean;
+                            /** Format: uuid */
+                            readonly institutionId: string;
+                            readonly institutionName: string;
+                        }[];
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getPerDiemCard: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Card status */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PerDiemCard"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly setPerDiemCardStatus: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Required for active only. */
+                readonly "X-Step-Up"?: string;
+            };
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @enum {string} */
+                    readonly status: "frozen" | "active";
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The card after the change */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PerDiemCard"];
                 };
             };
             readonly default: components["responses"]["Problem"];

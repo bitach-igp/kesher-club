@@ -113,6 +113,12 @@ export class CardIssuingSimulator implements CardIssuingPort {
     return { headers: { 'x-sim-signature': 'sim' }, rawBody: JSON.stringify({ eventId, type: 'authorization.cleared', authId, amount: toWire(amount) }) };
   }
 
+  /** Control-panel hook (T-0686): the processor's dispute `kind` for authorisation `authId`, as a signed webhook body. */
+  dispute(kind: 'opened' | 'won' | 'lost', input: { disputeId: string; authId: string; amount: { minor: bigint; currency: 'USD' | 'ILS' }; eventId?: string }): { headers: Record<string, string>; rawBody: string } {
+    const eventId = input.eventId ?? `dsp_${input.disputeId}_${kind}`;
+    return { headers: { 'x-sim-signature': 'sim' }, rawBody: JSON.stringify({ eventId, type: `dispute.${kind}`, disputeId: input.disputeId, authId: input.authId, amount: toWire(input.amount) }) };
+  }
+
   private must(id: string): Card {
     const c = this.cards.get(id);
     if (!c) throw new CardIssuingError('UNKNOWN_CARD', id);

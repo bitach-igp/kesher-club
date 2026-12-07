@@ -860,6 +860,51 @@ describe('org SSO directories and staff alert email (T-1118)', () => {
   });
 });
 
+// T-1192 (REQ-INS-028, TST-INS-028): the per-diem and card adapters are chosen by PROVIDER_MEMBER_ACCOUNT over the existing Crowded URL and token.
+describe('Crowded per-diem and card binding (T-1192, TST-INS-028)', () => {
+  const HMAC = 'member-hmac-key-do-not-print-0123456789';
+  const member = { PROVIDER_MEMBER_ACCOUNT: 'crowded', CROWDED_BASE_URL: 'https://sandbox-api.crowdedfinance.com/api/v1', CROWDED_API_TOKEN: TOKEN, CROWDED_WEBHOOK_SECRETS: WH_SECRET, CROWDED_MEMBER_HMAC_KEY: HMAC };
+
+  it('defaults to the simulator and needs no key', () => {
+    expect(loadApiConfig(env).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+    expect(loadWorkerConfig(env).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+    expect(loadApiConfig(env).CROWDED_MEMBER_HMAC_KEY).toBeUndefined();
+  });
+
+  it('reads the set in both processes; CROWDED_BINDING stays sandbox unless live is set, and is not part of the set', () => {
+    for (const load of [loadApiConfig, loadWorkerConfig]) {
+      const c = load({ ...env, ...member });
+      expect(c.PROVIDER_MEMBER_ACCOUNT).toBe('crowded');
+      expect(c.CROWDED_API_TOKEN?.reveal()).toBe(TOKEN);
+      expect(c.CROWDED_MEMBER_HMAC_KEY).toBeInstanceOf(Secret);
+      expect(c.CROWDED_BINDING).toBe('sandbox');
+      expect(load({ ...env, ...member, CROWDED_BINDING: 'live' }).CROWDED_BINDING).toBe('live');
+    }
+  });
+
+  it('a missing URL or token crashes the boot, named, with no fallback', () => {
+    for (const key of ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY']) {
+      const partial: Record<string, string> = { ...member };
+      delete partial[key];
+      expect(thrown(() => loadApiConfig({ ...env, ...partial })).missing).toEqual([key]);
+      expect(thrown(() => loadWorkerConfig({ ...env, ...partial })).missing).toEqual([key]);
+    }
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_MEMBER_ACCOUNT: 'crowded' })).missing).toEqual(['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY']);
+  });
+
+  it('a Crowded URL and token set for banking alone do not demand the member key', () => {
+    expect(loadApiConfig({ ...env, ...crowded }).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+  });
+
+  it('refuses a short key, an unknown provider and a base URL that is not https, never quoting a value', () => {
+    const short = thrown(() => loadApiConfig({ ...env, ...member, CROWDED_MEMBER_HMAC_KEY: 'too-short' }));
+    expect(short.invalid.join()).toMatch(/CROWDED_MEMBER_HMAC_KEY/);
+    expect(JSON.stringify(short.invalid) + short.message).not.toContain('too-short');
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_MEMBER_ACCOUNT: 'stripe' })).invalid.join()).toMatch(/PROVIDER_MEMBER_ACCOUNT/);
+    expect(thrown(() => loadApiConfig({ ...env, ...member, CROWDED_BASE_URL: 'http://crowded.example' })).invalid.join()).toMatch(/CROWDED_BASE_URL/);
+  });
+});
+
 // T-1212 (TST-AUTH-001, TST-AUTH-002): the passkey leg's provider choice, rpId and origins, with the per-environment rpId rule.
 describe('passkey provider, rpId and origins (T-1212)', () => {
   const HASH = 'A'.repeat(43);

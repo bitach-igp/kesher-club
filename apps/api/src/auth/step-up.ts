@@ -4,7 +4,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
 import { DomainError, uuidv7 } from '@zuz/domain';
-import type { AuthPort, Clock, PasskeyAuthenticationOptions, PasskeyAuthenticationResponse } from '@zuz/ports';
+import { passkeyCredentialId, type AuthPort, type Clock, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse } from '@zuz/ports';
 import type { HttpRequest, Principal } from '../http.ts';
 import type { IdentityRepository } from './repository.ts';
 
@@ -37,9 +37,15 @@ export class StepUpService {
     const now = this.clock.now();
     const pending = await this.repo.takeCeremony('step_up', principal.sessionId, now.toISOString());
     if (!pending || now.getTime() - Date.parse(pending.issuedAt) > CEREMONY_TTL_MS) throw new DomainError('UNAUTHENTICATED', 'Step-up ceremony missing or expired');
-    const stored = await this.repo.findPasskey(response.credentialId);
+    const credentialId = passkeyCredentialId(response);
+    const stored = credentialId === undefined ? undefined : await this.repo.findPasskey(credentialId);
     if (!stored || stored.partyId !== principal.partyId) throw new DomainError('UNAUTHENTICATED', 'Passkey does not belong to this account');
-    const result = await this.port.verifyAuthentication(pending.options as PasskeyAuthenticationOptions, response, { credentialId: stored.credentialId, publicKey: stored.publicKey, counter: stored.counter, userId: stored.partyId, createdAt: stored.createdAt });
+    let result;
+    try {
+      result = await this.port.verifyAuthentication(pending.options as PasskeyAuthenticationOptions, response, { credentialId: stored.credentialId, publicKey: stored.publicKey, counter: stored.counter, userId: stored.partyId, createdAt: stored.createdAt });
+    } catch {
+      throw new DomainError('UNAUTHENTICATED', 'Step-up assertion rejected');
+    }
     if (!result.verified) throw new DomainError('UNAUTHENTICATED', 'Step-up assertion rejected');
     await this.repo.updatePasskeyCounter(stored.credentialId, result.newCounter, now.toISOString());
     const expiresAt = now.getTime() + STEP_UP_TTL_MS;

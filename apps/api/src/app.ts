@@ -4,6 +4,7 @@
 import { validateOrgIdpConfig } from './institutions/org-idp-config.ts';
 import type { Database } from './db.ts';
 import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market, DocumentStorePort } from '@zuz/ports';
+import { isMemberCardPort } from '@zuz/ports';
 import { ok, requireIdempotencyKey, requirePrincipal, requireRole, route, type Handler, type HttpRequest } from './http.ts';
 import { authHandlers, bearerMiddleware } from './auth/handlers.ts';
 import { adminHandlers } from './admin/handlers.ts';
@@ -33,11 +34,14 @@ import { ReferralService, referralHandlers } from './referral/referral.ts';
 import { QualificationService, qualificationHandlers } from './admin/qualification.ts';
 import { RateService } from './fx/rates.ts';
 import { cardHandlers } from './cards/handlers.ts';
+import { perDiemCardHandlers } from './cards/per-diem-card-handlers.ts';
+import { PerDiemCardService, perDiemCardReader } from './cards/per-diem-card.ts';
 import { CardService } from './cards/service.ts';
 import { JitService } from './cards/jit.ts';
 import { PhysicalCardService } from './cards/physical.ts';
 import { detailsTokenProvisioning, ProvisioningService, TOKEN_EVENT_PROVIDER } from './cards/provisioning.ts';
 import { CardSettlementService, cardIssuingProcessor } from './cards/settlement.ts';
+import { CardDisputeService } from './cards/disputes.ts';
 import { fxHandlers } from './fx/handlers.ts';
 import { FxService } from './fx/service.ts';
 import { kycHandlers } from './kyc/handlers.ts';
@@ -312,7 +316,7 @@ function buildServices(o: AppOptions) {
   // receipt; the worker's token-events job sweeps anything left pending within its cycle (REQ-CRD-007).
   // A clearing settles its authorisation's hold (T-0410).
   const settlement = new CardSettlementService(o.db, ledger, accounts);
-  const cardEvents = cardIssuingProcessor({ provisioning, settlement });
+  const cardEvents = cardIssuingProcessor({ provisioning, settlement, disputes: new CardDisputeService(o.db) });
   webhooks.bind(TOKEN_EVENT_PROVIDER, { verifier: ProvisioningService.verifier(o.registry.bindingFor('card-issuing', o.market)?.mode), process: (e) => cardEvents(e, clock.now()).then(() => undefined) });
   // The KYC provider's decisions arrive on /hooks/kyc; the port verifies and parses, the service applies,
   // and a T2 approval issues the virtual card while card.virtual is on (REQ-CRD-001). A processor failure
@@ -403,6 +407,11 @@ export function createApp(o: AppOptions): App {
   const staffInstitution = async (partyId: string) => (await o.db.query<{ institution_id: string }>('select institution_id from org.staff where party_id = $1 and active', [partyId])).rows[0]?.institution_id;
   const staffOf: StaffOf = async (partyId) => (await o.db.query<{ institution_id: string; role: 'staff' | 'finance' | 'admin' }>('select institution_id, role from org.staff where party_id = $1 and active', [partyId])).rows.map((x) => ({ institutionId: x.institution_id, role: x.role }))[0];
   const legalService = new LegalService(o.db);
+  // T-1222: the per-diem card binding T-1192 resolves; with none bound the service gets no port and every call is FEATURE_OFF.
+  const cardBinding = o.registry.bindingFor('member-card', o.market);
+  const cardPort: unknown = cardBinding ? o.registry.resolve<unknown>('member-card', o.market) : undefined;
+  const perDiemCardOf = perDiemCardReader(o.db, cardBinding?.provider ?? 'none');
+  const perDiemCard = new PerDiemCardService({ db: o.db, flags: s.flags, port: isMemberCardPort(cardPort) ? cardPort : undefined, provider: cardBinding?.provider ?? 'none', cardOf: perDiemCardOf, identity: s.identity, notify: o.registry.resolve<NotifyPort>('notify', o.market), audit: s.audit });
   const handlers: HandlerTable = {
     ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp }),
     ...socialHandlers(s.social),
@@ -410,6 +419,7 @@ export function createApp(o: AppOptions): App {
     getStatus: statusHandler({ flags: s.flags, registry: o.registry, market: o.market }),
     ...kycHandlers(s.kyc),
     ...cardHandlers(s.cards, s.jit, s.provisioning, s.stepUp, s.physical),
+    ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
