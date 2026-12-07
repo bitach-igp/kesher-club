@@ -116,6 +116,27 @@ run "every_alert_row_has_an_alarm_naming_its_run" {
     error_message = "the alert table row Staff SSO invite accepted needs an alarm whose description names it and RUN-11"
   }
 
+  # The RUN-10 alarms are read from the resources (outputs.tf is outside T-1117's files and does not list them).
+  assert {
+    condition     = length([for a in aws_cloudwatch_metric_alarm.staff_deprovision_refused : a if strcontains(a.alarm_description, "Staff removal refused") && strcontains(a.alarm_description, "RUN-10")]) == 2
+    error_message = "the alert table row Staff removal refused needs one alarm per paging reason (unknown_org, scim_unauthorized), each naming RUN-10"
+  }
+
+  assert {
+    condition     = strcontains(aws_cloudwatch_metric_alarm.staff_drift_guard_standing.alarm_description, "Staff drift guard standing") && strcontains(aws_cloudwatch_metric_alarm.staff_drift_guard_standing.alarm_description, "RUN-10")
+    error_message = "the alert table row Staff drift guard standing needs an alarm whose description names it and RUN-10"
+  }
+
+  assert {
+    condition     = strcontains(aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.alarm_description, "Staff removal abandoned") && strcontains(aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.alarm_description, "RUN-10")
+    error_message = "the alert table row Staff removal abandoned needs an alarm whose description names it and RUN-10"
+  }
+
+  assert {
+    condition     = strcontains(aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.alarm_description, "(ticket)") && strcontains(aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.alarm_description, "RUN-10") && strcontains(aws_cloudwatch_metric_alarm.staff_deprovision_lag.alarm_description, "(ticket)") && strcontains(aws_cloudwatch_metric_alarm.staff_deprovision_lag.alarm_description, "RUN-10")
+    error_message = "the two RUN-10 tickets say they are tickets and name RUN-10"
+  }
+
   assert {
     condition     = alltrue([for d in output.alarm_descriptions : can(regex("RUN-[0-9][0-9]", d))])
     error_message = "every alarm and rule description names a runbook"
@@ -140,6 +161,42 @@ run "staff_sso_link_alarms_page_on_any_occurrence" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.sso_link_written.metric_name == "staff.sso_link_written" && aws_cloudwatch_metric_alarm.sso_invite_accepted.metric_name == "staff.sso_invite_accepted" && try(length(aws_cloudwatch_metric_alarm.sso_link_written.dimensions), 0) == 0 && try(length(aws_cloudwatch_metric_alarm.sso_invite_accepted.dimensions), 0) == 0
     error_message = "the link alarms read the dimensionless staff.sso_link_written and staff.sso_invite_accepted series the API emits"
+  }
+}
+
+# T-1117: the WorkOS removal path. Counts are pinned: 2 refusal alarms (one per paging reason), 1 guard ticket, 1 standing-guard page,
+# 1 abandoned page and 1 lag ticket, i.e. 6 alarms on staff.deprovision_* and staff.drift_* (no job was added: job_stale stays 30).
+# The mocked topics share one ARN, so page versus ticket is pinned textually by apps/api/src/alarms-contract.test.ts (local.pages_arn / local.tickets_arn).
+run "staff_removal_path_alarms" {
+  command = apply
+
+  module {
+    source = "./modules/alarms"
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.staff_deprovision_refused) == 2 && toset(keys(aws_cloudwatch_metric_alarm.staff_deprovision_refused)) == toset(["unknown_org", "scim_unauthorized"]) && alltrue([for k, a in aws_cloudwatch_metric_alarm.staff_deprovision_refused : a.metric_name == "staff.deprovision_refused" && a.dimensions["reason"] == k && length(a.dimensions) == 1 && a.statistic == "Sum" && a.threshold == 1 && a.comparison_operator == "GreaterThanOrEqualToThreshold" && a.period == 300 && a.evaluation_periods == 1 && a.datapoints_to_alarm == 1 && a.treat_missing_data == "notBreaching" && contains(a.alarm_actions, aws_sns_topic.this["pages"].arn)])
+    error_message = "any staff.deprovision_refused with reason unknown_org or scim_unauthorized pages: config drift silently drops real removals"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.metric_name == "staff.drift_refused" && aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.dimensions["reason"] == "guard_half" && length(aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.dimensions) == 1 && aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.period == 3600 && aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.threshold == 1 && contains(aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.alarm_actions, aws_sns_topic.this["tickets"].arn) && length(aws_cloudwatch_metric_alarm.staff_drift_guard_ticket.alarm_actions) == 1
+    error_message = "a guard_half refusal opens a ticket the first day"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.staff_drift_guard_standing.metric_name == "staff.drift_refused" && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.dimensions["reason"] == "guard_half" && length(aws_cloudwatch_metric_alarm.staff_drift_guard_standing.dimensions) == 1 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.period == 86400 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.evaluation_periods == 2 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.datapoints_to_alarm == 2 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.treat_missing_data == "notBreaching" && contains(aws_cloudwatch_metric_alarm.staff_drift_guard_standing.alarm_actions, aws_sns_topic.this["pages"].arn)
+    error_message = "a guard_half refusal on two consecutive UTC days pages (the audit row is once a day per institution, by UTC day)"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.metric_name == "staff.drift_finish_abandoned" && try(length(aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.dimensions), 0) == 0 && aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.threshold == 1 && aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.period == 300 && aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.treat_missing_data == "notBreaching" && contains(aws_cloudwatch_metric_alarm.staff_drift_finish_abandoned.alarm_actions, aws_sns_topic.this["pages"].arn)
+    error_message = "any abandoned drift removal pages: it leaves a live session with no institution access"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.staff_deprovision_lag.metric_name == "staff.deprovision_lag_s" && try(length(aws_cloudwatch_metric_alarm.staff_deprovision_lag.dimensions), 0) == 0 && aws_cloudwatch_metric_alarm.staff_deprovision_lag.statistic == "Maximum" && aws_cloudwatch_metric_alarm.staff_deprovision_lag.threshold == 900 && aws_cloudwatch_metric_alarm.staff_deprovision_lag.comparison_operator == "GreaterThanThreshold" && contains(aws_cloudwatch_metric_alarm.staff_deprovision_lag.alarm_actions, aws_sns_topic.this["tickets"].arn) && length(aws_cloudwatch_metric_alarm.staff_deprovision_lag.alarm_actions) == 1
+    error_message = "a removal later than the 15-minute promise is a ticket, not a page (the removal already happened when the metric is emitted)"
   }
 }
 

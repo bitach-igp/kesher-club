@@ -5,12 +5,13 @@
 // binding do nothing; (6) staff.drift_corrected is emitted. Beyond the card, from the T-0790 reviews: (a) a stale link never reaches
 // another institution, (b) the institution comes from the per-organisation record, (d) one bad institution never starves the rest,
 // (e) the unlink clock, (f) no PII in the audit payload, (h) one list call per institution per cycle and a nightly unlinked count.
+// T-1117: a staff re-drive of an abandoned removal (RUN-10).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMetrics, uuidv7 } from '@zuz/domain';
 import { fixedClock, OrgIdPError, type NotifyPort, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type OrgIdPPort } from '@zuz/ports';
 import { createRegistry } from '@zuz/api/registry';
 import { createApp, type App } from '@zuz/api/app';
-import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { generateSigningKey, type SigningKey, TokenService } from '@zuz/api/auth/tokens';
 import type { FeatureFlags } from '@zuz/api/billing/capabilities';
 import { dispatch } from '@zuz/api/server';
 import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
@@ -23,6 +24,7 @@ let db: TestDatabase;
 let app: App;
 let links: StaffIdpLinks;
 let notify: NotifyPort;
+let key: SigningKey;
 const sim = new OrgIdPSimulator(fixedClock(), []);
 const NOW = new Date('2026-11-25T10:00:00Z');
 /** Links made two days ago: past the 24 hour grace for absence. */
@@ -94,14 +96,14 @@ const dir = (inst: string, name: string, isActive: boolean) => sim.parseScimEven
 const who = (inst: string, name: string) => `${inst}-${name}`;
 
 const deprovisioner = (insts: string[], over: Partial<ConstructorParameters<typeof StaffDeprovisioner>[0]> = {}) =>
-  new StaffDeprovisioner({ db, audit: app.services.audit, links, team: app.services.team, tokens: app.services.tokens, flags, port: () => port, mode: () => 'sim', directories: () => undefined, notify, metrics, now: () => now, institutions: insts, ...over });
+  new StaffDeprovisioner({ db, audit: app.services.audit, links, team: app.services.team, tokens: app.services.tokens, flags, port: () => port, mode: () => 'sim', directories: () => undefined, notify, metrics, now: () => now, institutions: insts, sessions: app.services.identity, ...over });
 const job = (insts: string[], over: Partial<DirectoryDriftDeps> = {}) => new DirectoryDrift({ db, audit: app.services.audit, flags, port: () => port, deprovision: deprovisioner(insts), metrics, clock: () => now, ...over });
 
 beforeAll(async () => {
   db = await createTestDatabase();
   const { registry } = createRegistry('sim');
   notify = registry.resolve<NotifyPort>('notify', 'IL');
-  app = createApp({ db, registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS } });
+  app = createApp({ db, registry, market: 'IL', signingKey: (key = await generateSigningKey()), issuer: 'https://api.zuz.example', clock: () => NOW, flags, orgIdp: { orgs: ORGS } });
   links = new StaffIdpLinks({ db, audit: app.services.audit });
 }, 120_000);
 afterAll(async () => db.close());
@@ -271,7 +273,7 @@ describe('directory drift sweep (TST-AUTH-008, T-0791)', () => {
     reset();
     const I = await institution(['a', 'b', 'c', 'd']);
     await dir(I, 'a', false);
-    const dp = { remove: async () => false, finish: async () => undefined, institutions: () => [I] };
+    const dp = { remove: async () => false, finish: async () => 0, institutions: () => [I] };
     expect(await job([I], { deprovision: dp }).run()).toMatchObject({ corrected: 0, failed: 0 });
     expect(metric('staff.drift_corrected')).toBe(0);
   });
@@ -728,4 +730,74 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124: D24,
     for (const [i, party] of fakes.entries()) await putMarker(db, { kind: `deprovision_abandoned:${removalKey(I, `drift:c3-${i}`)}`, subjectId: party, value: 'abandoned' });
     expect(await job([I]).run()).toMatchObject({ failed: 0 });
   }, 180_000);
+
+  it('T-1117: staff re-drive an abandoned removal once: old sessions end, the removal is no longer abandoned, an audit row names the staff member, a session opened after the removal survives, a second call changes nothing', async () => {
+    reset();
+    const I = await institution(['a', 'b', 'c', 'd']);
+    const party = people[who(I, 'a')]!.partyId;
+    await dir(I, 'a', false);
+    now = new Date(NOW.getTime() + 3_600_000); // the removal happens an hour after the sessions were opened
+    const dp = deprovisioner([I], { tokens: { revokeAll: async (p, r) => { if (p === party) throw new Error('simulated failure'); return app.services.tokens.revokeAll(p, r); } } });
+    const drift = job([I], { deprovision: dp, resume: { maxAttempts: 1 } });
+    await expect(drift.run()).rejects.toBeInstanceOf(DriftCycleFailed); // row, audit and unlink commit; the session step fails
+    await expect(drift.run()).rejects.toBeInstanceOf(DriftCycleFailed); // the one allowed resume fails: abandoned
+    const eventId = (await auditRows('institution.staff.drift_finish_abandoned')).find((r) => r.subject === party)!.payload['eventId'] as string;
+    expect(await live(who(I, 'a'))).toBe(true); // the hazard: a removed person with a live session
+    expect(await drift.abandoned(I)).toEqual([{ institutionId: I, eventId, partyId: party, removedAt: now.toISOString() }]);
+    // a session the person opens AFTER the removal (as a member), which the re-drive must not touch
+    const later = new TokenService(app.services.identity, key, { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock: fixedClock(new Date(now.getTime() + 60_000).toISOString()) });
+    await later.issue({ partyId: party, deviceId: 'phone-after-removal', roles: ['member'] });
+    const sessions = async () => app.services.identity.listSessions(party);
+    const older = (await sessions()).filter((s) => !s.revokedAt && s.deviceId !== 'phone-after-removal').length;
+    expect(older).toBeGreaterThan(0);
+
+    const STAFF = { actorId: uuidv7(NOW), actorRole: 'admin' };
+    for (const bad of [{ ...STAFF, actorRole: 'system' }, { ...STAFF, actorRole: 'org_admin' }, { actorId: SYSTEM.actorId, actorRole: 'admin' }]) await expect(drift.redrive({ institutionId: I, eventId, actor: bad, reason: 'RUN-10' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: '  ' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(drift.redrive({ institutionId: I, eventId: 'drift:no-such-removal', actor: STAFF, reason: 'RUN-10' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(await drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'RUN-10 re-drive after the session store recovered' })).toEqual({ outcome: 'redriven', revoked: older });
+    expect(await live(who(I, 'a'))).toBe(false);
+    expect((await sessions()).find((s) => s.deviceId === 'phone-after-removal')!.revokedAt).toBeUndefined();
+    expect((await sessions()).filter((s) => !s.revokedAt).map((s) => s.deviceId)).toEqual(['phone-after-removal']);
+    expect(await roles(who(I, 'a'))).not.toContain('org_staff');
+    expect(await drift.abandoned(I)).toEqual([]);
+    const rows = (await db.query<{ actor_id: string; actor_role: string; payload: Record<string, unknown> }>("select actor_id, actor_role, payload from audit.entry where action = 'institution.staff.drift_finish_redriven' and subject = $1", [party])).rows;
+    expect(rows).toEqual([{ actor_id: STAFF.actorId, actor_role: 'admin', payload: { institutionId: I, eventId, removedAt: now.toISOString(), revoked: older } }]);
+
+    const before = await auditCount();
+    expect(await drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'again' })).toEqual({ outcome: 'unchanged', revoked: 0 });
+    expect(await auditCount()).toBe(before);
+    expect((await sessions()).find((s) => s.deviceId === 'phone-after-removal')!.revokedAt).toBeUndefined();
+    expect(await drift.run()).toMatchObject({ failed: 0 }); // the sweep does not pick it up again
+  });
+
+  it('T-1117: a removal the sweep is still retrying is not re-driven, and a re-drive that fails writes its audit row and stays abandoned', async () => {
+    reset();
+    const I = await institution(['a', 'b', 'c', 'd']);
+    const party = people[who(I, 'a')]!.partyId;
+    await dir(I, 'a', false);
+    now = new Date(NOW.getTime() + 3_600_000);
+    let fail = true;
+    const dp = deprovisioner([I], {
+      tokens: { revokeAll: async (p, r) => { if (p === party) throw new Error('simulated failure'); return app.services.tokens.revokeAll(p, r); } },
+      sessions: { listSessions: async (p) => { if (fail && p === party) throw new Error('session store down'); return app.services.identity.listSessions(p); }, revokeSession: (...a) => app.services.identity.revokeSession(...a) },
+    });
+    const drift = job([I], { deprovision: dp, resume: { maxAttempts: 2 } });
+    await expect(drift.run()).rejects.toBeInstanceOf(DriftCycleFailed);
+    const eventId = (await auditRows('institution.staff.deprovision')).find((r) => r.subject === party)!.payload['eventId'] as string;
+    const STAFF = { actorId: uuidv7(NOW), actorRole: 'admin' };
+    await expect(drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'RUN-10' })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(drift.run()).rejects.toBeInstanceOf(DriftCycleFailed);
+    await expect(drift.run()).rejects.toBeInstanceOf(DriftCycleFailed); // second failed resume: abandoned
+    expect(await drift.abandoned(I)).toHaveLength(1);
+    await expect(drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'RUN-10' })).rejects.toThrow('session store down');
+    expect((await auditRows('institution.staff.drift_finish_redrive_failed')).filter((r) => r.subject === party)).toHaveLength(1);
+    expect(await drift.abandoned(I)).toHaveLength(1);
+    expect(await live(who(I, 'a'))).toBe(true);
+    fail = false;
+    expect(await drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'RUN-10' })).toMatchObject({ outcome: 'redriven' });
+    expect(await live(who(I, 'a'))).toBe(false);
+    expect(await drift.abandoned(I)).toEqual([]);
+  });
 });

@@ -1,0 +1,39 @@
+# RUN-10 Staff removal
+Owner: on-call engineer, with the security lead for a removal that did not happen · Severity: SEV2 for an abandoned removal or a refused removal (a person who left an institution may still hold access); SEV3 for a standing guard refusal and the tickets · Last tested: never
+Alert (pages): `Staff removal refused` (`staff.deprovision_refused` with reason `unknown_org` or `scim_unauthorized`, 1 or more in 5 minutes, one alarm per reason); `Staff drift guard standing` (`staff.drift_refused` with reason `guard_half` on two consecutive UTC days); `Staff removal abandoned` (`staff.drift_finish_abandoned`, 1 or more in 5 minutes)
+Alert (tickets): `Staff drift guard refused` (`staff.drift_refused` with reason `guard_half`, 1 or more in an hour); `Staff removal late` (`staff.deprovision_lag_s` Maximum over 900 s, the 15-minute promise)
+Related: REQ-AUTH-008, T-0790 (webhook removal), T-0791 (drift sweep), T-1116, T-1118, T-1119, T-1117; flag `auth.orgSso`; port `org-idp` (WorkOS); RUN-11 (links)
+
+The WorkOS removal path ends an institution staff member's access when their institution's directory removes them: a signed `dsync.user.*` webhook (`StaffDeprovisioner.process`) and, every 10 minutes, the drift sweep (`DirectoryDrift.run`, job `directory-drift`) that catches a lost or late webhook. Both go through the same removal: the staff row, the audit row `institution.staff.deprovision` and the unlink commit together, then `finish` strips the `org_staff` role and revokes the person's sessions. Nothing here moves money. Nothing is emitted while `auth.orgSso` is off.
+
+No step in this runbook edits the database by hand: not `org.staff`, not `org.staff_idp_link`, not `ops.workflow_marker` (its markers are write-once and the delete trigger refuses these kinds), not `audit.entry`, and never a ledger row.
+
+## What to read
+- Metrics (CloudWatch namespace `Zuz`): `staff.deprovision_refused{reason}`, `staff.drift_refused{reason}` (`guard_half`, `malformed_entry`, `unrecognised_state`, `unreliable_list`, `removal_failed`, `finish_failed`, or an adapter code), `staff.drift_finish_abandoned`, `staff.drift_corrected{reason}`, `staff.deprovision_lag_s`, `staff.directory_unlinked`.
+- Audit actions (`audit.entry`, read-only, in the console audit view): `institution.staff.deprovision` (payload `institutionId`, `eventId`, `removed`, `adminNone`, and `source: drift` with `drift_missing` for a sweep removal), `institution.staff.drift_refused` (payload `institutionId`, `day` (UTC), `linked`, `candidates`, `reason: guard_half`; once a day per institution), `institution.staff.drift_finish_abandoned` (subject the party, payload `institutionId`, `eventId`, `attempts`), `institution.staff.drift_finish_redriven` and `institution.staff.drift_finish_redrive_failed` (the re-drive below), `institution.staff.idp_unlink`, `institution.admin.none`.
+- The worklist of abandoned removals: `DirectoryDrift.abandoned(institutionId?)` (institution, event key, party, removal time).
+
+## First five minutes
+1. Open `#incidents` naming RUN-10, the alert and the institution once known. Do not paste an email address, an IdP subject or a token.
+2. **Staff removal refused** (`unknown_org` or `scim_unauthorized`): WorkOS sent a signed event for a directory or organisation our `orgIdp.orgs` record does not match, or with a SCIM bearer it does not hold. The event left the queue and the person was NOT removed. Compare the WorkOS dashboard (organisation id, directory id) with the institution's `orgIdp.orgs` record in the worker and API configuration. The drift sweep will remove the person on its next cycle only if the record's directory id is right; if it is wrong, the sweep reads the wrong directory too.
+3. **Staff removal abandoned**: read `institution.staff.drift_finish_abandoned` for the party and event key. The removal committed (staff row inactive, link gone) but the role and session step failed 20 times, so the person may still hold a LIVE session. Check the cause of the failures (worker logs for the `directory-drift` job, the identity store's health). Once it is healthy, re-drive (below). The sweep will not retry on its own.
+4. **Staff drift guard standing** (or its first-day ticket): read `institution.staff.drift_refused` rows. Two rows for the SAME institution on consecutive `day`s mean the sweep has refused, for a day, to remove more than half of that institution's linked staff; a real departure may be waiting behind the guard. Rows for different institutions on the two days are two first-day refusals: treat each as a ticket.
+5. Stabilise only with reversible steps: if removals look wrong at scale (a directory misread), flip `auth.orgSso` off in the console flag view. That stops both the webhook and the sweep; it removes no one and restores no one.
+
+## Resolution path
+- **Refused** (`unknown_org`, `scim_unauthorized`): fix the configuration, not the data. Correct the institution's `orgIdp.orgs` record (directory id, SCIM bearer) through the configuration change that T-1118 owns, redeploy, and confirm the next `directory-drift` cycle emits `staff.drift_corrected` for the person (or that their link is gone). Ask WorkOS to resend the event if the dashboard offers it; a resent event is deduplicated by its id.
+- **Abandoned**: re-drive the one removal through the worker-side service call (there is no route for it; a route is a contract change and would be its own card):
+  `DirectoryDrift.redrive({ institutionId, eventId, actor: { actorId: <your Zuz console party id>, actorRole: 'admin' }, reason: '<incident reference>' })`
+  `eventId` is the removal's event key from the abandoned audit row (`drift:{linkId}`). It is admin-only (another role is refused), runs the shared `finish` once, revokes only the sessions the person opened BEFORE the removal (a session they opened since, for example as a Zuz member, survives), and writes `institution.staff.drift_finish_redriven` naming you. It answers `{ outcome: 'redriven', revoked }`; a second call answers `unchanged` and writes nothing; a removal the sweep is still retrying is refused (`IDEMPOTENCY_CONFLICT`); a failure writes `institution.staff.drift_finish_redrive_failed` and leaves it abandoned, so fix the cause and call again.
+- **Guard standing**: ask the institution's admin, by a channel already on file, whether that many people really left. If yes, ask WorkOS or the institution to send the removals as webhook events (one per person; the guard applies only to the sweep), or have the institution admin remove them in the console. If no, the directory is misreporting: keep the guard, open a ticket with WorkOS and the institution, and leave `auth.orgSso` as is.
+- **Late** (ticket): the removal already ran. Check WorkOS event delivery delays and the `webhook.lag_s` alarm (RUN-05); a pattern of late removals is a contract question for WorkOS.
+- No money moved, so there is no journal to correct. A wrongly removed person is restored by the institution admin re-inviting them (two-admin grant for `admin`), never by editing `org.staff`.
+
+## Member message
+None to members. When a removal was delayed or abandoned, tell the institution's admin: "The removal of a staff member from your Zuz console was delayed. It has now completed; their access ended at {time}." · Channel: email to the institution admin, only when access outlived the removal
+
+## Verify it is over
+- `DirectoryDrift.abandoned()` is empty, and each re-driven removal has one `institution.staff.drift_finish_redriven` row.
+- No `staff.deprovision_refused` with `unknown_org` or `scim_unauthorized` for 1 hour after the configuration fix, and the next `directory-drift` cycle completes with `failed: 0`.
+- No new `institution.staff.drift_refused` row for the institution on the next UTC day.
+- Post-incident note within 2 business days.

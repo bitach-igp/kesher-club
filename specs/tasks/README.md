@@ -472,7 +472,7 @@ Scoped 2026-11-25 from the founder's phase 1 rollout notes; see `docs/ops/phase-
 | [T-1114](T-1114.md) | SETUP | Needs owner decision: what ships in phase 1 and what must be true before the first member sends a dollar | — | needs owner decision · RESCOPED by ADR-019 |
 | [T-1115](T-1115.md) | SETUP | Put the phase 1 questions to Crowded and record the answers | — | needs owner action · RESCOPED by ADR-019 · four per-diem questions added 2026-12-02 |
 | [T-1116](T-1116.md) | AUTH | WorkOS adapter fixes before `auth.orgSso` is on: signature timestamp unit, removal without an email, a directory read that fails closed, raw directory state (security, independent reviewer) | REQ-AUTH-008 | done by #426 · dark; the shared SSO state store stays a gate on `auth.orgSso` (T-1133 and T-1118) |
-| [T-1117](T-1117.md) | AUTH | Alarms and RUN-10 for the WorkOS removal path (`unknown_org`, `scim_unauthorized`, `guard_half`, `drift_finish_abandoned`) and a re-drive for an abandoned removal | REQ-AUTH-008 | later · dark/before `auth.orgSso` is turned on |
+| [T-1117](T-1117.md) | AUTH | Alarms and RUN-10 for the WorkOS removal path (`unknown_org`, `scim_unauthorized`, `guard_half`, `drift_finish_abandoned`) and a re-drive for an abandoned removal | REQ-AUTH-008 | built (branch `claude/t-1117-staff-removal-alarms`, PR pending) · dark/before `auth.orgSso` is turned on |
 | [T-1118](T-1118.md) | AUTH | Needs owner or ops decision, then code: production wiring of `orgIdp.orgs` and `staffAlertEmail` in both `main.ts`, with uniqueness and two-source agreement checks (security, independent reviewer) | REQ-AUTH-008 | built on the owner's decisions, PR pending · dark/before `auth.orgSso` is turned on (infra secret container still owed) |
 | [T-1119](T-1119.md) | AUTH | Partial index on the audit table for the drift sweep's resume scan; a migration card with a desktop apply request (scope only) | REQ-AUTH-008 | later · dark/before `auth.orgSso` is turned on |
 | [T-1120](T-1120.md) | AUTH | Staff SSO contract and SDK: four operations (`startStaffSso`, `startStaffSsoLink`, `completeStaffSso`, `exchangeStaffSso`), route rows, `HEADER_OPS` row, generated types; first half of T-0792, dark (security, independent reviewer) | REQ-AUTH-008 | done by #421 · dark |
@@ -497,7 +497,7 @@ T-0789 (link table), T-0790 (webhook), T-0791 (drift sweep), T-1120 (SSO contrac
 
 1. T-1116, the WorkOS adapter fixes (the signature timestamp unit above all: until it is verified, a real delivery may be refused as stale).
    Includes its item 5: the WorkOS adapter's SSO state and deactivation memory are per process; SSO cannot run on more than one API process until that moves (T-0792 review).
-2. T-1117, the alarms, RUN-10 and the re-drive for an abandoned removal.
+2. T-1117, the alarms, RUN-10 and the re-drive for an abandoned removal: built (PR pending). The lag over 15 minutes is a ticket, not a page.
 3. T-1118, production wiring: built (PR pending). The webhook and the sweep act once `ORG_SSO_DIRECTORIES` is set; the Terraform container for it is still owed.
 4. T-1119, the sweep index (not blocking, but it bounds the resume scan).
 5. A WorkOS account and contract, with an Organization and a Directory Sync connection per institution; the secrets `workos-client-id`, `workos-api-key` and `workos-webhook-secret` (named in `docs/setup/secrets.md`) put in the secret store and `PROVIDER_ORG_IDP=workos` set.
