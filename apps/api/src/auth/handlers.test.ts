@@ -292,8 +292,9 @@ describe('passkey ceremony rate limit (T-1229)', () => {
     });
 
     it('the 429 body, every log line and the table are free of the address; the table holds only the HMAC', async () => {
-      // The server stamps requests with the real clock: do not straddle a minute boundary.
-      if (new Date().getUTCSeconds() >= 54) await new Promise((r) => setTimeout(r, 7000));
+      // The server stamps requests with the app clock (createServer passes no `now`, so dispatch uses the fixed NOW, 10:00:10):
+      // this test's window is 10:00, its own, and no wall-clock minute can split it. (A 7 s wait for the minute used to sit here;
+      // it outlasted the 5 s test timeout whenever the run started at second 54 or later.)
       const statuses: number[] = [];
       let last: { detail: string } | undefined;
       for (let i = 0; i < 7; i++) {
@@ -306,6 +307,7 @@ describe('passkey ceremony rate limit (T-1229)', () => {
       }
       expect(statuses).toEqual([200, 200, 200, 200, 200, 429, 429]);
       expect(last?.detail).toBe('Too many sign-in attempts from this network; try again in a minute');
+      expect(last).toMatchObject({ retryAfterSeconds: 50 });
       expect(JSON.stringify(last)).not.toContain(ABUSER);
       expect(logged.length).toBeGreaterThan(0);
       expect(logged.join('\n')).not.toContain(ABUSER);
