@@ -10,12 +10,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { money, uuidv7 } from '@zuz/domain';
 import { fixedClock, FxError, FxRouter, FxSimulator, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FxPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
+import type { Database, SqlClient } from '../db.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { DEFAULT_FX_MARKUP_BPS } from '../billing/plans.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import type { Transfer } from '../transfers/service.ts';
 import { runLoad } from '../wallet/loads.ts';
 import { FxService, rateString, reserveKey, settleKey, STALE_CONVERSION_MS, type FxConversionView, type FxQuoteView } from './service.ts';
 
@@ -196,16 +198,22 @@ describe('T-0520: a failed vendor leg closes the conversion (SEQ-08)', () => {
   const scripted = () => {
     const sim = host.simulators.fx;
     const port = {
-      mode: 'ok' as 'ok' | 'outage' | 'reject',
+      mode: 'ok' as 'ok' | 'outage' | 'reject' | 'expired',
+      /** The vendor quote itself fails (nothing is recorded for the conversion, T-1233). */
+      quoteOutage: false,
+      quotes: 0,
       /** Runs inside the vendor call (T-0546): what the member can do while the conversion is out at the vendor. */
       during: undefined as undefined | (() => Promise<void>),
       async quote(input: Parameters<FxPort['quote']>[0]) {
         await port.during?.();
+        port.quotes += 1;
+        if (port.quoteOutage) throw new FxError('PROVIDER_UNAVAILABLE', 'scripted quote outage');
         return sim.quote(input);
       },
       async convert(quoteId: string, key: string) {
         if (port.mode === 'outage') throw new FxError('PROVIDER_UNAVAILABLE', 'scripted outage');
         if (port.mode === 'reject') throw new FxError('VALIDATION_FAILED', 'scripted reject');
+        if (port.mode === 'expired') throw new FxError('QUOTE_EXPIRED', 'scripted: the issuer says the quote is gone and nothing filled');
         return sim.convert(quoteId, key);
       },
     };
@@ -249,10 +257,14 @@ describe('T-0520: a failed vendor leg closes the conversion (SEQ-08)', () => {
     const q2 = await svc.quote(member, usd10, 'fx-t0520-late-q', t0);
     port.mode = 'outage';
     await expect(svc.convert(member, { quoteId: q2.quoteId }, 'fx-t0520-late', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
-    port.mode = 'ok';
+    // T-1233: the vendor was asked, so expiry of the member's quote alone closes nothing; the issuer's definite QUOTE_EXPIRED does.
+    port.mode = 'expired';
+    const quotesBefore = port.quotes;
     await expect(svc.convert(member, { quoteId: q2.quoteId }, 'fx-t0520-late', new Date(t0.getTime() + 31_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
     expect(await app.services.transfers.byKey('fx-t0520-late')).toMatchObject({ state: 'failed', failureCode: 'QUOTE_EXPIRED' });
     expect(await journals('fx-t0520-late')).toBe(0);
+    expect((await db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, ['fx-t0520-late:unreserve'])).rows[0]!.n).toBe(1);
+    expect(port.quotes).toBe(quotesBefore);
   });
 
   describe('T-0546: the amount is reserved before the vendor call (F51)', () => {
@@ -351,7 +363,7 @@ describe('T-0520: a failed vendor leg closes the conversion (SEQ-08)', () => {
       expect(await purseUsd()).toEqual({ available: before.available - 2_000n, holds: before.holds });
     });
 
-    it('an outage keeps the amount reserved while the same key can still retry; the stale sweep returns it once', async () => {
+    it('an outage keeps the amount reserved while the same key can still retry; the stale sweep leaves it to its key, and an expired retry returns it once', async () => {
       await ready();
       const { port, svc } = scripted();
       const before = await purseUsd();
@@ -359,29 +371,44 @@ describe('T-0520: a failed vendor leg closes the conversion (SEQ-08)', () => {
       port.mode = 'outage';
       await expect(svc.convert(trader, { quoteId: q.quoteId }, 'fx-t0546-out', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
       expect(await purseUsd()).toEqual({ available: before.available - 1_000n, holds: before.holds + 1_000n });
+      // The conversion has an attempt row (the vendor was asked), so the sweep, which calls no vendor, does not list it (T-1233).
       const swept = await svc.voidStale(new Date(t0.getTime() + STALE_CONVERSION_MS + 1));
-      expect(swept.map((x) => x.idempotencyKey)).toContain('fx-t0546-out');
+      expect(swept.map((x) => x.idempotencyKey)).not.toContain('fx-t0546-out');
+      expect(await purseUsd()).toEqual({ available: before.available - 1_000n, holds: before.holds + 1_000n });
+      expect(await unreserved('fx-t0546-out')).toBe(0);
+      port.mode = 'expired';
+      await expect(svc.convert(trader, { quoteId: q.quoteId }, 'fx-t0546-out', new Date(t0.getTime() + 31_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
       expect(await purseUsd()).toEqual(before);
       expect(await unreserved('fx-t0546-out')).toBe(1);
       expect((await svc.voidStale(new Date(t0.getTime() + 2 * STALE_CONVERSION_MS))).map((x) => x.idempotencyKey)).not.toContain('fx-t0546-out');
       expect(await unreserved('fx-t0546-out')).toBe(1);
+      expect(await purseUsd()).toEqual(before);
     });
   });
 
-  it('the sweep fails a conversion still submitted once its quote cannot be alive, and only then, once', async () => {
+  it('the sweep fails a stale conversion the vendor was never asked to fill, and only then, once', async () => {
     // Two days on: finance holds the manual 3.70 rate again (the earlier one lapsed after 24 hours).
     const t0 = new Date(NOW.getTime() + 2 * 86_400_000);
     await holdManual(t0);
     const { port, svc } = scripted();
     const q = await svc.quote(member, usd10, 'fx-t0520-stale-q', t0);
-    port.mode = 'outage';
+    // Unhedged: the vendor quote itself fails, so no attempt row exists and no convert was ever sent (T-1233).
+    port.quoteOutage = true;
     await expect(svc.convert(member, { quoteId: q.quoteId }, 'fx-t0520-stale', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    port.quoteOutage = false;
+    // Hedged: the outage is at convert, after attempt 1 was recorded; the sweep leaves it.
+    const qh = await svc.quote(member, usd10, 'fx-t0520-stale-h-q', t0);
+    port.mode = 'outage';
+    await expect(svc.convert(member, { quoteId: qh.quoteId }, 'fx-t0520-stale-h', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    const hedgedId = (await app.services.transfers.byKey('fx-t0520-stale-h'))!.id;
     const id = (await app.services.transfers.byKey('fx-t0520-stale'))!.id;
     expect((await svc.voidStale(new Date(t0.getTime() + 60_000))).map((t) => t.id)).not.toContain(id);
     expect((await app.services.transfers.get(id))!.state).toBe('submitted');
     const swept = await svc.voidStale(new Date(t0.getTime() + STALE_CONVERSION_MS + 1_000));
     expect(swept.map((t) => t.id)).toContain(id);
     expect(await app.services.transfers.get(id)).toMatchObject({ state: 'failed', failureCode: 'QUOTE_EXPIRED' });
+    expect(swept.map((t) => t.id)).not.toContain(hedgedId);
+    expect((await app.services.transfers.get(hedgedId))!.state).toBe('submitted');
     expect((await svc.voidStale(new Date(t0.getTime() + STALE_CONVERSION_MS + 60_000))).map((t) => t.id)).not.toContain(id);
     expect(await journals('fx-t0520-stale')).toBe(0);
   });
@@ -456,12 +483,13 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
   const env = (mode: 'primary_fallback' | 'exclusive' = 'primary_fallback') => {
     const clock = fixedClock(NOW.toISOString()) as AdvanceableClock;
     const log: Record<'a' | 'b', Call[]> = { a: [], b: [] };
-    const hooks = { beforeConvert: undefined as undefined | ((call: Call) => void | Promise<void>), afterConvertStart: undefined as undefined | (() => Promise<void>) };
+    const hooks = { beforeQuote: undefined as undefined | ((input: { provider?: string | undefined }) => void | Promise<void>), beforeConvert: undefined as undefined | ((call: Call) => void | Promise<void>), afterConvertStart: undefined as undefined | (() => Promise<void>) };
     const wrap = (sim: FxSimulator, calls: Call[]): FxPort => ({
       provider: sim.provider,
       quoteTtlMs: sim.quoteTtlMs,
       quote: async (input) => {
         calls.push({ op: 'quote', provider: input.provider });
+        await hooks.beforeQuote?.({ provider: input.provider });
         return sim.quote(input);
       },
       convert: async (quoteId, key) => {
@@ -477,7 +505,7 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
     const b = new FxSimulator(clock, { provider: `prov-b-${envSeq}`, quoteTtlMs: 10_000 });
     const port = new FxRouter([wrap(a, log.a), wrap(b, log.b)], { mode });
     const s = app.services;
-    const service = () => new FxService({ db, port, rates: s.rates, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, plans: s.plans, flags: s.flags });
+    const service = (d: Database = db) => new FxService({ db: d, port, rates: s.rates, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, plans: s.plans, flags: s.flags });
     const filled = (sim: FxSimulator) => (sim as unknown as { filled: Map<string, unknown> }).filled.size;
     return { clock, a, b, log, hooks, service, svc: service(), filled };
   };
@@ -511,7 +539,7 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
     expect(e.filled(e.b)).toBe(0);
   });
 
-  it('A down at quote and convert on the retry: PROVIDER_UNAVAILABLE, B untouched, nothing journals; past the member lock the retry voids and returns the reserve once', async () => {
+  it('A down at quote and convert on the retry: PROVIDER_UNAVAILABLE, B untouched, nothing journals; past the member lock the retry still replays A and settles when A answers', async () => {
     const e = env();
     e.a.setOutage({ convert: 'after-fill' });
     const q = await e.svc.quote(trader, usd10, 'h-down-q', t0);
@@ -524,11 +552,21 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
     expect(e.log.b).toEqual([]);
     expect(await journalCount('h-down')).toBe(0);
     expect(await state('h-down')).toBe('submitted');
-    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-down', at(31_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
-    expect(await state('h-down')).toBe('failed');
-    expect(await unreserved('h-down')).toBe(1);
+    // T-1233: past the member lock the vendor was still asked: with A down the retry answers 503, never QUOTE_EXPIRED.
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-down', at(31_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await state('h-down')).toBe('submitted');
+    expect(await unreserved('h-down')).toBe(0);
+    const logged = [e.log.a.length, e.log.b.length];
     expect((await e.svc.voidStale(at(STALE_CONVERSION_MS + 60_000))).map((t) => t.idempotencyKey)).not.toContain('h-down');
-    expect(await unreserved('h-down')).toBe(1);
+    expect([e.log.a.length, e.log.b.length]).toEqual(logged);
+    expect(await unreserved('h-down')).toBe(0);
+    // A answers again: the retry replays attempt 1 on A and gets the fill made at t0.
+    e.hooks.beforeConvert = undefined;
+    e.a.setOutage({ quote: false, convert: false });
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-down', at(STALE_CONVERSION_MS + 120_000))).toMatchObject({ status: 'settled' });
+    expect(await journalCount('h-down')).toBe(1);
+    expect(await metaOf('h-down')).toMatchObject({ fx_provider: 'prov-a', fx_hedge_attempt: 1 });
+    expect(await unreserved('h-down')).toBe(0);
     expect(e.log.b).toEqual([]);
   });
 
@@ -762,6 +800,572 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
       expect(e.log.a.filter((c) => c.op === 'convert')).toHaveLength(1);
       expect(await journalCount('h-race-submitted')).toBe(1);
       expect(await state('h-race-submitted')).toBe('settled');
+    });
+  });
+
+  describe('T-1233: the member quote never voids a conversion the vendor was asked to fill (TST-FX-001, TST-FX-006)', () => {
+    /** A one-shot gate: the held side calls `hit()`, the test awaits `reached`, then `release()`s it. */
+    const gate = () => {
+      let reach!: () => void;
+      let open!: () => void;
+      const reached = new Promise<void>((r) => (reach = r));
+      const opened = new Promise<void>((r) => (open = r));
+      return {
+        reached,
+        release: open,
+        hit: async () => {
+          reach();
+          await opened;
+        },
+      };
+    };
+    /** Never rejects: a request's outcome as a value, so a failing assertion cannot leave an unhandled rejection behind. */
+    const outcome = <T>(p: Promise<T>) => p.then((v): unknown => v, (err: unknown): unknown => err);
+    const sum = async (id: string, type: string, currency: string) => BigInt((await db.query<{ b: string }>(`select coalesce(sum(p.amount_minor), 0)::text as b from ledger.posting p join ledger.account a on a.id = p.account_id where a.owner_party_id = $1 and a.type = $2 and a.currency = $3`, [id, type, currency])).rows[0]!.b);
+    /** Wallet USD and ILS as the member can spend them, and the pending USD balance (a reserve leaves it negative while held). */
+    const balances = async (id: string) => {
+      const purses = await app.services.accounts.purses(id);
+      return { usd: purses.find((p) => p.currency === 'USD')!.available.minor, ils: purses.find((p) => p.currency === 'ILS')!.available.minor, pending: await sum(id, 'pending', 'USD') };
+    };
+    type Balances = Awaited<ReturnType<typeof balances>>;
+    const count = async (key: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [key])).rows[0]!.n;
+    const converts = (e: ReturnType<typeof env>) => [...e.log.a, ...e.log.b].filter((c) => c.op === 'convert');
+    const quotes = (e: ReturnType<typeof env>) => [...e.log.a, ...e.log.b].filter((c) => c.op === 'quote');
+    /** The service's private surface the guards are driven through. */
+    type Internals = { unreserve(t: Transfer): Promise<void>; post(...a: unknown[]): Promise<unknown>; quoteById(id: string): Promise<{ quote: unknown } | undefined> };
+    const internals = (svc: FxService) => svc as unknown as Internals;
+    /** What the member lost from the wallet between two snapshots. */
+    const lost = (b: Balances, a: Balances) => b.usd - a.usd;
+
+    /** Its own database, services, funded member and held club rate, so other tests' leftovers cannot take a sweep's slots (T-1235 reuses it). */
+    const freshFx = async () => {
+      const fdb = await createTestDatabase();
+      const fhost = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
+      const fapp = createApp({ db: fdb, registry: fhost.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'fx.enabled': true }) });
+      const s = fapp.services;
+      const fmember = uuidv7(NOW);
+      await s.accounts.provisionMember(fmember);
+      await s.ledger.post({
+        idempotencyKey: `fund:t1233:${fmember}`,
+        kind: 'load',
+        postings: [
+          { accountId: await s.accounts.systemAccount('partner_settlement', 'USD'), currency: 'USD', amountMinor: 1_000_000n },
+          { accountId: await s.accounts.memberAccount(fmember, 'wallet', 'USD'), currency: 'USD', amountMinor: -1_000_000n },
+        ],
+      });
+      await s.rates.publishFromPort('USD/ILS', 3_710_000n, NOW);
+      const sim = fhost.simulators.fx;
+      const fport = {
+        convertDown: false,
+        quoteDown: false,
+        /** Every vendor call, quote or convert. */
+        calls: 0,
+        quote: async (input: Parameters<FxPort['quote']>[0]) => {
+          fport.calls += 1;
+          if (fport.quoteDown) throw new FxError('PROVIDER_UNAVAILABLE', 'scripted quote outage');
+          return sim.quote(input);
+        },
+        convert: async (quoteId: string, key: string) => {
+          fport.calls += 1;
+          if (fport.convertDown) throw new FxError('PROVIDER_UNAVAILABLE', 'scripted convert outage');
+          return sim.convert(quoteId, key);
+        },
+      };
+      const fsvc = new FxService({ db: fdb, port: fport, rates: s.rates, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, plans: s.plans, flags: s.flags });
+      return { db: fdb, services: s, member: fmember, port: fport, svc: fsvc, t0: NOW };
+    };
+
+    it('interleaving 1: B past the lock replays attempt 1 and settles the fill A is still holding; one journal, no unreserve, nothing given away', async () => {
+      const e = env();
+      const g = gate();
+      let n = 0;
+      e.hooks.afterConvertStart = async () => {
+        if (n++ === 0) await g.hit(); // the simulator has filled; A's answer is held
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-i1-q', t0);
+      const before = await balances(trader);
+      const a = outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i1', t0));
+      await g.reached;
+      const b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i1', at(31_000)));
+      g.release();
+      const ra = await a;
+      expect(b).toMatchObject({ status: 'settled' });
+      expect(ra).toEqual(b);
+      expect(await journalCount('h33-i1')).toBe(1);
+      expect(await unreserved('h33-i1')).toBe(0);
+      expect(await state('h33-i1')).toBe('settled');
+      expect(e.filled(e.a)).toBe(1);
+      expect(e.log.b).toEqual([]);
+      const after = await balances(trader);
+      expect(lost(before, after)).toBe(1_000n);
+      expect(after.ils - before.ils).toBe(BigInt(q.total.minor));
+      expect(after.pending).toBe(before.pending);
+    });
+
+    it("interleaving 1, B's replay answers PROVIDER_UNAVAILABLE: B answers 503 and the conversion stays submitted and reserved; A released settles once", async () => {
+      const e = env();
+      const g = gate();
+      let n = 0;
+      e.hooks.afterConvertStart = async () => {
+        if (n++ === 0) await g.hit();
+      };
+      let calls = 0;
+      e.hooks.beforeConvert = () => {
+        if (calls++ === 1) throw new FxError('PROVIDER_UNAVAILABLE', "B's replay: the vendor is down");
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-i1b-q', t0);
+      const a = outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i1b', t0));
+      await g.reached;
+      const b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i1b', at(31_000)));
+      const midState = await state('h33-i1b');
+      const midUnreserved = await unreserved('h33-i1b');
+      g.release();
+      const ra = await a;
+      expect(b).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      expect(midState).toBe('submitted');
+      expect(midUnreserved).toBe(0);
+      expect(ra).toMatchObject({ status: 'settled' });
+      expect(await journalCount('h33-i1b')).toBe(1);
+      expect(await unreserved('h33-i1b')).toBe(0);
+    });
+
+    it('interleaving 2: B voids a conversion no vendor was asked about; A, held in the vendor quote, finds its record refused and calls no convert', async () => {
+      const e = env();
+      const g = gate();
+      let first = true;
+      e.hooks.beforeQuote = async () => {
+        if (first) {
+          first = false;
+          await g.hit();
+        }
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-i2-q', t0);
+      const before = await balances(trader);
+      const a = outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i2', t0));
+      await g.reached;
+      const b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i2', at(31_000)));
+      const midUnreserved = await unreserved('h33-i2');
+      g.release();
+      const ra = await a;
+      expect(b).toMatchObject({ code: 'QUOTE_EXPIRED' });
+      expect(midUnreserved).toBe(1);
+      expect(ra).toMatchObject({ code: 'QUOTE_EXPIRED' });
+      expect(await attempts('h33-i2')).toEqual([]);
+      expect(converts(e)).toEqual([]);
+      expect(await journalCount('h33-i2')).toBe(0);
+      expect(await unreserved('h33-i2')).toBe(1);
+      expect(await state('h33-i2')).toBe('failed');
+      expect(await balances(trader)).toEqual(before);
+    });
+
+    it("the reviewer's case: A reserves and stalls in the vendor quote, B records, converts and settles; A's record is refused on the settled transfer, answers the settled view and returns nothing", async () => {
+      const e = env();
+      const g = gate();
+      let first = true;
+      e.hooks.beforeQuote = async () => {
+        if (first) {
+          first = false;
+          await g.hit();
+        }
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-rev-q', t0);
+      const before = await balances(trader);
+      const a = outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-rev', t0));
+      await g.reached;
+      const b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-rev', at(1_000)));
+      g.release();
+      const ra = await a;
+      expect(b).toMatchObject({ status: 'settled' });
+      expect(ra).toEqual(b);
+      expect(converts(e)).toHaveLength(1);
+      expect(await unreserved('h33-rev')).toBe(0);
+      expect(await journalCount('h33-rev')).toBe(1);
+      expect(await count(reserveKey('h33-rev'))).toBe(1);
+      expect((await balances(trader)).pending).toBe(before.pending);
+      expect(await state('h33-rev')).toBe('settled');
+    });
+
+    it('(guard) unreserve is refused on a submitted transfer, a settled one and a failed one that has its settle journal; on a failed one without it, it posts once', async () => {
+      const e = env();
+      const svc = e.svc;
+      const s = app.services;
+      const reserved = async (key: string, mode: 'down' | 'ok') => {
+        const q = await svc.quote(trader, usd10, `${key}-q`, t0);
+        e.hooks.beforeConvert =
+          mode === 'down'
+            ? () => {
+                throw new FxError('PROVIDER_UNAVAILABLE', 'down');
+              }
+            : undefined;
+        await outcome(svc.convert(trader, { quoteId: q.quoteId }, key, t0));
+        return (await s.transfers.byKey(key))!;
+      };
+      const conflict = { code: 'IDEMPOTENCY_CONFLICT' };
+      const submitted = await reserved('h33-ug-sub', 'down');
+      expect(submitted.state).toBe('submitted');
+      await expect(internals(svc).unreserve(submitted)).rejects.toMatchObject(conflict);
+      expect(await unreserved('h33-ug-sub')).toBe(0);
+      const settled = await reserved('h33-ug-set', 'ok');
+      expect(settled.state).toBe('settled');
+      await expect(internals(svc).unreserve(settled)).rejects.toMatchObject(conflict);
+      expect(await unreserved('h33-ug-set')).toBe(0);
+      // Failed behind a settle journal (an inconsistent row, built by hand): the reserve is not returned.
+      const odd = await reserved('h33-ug-odd', 'down');
+      await s.ledger.post({
+        idempotencyKey: settleKey('h33-ug-odd'),
+        kind: 'fx',
+        transferId: odd.id,
+        effectiveAt: t0,
+        postings: [
+          { accountId: await s.accounts.memberAccount(trader, 'wallet', 'USD'), currency: 'USD', amountMinor: 1n },
+          { accountId: await s.accounts.systemAccount('partner_settlement', 'USD'), currency: 'USD', amountMinor: -1n },
+        ],
+        metadata: {},
+      });
+      await s.transfers.apply(odd.id, 'fail', t0, { failureCode: 'QUOTE_EXPIRED', reason: 'test' });
+      await expect(internals(svc).unreserve((await s.transfers.get(odd.id))!)).rejects.toMatchObject(conflict);
+      expect(await unreserved('h33-ug-odd')).toBe(0);
+      // Failed with no settle journal: it posts once, and a second call posts nothing more.
+      const failed = await reserved('h33-ug-fail', 'down');
+      const closed = await s.transfers.apply(failed.id, 'fail', t0, { failureCode: 'QUOTE_EXPIRED', reason: 'test' });
+      const before = await balances(trader);
+      await internals(svc).unreserve(closed);
+      await internals(svc).unreserve(closed);
+      expect(await unreserved('h33-ug-fail')).toBe(1);
+      expect((await balances(trader)).usd - before.usd).toBe(1_000n);
+    });
+
+    it("interleaving 3: B voids between A's submit and A's reserve; A reserves, its record is refused, it returns the reserve and answers 409 QUOTE_EXPIRED", async () => {
+      const e = env();
+      const q = await e.svc.quote(trader, usd10, 'h33-i3-q', t0);
+      const before = await balances(trader);
+      const transfers = app.services.transfers;
+      const real = transfers.apply.bind(transfers);
+      let b: unknown;
+      transfers.apply = async (id, event, when, extra) => {
+        const r = await real(id, event, when, extra);
+        if (event === 'submit') {
+          transfers.apply = real;
+          b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i3', at(31_000)));
+        }
+        return r; // after a submit, A's now stale, submitted view
+      };
+      let ra: unknown;
+      try {
+        ra = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-i3', t0));
+      } finally {
+        transfers.apply = real;
+      }
+      expect(b).toMatchObject({ code: 'QUOTE_EXPIRED' });
+      expect(ra).toMatchObject({ code: 'QUOTE_EXPIRED' });
+      expect(await state('h33-i3')).toBe('failed');
+      expect(await unreserved('h33-i3')).toBe(1);
+      expect(await journalCount('h33-i3')).toBe(0);
+      expect(converts(e)).toEqual([]);
+      expect(await attempts('h33-i3')).toEqual([]);
+      expect(await balances(trader)).toEqual(before);
+    });
+
+    it('the record wins the lock: B finds attempt 1 under the lock, does not fail the conversion and replays it; one fill, one settle journal, no unreserve', async () => {
+      const e = env();
+      const g = gate();
+      let held = 0;
+      // Only a transaction that inserts the attempt row waits, after it commits (the vendor has not been asked yet).
+      const gated: Database = {
+        query: ((text: string, params?: readonly unknown[]) => db.query(text, params)) as Database['query'],
+        transaction: async (fn) => {
+          let inserted = false;
+          const r = await db.transaction((tx) =>
+            fn({
+              query: ((text: string, params?: readonly unknown[]) => {
+                if (text.includes('insert into ops.fx_hedge_attempt')) inserted = true;
+                return tx.query(text, params);
+              }) as SqlClient['query'],
+            }),
+          );
+          if (inserted) {
+            held += 1;
+            await g.hit();
+          }
+          return r;
+        },
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-rec-q', t0);
+      const a = outcome(e.service(gated).convert(trader, { quoteId: q.quoteId }, 'h33-rec', t0));
+      await g.reached;
+      expect(await attempts('h33-rec')).toHaveLength(1);
+      const b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-rec', at(31_000)));
+      g.release();
+      const ra = await a;
+      expect(held).toBe(1);
+      expect(b).toMatchObject({ status: 'settled' });
+      expect(ra).toEqual(b);
+      expect(e.filled(e.a)).toBe(1);
+      expect(await journalCount('h33-rec')).toBe(1);
+      expect(await unreserved('h33-rec')).toBe(0);
+      expect(await state('h33-rec')).toBe('settled');
+    });
+
+    describe('interleaving 4: a superseded attempt', () => {
+      /** A at t0 gets QUOTE_EXPIRED on attempt 1 and is held before recording attempt 2; B at t0 + 31 s is held in its attempt-1 convert. */
+      const run = async (key: string, bReplayDown: boolean) => {
+        const e = env();
+        const aQuote = gate();
+        const bConvert = gate();
+        const aFill = gate();
+        let pinnedHeld = false;
+        let fillHeld = false;
+        const nth = new Map<string, number>();
+        e.hooks.beforeQuote = async (input) => {
+          if (input.provider && !pinnedHeld) {
+            pinnedHeld = true;
+            await aQuote.hit();
+          }
+        };
+        e.hooks.beforeConvert = async (call) => {
+          const k = call.key!;
+          const n = (nth.get(k) ?? 0) + 1;
+          nth.set(k, n);
+          if (k === key && n === 1) e.clock.advance(11_000); // the vendor's 10 s lifetime passes; the member's 30 s lock lives for A
+          if (k === key && n === 2) await bConvert.hit(); // B's replay of attempt 1
+          if (bReplayDown && k === `${key}:hedge:2` && n === 2) throw new FxError('PROVIDER_UNAVAILABLE', "B's replay of attempt 2 is down");
+        };
+        e.hooks.afterConvertStart = async () => {
+          if (nth.get(`${key}:hedge:2`) === 1 && !fillHeld) {
+            fillHeld = true;
+            await aFill.hit(); // A's attempt-2 fill happened; its answer is held
+          }
+        };
+        const q = await e.svc.quote(trader, usd10, `${key}-q`, t0);
+        const before = await balances(trader);
+        const a = outcome(e.service().convert(trader, { quoteId: q.quoteId }, key, t0));
+        await aQuote.reached;
+        const b = outcome(e.service().convert(trader, { quoteId: q.quoteId }, key, at(31_000)));
+        await bConvert.reached;
+        aQuote.release();
+        await aFill.reached;
+        bConvert.release();
+        const rb = await b;
+        const mid = { state: await state(key), unreserved: await unreserved(key) };
+        aFill.release();
+        const ra = await a;
+        return { e, before, ra, rb, mid };
+      };
+
+      it("B's definite QUOTE_EXPIRED on attempt 1 is refused by attempt 2; B replays attempt 2, settles, and A answers the same view", async () => {
+        const { e, before, ra, rb } = await run('h33-i4', false);
+        expect(rb).toMatchObject({ status: 'settled' });
+        expect(ra).toEqual(rb);
+        expect(await journalCount('h33-i4')).toBe(1);
+        expect(await metaOf('h33-i4')).toMatchObject({ fx_hedge_attempt: 2 });
+        expect(await unreserved('h33-i4')).toBe(0);
+        expect(await state('h33-i4')).toBe('settled');
+        expect(e.filled(e.a)).toBe(1);
+        expect((await balances(trader)).pending).toBe(before.pending);
+      });
+
+      it("variant: B's replay of attempt 2 answers 503; the conversion stays submitted and reserved, and A settles once", async () => {
+        const { ra, rb, mid } = await run('h33-i4b', true);
+        expect(rb).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+        expect(mid).toEqual({ state: 'submitted', unreserved: 0 });
+        expect(ra).toMatchObject({ status: 'settled' });
+        expect(await journalCount('h33-i4b')).toBe(1);
+        expect(await unreserved('h33-i4b')).toBe(0);
+      });
+    });
+
+    it('interleaving 5: an after-fill outage at t0, then a retry past the lock replays attempt 1, gets the fill and settles at the quoted total; no unreserve', async () => {
+      const e = env();
+      e.a.setOutage({ convert: 'after-fill' });
+      const q = await e.svc.quote(trader, usd10, 'h33-i5-q', t0);
+      const before = await balances(trader);
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-i5', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      e.a.setOutage({ convert: false });
+      const r = await e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-i5', at(31_000));
+      expect(r).toMatchObject({ status: 'settled', total: q.total });
+      expect(await journalCount('h33-i5')).toBe(1);
+      expect(await unreserved('h33-i5')).toBe(0);
+      expect(e.filled(e.a)).toBe(1);
+      const after = await balances(trader);
+      expect(lost(before, after)).toBe(1_000n);
+      expect(after.ils - before.ils).toBe(BigInt(q.total.minor));
+      expect(after.pending).toBe(before.pending);
+    });
+
+    it('no new exposure past the lock: attempt 1 recorded, convert 503; at t0 + 31 s the replay gets a definite QUOTE_EXPIRED and voids with no pinned re-quote', async () => {
+      const e = env();
+      let n = 0;
+      e.hooks.beforeConvert = () => {
+        if (n++ === 0) throw new FxError('PROVIDER_UNAVAILABLE', 'nothing filled');
+        e.clock.advance(11_000); // the vendor's own 10 s lifetime is over by the replay
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-exp-q', t0);
+      const before = await balances(trader);
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-exp', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-exp', at(31_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
+      expect(await state('h33-exp')).toBe('failed');
+      expect(await unreserved('h33-exp')).toBe(1);
+      expect(quotes(e)).toHaveLength(1);
+      expect(converts(e)).toHaveLength(2);
+      expect(await attempts('h33-exp')).toHaveLength(1);
+      expect(await balances(trader)).toEqual(before);
+    });
+
+    describe('a refused vendor quote names its attempt', () => {
+      it('the unpinned first quote: a definite VALIDATION_FAILED closes (refused attempt 0); when another request recorded attempt 1 meanwhile the close is refused and the conversion is replayed', async () => {
+        const e1 = env();
+        e1.hooks.beforeQuote = () => {
+          throw new FxError('VALIDATION_FAILED', 'the vendor refuses this quote');
+        };
+        const q1 = await e1.svc.quote(trader, usd10, 'h33-rq0-q', t0);
+        const before = await balances(trader);
+        await expect(e1.svc.convert(trader, { quoteId: q1.quoteId }, 'h33-rq0', t0)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+        expect(await state('h33-rq0')).toBe('failed');
+        expect(await unreserved('h33-rq0')).toBe(1);
+        expect(await balances(trader)).toEqual(before);
+
+        const e = env();
+        const g = gate();
+        let calls = 0;
+        e.hooks.beforeQuote = async () => {
+          if (calls++ === 0) {
+            await g.hit();
+            throw new FxError('VALIDATION_FAILED', "A's quote is refused");
+          }
+        };
+        let conv = 0;
+        e.hooks.beforeConvert = () => {
+          if (conv++ === 0) throw new FxError('PROVIDER_UNAVAILABLE', "B's convert is down"); // B recorded attempt 1; nothing filled
+        };
+        const q = await e.svc.quote(trader, usd10, 'h33-rq0b-q', t0);
+        const a = outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-rq0b', t0));
+        await g.reached;
+        const b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-rq0b', at(1_000)));
+        expect(b).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+        g.release();
+        const ra = await a;
+        expect(ra).toMatchObject({ status: 'settled' });
+        expect(await attempts('h33-rq0b')).toHaveLength(1);
+        expect(await unreserved('h33-rq0b')).toBe(0);
+        expect(await journalCount('h33-rq0b')).toBe(1);
+      });
+
+      it("the pinned re-quote after attempt 1's QUOTE_EXPIRED: a definite VALIDATION_FAILED closes (refused attempt 1); when another request recorded attempt 2 meanwhile it is refused and attempt 2 is replayed", async () => {
+        const e1 = env();
+        let first = true;
+        e1.hooks.beforeConvert = () => {
+          if (first) {
+            first = false;
+            e1.clock.advance(11_000);
+          }
+        };
+        e1.hooks.beforeQuote = (input) => {
+          if (input.provider) throw new FxError('VALIDATION_FAILED', 'the pinned quote is refused');
+        };
+        const q1 = await e1.svc.quote(trader, usd10, 'h33-rq1-q', t0);
+        const before = await balances(trader);
+        await expect(e1.svc.convert(trader, { quoteId: q1.quoteId }, 'h33-rq1', t0)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+        expect(await state('h33-rq1')).toBe('failed');
+        expect(await unreserved('h33-rq1')).toBe(1);
+        expect(await attempts('h33-rq1')).toHaveLength(1);
+        expect(await balances(trader)).toEqual(before);
+
+        const e = env();
+        const g = gate();
+        let pinned = 0;
+        e.hooks.beforeQuote = async (input) => {
+          if (input.provider && pinned++ === 0) {
+            await g.hit();
+            throw new FxError('VALIDATION_FAILED', "A's pinned quote is refused");
+          }
+        };
+        let conv = 0;
+        e.hooks.beforeConvert = (call) => {
+          if (conv++ === 0) e.clock.advance(11_000); // attempt 1 is past the vendor's lifetime
+          else if (call.key === 'h33-rq1b:hedge:2' && conv === 3) throw new FxError('PROVIDER_UNAVAILABLE', "B's attempt-2 convert is down");
+        };
+        const q = await e.svc.quote(trader, usd10, 'h33-rq1b-q', t0);
+        const a = outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-rq1b', t0));
+        await g.reached;
+        const b = await outcome(e.service().convert(trader, { quoteId: q.quoteId }, 'h33-rq1b', at(1_000)));
+        expect(b).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+        expect((await attempts('h33-rq1b')).map((r) => r.attempt)).toEqual([1, 2]);
+        g.release();
+        const ra = await a;
+        expect(ra).toMatchObject({ status: 'settled' });
+        expect(await unreserved('h33-rq1b')).toBe(0);
+        expect(await journalCount('h33-rq1b')).toBe(1);
+        expect(await metaOf('h33-rq1b')).toMatchObject({ fx_hedge_attempt: 2 });
+      });
+    });
+
+    it('crash between fail and unreserve: the replay returns the reserve before it answers, once; a second replay returns nothing more', async () => {
+      const e = env();
+      let n = 0;
+      e.hooks.beforeConvert = () => {
+        if (n++ === 0) throw new FxError('PROVIDER_UNAVAILABLE', 'nothing filled');
+        e.clock.advance(11_000);
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-crash-q', t0);
+      const before = await balances(trader);
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-crash', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      const real = internals(e.svc).unreserve.bind(e.svc);
+      let boom = true;
+      internals(e.svc).unreserve = async (t) => {
+        if (boom) {
+          boom = false;
+          throw new Error('db down between fail and unreserve');
+        }
+        return real(t);
+      };
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-crash', at(31_000))).rejects.toThrow('db down between fail and unreserve');
+      expect(await state('h33-crash')).toBe('failed');
+      expect(await unreserved('h33-crash')).toBe(0);
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-crash', at(32_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
+      expect(await unreserved('h33-crash')).toBe(1);
+      expect(await balances(trader)).toEqual(before);
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-crash', at(33_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
+      expect(await unreserved('h33-crash')).toBe(1);
+    });
+
+    it('(guard) the settle journal on a closed transfer is refused IDEMPOTENCY_CONFLICT and nothing posts', async () => {
+      const e = env();
+      e.hooks.beforeConvert = () => {
+        throw new FxError('VALIDATION_FAILED', 'the vendor refuses');
+      };
+      const q = await e.svc.quote(trader, usd10, 'h33-sg-q', t0);
+      await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h33-sg', t0)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      const t = (await app.services.transfers.byKey('h33-sg'))!;
+      expect(t.state).toBe('failed');
+      const held = (await internals(e.svc).quoteById(q.quoteId))!;
+      await expect(internals(e.svc).post(trader, held.quote, held, 'fxc_late', 3_700_000n, money(3_700n, 'ILS'), t.id, 'h33-sg', at(1_000), { provider: 'prov-a', attempt: 1 })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      expect(await journalCount('h33-sg')).toBe(0);
+    });
+
+    it('the sweep skips hedged rows on its own database: with limit 2, three hedged conversions older than an unhedged one hold no slot; it voids the unhedged one and makes no vendor call', async () => {
+      const f = await freshFx();
+      try {
+        const keys = ['sw-h1', 'sw-h2', 'sw-h3'];
+        f.port.convertDown = true;
+        for (const k of keys) {
+          const q = await f.svc.quote(f.member, usd10, `${k}-q`, f.t0);
+          await expect(f.svc.convert(f.member, { quoteId: q.quoteId }, k, f.t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+        }
+        f.port.convertDown = false;
+        f.port.quoteDown = true;
+        const qu = await f.svc.quote(f.member, usd10, 'sw-u-q', f.t0);
+        await expect(f.svc.convert(f.member, { quoteId: qu.quoteId }, 'sw-u', new Date(f.t0.getTime() + 1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+        f.port.quoteDown = false;
+        const callsBefore = f.port.calls;
+        const swept = await f.svc.voidStale(new Date(f.t0.getTime() + STALE_CONVERSION_MS + 5_000), STALE_CONVERSION_MS, 2);
+        expect(swept.map((t) => t.idempotencyKey)).toEqual(['sw-u']);
+        expect(f.port.calls).toBe(callsBefore);
+        for (const k of keys) expect((await f.services.transfers.byKey(k))!.state).toBe('submitted');
+        const n = async (suffix: string) => (await f.db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = any($1::text[])`, [keys.map((k) => `${k}${suffix}`)])).rows[0]!.n;
+        expect([await n(':reserve'), await n(':unreserve')]).toEqual([3, 0]);
+      } finally {
+        await f.db.close();
+      }
     });
   });
 
@@ -1063,5 +1667,21 @@ describe('T-1234: one quote per conversion key', () => {
     expect(await svc.convert(m1, { quoteId: q2.quoteId }, 'k34-lock-b', at(1_000))).toMatchObject({ status: 'settled' });
     g.release();
     expect(await a).toMatchObject({ status: 'settled' });
+  });
+});
+
+describe('T-1233: invariants over every conversion this file made', () => {
+  it('no key has both a settle and an unreserve journal; every terminal conversion nets zero on its pending account', async () => {
+    const both = await db.query<{ k: string }>(`select t.idempotency_key as k from ops.transfer t where t.kind = 'fx' and exists (select 1 from ledger.journal where idempotency_key = t.idempotency_key || ':settle') and exists (select 1 from ledger.journal where idempotency_key = t.idempotency_key || ':unreserve')`);
+    expect(both.rows).toEqual([]);
+    // Two rows are hand-built: 'h33-ug-odd' is failed behind a settle journal (the unreserve guard's refusal case, its reserve is held on purpose),
+    // and 'h-race-settled' (T-1196) is settled by a stub that never reserved.
+    const open = await db.query<{ k: string; net: string }>(
+      `select t.idempotency_key as k, sum(p.amount_minor)::text as net
+         from ops.transfer t join ledger.journal j on j.transfer_id = t.id join ledger.posting p on p.journal_id = j.id join ledger.account a on a.id = p.account_id and a.type = 'pending'
+        where t.kind = 'fx' and t.state in ('settled', 'failed') and t.idempotency_key not in ('h33-ug-odd', 'h-race-settled')
+        group by t.idempotency_key having sum(p.amount_minor) <> 0`,
+    );
+    expect(open.rows).toEqual([]);
   });
 });
