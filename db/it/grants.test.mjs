@@ -2,7 +2,7 @@
 // role, and nothing is granted to PUBLIC. Needs TEST_PG_URL (see harness.mjs); skipped without it.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { SKIP_REASON, connect, closeAll } from './harness.mjs';
+import { SKIP_REASON, connect, closeAll, lockSuite } from './harness.mjs';
 
 describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () => {
   let admin;
@@ -10,6 +10,9 @@ describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () =
   const firstColumn = {};
 
   before(async () => {
+    // Serialised with the other suite files: constraints.test.mjs holds AccessExclusive locks for seconds, and club_jit has
+    // lock_timeout = 50ms (db/roles.sql), so without the lock a denial could surface as 55P03 instead of 42501.
+    await lockSuite();
     admin = await connect();
     tables = (await admin.query("select table_name from information_schema.tables where table_schema = 'ledger' and table_type = 'BASE TABLE' order by 1")).rows.map((r) => r.table_name);
     for (const t of tables) {
@@ -78,9 +81,7 @@ describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () =
   });
 
   test('nothing in any schema is granted to PUBLIC (relations, sequences, schemas, types, the database)', async () => {
-    // Functions are left out on purpose: PostgreSQL gives PUBLIC EXECUTE on every new function, and `grant execute ... to club_app`
-    // writes that default into proacl as `=X/owner` (org.balance_band today), so an explicit-ACL check would trip on every such
-    // migration. Tables, sequences, schemas, types and the database carry the data and have no such default.
+    // Functions have their own test below: PostgreSQL gives PUBLIC EXECUTE on every new function, so they need an allowlist.
     const q = async (sql) => (await admin.query(sql)).rows.map((r) => r.what);
     const system = "('pg_catalog', 'information_schema', 'pg_toast')";
     const found = [
@@ -91,5 +92,32 @@ describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () =
       ...(await q(`select table_schema || '.' || table_name || ' (' || privilege_type || ')' as what from information_schema.role_table_grants where grantee = 'PUBLIC' and table_schema not in ${system}`)),
     ];
     assert.deepEqual(found, [], `granted to PUBLIC: ${found.join(', ')}`);
+  });
+
+  // Functions: PUBLIC holds EXECUTE on any function whose ACL was never revoked (the default), and `grant execute ... to club_app`
+  // writes `=X` into proacl explicitly. Every such function must be on this allowlist, and a SECURITY DEFINER one fails always.
+  // A follow-up card should add `alter default privileges ... revoke execute on functions from public` (db/roles.sql), after which
+  // the allowlist can be emptied; changing roles.sql or a migration is out of scope for T-0092.
+  const PUBLIC_EXECUTE_ALLOWLIST = new Set([
+    'org.balance_band', // immutable SQL, reads no tables, not SECURITY DEFINER
+  ]);
+
+  test('no function is executable by PUBLIC unless allowlisted, and a SECURITY DEFINER one never is', async () => {
+    const r = await admin.query(
+      `select n.nspname || '.' || p.proname as name, p.prosecdef, p.prorettype = 'trigger'::regtype as is_trigger
+         from pg_proc p
+         join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and n.nspname not like 'pg_temp%'
+          and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
+          and has_function_privilege('public', p.oid, 'EXECUTE')
+        order by 1`,
+    );
+    const definer = r.rows.filter((f) => f.prosecdef).map((f) => f.name);
+    assert.deepEqual(definer, [], `SECURITY DEFINER functions executable by PUBLIC: ${definer.join(', ')}`);
+    // A trigger function cannot be called from SQL ("trigger functions can only be called as triggers"), so PUBLIC's default
+    // EXECUTE on one grants nothing; it is not an allowlist matter. Every other function must be listed.
+    const unlisted = r.rows.filter((f) => !f.is_trigger && !PUBLIC_EXECUTE_ALLOWLIST.has(f.name)).map((f) => f.name);
+    assert.deepEqual(unlisted, [], `functions executable by PUBLIC and not on the allowlist: ${unlisted.join(', ')}`);
+    for (const name of PUBLIC_EXECUTE_ALLOWLIST) assert.ok(r.rows.some((f) => f.name === name), `${name} is allowlisted but not PUBLIC-executable any more: remove it from the allowlist`);
   });
 });

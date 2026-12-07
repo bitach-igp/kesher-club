@@ -49,8 +49,8 @@ passed nothing or skipped anything.
 
 - `grants.test.mjs`: connected as `club_app`, `club_jit` and `club_readonly`, `UPDATE`, `DELETE` and `TRUNCATE` on every
   `ledger.*` table answer 42501; `role_table_grants` and the column grants list none of them for any role but the table
-  owner; no table, sequence, schema, type or database privilege is granted to `PUBLIC`. (Functions are left out: Postgres
-  gives `PUBLIC` EXECUTE on every function and a `grant execute` writes it into the ACL.)
+  owner; no table, sequence, schema, type or database privilege is granted to `PUBLIC`. Functions `PUBLIC` can EXECUTE must be on an
+  allowlist in the test (`org.balance_band` only; trigger functions cannot be called), and a SECURITY DEFINER one always fails.
 - `constraints.test.mjs`: every constraint a migration added `NOT VALID` (read from `db/migrations/**/*.sql`, so a new one
   is covered without editing the test) exists and refuses a violating row (23514 or 23503, naming it). One a later
   migration dropped is reported by name as a diagnostic.
