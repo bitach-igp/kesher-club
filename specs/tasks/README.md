@@ -486,7 +486,7 @@ Scoped 2026-11-25 from the founder's phase 1 rollout notes; see `docs/ops/phase-
 | [T-1128](T-1128.md) | AUTH | SSO half-state heal: a member with a staff row and link but no `org_staff` role, and the wording that claims otherwise (security, independent reviewer) | REQ-AUTH-008 | built, PR pending, branch claude/t-1128-sso-half-state · dark/before `auth.orgSso` is turned on |
 | [T-1129](T-1129.md) | AUTH | SSO subject and device hygiene: lone surrogates in an IdP subject, control characters in a `deviceId` (security, small) | REQ-AUTH-008 | built, PR pending, branch claude/t-1129-sso-hygiene · dark/before `auth.orgSso` is turned on |
 | [T-1130](T-1130.md) | AUTH | Duplicate `idp_id` order-dependence in `listDirectory`: make 'in doubt, do not remove' win in both orders (security, independent reviewer) | REQ-AUTH-008 | built, PR pending, branch claude/t-1130-workos-duplicate-idp · dark/before `auth.orgSso` is turned on |
-| [T-1131](T-1131.md) | AUTH | Lock-order deadlock between two concurrent SSO flows from one IdP subject, error mapping and lock-hold time (security, independent reviewer; real Postgres) | REQ-AUTH-008 | open · dark/before `auth.orgSso` is turned on |
+| [T-1131](T-1131.md) | AUTH | Lock-order deadlock between two concurrent SSO flows from one IdP subject, error mapping and lock-hold time (security, independent reviewer; real Postgres) | REQ-AUTH-008 | built (branch `claude/t-1131-sso-lock-order`, PR pending) · dark/before `auth.orgSso` is turned on |
 | [T-1132](T-1132.md) | AUTH | Test gap: `completeLink` can drop its `pendingInvite` call and every test still passes (tests only) | REQ-AUTH-008 | built, PR pending, branch claude/t-1132-sso-tests · dark/before `auth.orgSso` is turned on |
 | [T-1133](T-1133.md) | AUTH | Login-start flood: unauthenticated SSO starts evict a legitimate in-flight login from the adapter's state store (security, independent reviewer) | REQ-AUTH-008 | open · dark/before `auth.orgSso` is turned on |
 | [T-1134](T-1134.md) | AUTH | WorkOS adapter clock and total read bound: a boot assertion for the clock and a total deadline over directory pages (security, independent reviewer) | REQ-AUTH-008 | built, PR pending (claude/t-1134-workos-clock) · dark/before `auth.orgSso` is turned on |
@@ -512,7 +512,7 @@ T-0789 (link table), T-0790 (webhook), T-0791 (drift sweep), T-1120 (SSO contrac
    - T-1128, the SSO half-state heal (a staff row and link but no `org_staff` role after a failed `settle()`) and the wording that claims a repeat finishes it.
    - T-1129, subject hygiene (lone surrogates in an IdP subject) and a clean 422 for control characters in a `deviceId`.
    - T-1130, `listDirectory` duplicate `idp_id` order-dependence: in doubt, do not remove, in both orders.
-   - T-1131, the lock-order deadlock between two concurrent SSO flows from one IdP subject, the class-23 error mapping and the audit lock hold time.
+   - T-1131, the lock-order deadlock between two concurrent SSO flows from one IdP subject, the class-23 error mapping and the audit lock hold time; built, PR pending.
    - T-1132, the `completeLink` `pendingInvite` test gap (one test).
    - T-1133, the login-start flood: an edge rate rule, a per-institution cap and the shared store (with T-1117 and T-1118).
    - T-1134, the WorkOS adapter's real-clock boot assertion and a total deadline over directory pages.
