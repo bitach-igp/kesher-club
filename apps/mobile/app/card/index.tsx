@@ -112,11 +112,11 @@ function CardArtView({ card }: { card: Parameters<typeof cardArt>[0] }) {
     <View
       testID="card-art"
       accessible
-      accessibilityLabel={`${t(art.typeKey, locale)}. ${t('card.ending', locale, { last4: card.last4 })}${art.overlayKey ? `. ${t(art.overlayKey, locale)}` : ''}`}
+      accessibilityLabel={`${art.brand} ${t(art.typeKey, locale)}. ${t('card.ending', locale, { last4: card.last4 })}${art.overlayKey ? `. ${t(art.overlayKey, locale)}` : ''}`}
       style={[styles.art, { backgroundColor: art.dimmed ? th.color.text.secondary : th.color.action.primary, borderRadius: th.radius.card, padding: th.space[5], gap: th.space[6] }]}
     >
       <Txt variant="caption" tone="onAction">
-        {t(art.typeKey, locale)}
+        {`${art.brand} · ${t(art.typeKey, locale)}`}
       </Txt>
       <Txt variant="title2" tone="onAction" tabular>
         {art.masked}

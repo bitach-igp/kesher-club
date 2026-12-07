@@ -17,6 +17,8 @@ export interface FxQuote {
   /** Markup taken, in `to`. */
   markup: Money;
   expiresAt: string;
+  /** The provider that priced this vendor quote (REQ-FX-005); absent on ports that do not say. */
+  provider?: string;
 }
 
 export interface FxConversion {
@@ -28,11 +30,22 @@ export interface FxConversion {
   rateScaled: bigint;
   markupBps: bigint;
   status: 'settled' | 'failed';
+  /** The provider that filled it: always the one that issued the quote (REQ-FX-006). */
+  provider?: string;
 }
 
 export interface FxPort {
-  quote(input: { from: Money; to: Currency; markupBps: bigint }): Promise<FxQuote>;
-  /** Converts a live quote; QUOTE_EXPIRED after 30 s. Idempotent by key. */
+  /** The provider this port stands on, when it says (REQ-FX-005). */
+  readonly provider?: string;
+  /** This provider's own quote lifetime in ms, when it says (REQ-FX-006). */
+  readonly quoteTtlMs?: number;
+  /** `provider` pins the call to one provider; another provider's name is PROVIDER_UNAVAILABLE. */
+  quote(input: { from: Money; to: Currency; markupBps: bigint; provider?: string }): Promise<FxQuote>;
+  /**
+   * Converts a live quote on the provider that issued it; QUOTE_EXPIRED past that provider's lifetime.
+   * Idempotent by key: a replay under a filled key returns the fill even after the expiry, a key
+   * presented with another quote is VALIDATION_FAILED.
+   */
   convert(quoteId: string, idempotencyKey: string): Promise<FxConversion>;
 }
 
