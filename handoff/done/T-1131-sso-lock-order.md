@@ -9,3 +9,10 @@ Steps (from repo root, PowerShell on Windows unless stated):
 6. docker rm -f t1131-pg
 Expected: step 4 prints `ok` for every schema; step 5 shows 2 passed, 0 skipped, and prints one line `T-1131 audit chain lock hold (ms) ...`.
 Report back: the console output of steps 4 and 5 (including the hold-time line).
+
+## Result
+Passed on the PC (Docker 29.10.1, postgres:16), 2026-12-07, runner at 674dcf7c.
+- Step 3: roles.sql applied via docker cp + psql -f (not the PowerShell pipe, to avoid a BOM); no error.
+- Step 4: ok for all nine schemas.
+- Step 5: 2 passed, 0 skipped. 'T-1131 audit chain lock hold (ms) over 223 link transactions: p50 6.62, p95 15.31, max 119.46'.
+- Note: the runner worktree needed 'pnpm install --frozen-lockfile' first (workspace packages were not linked).
