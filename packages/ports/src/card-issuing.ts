@@ -56,7 +56,13 @@ export interface CardClearingEvent {
 
 export type JitDecision = { approve: true; holdAmount: Money } | { approve: false; reason: 'CARD_FROZEN' | 'INSUFFICIENT_FUNDS' | 'LIMIT_EXCEEDED' | 'MCC_BLOCKED' | 'COUNTRY_BLOCKED' | 'CHANNEL_BLOCKED' | 'AGENT_NOT_ALLOWED' | 'TIMEOUT' | 'UNKNOWN_CARD' };
 
+export type ShipToCountry = 'US' | 'IL';
+/** What an issuer that declares nothing ships to (REQ-CRD-010). */
+export const DEFAULT_SHIP_TO_COUNTRIES: readonly ShipToCountry[] = ['US', 'IL'];
+
 export interface CardIssuingPort {
+  /** Countries this issuer mails a physical card to: a non-empty subset of US and IL; absent means US and IL (REQ-CRD-010). */
+  readonly shipToCountries?: readonly ShipToCountry[];
   createCardholder(input: { partyId: string; kycSessionId: string }, idempotencyKey: string): Promise<{ cardholderId: string }>;
   /** Virtual cards must be active within 60 s of KYC approval (REQ-CRD-001). */
   issueCard(input: { cardholderId: string; type: CardType; controls: CardControls; shipTo?: { country: 'US' | 'IL' } }, idempotencyKey: string): Promise<Card>;
