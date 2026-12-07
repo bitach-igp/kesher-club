@@ -215,8 +215,8 @@ describe('card art and its frozen overlay (T-0674)', () => {
   it('an active card shows its type and last four only; a frozen one is dimmed with the frozen label over it; both differ', () => {
     const active = cardArt(virtual());
     const frozen = cardArt(virtual({ status: 'frozen' }));
-    expect(active).toEqual({ state: 'active', typeKey: 'card.type.virtual', masked: '•••• 0001', dimmed: false });
-    expect(frozen).toEqual({ state: 'frozen', typeKey: 'card.type.virtual', masked: '•••• 0001', dimmed: true, overlayKey: 'card.art.frozen' });
+    expect(active).toEqual({ brand: 'Zuz', state: 'active', typeKey: 'card.type.virtual', masked: '•••• 0001', dimmed: false });
+    expect(frozen).toEqual({ brand: 'Zuz', state: 'frozen', typeKey: 'card.type.virtual', masked: '•••• 0001', dimmed: true, overlayKey: 'card.art.frozen' });
     expect(frozen).not.toEqual(active);
   });
 
@@ -243,5 +243,15 @@ describe('card art and its frozen overlay (T-0674)', () => {
     expect(cardArt(model.selected()!)).toMatchObject({ state: 'frozen', dimmed: true });
     for (const locale of ['en', 'he'] as const) expect(t('card.art.frozen', locale)).toBeTruthy();
     expect(t('card.art.frozen', 'en')).not.toBe(t('card.art.frozen', 'he'));
+  });
+});
+
+describe('card branding (T-1191)', () => {
+  it('every card face shows the Zuz brand, and the model has no field that carries the issuer name', () => {
+    for (const card of [virtual(), physical(), virtual({ status: 'frozen' }), virtual({ status: 'closed' })]) {
+      const art = cardArt(card);
+      expect(art.brand).toBe('Zuz');
+      expect(JSON.stringify(art)).not.toMatch(/crowded|issuer|provider|bank/i);
+    }
   });
 });

@@ -40,6 +40,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-CRD-007 | P2 | Token lifecycle webhooks update card_token within 60 s |
 | REQ-CRD-008 | P3 | Parent setting for agent purchases |
 | REQ-CRD-009 | P2 | Physical card shipping and in-app activation |
+| REQ-CRD-010 | P2 | A physical card is mailed only to a country its issuer ships to (US only for the current issuer) |
 | REQ-CRD-011 | P2 | Member-visible copy shows the Zuz brand and never the banking provider's name |
 | REQ-PAY-001 | P2 | Send to a verified member via book transfer |
 | REQ-PAY-002 | P2 | Enforce the lower of entitlement and risk limits |
@@ -51,6 +52,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-PAY-008 | P2 | Members set the name others see when paying them; only the first name and last initial are kept, sealed |
 | REQ-PAY-009 | P2 | The recipient type is one of a closed set that includes camper |
 | REQ-PAY-010 | P2 | With the send wizard on, a member's send (`POST /transfers`) carries, in order, the recipient's name, type, Israel connection, qualification basis and organization before the funds move |
+| REQ-PAY-011 | P3 | DEFERRED (not built in v1): the receive-money direction, the full home choice screen and the wallet, card, eSIM and insurance surfaces are not part of the send wizard |
 | REQ-INS-001 | P1 | Roster CSV import, all or nothing |
 | REQ-INS-002 | P1 | Invites and onboarding funnel |
 | REQ-INS-003 | P2 | Allowance runs with dry run, one workflow per date |
@@ -82,6 +84,9 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-FX-002 | P2 | Markup from plan config stored on the journal |
 | REQ-FX-003 | P2 | Conversions use the club-published, versioned rate; the version is on the quote and the journal |
 | REQ-FX-004 | P2 | A rate past its validity is never used; without a valid rate, quotes answer PROVIDER_UNAVAILABLE |
+| REQ-FX-005 | P2 | More than one provider may stand behind the FX port; a configured mode (primary with fallback, or exclusive) picks which one prices each vendor (hedge or rate-feed) quote, and the vendor quote names it; the member quote stays the club rate |
+| REQ-FX-006 | P2 | A vendor conversion executes on the provider that issued its vendor quote; past that provider's own expiry the issuer refuses it with QUOTE_EXPIRED and no other provider is called; a replay under a filled key returns the fill |
+| REQ-FX-007 | P2 | A vendor-quote outage on the primary is answered by the next allowed provider; with none, PROVIDER_UNAVAILABLE and nothing created; once a vendor quote was issued for a conversion, every retry stays on its provider |
 | REQ-PO-001 | P2 | Payee validation and 24 h cooling-off |
 | REQ-PO-002 | P2 | Failed payout auto-reverses and notifies |
 | REQ-MKT-001 | P1 | addon_order lifecycle posts cost, price, commission |
