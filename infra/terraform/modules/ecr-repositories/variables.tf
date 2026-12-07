@@ -50,6 +50,48 @@ variable "preview_pull_account_ids" {
   }
 }
 
+variable "release_pull_principal_patterns" {
+  description = "ArnLike patterns of the roles in the release pull accounts that may pull release images (the staging and prod ECS task execution roles, the prod pipeline's verify role). Each names a role in one of release_pull_account_ids."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.release_pull_principal_patterns : can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/*-]+$", p)) && !can(regex(":role/[*/]*$", p))])
+    error_message = "Every release pull pattern must be arn:<partition>:iam::<12 digits>:role/<name pattern>, and not every role (role/*)."
+  }
+
+  validation {
+    condition     = alltrue([for p in var.release_pull_principal_patterns : contains(var.release_pull_account_ids, split(":", p)[4])])
+    error_message = "Every release pull pattern must name a role in one of release_pull_account_ids."
+  }
+
+  validation {
+    condition     = length(var.release_pull_account_ids) == 0 || length(var.release_pull_principal_patterns) > 0
+    error_message = "Release pull accounts need at least one pull principal pattern: the pull Allow is narrowed to them."
+  }
+}
+
+variable "preview_pull_principal_patterns" {
+  description = "ArnLike patterns of the roles in the preview pull account (staging) that may pull preview images (the preview stacks' ECS task execution roles). Each names a role in one of preview_pull_account_ids."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.preview_pull_principal_patterns : can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/*-]+$", p)) && !can(regex(":role/[*/]*$", p))])
+    error_message = "Every preview pull pattern must be arn:<partition>:iam::<12 digits>:role/<name pattern>, and not every role (role/*)."
+  }
+
+  validation {
+    condition     = alltrue([for p in var.preview_pull_principal_patterns : contains(var.preview_pull_account_ids, split(":", p)[4])])
+    error_message = "Every preview pull pattern must name a role in one of preview_pull_account_ids: prod roles can never pull a preview image."
+  }
+
+  validation {
+    condition     = length(var.preview_pull_account_ids) == 0 || length(var.preview_pull_principal_patterns) > 0
+    error_message = "Preview pull accounts need at least one pull principal pattern: the pull Allow is narrowed to them."
+  }
+}
+
 variable "release_pusher_role_arns" {
   description = "IAM roles that alone may push to (and delete from) the release repositories: the release role (T-0086)."
   type        = list(string)

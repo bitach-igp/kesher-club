@@ -11,18 +11,30 @@
 #                         the release role included, and any zuz-* role added later), so no such role can weaken or remove the push
 #                         Deny or the retention.
 #   Pull                  Allow of image pull to the roots of the set's pull accounts (release: staging and prod; preview: staging
-#                         only, so prod can never pull a preview image).
+#                         only, so prod can never pull a preview image), narrowed by ArnLike aws:PrincipalArn to the set's pull
+#                         principal patterns (the ECS task execution roles and the prod pipeline's verify role, named by T-0086), so
+#                         no other role in those accounts can pull even if its identity policy allows ecr:BatchGetImage.
 #
 # RULE: the identity that applies the root calling this module (an administrator user or role, or a future apply role) must NEVER be
 # named zuz-* (more exactly: must never match var.denied_admin_principal_pattern), or it locks itself out of the repositories it
 # manages and only the account root could repair them. The admin Deny is a pattern, not a blanket deny of all but one principal, for
-# that reason. Account administrators and the break-glass role can still change a repository policy (out of scope).
+# that reason. A precondition enforces the rule at plan time: the caller (aws_caller_identity, an assumed-role session turned into its
+# role ARN) must not match the pattern. An assumed-role ARN carries no role path, so the check sees role/<name>, not role/<path>/<name>;
+# keep the pattern path-free (role/zuz-*) and the applier's role path-free too. Account administrators and the break-glass role can still change a repository policy (out of scope).
+#
+# Registry-level actions (replication configuration, pull-through cache rules, the registry policy) are outside any repository policy:
+# no zuz-* role may ever be granted them (T-0086), since a replication or pull-through rule could feed images in around the push Deny.
+#
+# Tags: preview.yml tags previews pr-<n>-<head sha>, unique per commit, so previews stay IMMUTABLE like releases; a rerun of the same
+# commit must skip a push whose tag already exists rather than re-push it (T-0086).
 #
 # Retention: preview repositories expire pr- tagged images 14 days after push and untagged images after 1 day. Release repositories
 # have NO lifecycle policy: every released image is kept, because its digest record (T-0087) is never deleted and a rollback to it
 # must still find the image (T-0088); an untagged-expiry rule would also delete the SBOM referrers release.yml attaches.
 
 data "aws_partition" "current" {}
+
+data "aws_caller_identity" "current" {}
 
 locals {
   partition = data.aws_partition.current.partition
@@ -37,6 +49,8 @@ locals {
     "ecr:CompleteLayerUpload",
     "ecr:BatchDeleteImage",
     "ecr:PutImageTagMutability",
+    "ecr:BatchImportUpstreamImage",
+    "ecr:ReplicateImage",
   ]
 
   admin_actions = [
@@ -46,6 +60,7 @@ locals {
     "ecr:PutLifecyclePolicy",
     "ecr:DeleteLifecyclePolicy",
     "ecr:PutImageTagMutability",
+    "ecr:PutImageScanningConfiguration",
   ]
 
   pull_actions = [
@@ -63,14 +78,26 @@ locals {
   release_pushers_outside_pattern = [for arn in var.release_pusher_role_arns : arn if !can(regex(local.denied_admin_regex, arn))]
   preview_pushers_outside_pattern = [for arn in var.preview_pusher_role_arns : arn if !can(regex(local.denied_admin_regex, arn))]
 
+  # The identity planning this module, as the ARN aws:PrincipalArn would carry: an STS assumed-role session becomes its IAM role ARN
+  # (arn:<p>:sts::<acct>:assumed-role/<name>/<session> to arn:<p>:iam::<acct>:role/<name>); any other ARN (a user) is kept.
+  caller_arn = data.aws_caller_identity.current.arn
+  caller_principal_arn = (
+    can(regex("^arn:[^:]+:sts::[0-9]{12}:assumed-role/[^/]+/", local.caller_arn))
+    ? replace(local.caller_arn, "/^arn:([^:]+):sts::([0-9]{12}):assumed-role/([^/]+)/.*$/", "arn:$1:iam::$2:role/$3")
+    : local.caller_arn
+  )
+  caller_matches_denied_pattern = can(regex(local.denied_admin_regex, local.caller_principal_arn))
+
   sets = {
     release = {
       pushers        = var.release_pusher_role_arns
       pull_principal = [for id in var.release_pull_account_ids : "arn:${local.partition}:iam::${id}:root"]
+      pull_patterns  = var.release_pull_principal_patterns
     }
     preview = {
       pushers        = var.preview_pusher_role_arns
       pull_principal = [for id in var.preview_pull_account_ids : "arn:${local.partition}:iam::${id}:root"]
+      pull_patterns  = var.preview_pull_principal_patterns
     }
   }
 
@@ -110,6 +137,9 @@ resource "aws_ecr_repository" "release" {
   }
 
   lifecycle {
+    # Releases are kept forever (see the header); a plan that would destroy a release repository fails.
+    prevent_destroy = true
+
     precondition {
       condition     = length(local.release_pushers_outside_pattern) == 0
       error_message = "Every release pusher must match denied_admin_principal_pattern, or it could change its own repository's policy: ${join(", ", local.release_pushers_outside_pattern)}"
@@ -186,6 +216,18 @@ data "aws_iam_policy_document" "repository" {
         type        = "AWS"
         identifiers = each.value.pull_principal
       }
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = each.value.pull_patterns
+      }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !local.caller_matches_denied_pattern
+      error_message = "The identity applying this module (${local.caller_principal_arn}) matches denied_admin_principal_pattern: it would lock itself out of the repositories. Apply as an identity not named by the pattern."
     }
   }
 }

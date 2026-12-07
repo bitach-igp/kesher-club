@@ -9,6 +9,14 @@ mock_provider "aws" {
     }
   }
 
+  # The default planner is an administrator's SSO session, which the denied pattern does not name.
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111111111111"
+      arn        = "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0123456789abcdef/admin@example.com"
+    }
+  }
+
   mock_data "aws_iam_policy_document" {
     defaults = {
       json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
@@ -17,14 +25,20 @@ mock_provider "aws" {
 }
 
 variables {
-  release_apps                   = ["api", "worker", "admin", "console", "migrate"]
-  preview_apps                   = ["api", "worker", "admin"]
-  kms_key_arn                    = "arn:aws:kms:xx-test-1:111111111111:key/00000000-0000-0000-0000-000000000000"
-  release_pull_account_ids       = ["222222222222", "333333333333"]
-  preview_pull_account_ids       = ["222222222222"]
-  release_pusher_role_arns       = ["arn:aws:iam::111111111111:role/zuz-github-release"]
-  preview_pusher_role_arns       = ["arn:aws:iam::111111111111:role/zuz-github-ci"]
-  denied_admin_principal_pattern = "arn:aws:iam::111111111111:role/zuz-*"
+  release_apps             = ["api", "worker", "admin", "console", "migrate"]
+  preview_apps             = ["api", "worker", "admin"]
+  kms_key_arn              = "arn:aws:kms:xx-test-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  release_pull_account_ids = ["222222222222", "333333333333"]
+  preview_pull_account_ids = ["222222222222"]
+  release_pull_principal_patterns = [
+    "arn:aws:iam::222222222222:role/zuz-staging-*-execution",
+    "arn:aws:iam::333333333333:role/zuz-prod-*-execution",
+    "arn:aws:iam::333333333333:role/zuz-prod-pipeline-verify",
+  ]
+  preview_pull_principal_patterns = ["arn:aws:iam::222222222222:role/zuz-preview-*-execution"]
+  release_pusher_role_arns        = ["arn:aws:iam::111111111111:role/zuz-github-release"]
+  preview_pusher_role_arns        = ["arn:aws:iam::111111111111:role/zuz-github-ci"]
+  denied_admin_principal_pattern  = "arn:aws:iam::111111111111:role/zuz-*"
 }
 
 run "repositories_named_immutable_encrypted_scanned" {
@@ -80,7 +94,7 @@ run "push_denied_to_all_but_the_sets_own_pushers" {
       } : (
       length([for s in data.aws_iam_policy_document.repository[set].statement : s if s.effect == "Deny" && contains(s.actions, "ecr:PutImage")]) == 1 &&
       alltrue([for s in data.aws_iam_policy_document.repository[set].statement : (
-        toset(s.actions) == toset(["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:BatchDeleteImage", "ecr:PutImageTagMutability"]) &&
+        toset(s.actions) == toset(["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:BatchDeleteImage", "ecr:PutImageTagMutability", "ecr:BatchImportUpstreamImage", "ecr:ReplicateImage"]) &&
         one(s.principals).type == "*" && toset(one(s.principals).identifiers) == toset(["*"]) &&
         length(s.condition) == 1 &&
         one(s.condition).test == "ArnNotEquals" && one(s.condition).variable == "aws:PrincipalArn" &&
@@ -127,7 +141,7 @@ run "zuz_roles_may_not_change_policy_lifecycle_or_mutability" {
       length([for s in data.aws_iam_policy_document.repository[set].statement : s if s.sid == "NoPolicyChangeByZuzRoles"]) == 1 &&
       alltrue([for s in data.aws_iam_policy_document.repository[set].statement : (
         s.effect == "Deny" &&
-        toset(s.actions) == toset(["ecr:SetRepositoryPolicy", "ecr:DeleteRepositoryPolicy", "ecr:DeleteRepository", "ecr:PutLifecyclePolicy", "ecr:DeleteLifecyclePolicy", "ecr:PutImageTagMutability"]) &&
+        toset(s.actions) == toset(["ecr:SetRepositoryPolicy", "ecr:DeleteRepositoryPolicy", "ecr:DeleteRepository", "ecr:PutLifecyclePolicy", "ecr:DeleteLifecyclePolicy", "ecr:PutImageTagMutability", "ecr:PutImageScanningConfiguration"]) &&
         one(s.principals).type == "*" && toset(one(s.principals).identifiers) == toset(["*"]) &&
         length(s.condition) == 1 &&
         one(s.condition).test == "ArnLike" && one(s.condition).variable == "aws:PrincipalArn" &&
@@ -181,6 +195,20 @@ run "a_new_zuz_role_is_covered_without_an_input_change" {
   assert {
     condition     = alltrue([for s in data.aws_iam_policy_document.repository["release"].statement : toset(one(s.condition).values) == toset([var.denied_admin_principal_pattern]) if s.sid == "NoPolicyChangeByZuzRoles"])
     error_message = "the admin Deny still names only the pattern"
+  }
+
+  assert {
+    condition     = can(regex(local.denied_admin_regex, "arn:aws:iam::111111111111:role/zuz-something-new"))
+    error_message = "a brand-new zuz-* role matches the denied pattern with no input change"
+  }
+
+  assert {
+    condition = (
+      !can(regex(local.denied_admin_regex, "arn:aws:iam::111111111111:role/other")) &&
+      !can(regex(local.denied_admin_regex, "arn:aws:iam::999999999999:role/zuz-github-ci")) &&
+      !can(regex(local.denied_admin_regex, "arn:aws:iam::111111111111:role/zuz-x:extra"))
+    )
+    error_message = "the pattern names no role outside it, in another account, or across an ARN component"
   }
 }
 
@@ -280,9 +308,12 @@ run "pull_release_staging_and_prod_preview_staging_only" {
       s.effect == "Allow" &&
       toset(s.actions) == toset(["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]) &&
       one(s.principals).type == "AWS" &&
-      toset(one(s.principals).identifiers) == toset(["arn:aws:iam::222222222222:root", "arn:aws:iam::333333333333:root"])
+      toset(one(s.principals).identifiers) == toset(["arn:aws:iam::222222222222:root", "arn:aws:iam::333333333333:root"]) &&
+      length(s.condition) == 1 &&
+      one(s.condition).test == "ArnLike" && one(s.condition).variable == "aws:PrincipalArn" &&
+      toset(one(s.condition).values) == toset(var.release_pull_principal_patterns)
     ) if s.sid == "Pull"]) && length([for s in data.aws_iam_policy_document.repository["release"].statement : s if s.sid == "Pull"]) == 1
-    error_message = "release repositories allow pull to the staging and prod roots"
+    error_message = "release repositories allow pull to the staging and prod roots, narrowed to the named role patterns"
   }
 
   assert {
@@ -290,9 +321,12 @@ run "pull_release_staging_and_prod_preview_staging_only" {
       s.effect == "Allow" &&
       toset(s.actions) == toset(["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]) &&
       one(s.principals).type == "AWS" &&
-      toset(one(s.principals).identifiers) == toset(["arn:aws:iam::222222222222:root"])
+      toset(one(s.principals).identifiers) == toset(["arn:aws:iam::222222222222:root"]) &&
+      length(s.condition) == 1 &&
+      one(s.condition).test == "ArnLike" && one(s.condition).variable == "aws:PrincipalArn" &&
+      toset(one(s.condition).values) == toset(["arn:aws:iam::222222222222:role/zuz-preview-*-execution"])
     ) if s.sid == "Pull"]) && length([for s in data.aws_iam_policy_document.repository["preview"].statement : s if s.sid == "Pull"]) == 1
-    error_message = "preview repositories allow pull to the staging root only: prod can never pull a preview image"
+    error_message = "preview repositories allow pull to the staging root only, narrowed to the preview execution roles: prod can never pull a preview image"
   }
 
   assert {
@@ -432,4 +466,121 @@ run "preview_pull_account_not_12_digits_refused" {
   }
 
   expect_failures = [var.preview_pull_account_ids]
+}
+
+run "planner_outside_the_pattern_is_allowed" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  assert {
+    condition     = local.caller_principal_arn == "arn:aws:iam::111111111111:role/AWSReservedSSO_AdministratorAccess_0123456789abcdef"
+    error_message = "an assumed-role session is checked as its role ARN"
+  }
+
+  assert {
+    condition     = !local.caller_matches_denied_pattern
+    error_message = "an administrator role outside the pattern may plan"
+  }
+}
+
+run "planner_iam_user_named_zuz_is_not_a_role" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = {
+      account_id = "111111111111"
+      arn        = "arn:aws:iam::111111111111:user/zuz-admin"
+    }
+  }
+
+  assert {
+    condition     = local.caller_principal_arn == "arn:aws:iam::111111111111:user/zuz-admin" && !local.caller_matches_denied_pattern
+    error_message = "a non-session ARN is checked as is, and a user is not a role the pattern names"
+  }
+}
+
+run "planner_matching_the_pattern_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = {
+      account_id = "111111111111"
+      arn        = "arn:aws:sts::111111111111:assumed-role/zuz-github-ci/GitHubActions"
+    }
+  }
+
+  expect_failures = [data.aws_iam_policy_document.repository]
+}
+
+run "planner_new_zuz_role_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = {
+      account_id = "111111111111"
+      arn        = "arn:aws:sts::111111111111:assumed-role/zuz-terraform-apply/session"
+    }
+  }
+
+  expect_failures = [data.aws_iam_policy_document.repository]
+}
+
+run "preview_pull_pattern_in_prod_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    preview_pull_principal_patterns = ["arn:aws:iam::333333333333:role/zuz-prod-*-execution"]
+  }
+
+  expect_failures = [var.preview_pull_principal_patterns]
+}
+
+run "pull_pattern_for_every_role_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pull_principal_patterns = ["arn:aws:iam::222222222222:role/*"]
+  }
+
+  expect_failures = [var.release_pull_principal_patterns]
+}
+
+run "pull_accounts_without_patterns_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pull_principal_patterns = []
+  }
+
+  expect_failures = [var.release_pull_principal_patterns]
 }
