@@ -117,6 +117,7 @@ describe('runbook alert table and alarms (T-0054)', () => {
       us_banking_errors: ['provider.error', ['port']],
       sso_link_written: ['staff.sso_link_written', []],
       sso_invite_accepted: ['staff.sso_invite_accepted', []],
+      auth_alert_undelivered: ['auth.alert_undelivered', []],
     };
     for (const [resource, [metric, dims]] of Object.entries(expected)) {
       const body = new RegExp(`resource "aws_cloudwatch_metric_alarm" "${resource}" \\{([\\s\\S]*?)\\n\\}`).exec(src)?.[1];

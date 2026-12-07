@@ -2,25 +2,28 @@
 // `new_device_sign_in` here BEFORE it writes the device row: the event is an insert-only ops.auth_event row keyed by party and device,
 // so a failure after the emit leaves the device unknown and the retry emits again (the key makes it one row), and a session can never
 // exist without its event. The worker's `auth-event-deliver` sends each undelivered event to the member's OTHER devices through the
-// notify port (category security, one idempotency key per event and device) and records one ops.auth_event_delivery row; a provider
-// failure leaves the event undelivered for the next run. The event body holds no IdP claim: type, party, device id and time only.
+// notify port (category security, one idempotency key per event and device) and records one ops.auth_event_delivery row. A failed run
+// records an ops.auth_event_attempt row with exponential backoff (1 minute doubling to 1 hour); the batch takes only due events, ordered by
+// when they are due, so events that keep failing never hold back a newer one. After AUTH_EVENT_MAX_ATTEMPTS tries, or when an undelivered
+// event leaves the 7-day window, a terminal attempt row stops it and `auth.alert_undelivered` is emitted (a ticket alarm).
+// The event body holds no IdP claim: type, party, device id and time only (and, for an added passkey, its credential id in the key).
 // The alert's copy and channel are a messaging card; this slice pushes the security template to the devices that have a push token.
-import { uuidv7 } from '@zuz/domain';
+import { uuidv7, type Metrics } from '@zuz/domain';
 import { NotifyError, type NotifyPort } from '@zuz/ports';
 import { sha256Url } from '../crypto/hash.ts';
 import type { Database, SqlClient } from '../db.ts';
 import type { IdentityRepository } from './repository.ts';
 
-export type AuthEvent = { type: 'new_device_sign_in'; partyId: string; deviceId: string; at: string } | { type: 'passkey_added'; partyId: string; deviceId: string; at: string };
+export type AuthEvent = { type: 'new_device_sign_in'; partyId: string; deviceId: string; at: string } | { type: 'passkey_added'; partyId: string; deviceId: string; at: string; credentialId: string };
 
 /** Where a sign-in puts its event. `emit` resolves only once the event is durable; a replay of the same event is a no-op. */
 export interface AuthEventSink {
   emit(event: AuthEvent): Promise<void>;
 }
 
-/** A new device alerts once per party and device; an added passkey once per party, device and time. */
+/** A new device alerts once per party and device; an added passkey once per credential (a retried emit is one row). */
 export function authEventKey(e: AuthEvent): string {
-  return e.type === 'new_device_sign_in' ? `new_device_sign_in:${e.partyId}:${e.deviceId}` : `passkey_added:${e.partyId}:${e.deviceId}:${e.at}`;
+  return e.type === 'new_device_sign_in' ? `new_device_sign_in:${e.partyId}:${e.deviceId}` : `passkey_added:${e.partyId}:${e.credentialId}`;
 }
 
 export const AUTH_EVENT_TEMPLATES: Readonly<Record<AuthEvent['type'], string>> = { new_device_sign_in: 'security.new_device_sign_in', passkey_added: 'security.passkey_added' };
@@ -28,15 +31,26 @@ export const AUTH_EVENT_TEMPLATES: Readonly<Record<AuthEvent['type'], string>> =
 export const AUTH_EVENT_CYCLE_MS = 30_000;
 /** An event older than this is not sent any more: a week-old "new device" alert tells the member nothing they can still act on. */
 export const AUTH_EVENT_WINDOW_MS = 7 * 86_400_000;
+/** Tries before an event is given up (about two hours of backoff). */
+export const AUTH_EVENT_MAX_ATTEMPTS = 8;
+/** The wait after the n-th failed try: 1 minute, doubling, at most 1 hour. */
+export const authEventBackoffMs = (attempt: number): number => Math.min(60_000 * 2 ** (attempt - 1), 3_600_000);
+/** How far behind the window the expiry check looks: an event that left it while the worker was down longer than this is not counted. */
+const EXPIRY_LOOKBACK_MS = 86_400_000;
 
 interface EventRow {
   id: string;
+  key: string;
   type: AuthEvent['type'];
   party_id: string;
   device_id: string;
   occurred_at: string | Date;
 }
-const toEvent = (r: EventRow): AuthEvent => ({ type: r.type, partyId: r.party_id, deviceId: r.device_id, at: new Date(r.occurred_at).toISOString() });
+const toEvent = (r: EventRow): AuthEvent => {
+  const base = { partyId: r.party_id, deviceId: r.device_id, at: new Date(r.occurred_at).toISOString() };
+  // The credential id is kept in the key only (passkey_added:{party uuid}:{credential id}); a uuid has no colon.
+  return r.type === 'passkey_added' ? { type: 'passkey_added', ...base, credentialId: r.key.split(':').slice(2).join(':') } : { type: 'new_device_sign_in', ...base };
+};
 
 /** The production sink: one insert per event, `on conflict (key) do nothing`. */
 export class AuthEventOutbox implements AuthEventSink {
@@ -51,7 +65,7 @@ export class AuthEventOutbox implements AuthEventSink {
 
   /** A party's events in time order (support and tests). */
   async list(partyId: string): Promise<AuthEvent[]> {
-    const r = await this.db.query<EventRow>('select id, type, party_id, device_id, occurred_at from ops.auth_event where party_id = $1 order by occurred_at, created_at', [partyId]);
+    const r = await this.db.query<EventRow>('select id, key, type, party_id, device_id, occurred_at from ops.auth_event where party_id = $1 order by occurred_at, created_at', [partyId]);
     return r.rows.map(toEvent);
   }
 }
@@ -74,11 +88,16 @@ export interface AuthEventDeliveryDeps {
   /** Resolved per run, so a binding that fails to build fails only this job. */
   notify: () => NotifyPort;
   clock: { now(): Date };
+  /** `auth.alert_undelivered` per event given up or expired. */
+  metrics: Pick<Metrics, 'put'>;
 }
 
 export interface AuthEventDeliveryResult {
   delivered: number;
   failed: number;
+  /** Events stopped for good in this run: the last try failed, or the event left the window undelivered. */
+  gaveUp: number;
+  expired: number;
   /** Error class names only, never a message (it may carry a recipient). */
   errorClasses: string[];
 }
@@ -92,16 +111,27 @@ export class AuthEventDelivery {
     this.d = deps;
   }
 
-  /** Delivers up to `limit` undelivered events of the window, oldest first (at least once; the notify key makes a resend a no-op). */
+  /**
+   * Stops the events that left the window undelivered, then delivers up to `limit` due events, the longest-due first (at least once; the
+   * notify key makes a resend to a device a no-op). An event is due when it has no attempt yet (due at occurred_at) or its last attempt's
+   * next_at has passed; a terminal attempt (next_at null) is never due.
+   */
   async run(limit = 100): Promise<AuthEventDeliveryResult> {
     const now = this.d.clock.now();
-    const rows = await this.d.db.query<EventRow>(
-      `select e.id, e.type, e.party_id, e.device_id, e.occurred_at from ops.auth_event e
-       where e.occurred_at > $1 and not exists (select 1 from ops.auth_event_delivery d where d.event_id = e.id)
-       order by e.occurred_at, e.created_at limit $2`,
-      [new Date(now.getTime() - AUTH_EVENT_WINDOW_MS).toISOString(), limit],
+    const windowStart = new Date(now.getTime() - AUTH_EVENT_WINDOW_MS);
+    const out: AuthEventDeliveryResult = { delivered: 0, failed: 0, gaveUp: 0, expired: 0, errorClasses: [] };
+    out.expired = await this.expire(windowStart, now);
+    const rows = await this.d.db.query<EventRow & { attempts: number }>(
+      `select e.id, e.key, e.type, e.party_id, e.device_id, e.occurred_at, coalesce(a.attempt, 0) as attempts
+       from ops.auth_event e
+       left join lateral (select t.attempt, t.next_at from ops.auth_event_attempt t where t.event_id = e.id order by t.attempt desc limit 1) a on true
+       where e.occurred_at > $1
+         and not exists (select 1 from ops.auth_event_delivery d where d.event_id = e.id)
+         and (a.attempt is null or a.next_at is not null)
+         and coalesce(a.next_at, e.occurred_at) <= $2
+       order by coalesce(a.next_at, e.occurred_at), e.id limit $3`,
+      [windowStart.toISOString(), now.toISOString(), limit],
     );
-    const out: AuthEventDeliveryResult = { delivered: 0, failed: 0, errorClasses: [] };
     for (const row of rows.rows) {
       try {
         const recipients = await this.deliver(row.id, toEvent(row));
@@ -111,12 +141,48 @@ export class AuthEventDelivery {
         out.failed += 1;
         const cls = e instanceof Error ? e.name : typeof e;
         if (!out.errorClasses.includes(cls)) out.errorClasses.push(cls);
+        const attempt = Number(row.attempts) + 1;
+        const last = attempt >= AUTH_EVENT_MAX_ATTEMPTS;
+        const at = this.d.clock.now();
+        await this.d.db.query('insert into ops.auth_event_attempt (event_id, attempt, error_class, next_at, at) values ($1, $2, $3, $4, $5) on conflict do nothing', [
+          row.id,
+          attempt,
+          last ? 'gave_up' : cls,
+          last ? null : new Date(at.getTime() + authEventBackoffMs(attempt)).toISOString(),
+          at.toISOString(),
+        ]);
+        if (last) {
+          out.gaveUp += 1;
+          this.d.metrics.put({ 'auth.alert_undelivered': 1 });
+        }
       }
     }
     return out;
   }
 
-  /** Sends the alert to every other device of the member with a push token; the device that signed in is never told about itself. */
+  /** Writes a terminal `expired` attempt for each event that left the window in the last day undelivered and not stopped; one metric each. */
+  private async expire(windowStart: Date, now: Date): Promise<number> {
+    const r = await this.d.db.query(
+      `insert into ops.auth_event_attempt (event_id, attempt, error_class, next_at, at)
+       select e.id, coalesce((select max(t.attempt) from ops.auth_event_attempt t where t.event_id = e.id), 0) + 1, 'expired', null, $3
+       from ops.auth_event e
+       where e.occurred_at <= $1 and e.occurred_at > $2
+         and not exists (select 1 from ops.auth_event_delivery d where d.event_id = e.id)
+         and not exists (select 1 from ops.auth_event_attempt t where t.event_id = e.id and t.next_at is null)
+       on conflict do nothing`,
+      [windowStart.toISOString(), new Date(windowStart.getTime() - EXPIRY_LOOKBACK_MS).toISOString(), now.toISOString()],
+    );
+    if (r.rowCount > 0) this.d.metrics.put({ 'auth.alert_undelivered': r.rowCount });
+    return r.rowCount;
+  }
+
+  /**
+   * Sends the alert to every other device of the member with a push token; the device that signed in is never told about itself.
+   * Counts the devices the provider accepted. A `failed` delivery (INVALID_RECIPIENT, UNSUBSCRIBED, or a RATE_LIMITED / PROVIDER_UNAVAILABLE
+   * the provider reported as a result rather than an error) is that device's final answer and is not counted: the port is idempotent by key,
+   * so a resend under the same key returns the same failure, and a new key would send the others a second alert. A thrown error (the
+   * provider unreachable) fails the whole event, which is retried with backoff; the devices already sent are not sent again (same key).
+   */
   private async deliver(eventId: string, e: AuthEvent): Promise<number> {
     const port = this.d.notify();
     const targets = (await this.d.identity.listDevices(e.partyId)).filter((d) => d.deviceId !== e.deviceId && d.pushToken);

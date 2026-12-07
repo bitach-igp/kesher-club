@@ -121,8 +121,10 @@ export class PasskeyService {
     }
 
     const stored: StoredPasskey = { credentialId: cred.credentialId, partyId, publicKey: cred.publicKey, counter: cred.counter, deviceId: input.deviceId, deviceName: input.deviceName, createdAt: now.toISOString() };
-    // The event before the writes (T-1127): a failure after it can only repeat the alert's insert, which the key makes a no-op.
-    if (input.principal) await this.events.emit({ type: 'passkey_added', partyId, deviceId: input.deviceId, at: now.toISOString() });
+    // The event before the writes (T-1127), keyed on the credential id: a failure after it can only repeat the insert, which the key makes a
+    // no-op. Emitting after the passkey row would lose the alert when the emit fails (the ceremony is spent, nothing retries it), and a single
+    // transaction needs the identity store; the residual cost is an alert for a verified passkey whose row then failed to write.
+    if (input.principal) await this.events.emit({ type: 'passkey_added', partyId, deviceId: input.deviceId, at: now.toISOString(), credentialId: cred.credentialId });
     await this.repo.addPasskey(stored);
     await this.repo.upsertDevice({ partyId, deviceId: input.deviceId, firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString() });
     const tokens = input.principal ? undefined : await this.tokens.issue({ partyId, deviceId: input.deviceId, roles });

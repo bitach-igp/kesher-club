@@ -11,7 +11,7 @@ import { StaticFlags, type FeatureFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
-import { AUTH_EVENT_WINDOW_MS, AuthEventDelivery, MemoryAuthEvents } from './auth-events.ts';
+import { AUTH_EVENT_MAX_ATTEMPTS, AUTH_EVENT_WINDOW_MS, AuthEventDelivery, MemoryAuthEvents, authEventBackoffMs, type AuthEvent } from './auth-events.ts';
 import { PostgresIdentityRepository } from './pg-repository.ts';
 import { recordSignIn } from './passkeys.ts';
 import { generateSigningKey } from './tokens.ts';
@@ -103,10 +103,13 @@ describe('T-1127 the auth-event outbox: each sign-in method delivers once', () =
       send: (n: Notification, k: string): Promise<Delivery> => (down ? Promise.reject(new NotifyError('PROVIDER_UNAVAILABLE', 'down')) : sim.send(n, k)),
       getDelivery: (id) => sim.getDelivery(id),
     };
-    const consumer = new AuthEventDelivery({ db, identity: app.services.identity, notify: () => flaky, clock: { now: () => NOW } });
-    expect(await consumer.run()).toEqual({ delivered: 0, failed: 1, errorClasses: ['NotifyError'] });
+    let now = NOW;
+    const consumer = new AuthEventDelivery({ db, identity: app.services.identity, notify: () => flaky, clock: { now: () => now }, metrics: { put: () => undefined } });
+    expect(await consumer.run()).toMatchObject({ delivered: 0, failed: 1, gaveUp: 0, errorClasses: ['NotifyError'] });
     expect(await deliveries(m.partyId)).toEqual([]);
     down = false;
+    expect((await consumer.run()).delivered).toBe(0); // not due yet: the first retry waits a minute
+    now = new Date(NOW.getTime() + authEventBackoffMs(1));
     expect((await consumer.run()).delivered).toBe(1);
     await consumer.run();
     expect(alertsTo(m.token)).toHaveLength(1);
@@ -171,3 +174,136 @@ describe('T-1127 recordSignIn: the event before the device row', () => {
     expect(items).toEqual(['d2']);
   });
 });
+
+// The review of #573: backoff, give-up and expiry, so events that keep failing never hold back a newer alert.
+describe('T-1127 retries: backoff, give-up and expiry', () => {
+  let now = new Date('2026-12-08T09:00:00Z');
+  const puts: number[] = [];
+  const sim = () => host.simulators.notify;
+  /** A consumer whose push provider is unreachable for the tokens containing `dead` and fine for the rest. */
+  const consumer = (dead: string) => {
+    const halfDown: NotifyPort = {
+      send: (n: Notification, k: string): Promise<Delivery> => (n.to.includes(dead) ? Promise.reject(new NotifyError('PROVIDER_UNAVAILABLE', 'down')) : sim().send(n, k)),
+      getDelivery: (id) => sim().getDelivery(id),
+    };
+    return new AuthEventDelivery({ db, identity: app.services.identity, notify: () => halfDown, clock: { now: () => now }, metrics: { put: (v) => void puts.push(v['auth.alert_undelivered'] ?? 0) } });
+  };
+  /** A party whose other device has `token`, with one new-device event at `at`. */
+  async function eventFor(tag: string, token: string, at: Date): Promise<string> {
+    const partyId = crypto.randomUUID();
+    await app.services.identity.upsertDevice({ partyId, deviceId: `old-${tag}`, firstSeenAt: at.toISOString(), lastSeenAt: at.toISOString(), pushToken: token });
+    await app.services.authEvents.emit({ type: 'new_device_sign_in', partyId, deviceId: `new-${tag}`, at: at.toISOString() });
+    return partyId;
+  }
+  const attempts = async (partyId: string) =>
+    (await db.query<{ attempt: number; error_class: string; next_at: Date | string | null }>('select t.attempt, t.error_class, t.next_at from ops.auth_event_attempt t join ops.auth_event e on e.id = t.event_id where e.party_id = $1 order by t.attempt', [partyId])).rows.map((r) => ({ attempt: r.attempt, error_class: r.error_class, next_at: r.next_at === null ? null : new Date(r.next_at).toISOString() }));
+
+  it('more failing events than the batch limit do not hold back a newer event: it is delivered once, without the clock moving', async () => {
+    now = new Date('2026-12-08T09:00:00Z');
+    const limit = 3;
+    const dead: string[] = [];
+    for (let i = 0; i < limit + 2; i += 1) dead.push(await eventFor(`sv${i}`, `ExponentPushToken[dead-sv${i}]`, new Date(now.getTime() - 60_000 + i)));
+    const fresh = await eventFor('sv-ok', 'ExponentPushToken[sv-ok]', now);
+    const c = consumer('[dead-sv');
+    expect(await c.run(limit)).toMatchObject({ delivered: 0, failed: limit });
+    expect(await c.run(limit)).toMatchObject({ delivered: 1, failed: 2 }); // the two failing ones left over, and the newer one
+    expect(await c.run(limit)).toMatchObject({ delivered: 0, failed: 0 }); // nothing is due again inside the minute
+    expect(alertsTo('ExponentPushToken[sv-ok]')).toHaveLength(1);
+    expect(await deliveries(fresh)).toEqual([{ recipients: 1 }]);
+    for (const p of dead) expect((await attempts(p)).map((a) => a.attempt)).toEqual([1]);
+  });
+
+  it('backs off 1, 2, 4 ... minutes up to an hour, gives up after the last try with a terminal row and one metric, and never tries again', async () => {
+    now = new Date('2026-12-09T09:00:00Z');
+    const start = now;
+    const party = await eventFor('bo', 'ExponentPushToken[dead-bo]', now);
+    const c = consumer('[dead-bo');
+    puts.length = 0;
+    let tries = 0;
+    for (let n = 1; n <= AUTH_EVENT_MAX_ATTEMPTS; n += 1) {
+      const r = await c.run();
+      tries += r.failed;
+      const last = (await attempts(party)).at(-1)!;
+      expect(last.attempt).toBe(n);
+      if (n < AUTH_EVENT_MAX_ATTEMPTS) {
+        expect(last).toEqual({ attempt: n, error_class: 'NotifyError', next_at: new Date(now.getTime() + authEventBackoffMs(n)).toISOString() });
+        // one millisecond before it is due, nothing happens
+        now = new Date(now.getTime() + authEventBackoffMs(n) - 1);
+        expect((await c.run()).failed).toBe(0);
+        now = new Date(now.getTime() + 1);
+      } else {
+        expect(last).toEqual({ attempt: n, error_class: 'gave_up', next_at: null });
+        expect(r.gaveUp).toBe(1);
+      }
+    }
+    expect(tries).toBe(AUTH_EVENT_MAX_ATTEMPTS);
+    expect([authEventBackoffMs(1), authEventBackoffMs(2), authEventBackoffMs(3), authEventBackoffMs(7), authEventBackoffMs(20)]).toEqual([60_000, 120_000, 240_000, 3_600_000, 3_600_000]);
+    expect(puts).toEqual([1]);
+    now = new Date(start.getTime() + 3 * 86_400_000);
+    expect((await c.run()).failed).toBe(0);
+    expect(await attempts(party)).toHaveLength(AUTH_EVENT_MAX_ATTEMPTS);
+    expect(await deliveries(party)).toEqual([]);
+  });
+
+  it('an undelivered event that leaves the 7-day window gets a terminal expired row and one metric, once', async () => {
+    now = new Date('2026-12-20T09:00:00Z');
+    const party = await eventFor('ex', 'ExponentPushToken[ex-ok]', new Date(now.getTime() - AUTH_EVENT_WINDOW_MS - 60_000));
+    const c = consumer('[dead-ex');
+    puts.length = 0;
+    expect(await c.run()).toMatchObject({ expired: 1, delivered: 0 });
+    expect(await c.run()).toMatchObject({ expired: 0, delivered: 0 });
+    expect(await attempts(party)).toEqual([{ attempt: 1, error_class: 'expired', next_at: null }]);
+    expect(puts).toEqual([1]);
+    expect(alertsTo('ExponentPushToken[ex-ok]')).toHaveLength(0);
+  });
+
+  it('a failed delivery result is that device\'s final answer: not counted, not retried, the other device still counted', async () => {
+    now = new Date('2026-12-21T09:00:00Z');
+    const partyId = await eventFor('fr', 'bounce@example.com', now); // not a push token: refused for good by the provider
+    await app.services.identity.upsertDevice({ partyId, deviceId: 'other-fr', firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString(), pushToken: 'ExponentPushToken[fr-ok]' });
+    const unsub = crypto.randomUUID();
+    await app.services.identity.upsertDevice({ partyId: unsub, deviceId: 'old-un', firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString(), pushToken: 'ExponentPushToken[un]' });
+    const failing: NotifyPort = { send: async (n, k) => (n.to === 'ExponentPushToken[un]' ? { messageId: `m-${k}`, channel: n.channel, status: 'failed', failureCode: 'UNSUBSCRIBED' } : sim().send(n, k)), getDelivery: (id) => sim().getDelivery(id) };
+    await app.services.authEvents.emit({ type: 'new_device_sign_in', partyId: unsub, deviceId: 'new-un', at: now.toISOString() });
+    const c = new AuthEventDelivery({ db, identity: app.services.identity, notify: () => failing, clock: { now: () => now }, metrics: { put: () => undefined } });
+    expect(await c.run()).toMatchObject({ failed: 0 });
+    expect(await deliveries(partyId)).toEqual([{ recipients: 1 }]);
+    expect(await deliveries(unsub)).toEqual([{ recipients: 0 }]);
+  });
+});
+
+describe('T-1127 passkey_added is keyed on the credential id', () => {
+  it('a retried emit of the same added passkey is one event and one alert; another passkey is another', async () => {
+    const m = await member('pa1', '+972501127007');
+    const at = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
+    const added = (credentialId: string, ms: number): AuthEvent => ({ type: 'passkey_added', partyId: m.partyId, deviceId: 'pixel-pa1', at: at(ms), credentialId });
+    await app.services.authEvents.emit(added('cred-pa1', 0));
+    await app.services.authEvents.emit(added('cred-pa1', 5_000)); // the retry, a few seconds later
+    expect((await app.services.authEvents.list(m.partyId)).filter((e) => e.type === 'passkey_added')).toEqual([added('cred-pa1', 0)]);
+    await app.services.authEventDelivery.run();
+    await app.services.authEventDelivery.run();
+    expect(alertsTo(m.token).map((n) => n.template)).toEqual(['security.passkey_added']);
+    await app.services.authEvents.emit(added('cred-pa2', -1_000));
+    await app.services.authEventDelivery.run();
+    expect(alertsTo(m.token).map((n) => n.template)).toEqual(['security.passkey_added', 'security.passkey_added']);
+  });
+
+  it('a registration whose passkey write fails after the emit leaves one event; the event names the credential', async () => {
+    const m = await member('pa3', '+972501127008');
+    const principal = await app.services.tokens.verifyAccess((await app.services.tokens.issue({ partyId: m.partyId, deviceId: 'phone-pa3', roles: ['member'] })).accessToken);
+    const identity = app.services.identity;
+    const add = identity.addPasskey.bind(identity);
+    identity.addPasskey = async () => { throw new Error('passkey store down'); };
+    const device = new SimPasskeyDevice();
+    try {
+      const step1 = await app.services.passkeys.register({ principal, deviceId: 'pixel-pa3', deviceName: 'Pixel' });
+      await expect(app.services.passkeys.register({ principal, deviceId: 'pixel-pa3', deviceName: 'Pixel', response: await device.register(step1.options!) })).rejects.toThrow('passkey store down');
+    } finally {
+      identity.addPasskey = add;
+    }
+    const events = (await app.services.authEvents.list(m.partyId)).filter((e) => e.type === 'passkey_added');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ deviceId: 'pixel-pa3', credentialId: expect.any(String) });
+  });
+});
+

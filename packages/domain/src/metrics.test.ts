@@ -49,6 +49,7 @@ describe('the EMF line', () => {
     metrics.put({ 'staff.sso_refused': 1 }, { reason: 'exchange_verifier' });
     metrics.put({ 'staff.sso_link_written': 1 });
     metrics.put({ 'staff.sso_invite_accepted': 1 });
+    metrics.put({ 'auth.alert_undelivered': 1 });
     const emitted = lines.flatMap((l) => (JSON.parse(l) as { _aws: { CloudWatchMetrics: { Metrics: { Name: string }[] }[] } })._aws.CloudWatchMetrics[0]!.Metrics.map((m) => m.Name));
     expect(emitted.sort()).toEqual(Object.keys(METRIC_DEFS).sort());
     expect(JSON.parse(lines[6]!)).toMatchObject({ state: 'pending', market: 'US', 'transfer.stuck': 600 });

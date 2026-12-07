@@ -141,6 +141,11 @@ run "staff_sso_link_alarms_page_on_any_occurrence" {
     condition     = aws_cloudwatch_metric_alarm.sso_link_written.metric_name == "staff.sso_link_written" && aws_cloudwatch_metric_alarm.sso_invite_accepted.metric_name == "staff.sso_invite_accepted" && try(length(aws_cloudwatch_metric_alarm.sso_link_written.dimensions), 0) == 0 && try(length(aws_cloudwatch_metric_alarm.sso_invite_accepted.dimensions), 0) == 0
     error_message = "the link alarms read the dimensionless staff.sso_link_written and staff.sso_invite_accepted series the API emits"
   }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.auth_alert_undelivered.metric_name == "auth.alert_undelivered" && try(length(aws_cloudwatch_metric_alarm.auth_alert_undelivered.dimensions), 0) == 0 && aws_cloudwatch_metric_alarm.auth_alert_undelivered.threshold == 1 && contains(aws_cloudwatch_metric_alarm.auth_alert_undelivered.alarm_actions, aws_sns_topic.this["tickets"].arn)
+    error_message = "one security alert given up or expired in five minutes opens a ticket (T-1127)"
+  }
 }
 
 run "dead_worker_pages" {

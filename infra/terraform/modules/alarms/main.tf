@@ -437,6 +437,26 @@ resource "aws_cloudwatch_metric_alarm" "sso_invite_accepted" {
   tags                = var.tags
 }
 
+# ---- Security alerts that will never be sent (T-1127) -----------------------------------------------------------------------------
+# The worker's auth-event-deliver gives an event up after its last try, or stops it when it leaves the 7-day window undelivered; each one is
+# a member who was not told about a new device or an added passkey. A ticket, not a page: the sign-in itself is already done.
+
+resource "aws_cloudwatch_metric_alarm" "auth_alert_undelivered" {
+  alarm_name          = "${var.name}-auth-alert-undelivered"
+  alarm_description   = "Security alert undelivered (ticket): a new-device or passkey-added alert was given up or left the 7-day window unsent (1 or more in 5 minutes). Check the push provider and ops.auth_event_attempt."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = local.namespace
+  metric_name         = "auth.alert_undelivered"
+  statistic           = "Sum"
+  period              = 300
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.tickets_arn]
+  tags                = var.tags
+}
+
 # ---- RUN-02: the database ----------------------------------------------------------------------------------------------
 
 resource "aws_cloudwatch_metric_alarm" "rds_cpu" {

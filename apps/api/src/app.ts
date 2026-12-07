@@ -207,7 +207,7 @@ function buildServices(o: AppOptions) {
   const otp = new OtpService(authPort, identity, clock);
   // T-1127: every sign-in method emits its auth events to this durable outbox; the worker's auth-event-deliver sends them.
   const authEvents = new AuthEventOutbox(o.db);
-  const authEventDelivery = new AuthEventDelivery({ db: o.db, identity, notify: () => notifyPort, clock });
+  const authEventDelivery = new AuthEventDelivery({ db: o.db, identity, notify: () => notifyPort, clock, metrics: stdoutMetrics });
   const passkeys = new PasskeyService(authPort, identity, tokens, clock, otp, { attribute: (partyId, code, now) => referral.attribute(partyId, code, now) }, authEvents);
   const stepUp = new StepUpService(authPort, identity, clock);
   const recovery = new RecoveryService(identity, otp, passkeys, tokens, notifyPort, clock);
