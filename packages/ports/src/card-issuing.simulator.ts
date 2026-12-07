@@ -3,7 +3,7 @@
 // that builds a signed request for a card, so the API's JIT handler can be driven in tests.
 import { toWire, fromWire } from '@zuz/domain';
 import { addMs, type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
-import { CardIssuingError, type Card, type CardControls, type CardIssuingPort, type CardStatus, type CardType, type JitAuthorizationRequest, type JitDecision } from './card-issuing.ts';
+import { CardIssuingError, type ShipToCountry, type Card, type CardControls, type CardIssuingPort, type CardStatus, type CardType, type JitAuthorizationRequest, type JitDecision } from './card-issuing.ts';
 
 export class CardIssuingSimulator implements CardIssuingPort {
   private readonly cardholders = new Set<string>();
@@ -14,8 +14,11 @@ export class CardIssuingSimulator implements CardIssuingPort {
   private readonly authIds = new Sequence('auth');
 
   readonly clock: Clock;
-  constructor(clock: Clock = fixedClock()) {
+  /** Declared only when the option is given, so a test can model a US-only issuer (REQ-CRD-010). */
+  readonly shipToCountries?: readonly ShipToCountry[];
+  constructor(clock: Clock = fixedClock(), opts: { shipToCountries?: readonly ShipToCountry[] } = {}) {
     this.clock = clock;
+    if (opts.shipToCountries) this.shipToCountries = opts.shipToCountries;
   }
 
   async createCardholder(input: { partyId: string; kycSessionId: string }, key: string): Promise<{ cardholderId: string }> {
@@ -30,6 +33,7 @@ export class CardIssuingSimulator implements CardIssuingPort {
   async issueCard(input: { cardholderId: string; type: CardType; controls: CardControls; shipTo?: { country: 'US' | 'IL' } }, key: string): Promise<Card> {
     if (!this.cardholders.has(input.cardholderId)) throw new CardIssuingError('UNKNOWN_CARDHOLDER', input.cardholderId);
     if (input.type === 'physical' && !input.shipTo) throw new CardIssuingError('VALIDATION_FAILED', 'Physical cards need a shipping country');
+    if (input.type === 'physical' && this.shipToCountries && input.shipTo && !this.shipToCountries.includes(input.shipTo.country)) throw new CardIssuingError('VALIDATION_FAILED', `Cannot ship to ${input.shipTo.country}`);
     return (await this.idem.run(key, async () => {
       const cardId = this.ids.next();
       const card: Card = {
