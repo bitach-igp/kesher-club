@@ -12,6 +12,10 @@ locals {
   url        = "https://${local.hostname}"
   db_name    = "preview_${var.pr_number}"
   deploy_arn = "arn:aws:iam::${var.staging_account_id}:role/${var.assume_role_name}"
+  # T-0076 (T-0019): staging's permissions boundary, composed like deploy_arn. Once T-0039 is applied, zuz-deploy may create
+  # only roles that carry it, so the api's and worker's execution and task roles name it now. The policy is created by
+  # envs/staging (T-0039), which the roll-out applies before any preview runs.
+  permissions_boundary_arn = "arn:aws:iam::${var.staging_account_id}:policy/zuz-deploy-boundary"
 
   tags = {
     Project     = "zuz"
@@ -155,6 +159,7 @@ module "api" {
   log_kms_key_arn            = local.cfg.log_kms_key_arn
   log_retention_days         = 7
   tags                       = local.tags
+  permissions_boundary_arn   = local.permissions_boundary_arn
 
   ingress = {
     listener_arn          = local.cfg.https_listener_arn
@@ -188,6 +193,7 @@ module "worker" {
   log_kms_key_arn            = local.cfg.log_kms_key_arn
   log_retention_days         = 7
   tags                       = local.tags
+  permissions_boundary_arn   = local.permissions_boundary_arn
 
   depends_on = [null_resource.database]
 }
