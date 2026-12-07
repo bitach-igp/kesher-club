@@ -326,3 +326,98 @@ describe('registerPasskey and authenticatePasskey over dispatch with untrusted b
     expect(a2.status).toBe(200);
   });
 });
+
+// T-1230: two assertions from a cloned authenticator both verify against the stored counter; the write decides.
+describe('PasskeyService compare-and-set on the signature counter (T-1230, REQ-AUTH-002)', () => {
+  let db: TestDatabase;
+  beforeAll(async () => {
+    db = await createTestDatabase();
+  });
+  afterAll(async () => {
+    await db.close();
+  });
+
+  /** A port whose verifyAuthentication, once armed, waits until `parties` calls have verified, so none writes before all have read. */
+  function gatedPort(port: AuthSimulator): { port: AuthSimulator; arm: (parties: number) => void } {
+    let parties = 0;
+    let waiting = 0;
+    let release: () => void = () => undefined;
+    let all = Promise.resolve();
+    const arm = (n: number): void => {
+      parties = n;
+      waiting = 0;
+      all = new Promise<void>((r) => (release = r));
+    };
+    const gated = new Proxy(port, {
+      get(target, prop) {
+        const v = Reflect.get(target, prop) as unknown;
+        if (prop === 'verifyAuthentication') {
+          return async (...args: Parameters<AuthSimulator['verifyAuthentication']>) => {
+            const r = await target.verifyAuthentication(...args);
+            if (parties > 0) {
+              if (++waiting >= parties) release();
+              await all;
+            }
+            return r;
+          };
+        }
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    return { port: gated, arm };
+  }
+
+  async function stack(phone: string) {
+    const clock = fixedClock() as AdvanceableClock;
+    const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+    const repo = new PostgresIdentityRepository(db, pii);
+    const gate = gatedPort(new AuthSimulator(clock));
+    const port = gate.port;
+    const otp = new OtpService(port, repo, clock);
+    const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
+    const passkeys = new PasskeyService(port, repo, tokens, clock, otp);
+    const { otpId } = await otp.start({ phone, locale: 'en' });
+    const v = await otp.verify({ otpId, code: SIM_OTP_CODE, purpose: 'register' });
+    const device = new SimPasskeyDevice();
+    const s1 = await passkeys.register({ otpSessionToken: v.otpSessionToken!, deviceId: 'iphone-1', deviceName: 'x' });
+    const s2 = await passkeys.register({ otpSessionToken: v.otpSessionToken!, deviceId: 'iphone-1', deviceName: 'x', response: await device.register(s1.options!) });
+    const user = (await repo.findUserByPhone(phone))!;
+    return { repo, passkeys, device, user, arm: gate.arm, credentialId: s2.credentialId! };
+  }
+
+  const sessionCount = async (): Promise<number> => Number((await db.query<{ n: string }>(`select count(*) as n from identity.session`)).rows[0]!.n);
+
+  it('two assertions of a cloned key at counter 6 against a stored 5: exactly one signs in, the other is 401 with no session, device or event', async () => {
+    const s = await stack('+972501230001');
+    await s.repo.updatePasskeyCounter(s.credentialId, 5, '2026-10-19T08:00:00.000Z');
+    const [oa, ob] = await Promise.all([s.passkeys.authenticate({ deviceId: 'clone-a' }), s.passkeys.authenticate({ deviceId: 'clone-b' })]);
+    s.device.cloneCounterTo(5);
+    const ra = await s.device.authenticate(oa.options!);
+    s.device.cloneCounterTo(5);
+    const rb = await s.device.authenticate(ob.options!);
+    const before = await sessionCount();
+    s.arm(2);
+    const results = await Promise.allSettled([s.passkeys.authenticate({ deviceId: 'clone-a', response: ra }), s.passkeys.authenticate({ deviceId: 'clone-b', response: rb })]);
+    const won = results.filter((r) => r.status === 'fulfilled');
+    const lost = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect(lost[0]!.reason).toMatchObject({ code: 'UNAUTHENTICATED', message: 'Passkey assertion rejected' });
+    expect(await sessionCount()).toBe(before + 1);
+    // iphone-1 from registration plus the winner's device: the loser's was never upserted.
+    expect(await s.repo.listDevices(s.user.partyId)).toHaveLength(2);
+    expect((s.passkeys.events as MemoryAuthEvents).items.filter((e) => e.type === 'new_device_sign_in')).toHaveLength(1); // the default sink of a PasskeyService built without one (T-1127)
+    expect((await s.repo.findPasskey(s.credentialId))?.counter).toBe(6);
+  });
+
+  it('a synced passkey that always reports counter 0 signs in again and again', async () => {
+    const s = await stack('+972501230002');
+    for (let i = 0; i < 3; i++) {
+      const o = await s.passkeys.authenticate({ deviceId: 'iphone-1' });
+      s.device.cloneCounterTo(-1);
+      const r = await s.device.authenticate(o.options!);
+      expect((await s.passkeys.authenticate({ deviceId: 'iphone-1', response: r })).tokens?.accessToken).toBeTruthy();
+    }
+    expect((await s.repo.findPasskey(s.credentialId))?.counter).toBe(0);
+  });
+});

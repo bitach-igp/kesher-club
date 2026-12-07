@@ -156,7 +156,7 @@ export class PasskeyService {
       throw new DomainError('UNAUTHENTICATED', 'Passkey assertion rejected');
     }
     if (!result.verified) throw new DomainError('UNAUTHENTICATED', 'Passkey assertion rejected');
-    await this.repo.updatePasskeyCounter(stored.credentialId, result.newCounter, now.toISOString());
+    if (!(await this.repo.updatePasskeyCounter(stored.credentialId, result.newCounter, now.toISOString()))) throw new DomainError('UNAUTHENTICATED', 'Passkey assertion rejected');
 
     await recordSignIn(this.repo, this.events, user.partyId, input.deviceId, now.toISOString());
     const tokens = await this.tokens.issue({ partyId: user.partyId, deviceId: input.deviceId, roles: user.roles });

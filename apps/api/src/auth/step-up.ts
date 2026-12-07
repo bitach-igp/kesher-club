@@ -47,7 +47,7 @@ export class StepUpService {
       throw new DomainError('UNAUTHENTICATED', 'Step-up assertion rejected');
     }
     if (!result.verified) throw new DomainError('UNAUTHENTICATED', 'Step-up assertion rejected');
-    await this.repo.updatePasskeyCounter(stored.credentialId, result.newCounter, now.toISOString());
+    if (!(await this.repo.updatePasskeyCounter(stored.credentialId, result.newCounter, now.toISOString()))) throw new DomainError('UNAUTHENTICATED', 'Step-up assertion rejected');
     const expiresAt = now.getTime() + STEP_UP_TTL_MS;
     const token = `su_${randomBytes(24).toString('base64url')}`;
     await this.repo.putStepUp({ sessionId: principal.sessionId, tokenHash: sha256Url(token), expiresAt: new Date(expiresAt).toISOString() }, now.toISOString());

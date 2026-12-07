@@ -73,7 +73,7 @@ describe('main (T-0022)', () => {
     const worker = await main(env, { log: (event, fields) => lines.push({ event, fields }), clock: () => new Date('2026-10-19T09:00:00Z') });
     const ran = () => new Set(lines.filter((l) => l.event === 'job_ran').map((l) => l.fields['job']));
     try {
-      expect(worker.jobs).toHaveLength(31);
+      expect(worker.jobs).toHaveLength(32);
       await until(() => ran().size === worker.jobs.length || lines.some((l) => l.event === 'job_failed'), 30_000, () => JSON.stringify(lines));
       expect(lines.filter((l) => l.event === 'job_failed' || l.event === 'job_skipped')).toEqual([]);
       expect([...ran()].sort()).toEqual([...worker.jobs].sort());
@@ -323,6 +323,14 @@ describe('simulators in production (T-0043)', () => {
     const err = await main({ ...env, APP_ENV: 'prod' }, { log: () => undefined }).catch((e: unknown) => e);
     expect(String(err)).toMatch(/port billing is a simulator but flag billing\.stripe is on/);
   });
+
+  it('refuses to boot in prod with the WebAuthn passkey leg bound and the OTP leg still the simulator (T-1213)', async () => {
+    await lite.exec(`delete from ops.flag_state where key = 'billing.stripe'`);
+    await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
+    const passkey = { PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: 'zuzime.com', AUTH_ORIGINS: 'https://zuzime.com' };
+    const err = await main({ ...env, ...passkey, APP_ENV: 'prod' }, { log: () => undefined }).catch((e: unknown) => e);
+    expect(String(err)).toMatch(/Production refuses to start: port auth \(\w+\) is a simulator \(or its OTP leg is simulated\)/);
+  }, 60_000);
 
   it('refuses to boot in prod on the auth simulator with the billing flags at their registry defaults (T-1176)', async () => {
     await lite.exec(`delete from ops.flag_state where key = 'billing.stripe'`);

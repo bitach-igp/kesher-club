@@ -17,7 +17,11 @@ const input = (documentId: string, over: Partial<PutDocumentInput> = {}): PutDoc
   ...over,
 });
 
-export function documentStoreContract(name: string, make: () => DocumentStorePort): void {
+/**
+ * `advanceClock` moves the implementation's clock forward. The replay case needs it: without the hook the case is SKIPPED (visible in the
+ * run), never passed on a clock that cannot have moved.
+ */
+export function documentStoreContract(name: string, make: () => DocumentStorePort, advanceClock?: () => void): void {
   describe(`DocumentStorePort contract: ${name}`, () => {
     it('declares a positive byte cap', () => {
       expect(make().maxBytes).toBeGreaterThan(0);
@@ -53,6 +57,35 @@ export function documentStoreContract(name: string, make: () => DocumentStorePor
       // The first document is untouched.
       expect(await port.head(id('c'))).toEqual(first);
       expect(Array.from((await port.get(id('c'))).bytes)).toEqual(Array.from(input(id('c')).bytes));
+    });
+
+    (advanceClock ? it : it.skip)('a replay later returns the original storedAt: nothing is overwritten (T-1216)', async () => {
+      const port = make();
+      const first = await port.put(input(id('l')), 'put-key-0012');
+      advanceClock?.();
+      const replay = await port.put(input(id('l')), 'put-key-0012');
+      expect(replay.storedAt).toBe(first.storedAt);
+      expect(replay).toEqual(first);
+      expect((await port.head(id('l'))).storedAt).toBe(first.storedAt);
+    });
+
+    it('answers CONFLICT for the same key and bytes under another content type or key id, and keeps the first (T-1216)', async () => {
+      const port = make();
+      const first = await port.put(input(id('m'), { contentType: 'application/pdf', keyId: 'key-test-1' }), 'put-key-0013');
+      await expect(port.put(input(id('m'), { contentType: 'image/png' }), 'put-key-0013')).rejects.toMatchObject({ code: 'CONFLICT' });
+      await expect(port.put(input(id('m'), { keyId: 'key-test-2' }), 'put-key-0013')).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(await port.head(id('m'))).toEqual(first);
+    });
+
+    it('a CONFLICT message and stack carry no key id, the stored one or the offered one (T-1216)', async () => {
+      const port = make();
+      await port.put(input(id('n'), { keyId: 'key-STORED-91' }), 'put-key-0014');
+      const e = await port.put(input(id('n'), { keyId: 'key-OFFERED-77' }), 'put-key-0014').catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(DocumentStoreError);
+      expect((e as DocumentStoreError).code).toBe('CONFLICT');
+      const text = `${(e as Error).message} ${(e as Error).stack ?? ''}`;
+      expect(text).not.toContain('key-STORED-91');
+      expect(text).not.toContain('key-OFFERED-77');
     });
 
     it('answers NOT_FOUND for get and head of an unknown id', async () => {

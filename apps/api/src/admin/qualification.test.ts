@@ -16,6 +16,7 @@ import { RecipientProfileService } from '../identity/recipient-profile.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { Secret } from '@zuz/domain';
 import { randomBytes } from 'node:crypto';
+import { EVIDENCE_FLAG } from '../identity/evidence.ts';
 
 let db: TestDatabase;
 let app: App;
@@ -30,7 +31,7 @@ const REF = 'ref_a1b2c3d4';
 const tokens: Record<string, string> = {};
 const offTokens: Record<string, string> = {};
 const ids: Record<string, string> = {};
-const who = ['noa', 'ben', 'cal', 'dov', 'eli', 'fay', 'gil', 'hod', 'ivy', 'jon', 'kai', 'lia'] as const;
+const who = ['noa', 'ben', 'cal', 'dov', 'eli', 'fay', 'gil', 'hod', 'ivy', 'jon', 'kai', 'lia', 'max'] as const;
 let staffCompliance: string;
 let staffSupport: string;
 
@@ -437,5 +438,124 @@ describe('T-1103: append-only, locked, and not logged', () => {
     ];
     const text = out.join('\n') + JSON.stringify(bodies.filter((b) => b.status !== 200).map((b) => b.body));
     for (const bit of ['SECRETNOTE', 'SECRETREF', 'Jerusalem']) expect(text).not.toContain(bit);
+  });
+});
+
+// T-1218: a verified decision names an uploaded evidence document (owner decision O5). Fixture bytes only.
+describe('T-1218: a verified decision names an uploaded evidence document', () => {
+  let appEv: App;
+  const png = () => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(64)]);
+  const DOC_RE = /^doc_[a-z]{26}$/;
+  const ev: Record<string, { id: string; token: string }> = {};
+  const send = (target: App, token: string | undefined, method: string, url: string, body?: unknown, headers: Record<string, string> = {}) =>
+    dispatch(target, { method, url: `/v1${url}`, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, rawBody: body === undefined ? '' : JSON.stringify(body), now: T0 });
+  const evMember = async (w: string): Promise<{ id: string; token: string }> => {
+    const id = uuidv7(T0);
+    await db.query(`insert into identity.user_account (party_id, phone_index, phone_sealed, status, created_at) values ($1, $2, $3, 'active', $4)`, [id, randomBytes(32), randomBytes(16), T0]);
+    const token = (await appEv.services.tokens.issue({ partyId: id, deviceId: `phone-${w}`, roles: ['member'] })).accessToken;
+    ev[w] = { id, token };
+    expect((await send(appEv, token, 'PATCH', '/me/recipient-profile', { category: 'yeshiva_student', program: 'Mir', israelConnection: 'x' })).status).toBe(200);
+    expect((await send(appEv, token, 'POST', '/me/qualification/request')).status).toBe(200);
+    return ev[w]!;
+  };
+  const upload = async (w: string): Promise<string> => {
+    const r = await send(appEv, ev[w]!.token, 'POST', '/me/qualification/evidence', { contentType: 'image/png', base64: png().toString('base64') }, { 'idempotency-key': `ev-${randomBytes(8).toString('hex')}` });
+    expect(r.status).toBe(201);
+    return (r.body as { documentId: string }).documentId;
+  };
+  const decideEv = (w: string, body: unknown) => send(appEv, staffCompliance, 'POST', `/admin/qualifications/${ev[w]!.id}/decisions`, body);
+  const state = async (w: string) => ({
+    cur: (await rows('select status, evidence_ref, evidence_document_id from identity.qualification where party_id = $1', [ev[w]!.id]))[0],
+    hist: await rows('select revision, status, evidence_ref, evidence_document_id from identity.qualification_history where party_id = $1 order by revision', [ev[w]!.id]),
+  });
+
+  it('setup: an app with the evidence flag on', async () => {
+    const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+    const jwk = { ...(await exportJWK(keys.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
+    appEv = createApp({
+      db, pii, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0, staffJwks: [jwk],
+      flags: new StaticFlags(undefined, { 'phase1.qualification': true, 'phase1.recipientProfile': true, [EVIDENCE_FLAG]: true }), qualificationBases: BASES, documentKek: new Secret(randomBytes(32).toString('base64')),
+    });
+    expect(appEv).toBeDefined();
+  }, 60_000);
+
+  it("a verified decision with the member's own current document is recorded in the row, the history and the audit entry (an id, never content)", async () => {
+    const m = await evMember('ada');
+    const doc = await upload('ada');
+    expect(doc).toMatch(DOC_RE);
+    const r = await decideEv('ada', { status: 'verified', basis: 'test_basis_a', evidenceDocumentId: doc });
+    expect(r.status).toBe(200);
+    const st = await state('ada');
+    expect(st.cur).toMatchObject({ status: 'verified', evidence_ref: null, evidence_document_id: doc });
+    expect(st.hist.map((h) => [h.status, h.evidence_document_id])).toEqual([['pending', null], ['verified', doc]]);
+    const a = (await auditRows()).filter((x) => x.subject === m.id);
+    expect(a).toHaveLength(1);
+    expect(a[0]!.payload).toMatchObject({ status: 'verified', evidenceDocumentId: doc });
+  });
+
+  it('evidenceRef is optional beside it and, when sent, still passes the pointer screen', async () => {
+    await evMember('bo');
+    const doc = await upload('bo');
+    const bad = await decideEv('bo', { status: 'verified', basis: 'test_basis_a', evidenceDocumentId: doc, evidenceRef: 'ID123456789012' });
+    expect(bad).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'evidenceRef' } });
+    expect((await state('bo')).cur).toMatchObject({ status: 'pending' });
+    expect((await decideEv('bo', { status: 'verified', basis: 'test_basis_a', evidenceDocumentId: doc, evidenceRef: REF })).status).toBe(200);
+    expect((await state('bo')).cur).toMatchObject({ evidence_ref: REF, evidence_document_id: doc });
+  });
+
+  it('a verified decision needs a document: evidenceRef alone, or none, answers 422 field evidenceDocumentId and writes nothing', async () => {
+    await evMember('cy');
+    for (const body of [verifiedBody, { status: 'verified', basis: 'test_basis_a' }]) {
+      expect(await decideEv('cy', body)).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'evidenceDocumentId' } });
+    }
+    const st = await state('cy');
+    expect(st.cur).toMatchObject({ status: 'pending' });
+    expect(st.hist).toHaveLength(1);
+  });
+
+  it("another member's document, an unknown id and a malformed id answer 422 field evidenceDocumentId and write nothing", async () => {
+    await evMember('dee');
+    await evMember('eve');
+    const theirs = await upload('eve');
+    const before = (await auditRows()).length;
+    for (const id of [theirs, `doc_${'z'.repeat(26)}`, 'not-a-document', 42]) {
+      expect(await decideEv('dee', { status: 'verified', basis: 'test_basis_a', evidenceDocumentId: id })).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'evidenceDocumentId' } });
+    }
+    const st = await state('dee');
+    expect(st.cur).toMatchObject({ status: 'pending', evidence_document_id: null });
+    expect(st.hist).toHaveLength(1);
+    expect((await auditRows()).length).toBe(before);
+  });
+
+  it('a document from an earlier revision answers 422; one uploaded at the current pending revision is accepted', async () => {
+    await evMember('fin');
+    const old = await upload('fin');
+    expect((await decideEv('fin', { status: 'needs_more', reasonCode: 'evidence_missing', note: 'more please' })).status).toBe(200);
+    expect((await send(appEv, ev.fin!.token, 'POST', '/me/qualification/request')).status).toBe(200);
+    expect(await decideEv('fin', { status: 'verified', basis: 'test_basis_a', evidenceDocumentId: old })).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'evidenceDocumentId' } });
+    expect((await state('fin')).cur).toMatchObject({ status: 'pending', evidence_document_id: null });
+    const fresh = await upload('fin');
+    expect((await decideEv('fin', { status: 'verified', basis: 'test_basis_a', evidenceDocumentId: fresh })).status).toBe(200);
+    expect((await state('fin')).cur).toMatchObject({ status: 'verified', evidence_document_id: fresh });
+  });
+
+  it('rejected and needs_more never carry a document id', async () => {
+    await evMember('gus');
+    const doc = await upload('gus');
+    for (const status of ['rejected', 'needs_more']) {
+      expect(await decideEv('gus', { status, reasonCode: 'other', note: 'no', evidenceDocumentId: doc })).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'evidenceDocumentId' } });
+    }
+    expect((await state('gus')).cur).toMatchObject({ status: 'pending' });
+  });
+
+  it('with the evidence flag off, T-1103 is unchanged: evidenceRef is required and a body with evidenceDocumentId is refused', async () => {
+    await ask('max', at(700));
+    const doc = `doc_${'a'.repeat(26)}`;
+    expect(await decide('max', { ...verifiedBody, evidenceDocumentId: doc })).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'evidenceDocumentId' } });
+    expect(await decide('max', { status: 'verified', basis: 'test_basis_a', evidenceDocumentId: doc })).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'evidenceDocumentId' } });
+    expect(await decide('max', { status: 'verified', basis: 'test_basis_a' })).toMatchObject({ status: 422, body: { field: 'evidenceRef' } });
+    expect((await cur('max'))[0]).toMatchObject({ status: 'pending', evidence_document_id: null });
+    expect((await decide('max', verifiedBody, at(701))).status).toBe(200);
+    expect((await cur('max'))[0]).toMatchObject({ status: 'verified', evidence_ref: REF, evidence_document_id: null });
   });
 });

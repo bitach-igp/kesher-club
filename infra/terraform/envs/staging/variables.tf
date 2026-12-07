@@ -118,3 +118,16 @@ variable "markets" {
     error_message = "markets must contain \"il\" and may only name \"il\" and \"us\"."
   }
 }
+
+# T-1214: the Android half of the passkey origins. Each entry is the base64url SHA-256 of a signing certificate (43 characters, no padding)
+# and becomes one android:apk-key-hash: origin beside https://<domain>.
+variable "auth_android_apk_key_hashes" {
+  description = "Signing-certificate hashes (43 base64url characters each) whose Android apps may complete a passkey ceremony; each becomes one android:apk-key-hash: entry in AUTH_ORIGINS. The default [] means Android cannot complete a passkey yet (only the https origin is allowed); iOS is not affected. Entries must be distinct."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for h in var.auth_android_apk_key_hashes : can(regex("^[A-Za-z0-9_-]{43}$", h))]) && length(distinct(var.auth_android_apk_key_hashes)) == length(var.auth_android_apk_key_hashes)
+    error_message = "auth_android_apk_key_hashes entries must be 43 base64url characters (A-Z, a-z, 0-9, - and _) and distinct."
+  }
+}
