@@ -33,7 +33,7 @@ env:
 jobs:
   plan:
     name: terraform plan (staging)
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     # Skips fork runs instead of failing them. Not a control (a pull request can edit this line): forks are kept out by the
     # repository's fork pull request settings, under which a fork's run gets no OIDC token and no write token.

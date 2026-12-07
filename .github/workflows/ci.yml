@@ -135,9 +135,11 @@ jobs:
             exit 1
           fi
           echo "${ATLAS_SHA256}  ${bin}" | sha256sum -c -
-          install -m 0755 "$bin" /usr/local/bin/atlas
+          # Under the job's own temp dir, not /usr/local/bin: a self-hosted runner user cannot write there (T-1203).
+          install -D -m 0755 "$bin" "$RUNNER_TEMP/bin/atlas"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           rm "$bin" "${bin}.sha256"
-          atlas version
+          "$RUNNER_TEMP/bin/atlas" version
       - name: Roles
         run: psql "$TEST_PG_URL" -v ON_ERROR_STOP=1 -f db/roles.sql
       - name: Apply every migration
@@ -198,7 +200,7 @@ jobs:
 
   tfsec:
     name: tfsec (infra/terraform)
-    runs-on: ${{ vars.CI_RUNS_ON && fromJSON('["self-hosted","linux","x64","zuz-serial"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -217,7 +219,8 @@ jobs:
           expected="$(grep -E ' \*?tfsec-linux-amd64$' tfsec_checksums.txt | awk '{print $1}')"
           test -n "$expected"
           echo "${expected}  tfsec-linux-amd64" | sha256sum -c -
-          install -m 0755 tfsec-linux-amd64 /usr/local/bin/tfsec
+          install -D -m 0755 tfsec-linux-amd64 "$RUNNER_TEMP/bin/tfsec"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           rm tfsec-linux-amd64 tfsec_checksums.txt
       - run: tfsec infra/terraform
 
