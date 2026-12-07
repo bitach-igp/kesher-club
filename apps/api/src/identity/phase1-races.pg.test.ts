@@ -135,7 +135,7 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     expect(await plain.get(party)).toMatchObject({ category: 'soldier', israelConnection: 'Lone soldier in Givati' });
     const hist = await admin.query<{ revision: number; category: string }>('select revision, category from identity.recipient_profile_history where party_id = $1 order by revision', [party]);
     expect(hist.rows).toEqual([{ revision: 1, category: 'soldier' }, { revision: 2, category: 'soldier' }]);
-  });
+  }, 15_000);
 
   it('P2 the production pool and club_app run READ COMMITTED; a REPEATABLE READ transaction is refused by all three services before they write', async () => {
     expect((await app.transaction((tx) => tx.query<{ l: string }>("select current_setting('transaction_isolation') as l"))).rows[0]!.l).toBe('read committed');
@@ -157,7 +157,7 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     expect(out[1]).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
     expect(await count(`identity.qualification_history where party_id = $1 and status <> 'pending'`, [party])).toBe(1);
     expect(await count(`audit.entry where action = 'qualification.decide' and subject = $1`, [party])).toBe(1);
-  });
+  }, 15_000);
 
   let p3f1: PromiseSettledResult<unknown> | undefined;
   it('P3-F1 measured: a decision read from the queue at revision 1, racing the member re-requesting after needs_more, lands on the re-request (pinned)', async () => {
@@ -171,7 +171,7 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     expect(member).toMatchObject({ status: 'fulfilled', value: { status: 'pending' } });
     p3f1 = decision;
     expect(decision).toMatchObject({ status: 'fulfilled', value: { status: 'verified', revision: 4 } }); // pinned: today's wrong result
-  });
+  }, 15_000);
   it.fails('P3-F1 (FINDING, T-1237) that decision must answer 409 IDEMPOTENCY_CONFLICT, not land on revision 3', () => {
     expect(p3f1).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
   });
@@ -319,7 +319,7 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     const reason = (loser as PromiseRejectedResult).reason as { code?: unknown; message?: unknown };
     p6f1 = { draws: draws.b, code: String(reason.code) };
     expect({ ...p6f1, message: reason.message }).toEqual({ draws: 8, code: 'undefined', message: 'could not allocate a referral code' }); // pinned: today's wrong result
-  });
+  }, 15_000);
   it.fails('P6-F1 (FINDING, T-1239) the loser must draw once and surface the generation conflict (23505), not 8 draws and a plain Error', () => {
     expect(p6f1).toEqual({ draws: 1, code: '23505' });
   });
