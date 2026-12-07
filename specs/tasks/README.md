@@ -20,6 +20,7 @@
 | [T-0016](T-0016.md) | SETUP | Simulators boot under Node strip-only type stripping (no parameter properties in runtime packages) | — | 9 |
 | [T-0017](T-0017.md) | SETUP | api, worker and adapters load under Node strip-only type stripping (after T-0016) | — | 9 |
 | [T-0018](T-0018.md) | SETUP | erasableSyntaxOnly from tsconfig.base.json for every package (after T-0017) | — | 9 |
+| [T-0019](T-0019.md) | SETUP | Boundary plumbing: the four modules that create IAM roles take an optional permissions boundary, and the preview root passes staging's (part 4a of 4 of T-0076; after T-0076) | — | 16 deploy |
 | [T-0020](T-0020.md) | SETUP | Postgres driver binding and the process config | — | 9 |
 | [T-0021](T-0021.md) | SETUP | The API runs as a process | — | 9 |
 | [T-0022](T-0022.md) | SETUP | The worker runs every sweep on its cycle | — | 9 |
@@ -39,6 +40,7 @@
 | [T-0036](T-0036.md) | SETUP | The mobile layout tests warm their module graph, so CI's first test does not time out | REQ-AUTH-001 | 12 |
 | [T-0037](T-0037.md) | SETUP | The README says where the project stands; the six ADR drafts are recorded as accepted | — | 12 |
 | [T-0038](T-0038.md) | SETUP | The AuthPort contract measures OTP expiry on the port's own clock, not the wall clock | REQ-AUTH-001 | 15 |
+| [T-0039](T-0039.md) | SETUP | Staging's `zuz-deploy` cannot widen its own reach: a permissions boundary on every zuz-* role it creates or changes, and no edits to itself, the boundary or `zuz-deploy-record` (part 4b of 4 of T-0076; after T-0089, T-0019) | — | 16 deploy |
 | [T-0040](T-0040.md) | SETUP | Per-port provider binding: PROVIDER_<PORT> picks sim or an adapter, PROVIDER_MODE_DEFAULT may be sandbox | — | 16 deploy |
 | [T-0041](T-0041.md) | SETUP | Bind the Stripe (funding, billing) and notification adapters (Twilio, Postmark, Expo push) by config | — | 16 deploy · RESCOPED by ADR-019 |
 | [T-0042](T-0042.md) | SETUP | Bind the marketplace (Airalo, Cover Genius) and identity (WorkOS, Apple, Google) adapters by config | — | 16 deploy |
@@ -74,28 +76,28 @@
 | [T-0062](T-0062.md) | BIL | The app shows the terms at sign-up and re-accept, and links them from settings | — | 16 deploy |
 | [T-0073](T-0073.md) | SETUP | Re-record the committed screenshots after the navy and sky redesign | — | 16 deploy |
 | [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy · built (branch `claude/t-0074-oidc-subject`, PR pending) |
-| [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
-| [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
 | [T-0075](T-0075.md) | SETUP | Release and preview ECR repositories as one module: `zuz/*` for releases, `zuz-preview/*` for pull requests, each pushable only by the role it names (part 1 of 4 of T-0075, rescoped 2026-12-07; after T-0070) | — | 16 deploy |
-| [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
+| [T-0076](T-0076.md) | SETUP | A staging-deploy-only OIDC role: only deploy.yml on environment:staging may reach the deploy record role; the non-prod role loses the staging deploy (part 1 of 4 of T-0076, rescoped 2026-12-07; after T-0070, T-0074) | — | 16 deploy |
 | [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline · built (branch `claude/t-0077-id-org-probes`, merged #536) |
 | [T-0078](T-0078.md) | SETUP | Shared-account roles for the AWS prod pipeline: the prod CI role stops trusting GitHub, and a handoff role may only start the pipeline (split from T-0096; after T-0074, T-0094, T-0096) | — | 17 pipeline |
 | [T-0079](T-0079.md) | SETUP | GitHub side of the release chain: staging deploys and smokes on every release, then hands the tag to the AWS prod pipeline; no prod path left in GitHub (split from T-0096; after T-0078, T-0082, T-0096) | — | 17 pipeline |
 | [T-0080](T-0080.md) | SETUP | Push-to-main audit: an issue for every commit on main that did not arrive through a reviewed pull request (early warning only) (split from T-0098; after T-0098) | — | 17 pipeline |
 | [T-0081](T-0081.md) | SETUP | Prod pipeline root: artifact store, deploy parameters, GitHub read token and the named approvers, each scoped by resource policy (split from T-0096) | — | 17 pipeline · built (branch `claude/t-0081-prod-pipeline-base`, merged #522) |
-| [T-0082](T-0082.md) | SETUP | Prod gate scripts embedded in the pipeline, not read from the release: verify, commit provenance and soak (split from T-0096; after T-0076) | — | 17 pipeline |
+| [T-0082](T-0082.md) | SETUP | Prod gate scripts embedded in the pipeline, not read from the release: verify, commit provenance and soak (split from T-0096; after T-0076, T-0089, T-0019, T-0039, T-0090) | — | 17 pipeline |
 | [T-0083](T-0083.md) | SETUP | Audit every IAM principal in the shared prod account for reach into the prod pipeline (split from T-0096; after T-0085) | — | 17 pipeline |
 | [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline · built (branch `claude/t-0084-prod-pipeline-iam`, merged #525) |
 | [T-0085](T-0085.md) | SETUP | Prod pipeline guard: an explicit deny on the pipeline's resources for every other principal in the shared prod account, prod's deploy role included (split from T-0096; after T-0081, T-0095) | — | 17 pipeline |
 | [T-0086](T-0086.md) | SETUP | A pull request cannot push a release image: wire the repositories into club-shared, a release-only OIDC role pushes `zuz/*`, the non-prod role pushes only `zuz-preview/*` (part 2 of 4 of T-0075; after T-0075, T-0074, T-0095) | — | 16 deploy |
 | [T-0087](T-0087.md) | SETUP | Release refuses a tag of another commit, and records each image's digest in a parameter only the release role can write (part 3 of 4 of T-0075; after T-0086, T-0095) | — | 16 deploy |
 | [T-0088](T-0088.md) | SETUP | Staging and prod deploy by digest read from the release record, never by tag (part 4 of 4 of T-0075; after T-0087, T-0095) | — | 16 deploy |
+| [T-0089](T-0089.md) | SETUP | Staging's deploy record is writable only by `zuz-deploy-record`, assumable only by the staging-deploy role; `zuz-deploy` is explicitly denied the record (part 2 of 4 of T-0076; after T-0076, T-0074) | — | 16 deploy |
+| [T-0090](T-0090.md) | SETUP | deploy.yml's staging job runs as `zuz-github-staging-deploy` and writes the record and the in-progress marker through `zuz-deploy-record` (part 3 of 4 of T-0076, built last; after T-0076, T-0089, T-0039, T-0088) | — | 16 deploy |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline · built (branch `claude/t-0092-pg-integration`) |
 | [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
 | [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline · built (branch `claude/t-0094-terraform-plan`) |
 | [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline · built (branch `claude/t-0095-release-on-merge`, PR pending); the repository variable `AWS_REGION` is a person's |
-| [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0086, T-0087, T-0088, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
+| [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0086, T-0087, T-0088, T-0076, T-0089, T-0019, T-0039, T-0090, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
 | [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline · built (branch `claude/t-0097-card-graph`) |
 | [T-0098](T-0098.md) | SETUP | Autopilot v2: review verdict posted as a status record, procedural REST merge gate, three lanes, per-card logs, a bot identity (after T-0091..T-0097, T-0078, T-0079) | — | 17 pipeline |
 | [T-0099](T-0099.md) | SETUP | Port the ledger, billing and addons probes of the desktop handoff results into the real-Postgres suite (split from T-0092; after T-0092) | — | 17 pipeline · built (branch `claude/t-0099-db-probes`, merged #535) |
@@ -621,6 +623,7 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1199](T-1199.md) | AUTH | `apply` (approve, change to staff, accept outside a transaction) re-checks removal before the role stays written; first-accept `settle` removal test (from the #532 review) | REQ-AUTH-008, REQ-INS-020 | later · built, merged #538 (security) |
 | [T-1200](T-1200.md) | FX | Tighten two T-1193 tests: after-fill same-key call counts conversion ids; contract pins quote lifetime to `quoteTtlMs` (from the #533 review) | REQ-FX-006 | later · BUILT (merged #539) |
 | [T-1201](T-1201.md) | OPS | tfsec in CI scans the Terraform modules and envs, not only `versions.tf` (after T-0093; from the #522/#525 CI runs) | — | later · SCOPED, build-ready after T-0093 (#526) |
+| [T-1203](T-1203.md) | OPS | Run GitHub Actions on a self-hosted runner when `CI_RUNS_ON` is set (jobs that mint OIDC tokens or touch prod stay hosted), bootstrap script with cleanup hooks and owner steps | — | later · BUILT (PR #542, fix round 2) |
 | [T-1204](T-1204.md) | ID | Race audit of T-1101, T-1103, T-1110, T-1137: two-connection probes of idempotency and ordering, findings table, a card per finding (after T-1101, T-1103, T-1110, T-1137; from the 12-06/07 reviews) | — | later · SCOPED, build-ready |
 | [T-1205](T-1205.md) | LED | Revoke PUBLIC EXECUTE on functions by default (`alter default privileges`), explicit grant list, db/it allowlist emptied, desktop apply (after T-0092) | REQ-LED-002 | later · SCOPED, build-ready (ledger/grants, reviewer-money) |
 | [T-1206](T-1206.md) | FX | A conversion voided after an unclear vendor answer opens an `fx_conversion_unclear` ops case (after T-1196) | REQ-FX-006, REQ-FX-007 | later · SCOPED, build-ready after T-1196 (money path) |

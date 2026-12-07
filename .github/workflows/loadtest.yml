@@ -28,7 +28,7 @@ jobs:
     name: k6 · JIT p99 under 300 ms
     # Skipped until staging exists and its variables are set (deploy readiness review 2026-11-05); a fork has neither.
     if: vars.STAGING_JIT_URL != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 30
     env:
       JIT_URL: ${{ vars.STAGING_JIT_URL }}
