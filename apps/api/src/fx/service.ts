@@ -164,10 +164,16 @@ export class FxService {
         if (posted) return this.settledView(await this.d.transfers.apply(existing.id, 'settle', now, { journalId: posted }));
       }
     }
+    // Under a key already in flight the only quote that may be presented is the one the key spent (T-1234); a submitted conversion that no
+    // quote carries (its claim is gone) takes none, so nothing is claimed against its reserve. Any other answers 409 before
+    // anything is claimed, voided, reserved, asked of the vendor or posted.
+    if (existing) {
+      const spent = await this.spentQuoteId(partyId, key);
+      if ((spent === undefined && existing.state === 'submitted') || (spent !== undefined && spent !== b.quoteId)) throw otherQuote(b.quoteId);
+    }
     const held = await this.quoteById(b.quoteId);
     if (!held || held.partyId !== partyId || (held.spentKey !== undefined && held.spentKey !== key)) {
-      // Unknown, another member's, or spent by another conversion: no retry can settle on it, so close it.
-      if (existing?.state === 'submitted') await this.void(existing, 'QUOTE_EXPIRED', 'quote no longer available', now);
+      // Unknown, another member's, or spent by another conversion. (Under an in-flight key this is answered above, never closed.)
       throw new DomainError('QUOTE_EXPIRED', 'This quote is no longer available; get a fresh one', { quoteId: b.quoteId });
     }
     if (now.getTime() > Date.parse(held.quote.expiresAt)) {
@@ -179,12 +185,16 @@ export class FxService {
     const alreadyReserved = existing !== undefined && (await this.journalIdOf(reserveKey(key))) !== undefined;
     const purse = (await this.d.accounts.purses(partyId)).find((p) => p.currency === q.from.currency)!;
     if (!alreadyReserved && purse.available.minor < q.from.minor) throw new DomainError('INSUFFICIENT_FUNDS', 'Not enough in the purse to convert', { available: purse.available.minor.toString(), currency: q.from.currency });
-    // Spend the quote under this key before anything moves; a conversion under another key that got there
-    // first (on this instance or another) wins it.
-    const claimed = await this.d.db.query(`update ops.fx_quote set spent_key = $2, spent_at = coalesce(spent_at, $3) where id = $1 and (spent_key is null or spent_key = $2)`, [q.quoteId, key, now]);
-    if (claimed.rowCount === 0) throw new DomainError('QUOTE_EXPIRED', 'This quote is no longer available; get a fresh one', { quoteId: q.quoteId });
+    // Spend the quote under this key before anything moves; one quote per key, and keys are global (T-1234).
+    await this.claim(partyId, q.quoteId, key, now);
 
     let t: Transfer = existing ?? (await this.d.transfers.create({ idempotencyKey: key, kind: 'fx', fromPartyId: partyId, toPartyId: partyId, amount: q.from }, now));
+    if (t.kind !== 'fx' || t.fromPartyId !== partyId) {
+      // The claim can commit before its transfer exists: `create` handed back another member's conversion, or another operation, under
+      // this key. Release the quote (it stays usable under another key) and carry on with nothing.
+      await this.d.db.query(`update ops.fx_quote set spent_key = null, spent_at = null where id = $1 and spent_key = $2`, [q.quoteId, key]);
+      throw otherQuote(q.quoteId);
+    }
     if (t.state === 'created') {
       try {
         t = await this.d.transfers.apply(t.id, 'submit', now);
@@ -305,6 +315,28 @@ export class FxService {
     if (posted) return this.d.transfers.apply(t.id, 'settle', now, { journalId: posted });
     await this.unreserve(t);
     return this.d.transfers.apply(t.id, 'fail', now, { failureCode: code, reason });
+  }
+
+  /** The quote this member's conversion under `key` spent, if any (the earliest when a defect ever left more than one). */
+  private async spentQuoteId(partyId: string, key: string): Promise<string | undefined> {
+    return (await this.d.db.query<{ id: string }>(`select id from ops.fx_quote where party_id = $1 and spent_key = $2 order by spent_at, id limit 1`, [partyId, key])).rows[0]?.id;
+  }
+
+  /**
+   * Spends the quote under the key, once per key across members: the lock is on the key alone (`ops.transfer.idempotency_key` is global),
+   * held only for this transaction. Refuses with 409 when the key already names a transfer that is not this member's conversion, or
+   * another quote of this member already carries it; a quote spent by another conversion is QUOTE_EXPIRED as before.
+   */
+  private async claim(partyId: string, quoteId: string, key: string, now: Date): Promise<void> {
+    await this.d.db.transaction(async (tx) => {
+      await tx.query(`select pg_advisory_xact_lock(hashtextextended('fx-claim:' || $1::text, 0))`, [key]);
+      const owner = (await tx.query<{ kind: string; from_party_id: string | null }>(`select kind, from_party_id from ops.transfer where idempotency_key = $1`, [key])).rows[0];
+      if (owner && (owner.kind !== 'fx' || owner.from_party_id !== partyId)) throw otherQuote(quoteId);
+      const rival = await tx.query(`select 1 from ops.fx_quote where party_id = $1 and spent_key = $2 and id <> $3 limit 1`, [partyId, key, quoteId]);
+      if (rival.rowCount > 0) throw otherQuote(quoteId);
+      const claimed = await tx.query(`update ops.fx_quote set spent_key = $2, spent_at = coalesce(spent_at, $3) where id = $1 and (spent_key is null or spent_key = $2)`, [quoteId, key, now]);
+      if (claimed.rowCount === 0) throw new DomainError('QUOTE_EXPIRED', 'This quote is no longer available; get a fresh one', { quoteId });
+    });
   }
 
   private async journalIdOf(key: string): Promise<string | undefined> {
@@ -436,6 +468,11 @@ function parse(body: unknown): { from: Money; to: Currency } {
 function view(h: HeldQuote): FxQuoteView {
   const q = h.quote;
   return { quoteId: q.quoteId, from: toWire(q.from), total: toWire(q.total), markup: toWire(q.markup), markupBps: Number(q.markupBps), rate: rateString(q.rateScaled), rateVersion: h.rateVersion, quotedAt: h.quotedAt, expiresAt: q.expiresAt };
+}
+
+/** The key already names a conversion of another quote, or another operation (T-1234). */
+function otherQuote(quoteId: string): DomainError {
+  return new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names a conversion of another quote', { quoteId });
 }
 
 /** A replay of a conversion that already failed answers as the first attempt did. */

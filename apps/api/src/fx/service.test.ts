@@ -17,7 +17,7 @@ import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { runLoad } from '../wallet/loads.ts';
-import { FxService, rateString, settleKey, STALE_CONVERSION_MS, type FxConversionView, type FxQuoteView } from './service.ts';
+import { FxService, rateString, reserveKey, settleKey, STALE_CONVERSION_MS, type FxConversionView, type FxQuoteView } from './service.ts';
 
 let db: TestDatabase;
 let app: App;
@@ -783,5 +783,285 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
     await expect(db.asRole('club_app', (c) => c.query(`insert into ops.fx_hedge_attempt (id, transfer_id, attempt, provider, created_at) values ($1, $2, 3, 'prov-a', now())`, [uuidv7(t0), transfer.id]))).rejects.toMatchObject({ code: '23514' });
     await expect(db.asRole('club_app', (c) => c.query(`update ops.fx_hedge_attempt set provider = 'x' where id = $1`, [id]))).rejects.toMatchObject({ code: '42501' });
     await expect(db.asRole('club_app', (c) => c.query(`delete from ops.fx_hedge_attempt where id = $1`, [id]))).rejects.toMatchObject({ code: '42501' });
+  });
+});
+
+describe('T-1234: one quote per conversion key', () => {
+  const t0 = new Date(NOW.getTime() + 6 * 86_400_000);
+  const at = (ms: number) => new Date(t0.getTime() + ms);
+  const usd = (minor: string) => ({ from: { minor, currency: 'USD' }, to: 'ILS' });
+  type Port = { mode: 'ok' | 'outage' | 'reject'; converts: number; quote: FxPort['quote']; convert: FxPort['convert'] };
+  let m1 = '';
+  let m2 = '';
+  let svc: FxService;
+  let port: Port;
+
+  const fund = async (id: string) => {
+    const s = app.services;
+    await s.accounts.provisionMember(id);
+    await s.ledger.post({
+      idempotencyKey: `fund:t1234:${id}`,
+      kind: 'load',
+      postings: [
+        { accountId: await s.accounts.systemAccount('partner_settlement', 'USD'), currency: 'USD', amountMinor: 100_000_000n },
+        { accountId: await s.accounts.memberAccount(id, 'wallet', 'USD'), currency: 'USD', amountMinor: -100_000_000n },
+      ],
+    });
+  };
+  const avail = async (id: string, currency: 'USD' | 'ILS') => (await app.services.accounts.purses(id)).find((p) => p.currency === currency)!.available.minor;
+  /** Sum of the member's postings on one account type; the reserve leaves `pending` at minus the amount held. */
+  const posted = async (id: string, type: string, currency: string) => BigInt((await db.query<{ b: string }>(`select coalesce(sum(p.amount_minor), 0)::text as b from ledger.posting p join ledger.account a on a.id = p.account_id where a.owner_party_id = $1 and a.type = $2 and a.currency = $3`, [id, type, currency])).rows[0]!.b);
+  const count = async (key: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [key])).rows[0]!.n;
+  const spentKey = async (quoteId: string) => (await db.query<{ spent_key: string | null }>(`select spent_key from ops.fx_quote where id = $1`, [quoteId])).rows[0]!.spent_key;
+  const spentBy = async (key: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ops.fx_quote where spent_key = $1`, [key])).rows[0]!.n;
+  const transfersUnder = async (key: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ops.transfer where idempotency_key = $1`, [key])).rows[0]!.n;
+  const conflict = (quoteId?: string) => ({ code: 'IDEMPOTENCY_CONFLICT', ...(quoteId ? { extra: { quoteId } } : {}) });
+
+  /** One-shot gates on `transfers.create`: the matching conversion stops after its claim and before the transfer exists. */
+  const gates = new Map<string, { hit: () => void; gate: Promise<void> }>();
+  const hold = (party: string, key: string) => {
+    let hit!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((r) => (hit = r));
+    const gate = new Promise<void>((r) => (release = r));
+    gates.set(`${party}:${key}`, { hit, gate });
+    return { reached, release };
+  };
+  let realCreate: App['services']['transfers']['create'];
+  beforeAll(async () => {
+    await holdManual(t0);
+    m1 = uuidv7(NOW);
+    m2 = uuidv7(NOW);
+    await fund(m1);
+    await fund(m2);
+    const sim = host.simulators.fx;
+    port = {
+      mode: 'ok',
+      converts: 0,
+      quote: async (input) => sim.quote(input),
+      convert: async (quoteId, key) => {
+        if (port.mode === 'outage') throw new FxError('PROVIDER_UNAVAILABLE', 'scripted outage');
+        if (port.mode === 'reject') throw new FxError('VALIDATION_FAILED', 'scripted reject');
+        port.converts += 1;
+        return sim.convert(quoteId, key);
+      },
+    };
+    const s = app.services;
+    svc = new FxService({ db, port, rates: s.rates, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, plans: s.plans, flags: s.flags });
+    realCreate = s.transfers.create.bind(s.transfers);
+    s.transfers.create = async (input, when) => {
+      const k = `${input.fromPartyId}:${input.idempotencyKey}`;
+      const g = input.kind === 'fx' ? gates.get(k) : undefined;
+      if (g) {
+        gates.delete(k);
+        g.hit();
+        await g.gate;
+      }
+      return realCreate(input, when);
+    };
+  });
+  afterAll(() => {
+    app.services.transfers.create = realCreate;
+  });
+
+  it('the mismatch: another quote under a submitted key answers 409, claims and posts nothing; its own quote settles, the other converts under a new key', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-mm-q1', t0);
+    const q2 = await svc.quote(m1, usd('2500'), 'k34-mm-q2', t0);
+    const usd0 = await avail(m1, 'USD');
+    const ils0 = await avail(m1, 'ILS');
+    port.mode = 'outage';
+    await expect(svc.convert(m1, { quoteId: q1.quoteId }, 'k34-mm', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await posted(m1, 'pending', 'USD')).toBe(-1_000n);
+    port.mode = 'ok';
+    const before = port.converts;
+    await expect(svc.convert(m1, { quoteId: q2.quoteId }, 'k34-mm', at(2_000))).rejects.toMatchObject(conflict(q2.quoteId));
+    expect(await spentKey(q2.quoteId)).toBeNull();
+    expect(await count(settleKey('k34-mm'))).toBe(0);
+    expect(port.converts).toBe(before);
+    expect(await app.services.transfers.byKey('k34-mm')).toMatchObject({ state: 'submitted', amount: money(1_000n, 'USD') });
+    expect(await posted(m1, 'pending', 'USD')).toBe(-1_000n);
+    // Its own quote goes on at its own amounts.
+    expect(await svc.convert(m1, { quoteId: q1.quoteId }, 'k34-mm', at(3_000))).toMatchObject({ quoteId: q1.quoteId, status: 'settled' });
+    expect(await avail(m1, 'USD')).toBe(usd0 - 1_000n);
+    expect(await avail(m1, 'ILS')).toBe(ils0 + BigInt(q1.total.minor));
+    expect(await posted(m1, 'pending', 'USD')).toBe(0n);
+    expect(await count(settleKey('k34-mm'))).toBe(1);
+    // The other quote was never spent: it converts under a new key at its own amounts.
+    expect(await svc.convert(m1, { quoteId: q2.quoteId }, 'k34-mm-2', at(4_000))).toMatchObject({ quoteId: q2.quoteId, status: 'settled' });
+    expect(await avail(m1, 'USD')).toBe(usd0 - 3_500n);
+    expect(await avail(m1, 'ILS')).toBe(ils0 + BigInt(q1.total.minor) + BigInt(q2.total.minor));
+  });
+
+  it('the race: two first attempts under one key with two quotes; the second answers 409, the first settles at its own amounts', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-race-q1', t0);
+    const q2 = await svc.quote(m1, usd('2500'), 'k34-race-q2', t0);
+    const usd0 = await avail(m1, 'USD');
+    const g = hold(m1, 'k34-race');
+    const converts0 = port.converts;
+    const a = svc.convert(m1, { quoteId: q1.quoteId }, 'k34-race', at(1_000));
+    await g.reached;
+    await expect(svc.convert(m1, { quoteId: q2.quoteId }, 'k34-race', at(1_000))).rejects.toMatchObject(conflict(q2.quoteId));
+    g.release();
+    expect(await a).toMatchObject({ quoteId: q1.quoteId, status: 'settled' });
+    expect(await spentBy('k34-race')).toBe(1);
+    expect(await spentKey(q1.quoteId)).toBe('k34-race');
+    expect(await spentKey(q2.quoteId)).toBeNull();
+    expect(await transfersUnder('k34-race')).toBe(1);
+    expect(await count(reserveKey('k34-race'))).toBe(1);
+    expect(await count(settleKey('k34-race'))).toBe(1);
+    expect(port.converts).toBe(converts0 + 1);
+    expect(await avail(m1, 'USD')).toBe(usd0 - 1_000n);
+    expect((await app.services.transfers.byKey('k34-race'))!.amount).toEqual(money(1_000n, 'USD'));
+  });
+
+  it('a wrong quote id under a submitted key (unknown, another member\'s, spent by another key) answers 409 and keeps the reserve; the retry goes on', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-wrong-q1', t0);
+    const other = await svc.quote(m2, usd('1000'), 'k34-wrong-other', t0);
+    const spent = await svc.quote(m1, usd('700'), 'k34-wrong-spent', t0);
+    await svc.convert(m1, { quoteId: spent.quoteId }, 'k34-wrong-spender', at(500));
+    port.mode = 'outage';
+    await expect(svc.convert(m1, { quoteId: q1.quoteId }, 'k34-wrong', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    port.mode = 'ok';
+    const converts1 = port.converts;
+    for (const id of ['cq_nope', other.quoteId, spent.quoteId]) {
+      await expect(svc.convert(m1, { quoteId: id }, 'k34-wrong', at(2_000))).rejects.toMatchObject(conflict(id));
+    }
+    expect(await app.services.transfers.byKey('k34-wrong')).toMatchObject({ state: 'submitted' });
+    expect(await count('k34-wrong:unreserve')).toBe(0);
+    expect(await posted(m1, 'pending', 'USD')).toBe(-1_000n);
+    expect(await spentKey(other.quoteId)).toBeNull();
+    expect(await spentKey(spent.quoteId)).toBe('k34-wrong-spender');
+    expect(port.converts).toBe(converts1);
+    expect(await svc.convert(m1, { quoteId: q1.quoteId }, 'k34-wrong', at(3_000))).toMatchObject({ status: 'settled' });
+  });
+
+  it('a submitted transfer under the key with no quote carrying it: any presented quote answers 409; nothing is claimed, voided, reserved, asked or posted', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-nospent-q1', t0);
+    port.mode = 'outage';
+    await expect(svc.convert(m1, { quoteId: q1.quoteId }, 'k34-nospent', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    port.mode = 'ok';
+    // The key's claim is gone (set up directly): the transfer is submitted and reserved, but no quote carries the key.
+    await db.query(`update ops.fx_quote set spent_key = null, spent_at = null where id = $1`, [q1.quoteId]);
+    const own = await svc.quote(m1, usd('2500'), 'k34-nospent-q2', t0);
+    const before = port.converts;
+    const pending = await posted(m1, 'pending', 'USD');
+    for (const id of [own.quoteId, q1.quoteId, 'cq_nope']) {
+      await expect(svc.convert(m1, { quoteId: id }, 'k34-nospent', at(2_000))).rejects.toMatchObject(conflict(id));
+    }
+    expect(await spentKey(own.quoteId)).toBeNull();
+    expect(await spentKey(q1.quoteId)).toBeNull();
+    expect(await app.services.transfers.byKey('k34-nospent')).toMatchObject({ state: 'submitted', amount: money(1_000n, 'USD') });
+    expect(await count('k34-nospent:unreserve')).toBe(0);
+    expect(await count(settleKey('k34-nospent'))).toBe(0);
+    expect(await posted(m1, 'pending', 'USD')).toBe(pending);
+    expect(port.converts).toBe(before);
+  });
+
+  it('terminal replays are unchanged: a settled key answers its view and a failed key its failed replay, with the other quote unclaimed', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-term-q1', t0);
+    const q2 = await svc.quote(m1, usd('2500'), 'k34-term-q2', t0);
+    const settled = await svc.convert(m1, { quoteId: q1.quoteId }, 'k34-term-ok', at(1_000));
+    expect(await svc.convert(m1, { quoteId: q2.quoteId }, 'k34-term-ok', at(2_000))).toEqual(settled);
+    expect(await spentKey(q2.quoteId)).toBeNull();
+    port.mode = 'reject';
+    await expect(svc.convert(m1, { quoteId: q2.quoteId }, 'k34-term-bad', at(2_000))).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    port.mode = 'ok';
+    const q3 = await svc.quote(m1, usd('300'), 'k34-term-q3', t0);
+    await expect(svc.convert(m1, { quoteId: q3.quoteId }, 'k34-term-bad', at(3_000))).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await spentKey(q3.quoteId)).toBeNull();
+  });
+
+  it('two members, one key: both claim before either transfer exists; the second is refused after the first one\'s transfer, releases its quote, and moves nothing', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-two-q1', t0);
+    const q3 = await svc.quote(m2, usd('1500'), 'k34-two-q3', t0);
+    const m2usd = await avail(m2, 'USD');
+    const m2ils = await avail(m2, 'ILS');
+    const m2pending = await posted(m2, 'pending', 'USD');
+    const usd1 = await avail(m1, 'USD');
+    const g1 = hold(m1, 'k34-two');
+    const g2 = hold(m2, 'k34-two');
+    const a = svc.convert(m1, { quoteId: q1.quoteId }, 'k34-two', at(1_000));
+    await g1.reached;
+    const b = svc.convert(m2, { quoteId: q3.quoteId }, 'k34-two', at(1_000));
+    b.catch(() => undefined);
+    await g2.reached;
+    g1.release();
+    const settled = await a;
+    g2.release();
+    await expect(b).rejects.toMatchObject(conflict());
+    expect(settled).toMatchObject({ quoteId: q1.quoteId, status: 'settled' });
+    expect(await spentKey(q3.quoteId)).toBeNull();
+    expect(await transfersUnder('k34-two')).toBe(1);
+    expect(await app.services.transfers.byKey('k34-two')).toMatchObject({ fromPartyId: m1, state: 'settled' });
+    expect(await avail(m1, 'USD')).toBe(usd1 - 1_000n);
+    expect(await avail(m2, 'USD')).toBe(m2usd);
+    expect(await avail(m2, 'ILS')).toBe(m2ils);
+    expect(await posted(m2, 'pending', 'USD')).toBe(m2pending);
+    expect(await count(settleKey('k34-two'))).toBe(1);
+    expect(await svc.convert(m2, { quoteId: q3.quoteId }, 'k34-two-2', at(2_000))).toMatchObject({ quoteId: q3.quoteId, status: 'settled' });
+    expect(await avail(m2, 'USD')).toBe(m2usd - 1_500n);
+  });
+
+  it('two members, one key: the first one\'s transfer already exists at the second\'s claim; 409 at the claim and the quote is not spent', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-claim-q1', t0);
+    const q3 = await svc.quote(m2, usd('1500'), 'k34-claim-q3', t0);
+    port.mode = 'outage';
+    await expect(svc.convert(m1, { quoteId: q1.quoteId }, 'k34-claim', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    port.mode = 'ok';
+    // The second request read the key before the transfer was there: its own `byKey` sees nothing, the claim's check sees the row.
+    const transfers = app.services.transfers;
+    const realByKey = transfers.byKey.bind(transfers);
+    let first = true;
+    transfers.byKey = async (k) => {
+      if (first && k === 'k34-claim') {
+        first = false;
+        return undefined;
+      }
+      return realByKey(k);
+    };
+    try {
+      await expect(svc.convert(m2, { quoteId: q3.quoteId }, 'k34-claim', at(2_000))).rejects.toMatchObject(conflict());
+    } finally {
+      transfers.byKey = realByKey;
+    }
+    expect(await spentKey(q3.quoteId)).toBeNull();
+    expect(await transfersUnder('k34-claim')).toBe(1);
+  });
+
+  it('a non-FX transfer created under the key after the claim: released, 409, nothing reserved, asked or posted', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-p2p-q1', t0);
+    const usd0 = await avail(m1, 'USD');
+    const ils0 = await avail(m1, 'ILS');
+    const g = hold(m1, 'k34-p2p');
+    const before = port.converts;
+    const a = svc.convert(m1, { quoteId: q1.quoteId }, 'k34-p2p', at(1_000));
+    a.catch(() => undefined);
+    await g.reached;
+    const p2p = await app.services.transfers.create({ idempotencyKey: 'k34-p2p', kind: 'p2p', fromPartyId: m1, toPartyId: m2, amount: money(1_000n, 'USD') }, at(1_000));
+    g.release();
+    await expect(a).rejects.toMatchObject(conflict());
+    expect(await spentKey(q1.quoteId)).toBeNull();
+    expect(await count(reserveKey('k34-p2p'))).toBe(0);
+    expect(await count(settleKey('k34-p2p'))).toBe(0);
+    expect(port.converts).toBe(before);
+    expect(await app.services.transfers.byKey('k34-p2p')).toMatchObject({ id: p2p.id, kind: 'p2p', state: 'created' });
+    expect(await avail(m1, 'USD')).toBe(usd0);
+    expect(await avail(m1, 'ILS')).toBe(ils0);
+    // Created before the claim: the same 409 (already so at the owner check).
+    const q2 = await svc.quote(m1, usd('800'), 'k34-p2p-q2', t0);
+    await app.services.transfers.create({ idempotencyKey: 'k34-p2p-early', kind: 'p2p', fromPartyId: m1, toPartyId: m2, amount: money(800n, 'USD') }, at(1_000));
+    await expect(svc.convert(m1, { quoteId: q2.quoteId }, 'k34-p2p-early', at(2_000))).rejects.toMatchObject(conflict());
+    expect(await spentKey(q2.quoteId)).toBeNull();
+  });
+
+  it('the claim lock does not cross keys: a conversion held under K does not stop one under K2', async () => {
+    const q1 = await svc.quote(m1, usd('1000'), 'k34-lock-q1', t0);
+    const q2 = await svc.quote(m1, usd('900'), 'k34-lock-q2', t0);
+    const g = hold(m1, 'k34-lock-a');
+    const a = svc.convert(m1, { quoteId: q1.quoteId }, 'k34-lock-a', at(1_000));
+    await g.reached;
+    expect(await svc.convert(m1, { quoteId: q2.quoteId }, 'k34-lock-b', at(1_000))).toMatchObject({ status: 'settled' });
+    g.release();
+    expect(await a).toMatchObject({ status: 'settled' });
   });
 });
