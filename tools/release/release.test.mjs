@@ -153,3 +153,88 @@ test('the release workflow keeps pipefail and the enhanced-scanning guard on its
   assert.match(step('Attach the SBOM to the ECR image'), /-gt 0/);
   assert.match(step('Require enhanced scanning on the registry'), /get-registry-scanning-configuration/);
 });
+
+// T-0095: release on merge. The repo has no YAML dependency, so the workflow is read by indentation, as deploy-workflow.test.mjs does,
+// for exactly the layout release.yml uses.
+const releaseYml = () => fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+/** The lines under `header` (at `indent` spaces) up to the next line at that indent or shallower; comments and blanks skipped. */
+const yamlBlock = (text, header, indent) => {
+  const lines = text.split('\n');
+  const start = lines.indexOf(`${' '.repeat(indent)}${header}`);
+  assert.notEqual(start, -1, `missing ${header}`);
+  const out = [];
+  for (const l of lines.slice(start + 1)) {
+    if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
+    if (l.length - l.trimStart().length <= indent) break;
+    out.push(l);
+  }
+  return out;
+};
+/** A step's text, from its `- name:` line to the next step of the same job. */
+const releaseStep = (text, name) => {
+  const start = text.indexOf(`- name: ${name}`);
+  assert.ok(start > 0, `step "${name}" is missing`);
+  const next = text.indexOf('\n      - ', start + 1);
+  return text.slice(start, next > 0 ? next : undefined);
+};
+
+test('T-0095: release runs on every push to main except docs-only changes, and can still be started by hand', () => {
+  const on = yamlBlock(releaseYml(), 'on:', 0);
+  assert.deepEqual(on.filter((l) => /^ {2}\S/.test(l)), ['  push:', '  workflow_dispatch:']);
+  const push = yamlBlock(on.join('\n'), 'push:', 2);
+  assert.deepEqual(push.filter((l) => /^ {4}\S/.test(l)), ['    branches: [main]', '    paths-ignore:']);
+  const ignored = yamlBlock(push.join('\n'), 'paths-ignore:', 4).map((l) => l.trim().replace(/^- /, '').replace(/^"(.*)"$/, '$1'));
+  assert.deepEqual(ignored, ['specs/**', 'docs/**', 'handoff/**', 'review/**', '**/*.md']);
+  // No other trigger: not pull_request (a pull request's code never reaches the registry), not a schedule.
+  assert.doesNotMatch(on.join('\n'), /pull_request|schedule|workflow_run/);
+  assert.match(yamlBlock(on.join('\n'), 'workflow_dispatch:', 2).join('\n'), /ref:[\s\S]*required: true/);
+});
+
+test('T-0095: resolve builds github.sha on push and inputs.ref when dispatched, and still refuses a commit not on main', () => {
+  const yml = releaseYml();
+  const resolve = yamlBlock(yml, 'resolve:', 2).join('\n');
+  const REF = "${{ github.event_name == 'push' && github.sha || inputs.ref }}";
+  // The checkout and the resolution both take the one expression; no bare inputs.ref is left to be empty on push.
+  assert.equal(resolve.split(REF).length - 1, 2, 'the checkout ref and REF both use the push-or-dispatch expression');
+  assert.doesNotMatch(resolve.replaceAll(REF, ''), /inputs\.ref/);
+  const commit = releaseStep(yml, 'Resolve the ref and require it on main');
+  assert.match(commit, /REF: \$\{\{ github\.event_name == 'push' && github\.sha \|\| inputs\.ref \}\}/);
+  assert.match(commit, /git merge-base --is-ancestor "\$sha" origin\/main/);
+  assert.match(commit, /is not on main[\s\S]*exit 1/);
+  assert.match(commit, /tag=sha-\$\{sha:0:12\}/);
+  // On push the run's ref is main (the trigger allows no other branch), so the main-only check holds for both events.
+  assert.match(releaseStep(yml, 'Require a run from main and the AWS variables'), /"\$GITHUB_REF" != "refs\/heads\/main"/);
+});
+
+test('T-0095: the region is the AWS_REGION repository variable, required up front, and no region is written in the file', () => {
+  const yml = releaseYml();
+  assert.doesNotMatch(yml, /\b[a-z]{2}-(?:north|south|east|west|central|northeast|southeast|northwest|southwest)-\d\b/);
+  assert.doesNotMatch(yml, /env\.AWS_REGION/);
+  assert.doesNotMatch(yml, /^env:/m);
+  const regions = [...yml.matchAll(/aws-region: (.*)$/gm)].map((m) => m[1]);
+  assert.ok(regions.length > 0);
+  for (const r of regions) assert.equal(r, '${{ vars.AWS_REGION }}');
+  const guard = releaseStep(yml, 'Require a run from main and the AWS variables');
+  assert.match(guard, /REGION: \$\{\{ vars\.AWS_REGION \}\}/);
+  assert.match(guard, /-z "\$REGION"/);
+  assert.match(guard, /AWS_REGION/);
+});
+
+test('T-0095: one release per commit at a time, never cancelled, and no commit dropped as a superseded pending run', () => {
+  const concurrency = yamlBlock(releaseYml(), 'concurrency:', 0).map((l) => l.trim());
+  assert.deepEqual(concurrency, ["group: release-${{ github.event_name == 'push' && github.sha || inputs.ref }}", 'cancel-in-progress: false']);
+  // T-0030's single `release` group kept only the newest pending run, so a burst of merges would have skipped commits.
+  assert.doesNotMatch(releaseYml(), /^ {2}group: release$/m);
+});
+
+test('T-0095: the image job serialises per resolved commit and image, so a dispatch of `main` and the push run never race to push one tag', () => {
+  const image = yamlBlock(releaseYml(), 'image:', 2).join('\n');
+  const concurrency = yamlBlock(image, 'concurrency:', 4).map((l) => l.trim());
+  assert.deepEqual(concurrency, ['group: release-${{ needs.resolve.outputs.sha }}-${{ matrix.app }}', 'cancel-in-progress: false']);
+});
+
+test('T-0095: the summary still prints the tag and exposes it as a job output', () => {
+  const yml = releaseYml();
+  assert.match(yamlBlock(yml, 'summary:', 2).join('\n'), /outputs:\n\s+tag: \$\{\{ needs\.resolve\.outputs\.tag \}\}/);
+  assert.match(releaseStep(yml, 'Print the tag for terraform apply'), /image_tag=\$\{TAG\}/);
+});

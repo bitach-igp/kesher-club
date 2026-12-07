@@ -183,6 +183,27 @@ describe('SERVICE_ROLE (T-0063)', () => {
   });
 });
 
+describe('IMAGE_TAG (T-0095)', () => {
+  it('is optional: unset, the API reports no tag', () => {
+    expect(loadApiConfig(env).IMAGE_TAG).toBeUndefined();
+    expect(loadApiConfig({ ...env, IMAGE_TAG: '' }).IMAGE_TAG).toBeUndefined();
+  });
+
+  it('takes the release tag, sha- and 12 lowercase hex characters', () => {
+    expect(loadApiConfig({ ...env, IMAGE_TAG: 'sha-0123456789ab' }).IMAGE_TAG).toBe('sha-0123456789ab');
+  });
+
+  it('refuses anything else, naming the key', () => {
+    for (const bad of ['latest', 'abc1234', 'sha-0123456789a', 'sha-0123456789abc', 'sha-0123456789AB', 'sha-0123456789ag', 'SHA-0123456789ab', ' sha-0123456789ab', 'sha-0123456789ab\n', `sha-${'0'.repeat(40)}`]) {
+      expect(thrown(() => loadApiConfig({ ...env, IMAGE_TAG: bad })).invalid.join(' '), JSON.stringify(bad)).toContain('IMAGE_TAG');
+    }
+  });
+
+  it('the worker, which Terraform gives the same environment, ignores it', () => {
+    expect(() => loadWorkerConfig({ ...env, IMAGE_TAG: 'latest' })).not.toThrow();
+  });
+});
+
 describe('CROWDED_NONPROFIT_CHAPTER_ID (T-0751)', () => {
   it('is optional with no default, in both processes, whatever the flag or provider', () => {
     expect(loadApiConfig(env).CROWDED_NONPROFIT_CHAPTER_ID).toBeUndefined();
