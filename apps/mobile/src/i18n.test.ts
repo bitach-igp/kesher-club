@@ -30,3 +30,33 @@ describe('Hebrew copy (T-0013)', () => {
   });
 });
 
+
+// T-1191 (REQ-CRD-011, TST-CRD-011): no member-visible string names the banking provider, and the wallet copy never
+// claims the wallet sheet shows Zuz (it shows the card issuer unless a dedicated BIN is bought; docs/vendors/crowded/white-label.md).
+describe('branding guard (T-1191)', () => {
+  const PROVIDER = /crowded/i;
+  const PROVIDER_DOMAIN = /crowdedfinance|crowdedme/i;
+  const strings = (['en', 'he'] as const).flatMap((lang) => (Object.entries(COPY[lang]) as [CopyKey, string][]).map(([key, text]) => ({ lang, key, text })));
+
+  it('no English or Hebrew string contains the provider name in any case, or its domain', () => {
+    expect(strings.length).toBeGreaterThan(1000);
+    expect(strings.filter((s) => PROVIDER.test(s.text) || PROVIDER_DOMAIN.test(s.text)).map((s) => `${s.lang}:${s.key}`)).toEqual([]);
+  });
+
+  it('the scan itself catches the name in any case and in a domain', () => {
+    for (const bad of ['Crowded', 'CROWDED', 'crowded', 'pay at crowdedfinance.com']) expect(PROVIDER.test(bad) || PROVIDER_DOMAIN.test(bad)).toBe(true);
+  });
+
+  it.each(['common.error.generic', 'common.error.unavailable', 'kyc.unavailable', 'pay.error.ratesUnavailable', 'profile.unavailable', 'home.unavailable'] as const)(
+    'the refusal and provider-unavailable text %s names no vendor in either language',
+    (key) => {
+      for (const lang of ['en', 'he'] as const) expect(COPY[lang][key], `${lang}:${key}`).not.toMatch(PROVIDER);
+    },
+  );
+
+  it('the add-to-wallet copy makes no "shows Zuz" claim', () => {
+    const keys = (Object.keys(COPY.en) as CopyKey[]).filter((k) => k.startsWith('card.addToWallet.') || k.startsWith('card.wallet.') || k.startsWith('card.tokens.'));
+    expect(keys.length).toBeGreaterThanOrEqual(8);
+    for (const key of keys) for (const lang of ['en', 'he'] as const) expect(COPY[lang][key], `${lang}:${key}`).not.toMatch(/zuz|זוז/i);
+  });
+});

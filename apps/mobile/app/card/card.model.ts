@@ -84,6 +84,8 @@ export function statusBanner(card: Card): { key: CopyKey; tone: 'danger' | 'info
  * reaches this screen), dimmed with a label over it while the card is frozen, not yet activated or closed.
  */
 export interface CardArt {
+  /** T-1191: the brand on the card face is always Zuz; there is no field for the issuing bank's name. */
+  brand: 'Zuz';
   state: Card['status'];
   typeKey: CopyKey;
   masked: string;
@@ -91,7 +93,7 @@ export interface CardArt {
   overlayKey?: CopyKey;
 }
 export function cardArt(card: Card): CardArt {
-  const base = { state: card.status, typeKey: `card.type.${card.type}` as CopyKey, masked: `•••• ${card.last4}` };
+  const base = { brand: 'Zuz' as const, state: card.status, typeKey: `card.type.${card.type}` as CopyKey, masked: `•••• ${card.last4}` };
   if (card.status === 'frozen') return { ...base, dimmed: true, overlayKey: 'card.art.frozen' };
   if (card.status === 'inactive') return { ...base, dimmed: true, overlayKey: 'card.status.inactive' };
   if (card.status === 'closed') return { ...base, dimmed: true, overlayKey: 'card.status.closed' };
