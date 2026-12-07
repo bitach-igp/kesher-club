@@ -747,8 +747,10 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124: D24,
     // a session the person opens AFTER the removal (as a member), which the re-drive must not touch
     const later = new TokenService(app.services.identity, key, { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock: fixedClock(new Date(now.getTime() + 60_000).toISOString()) });
     await later.issue({ partyId: party, deviceId: 'phone-after-removal', roles: ['member'] });
+    // ...and one opened after the removal that still carries an institution role (the role strip kept failing): it must go
+    await later.issue({ partyId: party, deviceId: 'console-after-removal', roles: ['member', 'org_staff'] });
     const sessions = async () => app.services.identity.listSessions(party);
-    const older = (await sessions()).filter((s) => !s.revokedAt && s.deviceId !== 'phone-after-removal').length;
+    const older = (await sessions()).filter((s) => !s.revokedAt && !s.deviceId.endsWith('-after-removal')).length;
     expect(older).toBeGreaterThan(0);
 
     const STAFF = { actorId: uuidv7(NOW), actorRole: 'admin' };
@@ -756,14 +758,15 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124: D24,
     await expect(drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: '  ' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     await expect(drift.redrive({ institutionId: I, eventId: 'drift:no-such-removal', actor: STAFF, reason: 'RUN-10' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-    expect(await drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'RUN-10 re-drive after the session store recovered' })).toEqual({ outcome: 'redriven', revoked: older });
+    expect(await drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'RUN-10 re-drive after the session store recovered' })).toEqual({ outcome: 'redriven', revoked: older + 1 });
     expect(await live(who(I, 'a'))).toBe(false);
     expect((await sessions()).find((s) => s.deviceId === 'phone-after-removal')!.revokedAt).toBeUndefined();
+    expect((await sessions()).find((s) => s.deviceId === 'console-after-removal')!.revokedAt).toBeDefined();
     expect((await sessions()).filter((s) => !s.revokedAt).map((s) => s.deviceId)).toEqual(['phone-after-removal']);
     expect(await roles(who(I, 'a'))).not.toContain('org_staff');
     expect(await drift.abandoned(I)).toEqual([]);
     const rows = (await db.query<{ actor_id: string; actor_role: string; payload: Record<string, unknown> }>("select actor_id, actor_role, payload from audit.entry where action = 'institution.staff.drift_finish_redriven' and subject = $1", [party])).rows;
-    expect(rows).toEqual([{ actor_id: STAFF.actorId, actor_role: 'admin', payload: { institutionId: I, eventId, removedAt: now.toISOString(), revoked: older } }]);
+    expect(rows).toEqual([{ actor_id: STAFF.actorId, actor_role: 'admin', payload: { institutionId: I, eventId, removedAt: now.toISOString(), revoked: older + 1 } }]);
 
     const before = await auditCount();
     expect(await drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'again' })).toEqual({ outcome: 'unchanged', revoked: 0 });
@@ -799,5 +802,60 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124: D24,
     expect(await drift.redrive({ institutionId: I, eventId, actor: STAFF, reason: 'RUN-10' })).toMatchObject({ outcome: 'redriven' });
     expect(await live(who(I, 'a'))).toBe(false);
     expect(await drift.abandoned(I)).toEqual([]);
+  });
+
+  /** An institution whose staff member `a` was drift-removed an hour after their sessions opened, and whose finish was then abandoned. */
+  async function abandonedRemoval(over: Partial<ConstructorParameters<typeof StaffDeprovisioner>[0]> = {}) {
+    reset();
+    const I = await institution(['a', 'b', 'c', 'd']);
+    const party = people[who(I, 'a')]!.partyId;
+    await dir(I, 'a', false);
+    now = new Date(NOW.getTime() + 3_600_000);
+    const tokens = { revokeAll: async (p: string, r: string) => { if (p === party) throw new Error('simulated failure'); return app.services.tokens.revokeAll(p, r); } };
+    const drift = job([I], { deprovision: deprovisioner([I], { tokens, ...over }), resume: { maxAttempts: 1 } });
+    await expect(drift.run()).rejects.toBeInstanceOf(DriftCycleFailed);
+    await expect(drift.run()).rejects.toBeInstanceOf(DriftCycleFailed);
+    const eventId = (await auditRows('institution.staff.drift_finish_abandoned')).find((r) => r.subject === party)!.payload['eventId'] as string;
+    return { I, party, eventId, tokens, drift };
+  }
+
+  it('T-1117: a re-drive for a person who is active staff again revokes nothing, not even an institution-role session', async () => {
+    const { I, party, eventId } = await abandonedRemoval();
+    // re-added (org.staff is one row per party: the institution admin re-invited them, so the row is active again)
+    await db.query('update org.staff set active = true where party_id = $1', [party]);
+    const later = new TokenService(app.services.identity, key, { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock: fixedClock(new Date(now.getTime() + 60_000).toISOString()) });
+    await later.issue({ partyId: party, deviceId: 'console-new-job', roles: ['member', 'org_staff'] });
+    const live = (await app.services.identity.listSessions(party)).filter((s) => !s.revokedAt).length;
+    expect(await job([I]).redrive({ institutionId: I, eventId, actor: { actorId: uuidv7(NOW), actorRole: 'admin' }, reason: 'RUN-10' })).toEqual({ outcome: 'redriven', revoked: 0 });
+    expect((await app.services.identity.listSessions(party)).filter((s) => !s.revokedAt)).toHaveLength(live);
+    expect(await job([I]).abandoned(I)).toEqual([]);
+  });
+
+  it('T-1117: two re-drives at once run finish once: the second is refused while the first holds the claim; a stale claim is taken over', async () => {
+    const { I, party, eventId, tokens } = await abandonedRemoval();
+    const inner = deprovisioner([I], { tokens });
+    let calls = 0;
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const slow = { remove: inner.remove.bind(inner), institutions: inner.institutions.bind(inner), finish: async (...a: Parameters<typeof inner.finish>) => { calls += 1; await gate; return inner.finish(...a); } };
+    const STAFF = (n: number) => ({ institutionId: I, eventId, actor: { actorId: uuidv7(NOW), actorRole: 'admin' }, reason: `RUN-10 admin ${n}` });
+    const p = [job([I], { deprovision: slow }).redrive(STAFF(1)), job([I], { deprovision: slow }).redrive(STAFF(2))];
+    // exactly one may enter finish (it then waits on the gate), so the other settles first; if both entered, neither settles and this times out
+    const first = await Promise.race([...p.map((x) => x.then(() => 'ok', (e: unknown) => e)), new Promise((r) => setTimeout(() => r('both blocked'), 10_000))]);
+    expect(first).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    open();
+    const settled = await Promise.allSettled(p);
+    expect(settled.filter((x) => x.status === 'fulfilled').map((x) => (x as PromiseFulfilledResult<unknown>).value)).toEqual([expect.objectContaining({ outcome: 'redriven' })]);
+    expect(calls).toBe(1);
+    expect((await auditRows('institution.staff.drift_finish_redriven')).filter((r) => r.subject === party)).toHaveLength(1);
+
+    // a claim left by a re-drive that died: fresh, it blocks; 15 minutes old (database clock), it is released and the next re-drive runs
+    const second = await abandonedRemoval();
+    const kind = `deprovision_redrive:${removalKey(second.I, second.eventId)}`;
+    await db.query("insert into ops.workflow_marker (kind, subject_id, seq, value) values ($1, $2, 0, 'dead')", [kind, second.party]);
+    const req = { institutionId: second.I, eventId: second.eventId, actor: { actorId: uuidv7(NOW), actorRole: 'admin' }, reason: 'RUN-10' };
+    await expect(second.drift.redrive(req)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await db.query("update ops.workflow_marker set created_at = now() - interval '16 minutes' where kind = $1 and subject_id = $2", [kind, second.party]);
+    expect(await job([second.I]).redrive(req)).toMatchObject({ outcome: 'redriven' });
   });
 });

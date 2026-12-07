@@ -439,7 +439,8 @@ resource "aws_cloudwatch_metric_alarm" "sso_invite_accepted" {
 # ---- RUN-10: the WorkOS staff removal path (T-0790, T-0791, T-1117) ---------------------------------------------------------------
 # Nothing is emitted while auth.orgSso is off, so these cost nothing until then; missing data is quiet because no refusal is the normal state.
 # staff.drift_refused has no institution dimension: "the same institution on a second day" is read from the audit row
-# institution.staff.drift_refused (once a day per institution, by UTC day) in RUN-10, and the standing alarm pages on any two consecutive UTC days.
+# institution.staff.drift_refused (once a day per institution, by UTC day) in RUN-10. The standing alarm pages when guard_half is seen in each
+# of two consecutive trailing 24-hour periods (CloudWatch periods, not calendar days), from any institution.
 
 resource "aws_cloudwatch_metric_alarm" "staff_deprovision_refused" {
   for_each            = toset(["unknown_org", "scim_unauthorized"])
@@ -484,7 +485,7 @@ resource "aws_cloudwatch_metric_alarm" "staff_drift_guard_ticket" {
 
 resource "aws_cloudwatch_metric_alarm" "staff_drift_guard_standing" {
   alarm_name          = "${var.name}-staff-drift-guard-standing"
-  alarm_description   = "Staff drift guard standing: the drift sweep refused a mass removal (guard_half) on two consecutive UTC days; a real removal may be waiting behind the guard. Runbook RUN-10 (Staff removal)."
+  alarm_description   = "Staff drift guard standing: the drift sweep refused a mass removal (guard_half) in each of two consecutive 24-hour periods; a real removal may be waiting behind the guard. Runbook RUN-10 (Staff removal)."
   comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 2
   datapoints_to_alarm = 2

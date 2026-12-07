@@ -40,6 +40,8 @@ const SYSTEM = { actorId: '00000000-0000-7000-8000-000000000000', actorRole: 'sy
 const SOURCE = 'drift';
 /** Zuz console roles that may re-drive an abandoned removal (RUN-10). */
 export const REDRIVE_ROLES = ['admin'] as const;
+/** A re-drive claim older than this with no release belongs to a re-drive that died: the next caller may release it and claim the next seq. */
+const REDRIVE_STALE_S = 15 * 60;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The SQL twin of `removalKey`, over an audit row `a`. */
 const KEY_SQL = `(a.payload->>'institutionId') || ':' || encode(sha256(convert_to(a.payload->>'eventId', 'UTF8')), 'hex')`;
@@ -281,9 +283,10 @@ export class DirectoryDrift {
 
   /**
    * RUN-10: Zuz staff re-drive ONE abandoned drift removal (institution id and the removal's event key, `drift:{linkId}`). Runs the shared
-   * `finish` once, revoking only sessions opened before the removal, and writes `institution.staff.drift_finish_redriven` (or
-   * `..._redrive_failed` and rethrows). A finished removal answers `unchanged` and writes nothing; one the sweep is still retrying is refused.
-   * Never edits a ledger row, never deletes a marker, needs no flag (finishing a removal only takes access away).
+   * `finish` once, revoking the sessions opened before the removal and any session carrying an institution role (none if the party is
+   * active staff again), and writes `institution.staff.drift_finish_redriven` (or `..._redrive_failed` and rethrows). A finished removal
+   * answers `unchanged` and writes nothing; one the sweep is still retrying is refused, and so is a second re-drive while one runs (a
+   * write-once claim marker, first writer wins). Never edits a ledger row, never deletes a marker, needs no flag (it only takes access away).
    */
   async redrive(req: { institutionId: string; eventId: string; actor: { actorId: string; actorRole: string }; reason: string }): Promise<{ outcome: 'redriven' | 'unchanged'; revoked: number }> {
     const { institutionId, eventId, actor } = req;
@@ -300,17 +303,41 @@ export class DirectoryDrift {
     const key = removalKey(institutionId, eventId);
     if ((await getMarker(this.d.db, `deprovision_finished:${key}`, row.subject)) !== undefined) return { outcome: 'unchanged', revoked: 0 };
     if ((await getMarker(this.d.db, `deprovision_abandoned:${key}`, row.subject)) === undefined) throw new DomainError('IDEMPOTENCY_CONFLICT', 'The removal is not abandoned: the drift sweep is still retrying it');
+    const finished = async () => (await getMarker(this.d.db, `deprovision_finished:${key}`, row.subject)) !== undefined;
+    const held = await this.claimRedrive(key, row.subject, actor.actorId);
+    if (held === undefined || (await finished())) {
+      if (await finished()) return { outcome: 'unchanged', revoked: 0 };
+      throw new DomainError('IDEMPOTENCY_CONFLICT', 'Another re-drive of this removal is running');
+    }
     const removedAt = new Date(row.at);
     const entry = { actorId: actor.actorId, actorRole: actor.actorRole, subject: row.subject, reason };
     let revoked: number;
     try {
       revoked = await deprovision.finish({ institutionId, partyId: row.subject, eventId, adminNone: row.payload.adminNone === true }, { issuedBefore: removedAt });
     } catch (e) {
+      await putMarker(this.d.db, { kind: `deprovision_redrive_released:${key}`, subjectId: row.subject, seq: held, value: 'failed' });
       await this.d.audit.record({ ...entry, action: 'institution.staff.drift_finish_redrive_failed', payload: { institutionId, eventId, removedAt: removedAt.toISOString() } }, this.d.clock());
       throw e;
     }
     await this.d.audit.record({ ...entry, action: 'institution.staff.drift_finish_redriven', payload: { institutionId, eventId, removedAt: removedAt.toISOString(), revoked } }, this.d.clock());
     return { outcome: 'redriven', revoked };
+  }
+
+  /**
+   * One re-drive at a time per removal: claim seq n of `deprovision_redrive:{key}`, where n counts the releases so far (a failed re-drive
+   * releases its seq, so the next one can claim n + 1). Two callers at once compute the same n and only one insert wins. A claim older than
+   * 15 minutes (database clock) with no release is a re-drive that died: it is released as `stale` first. Undefined when the claim is held.
+   */
+  private async claimRedrive(key: string, partyId: string, actorId: string): Promise<number | undefined> {
+    const release = `deprovision_redrive_released:${key}`;
+    const claim = `deprovision_redrive:${key}`;
+    let n = (await this.d.db.query<{ n: number }>('select count(*)::int as n from ops.workflow_marker where kind = $1 and subject_id = $2', [release, partyId])).rows[0]!.n;
+    const stale = await this.d.db.query('select 1 from ops.workflow_marker where kind = $1 and subject_id = $2 and seq = $3 and created_at < now() - make_interval(secs => $4::int)', [claim, partyId, n, REDRIVE_STALE_S]);
+    if (stale.rowCount > 0) {
+      await putMarker(this.d.db, { kind: release, subjectId: partyId, seq: n, value: 'stale' });
+      n += 1;
+    }
+    return (await putMarker(this.d.db, { kind: claim, subjectId: partyId, seq: n, value: actorId })) ? n : undefined;
   }
 
   private async unfinished(after: number, upto: number | undefined, limit: number) {

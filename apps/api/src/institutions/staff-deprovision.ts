@@ -19,6 +19,7 @@ import type { Database, SqlClient } from '../db.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import { simulatorVerifier, type Verified, type WebhookVerifier } from '../webhooks/verify.ts';
 import { getMarker, putMarker } from '../ops/workflow-marker.ts';
+import { ORG_ROLE } from '../admin/institutions.ts';
 import { StaffIdpLinks } from './staff-idp-link.ts';
 import type { InstitutionTeam } from './team.ts';
 
@@ -31,6 +32,8 @@ const PROMISE_MS = 15 * 60_000;
  */
 export const removalKey = (institutionId: string, eventId: string): string => `${institutionId}:${createHash('sha256').update(eventId).digest('hex')}`;
 const SYSTEM = { actorId: '00000000-0000-7000-8000-000000000000', actorRole: 'system' };
+/** The institution roles a session can carry (`org_staff`, `org_finance`, `org_admin`): a bounded finish revokes any session holding one. */
+const ORG_ROLES: ReadonlySet<string> = new Set(Object.values(ORG_ROLE));
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 
 export interface DirectoryOrg {
@@ -223,9 +226,11 @@ export class StaffDeprovisioner {
    * After the commit: role, sessions, alert. Idempotent; a throw leaves the event unprocessed so the replay retries it. The check and the
    * role strip are two steps (the role lives in the identity repository, not in SQL): a hire between them is possible only in that
    * instant, and the new institution's grant (`InstitutionTeam.apply`) writes the role again. Skipped for a party who is active staff anywhere (a stale link must not reach their new job).
-   * `issuedBefore` (the staff re-drive of an abandoned removal, T-1117) revokes only the sessions opened before that instant, so a session
-   * the person opened after the removal survives; it needs `sessions` and throws before any step without it. Returns the sessions revoked
-   * (0 when the marker says it already ran). */
+   * `issuedBefore` (the staff re-drive of an abandoned removal, T-1117) revokes the sessions opened before that instant AND every session,
+   * whenever opened, whose roles carry an institution role (`org_staff`, `org_finance`, `org_admin`; a session keeps the roles it was issued with, so one opened after the removal while the
+   * role strip kept failing still carries it); a later session without one (a member sign-in) survives. Nothing is revoked for a
+   * party who is active staff anywhere. It needs `sessions` and throws before any step without it. Returns the sessions revoked (0 when the
+   * marker says it already ran). */
   async finish(done: Done, opts: { issuedBefore?: Date | undefined } = {}): Promise<number> {
     // Runs to completion once: the write-once marker ends it, so a replay never revokes a session the person opened AFTER the removal.
     const kind = `deprovision_finished:${removalKey(done.institutionId, done.eventId)}`;
@@ -239,7 +244,7 @@ export class StaffDeprovisioner {
       if (opts.issuedBefore && sessions) {
         const at = this.d.now().toISOString();
         for (const s of await sessions.listSessions(done.partyId)) {
-          if (s.revokedAt || Date.parse(s.createdAt) >= opts.issuedBefore.getTime()) continue;
+          if (s.revokedAt || (Date.parse(s.createdAt) >= opts.issuedBefore.getTime() && !s.roles.some((r) => ORG_ROLES.has(r)))) continue;
           await sessions.revokeSession(s.sessionId, 'idp_deprovision', at);
           revoked += 1;
         }

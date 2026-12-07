@@ -186,7 +186,7 @@ run "staff_removal_path_alarms" {
 
   assert {
     condition     = aws_cloudwatch_metric_alarm.staff_drift_guard_standing.metric_name == "staff.drift_refused" && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.dimensions["reason"] == "guard_half" && length(aws_cloudwatch_metric_alarm.staff_drift_guard_standing.dimensions) == 1 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.period == 86400 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.evaluation_periods == 2 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.datapoints_to_alarm == 2 && aws_cloudwatch_metric_alarm.staff_drift_guard_standing.treat_missing_data == "notBreaching" && contains(aws_cloudwatch_metric_alarm.staff_drift_guard_standing.alarm_actions, aws_sns_topic.this["pages"].arn)
-    error_message = "a guard_half refusal on two consecutive UTC days pages (the audit row is once a day per institution, by UTC day)"
+    error_message = "a guard_half refusal in each of two consecutive 24-hour periods pages (trailing CloudWatch periods, not calendar days)"
   }
 
   assert {
