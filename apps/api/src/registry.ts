@@ -439,6 +439,8 @@ export function createRegistry(
       webhookSecret: orgIdp.webhookSecret.reveal(),
       orgs: orgIdp.orgs ?? {},
       clock,
+      // T-1134: a running environment (APP_ENV set and not test or development) never boots WorkOS on a fixed clock.
+      requireRealClock: overrides.appEnv !== undefined && overrides.appEnv !== 'test' && overrides.appEnv !== 'development',
       ...(orgIdp.fetch ? { fetch: orgIdp.fetch } : {}),
     });
     bindBoth('org-idp', 'workos', adapter);
