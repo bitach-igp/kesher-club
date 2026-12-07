@@ -1,7 +1,8 @@
 // The requester's public address, from X-Forwarded-For (T-0069), shared by the staff-console audit trail (us-banking) and the passkey
-// ceremony rate limit (T-1229). The internet-facing ALB always appends the public peer it saw, so a request with NO public entry came from
-// inside our network (a job, a test, a health check): `clientIp` returns undefined for it, and a caller that counts per address must not
-// count it (never one shared "undefined" bucket).
+// ceremony rate limit (T-1229). The internet-facing ALB always appends the public peer it saw. A request with NO public entry came through
+// the internal ALB: a job, a test, a health check, or a server relaying for a browser (the staff console), which must forward the browser's
+// address itself (T-1231). `clientIp` returns undefined for it, and a caller that counts per address must not count it (never one shared
+// "undefined" bucket).
 import type { HttpRequest } from './http.ts';
 
 const IP = /^[0-9a-f.:]{3,45}$/i;

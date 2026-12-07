@@ -9,9 +9,9 @@
 // Privacy (AGENTS.md: never log PII): an IP address is personal data. Only its blind index (`pii.index`: HMAC-SHA256 under the index key,
 // so the IPv4 space cannot be enumerated back) reaches the repository and the table. This file logs nothing and the 429 detail is fixed copy.
 //
-// A request with no public address (`clientIp` is undefined) came from inside our network, because the internet-facing ALB always
-// appends the public peer it saw. It is not counted: lumping those into one shared bucket would let one caller lock out every in-network
-// test and job.
+// A request with no public address (`clientIp` is undefined) is not counted: lumping those into one shared bucket would let one caller
+// lock out every in-network test and job. It is NOT proof the caller is internal: a server that relays a member's ceremony through the
+// internal ALB (the staff console) must forward the browser's address, or its callers go uncounted (T-1231).
 import { DomainError } from '@zuz/domain';
 import { clientIp } from '../client-ip.ts';
 import type { HttpRequest } from '../http.ts';
