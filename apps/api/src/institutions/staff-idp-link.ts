@@ -37,8 +37,11 @@ const view = (r: LinkRow): StaffIdpLink => ({ id: r.id, institutionId: r.institu
 // eslint-disable-next-line no-control-regex
 const BAD_SUBJECT = /[\u0000-\u001F\u007F]/;
 
-/** The shape rule alone, so a caller can refuse before it writes anything (T-1122): 1 to 255 characters, not blank, no control characters. */
-export const isValidSubject = (subject: unknown): subject is string => typeof subject === 'string' && !!subject.trim() && subject.length <= 255 && !BAD_SUBJECT.test(subject);
+/** `String.prototype.isWellFormed` (Node 20+) without the es2024 lib: true when no UTF-16 surrogate is unpaired. */
+export const isWellFormed = (text: string): boolean => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+
+/** The shape rule alone, so a caller can refuse before it writes anything (T-1122): 1 to 255 characters, not blank, no control characters, no lone surrogate (T-1129: Postgres would fold it to U+FFFD and two subjects would collide). */
+export const isValidSubject = (subject: unknown): subject is string => typeof subject === 'string' && !!subject.trim() && subject.length <= 255 && !BAD_SUBJECT.test(subject) && isWellFormed(subject);
 
 /** The subject comes from an IdP: untrusted text, kept exactly as given and only checked for shape. */
 export const checkedSubject = (subject: string): string => {
