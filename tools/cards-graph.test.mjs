@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { analyse, doneFromLog, filesOverlap, loadCards, parseCard } from './cards/graph.mjs';
+import { analyse, doneFromLog, taggedSubjects, filesOverlap, loadCards, parseCard } from './cards/graph.mjs';
 
 const REAL_TASKS = fileURLToPath(new URL('../specs/tasks', import.meta.url));
 
@@ -74,6 +74,53 @@ test('doneFromLog accepts a trailing [T-NNNN] with an optional (#N), and nothing
     ].join('\n'),
   );
   assert.deepEqual([...done].sort(), ['T-0001', 'T-0002']);
+});
+
+test('doneFromLog marks every card in the trailing run of tags, and only the trailing run', () => {
+  const done = doneFromLog(
+    [
+      'feat(auth): OTP sign-up, passkeys, device list [T-0110] [T-0111] [T-0112] [T-0114] [T-0115]',
+      'feat(ledger): post, balance, reverse [T-0204] [T-0205] [T-0206] (#99)',
+      'feat(x): two tags no space [T-0301][T-0302]',
+      'feat(y): range then tag [T-0401..T-0403] [T-0404]',
+      'feat(z): tag then text [T-0501] [T-0502] and more',
+      'feat(w): mention [T-0601], then [T-0602, T-0603]',
+      'docs(tasks): fix cards [T-0312, T-0539..T-0546, T-0657]',
+    ].join('\n'),
+  );
+  assert.deepEqual(
+    [...done].sort(),
+    ['T-0110', 'T-0111', 'T-0112', 'T-0114', 'T-0115', 'T-0204', 'T-0205', 'T-0206', 'T-0301', 'T-0302', 'T-0404'],
+  );
+});
+
+test('doneFromLog ignores a range and a slicing commit', () => {
+  assert.deepEqual([...doneFromLog('docs(specs): slice the unattended pipeline [T-0091..T-0098] (#496)')], []);
+  assert.deepEqual([...doneFromLog('feat(a): x [T-0091..T-0098]')], []);
+});
+
+test('doneFromLog skips spec and scoping merges, but not code merges that merely resemble them', () => {
+  const log = [
+    'feat(CRD): scope US-only shipping for Crowded-issued cards [T-1190] (#502)',
+    'spec: Crowded sandbox binding for per-diem and card adapters [T-1192] (#518)',
+    'docs(spec): record the 2026-12-07 fee findings on the platform charge card [T-1145] (#519)',
+    'docs(specs): slice the unattended pipeline [T-0091..T-0098] (#496)',
+    'feat(PAY): record the deferred scope of the v1 send wizard [T-1187] (#510)',
+    'feat(FX): Scope provider on FxPort [T-1193]',
+    'refactor(x): slice the loader into two files [T-0764]',
+    'docs(tasks): tighten the demo-recording cards after review [T-0920]',
+    'docs(specs): T-0550 decision A, split into T-0554 and T-0555 [T-0550]',
+    'feat(wallet): scoped balances read [T-0701]',
+    'feat(wallet): slicer output is validated [T-0702]',
+    'docs(setup): record first-admin and legal-draft decisions [T-0072] (#449)',
+    'feat(auth): real code [T-0001] (#1)',
+  ].join('\n');
+  // "scope " and "slice " are matched as whole words at the start of the description; "scoped" and "slicer" are code.
+  assert.deepEqual([...doneFromLog(log)].sort(), ['T-0001', 'T-0072', 'T-0701', 'T-0702']);
+});
+
+test('taggedSubjects counts subjects with a trailing tag run, spec merges included', () => {
+  assert.equal(taggedSubjects('a [T-0001] [T-0002]\nb [T-0003] (#4)\nc no tag\nspec: d [T-0005]\ne [T-0006..T-0007]'), 3);
 });
 
 test('ready: done by log or STATUS, held statuses, unmet after, and in-flight are excluded', () => {
