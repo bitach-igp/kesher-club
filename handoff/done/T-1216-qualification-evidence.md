@@ -22,3 +22,13 @@ Steps (from repo root, PowerShell on Windows unless stated):
 17. docker exec -i kesher-pg psql -U postgres -d club -c "select document_id, size_bytes, length(cipher_sha256) as sha_len from identity.qualification_evidence"
 Expected: step 6 shows the identity revisions applied (latest 0013); step 7 shows identity.qualification_evidence; step 7a inserts the member (as postgres; the table's party_id references identity.user_account) and step 8 inserts one row (INSERT 0 1); steps 9, 10 and 11 (update, delete, truncate as club_app) fail with permission denied; step 12 (a document_id of the wrong shape), step 13 (size_bytes 0), step 14 (size_bytes 1048577), step 15 (content_type text/html) and step 16 (a 31-byte cipher_sha256) each fail with a check-constraint violation (qualification_evidence_document_id_check, ..._size_bytes_check, ..._content_type_check, ..._cipher_sha256_check); step 16a (a party_id that is not in identity.user_account) fails with a foreign-key violation (qualification_evidence_party_id_fkey); step 17 shows the one row from step 8 with sha_len 32. Re-running step 5 changes nothing.
 Report back: the output of steps 6 to 17 (trimmed), the date, and whether any refusal differed from the expected one. Then docker rm -f kesher-pg.
+
+## Result
+DONE 2026-12-07 (Asia/Jerusalem, desktop checker, postgres:16 on the PC, runner worktree).
+First run at 161777ae failed at step 4: `atlas.sum` for identity lacked 0013 (checksum error). Fixed in c76276f1 (`atlas migrate hash` via arigaio/atlas:1.3.8: new header hash and the 0013 line only). Rerun at c76276f1:
+- Step 4/5: `ok` for all schemas; second run a no-op. Step 6: identity migrations 13, latest 0013. Step 7: table exists.
+- 7a and 8: `INSERT 0 1` each.
+- 9, 10, 11: `permission denied for table qualification_evidence`.
+- 12: `qualification_evidence_document_id_check`; 13 and 14: `..._size_bytes_check`; 15: `..._content_type_check`; 16: `..._cipher_sha256_check`; 16a: `qualification_evidence_party_id_fkey`.
+- 17: one row, `doc_aaaaaaaaaaaaaaaaaaaaaaaaaa | 100 | 32`.
+No refusal differed from the expected one. Container removed.
