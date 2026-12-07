@@ -1,0 +1,77 @@
+// Billing webhooks (T-0794): POST /hooks/stripe verifies a delivery with the billing port's own check (the Stripe adapter's
+// `verifyStripeSignature`, 5-minute replay window) and stores it. Nothing is applied here: `DunningService` lives in the worker,
+// whose `billing-events` job (T-0795) consumes the stored rows, so the processor leaves every event unprocessed and the webhook
+// backlog (`pending`, `lagMs`) shows them until that job runs. The route is bound only on a real billing binding and answers 404
+// while `billing.stripe` is off; turning it on waits for the owner (T-0736 W1 to W4, T-0737).
+import { DomainError, toWire } from '@zuz/domain';
+import { BillingError, type BillingEvent, type BillingPort } from '@zuz/ports';
+import type { Processor } from '../webhooks/handler.ts';
+import type { Verified, WebhookVerifier } from '../webhooks/verify.ts';
+import type { FeatureFlags } from './capabilities.ts';
+
+export const BILLING_WEBHOOK_PROVIDER = 'stripe';
+export const BILLING_WEBHOOK_FLAG = 'billing.stripe';
+
+/** The stored form of a `BillingEvent`: money as wire strings so bigint survives JSON. */
+export type StoredBillingEvent =
+  | { eventId: string; type: 'invoice.paid'; subscriptionId: string; amount: { minor: string; currency: string } }
+  | { eventId: string; type: 'invoice.payment_failed'; subscriptionId: string; attempt: number }
+  | { eventId: string; type: 'subscription.updated'; subscription: Omit<Extract<BillingEvent, { type: 'subscription.updated' }>['subscription'], 'price'> & { price: { minor: string; currency: string } } };
+
+/** What `/hooks/stripe` stores: the parsed event, or, for a verified delivery the port does not map, its type for the job to skip. */
+export type StoredBillingPayload = { event: StoredBillingEvent } | { unmapped: { code: string; type?: string } };
+
+export function toStoredBillingEvent(e: BillingEvent): StoredBillingEvent {
+  switch (e.type) {
+    case 'invoice.paid':
+      return { ...e, amount: toWire(e.amount) };
+    case 'invoice.payment_failed':
+      return { ...e };
+    case 'subscription.updated':
+      return { ...e, subscription: { ...e.subscription, price: toWire(e.subscription.price) } };
+  }
+}
+
+/**
+ * Verifies with `port.parseWebhook` and returns the event id and the parsed event only; the raw body is never stored, a refused
+ * delivery included. `BAD_SIGNATURE` is a refusal (401); any other port error comes after the signature check, so the delivery is
+ * genuine but unmapped and is stored for the job to skip. A non-port error propagates (500, nothing stored, the vendor retries).
+ */
+export function billingWebhookVerifier(port: BillingPort, flags: Pick<FeatureFlags, 'isOn'>): WebhookVerifier {
+  return {
+    verify: async (headers, rawBody): Promise<Verified> => {
+      if (!(await flags.isOn(BILLING_WEBHOOK_FLAG))) throw new DomainError('NOT_FOUND', 'Unknown provider');
+      const peek = peekEvent(rawBody);
+      try {
+        const event = await port.parseWebhook(headers, rawBody);
+        const payload: StoredBillingPayload = { event: toStoredBillingEvent(event) };
+        return { ok: true, eventId: event.eventId, payload };
+      } catch (e) {
+        if (!(e instanceof BillingError)) throw e;
+        if (e.code === 'BAD_SIGNATURE') return { ok: false, eventId: peek.eventId, payload: {}, reason: e.message };
+        const payload: StoredBillingPayload = { unmapped: { code: e.code, ...(peek.type ? { type: peek.type } : {}) } };
+        return { ok: true, eventId: peek.eventId, payload };
+      }
+    },
+  };
+}
+
+/** Leaves the event unprocessed (the router records the reason and keeps it pending): the worker's T-0795 job applies it. */
+export const leaveForBillingJob: Processor = async () => {
+  throw new DomainError('FEATURE_OFF', 'Billing events are applied by the worker job (T-0795)');
+};
+
+/** The event id and type as the delivery states them, used only to record a refusal or an unmapped event; bounded, never interpreted. */
+function peekEvent(rawBody: string): { eventId: string; type: string | undefined } {
+  let body: unknown;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return { eventId: '', type: undefined };
+  }
+  if (typeof body !== 'object' || body === null) return { eventId: '', type: undefined };
+  const b = body as Record<string, unknown>;
+  const id = typeof b['id'] === 'string' ? b['id'] : typeof b['eventId'] === 'string' ? b['eventId'] : '';
+  const type = typeof b['type'] === 'string' ? b['type'].slice(0, 100) : undefined;
+  return { eventId: id.slice(0, 255), type };
+}
