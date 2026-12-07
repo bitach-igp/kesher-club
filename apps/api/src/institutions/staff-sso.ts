@@ -14,6 +14,8 @@
 // - The invite path (T-1122): the IdP subject is shape-checked first, then accept and link run as ONE transaction (a failure of either leaves the
 //   invite unconsumed, no staff row, no acceptance, no audit row); the token role and a finance/admin grant settle right after the commit.
 //   If that settle fails the staff row and link stay without the role (T-1128): the exchange reconciles the role from the staff row at the next sign-in.
+// - Lock order (T-1131): the link transaction takes the (institution, subject) and party advisory locks first, then (through the audit rows) the
+//   audit chain lock, so two completions for one subject or one party queue instead of deadlocking. Only 23505 and 23503 are the refusal.
 // - Every refusal is the same 302 `#error=refused` (an IdP outage `#error=unavailable`) padded to one latency floor, with the same reads.
 //   The one write of a refusal after the claim is the consumed state. Reasons go to the closed metric `staff.sso_refused` only.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -40,7 +42,7 @@ const LINK_WINDOW_MS = 10 * 60_000;
 const MAX_GENERATIONS = 5;
 const ZERO = '00000000-0000-0000-0000-000000000000';
 /** The closed reasons of `staff.sso_refused`; the caller never sees one. */
-export const SSO_REFUSAL_REASONS = ['state_invalid', 'state_unbound', 'state_expired', 'state_replayed', 'idp_refused', 'idp_unavailable', 'org_mismatch', 'not_linked', 'link_refused', 'internal', 'exchange_unknown', 'exchange_expired', 'exchange_verifier', 'exchange_exhausted', 'exchange_stale'] as const;
+export const SSO_REFUSAL_REASONS = ['state_invalid', 'state_unbound', 'state_expired', 'state_replayed', 'idp_refused', 'idp_unavailable', 'org_mismatch', 'not_linked', 'link_refused', 'internal', 'exchange_unknown', 'exchange_expired', 'exchange_verifier', 'exchange_exhausted', 'exchange_stale', 'sso_start_capacity'] as const;
 export type SsoRefusalReason = (typeof SSO_REFUSAL_REASONS)[number];
 
 const hex = (s: string): string => createHash('sha256').update(s).digest('hex');
@@ -53,6 +55,17 @@ const refused = (): DomainError => new DomainError('UNAUTHENTICATED', 'Sign-in r
 const cookieName = (state: string): string => `__Host-sso-${hex(state).slice(0, 24)}`;
 const cookie = (name: string, value: string, maxAge: number): string => `${name}=${value}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
 const equal = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/** A transaction-level advisory key in the one-bigint keyspace (apart from the audit chain's two-int4 key): the first 64 bits of a SHA-256. */
+export const linkLockKey = (kind: 'subject' | 'party', ...parts: string[]): string => BigInt.asIntN(64, BigInt(`0x${hex(`staff-sso-link:${kind}:${parts.join('\n')}`).slice(0, 16)}`)).toString();
+/**
+ * The link completion's own locks (T-1131), taken first in its transaction: one for (institution, subject), one for the party, in ascending key
+ * order so two completions can never take them crosswise (even on a hash collision). Held to commit or rollback.
+ */
+export async function lockLinkKeys(tx: SqlClient, inst: string, subject: string, party: string): Promise<void> {
+  const keys = [...new Set([linkLockKey('subject', inst, subject), linkLockKey('party', party)])].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+  for (const k of keys) await tx.query('select pg_advisory_xact_lock($1::bigint)', [k]);
+}
 
 interface StateRec {
   inst: string;
@@ -151,6 +164,11 @@ export class StaffSso {
       url = (await this.d.port().startSso(inst, { state, redirectUri: this.d.callbackUrl, ...reauth })).url;
     } catch (e) {
       if (e instanceof OrgIdPError && e.code === 'UNKNOWN_ORG') throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available yet');
+      if (e instanceof OrgIdPError && e.code === 'START_CAPACITY') {
+        // T-1133: the institution holds its cap of logins in flight. The caller gets the outage answer; only the metric tells them apart.
+        this.metrics.put({ 'staff.sso_refused': 1 }, { reason: 'sso_start_capacity' });
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'The institution sign-in is unavailable; try again');
+      }
       if (e instanceof OrgIdPError && e.code === 'PROVIDER_UNAVAILABLE') throw new DomainError('PROVIDER_UNAVAILABLE', 'The institution sign-in is unavailable; try again');
       throw e;
     }
@@ -270,14 +288,19 @@ export class StaffSso {
     try {
       await this.d.db.transaction(async (raw) => {
         const tx = inTx(raw);
+        // One lock order for every link completion (T-1131): the subject's and the party's link locks FIRST, before any row is written and
+        // before the audit chain lock (which the accept's grant row or the link's own audit row takes). Two completions that could collide on a
+        // link row (same subject, or same party) now queue here holding nothing, so none can hold the audit lock while waiting on the other's row.
+        await lockLinkKeys(raw, rec.inst, subject, party);
         if (!staff) settle = (await this.d.team.acceptById(rec.invite!, party, now, tx)).settle;
         await this.d.links.link(rec.inst, subject, party, { actorId: party, actorRole: 'org_staff' }, now, tx);
       });
     } catch (e) {
-      // A refusal the caller could provoke (a taken subject, a party or invite that moved, a constraint the data cannot satisfy) is the
-      // uniform one; anything else, a dropped connection or a serialization failure included, is `unavailable` for every caller alike.
+      // A refusal the caller could provoke (a taken subject, a party or invite that moved) is the uniform one: of the integrity class only a
+      // unique (23505) or foreign-key (23503) violation (T-1131). Anything else, a not-null or check violation (a bug, not a race), a dropped
+      // connection, a deadlock or a serialization failure, is an internal error: `unavailable` for every caller alike, and logged.
       if (e instanceof DomainError && (e.code === 'IDEMPOTENCY_CONFLICT' || e.code === 'NOT_FOUND' || e.code === 'VALIDATION_FAILED')) return undefined;
-      if (isPgError(e) && typeof e.code === 'string' && e.code.startsWith('23')) return undefined;
+      if (isPgError(e, '23505') || isPgError(e, '23503')) return undefined;
       throw e;
     }
     // The alarms (T-1141, option D of T-1126): every link written and every invite accepted through SSO, right after the commit and before anything

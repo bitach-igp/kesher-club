@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMetrics, DomainError, uuidv7 } from '@zuz/domain';
 import { OrgIdPError, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type OrgIdPPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
+import { InMemoryWorkOsStateStore, WorkOsOrgIdPAdapter } from '@zuz/adapters';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
@@ -15,7 +16,7 @@ import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { StaffIdpLinks } from './staff-idp-link.ts';
 import type { AuthEvent } from '../auth/passkeys.ts';
-import { StaffSso, type StaffSsoDeps } from './staff-sso.ts';
+import { linkLockKey, StaffSso, type StaffSsoDeps } from './staff-sso.ts';
 import { purgeSsoMarkers } from '../ops/workflow-marker.ts';
 
 // The lifetimes are written out, not imported: a changed constant must fail here.
@@ -955,7 +956,7 @@ describe('invite path: accept and link are one transaction, the subject is check
     }
   });
 
-  it('a NOT_FOUND from the accept or the link is the uniform refusal; a data exception or a lost connection is unavailable (only the integrity class 23 is refused)', async () => {
+  it('a NOT_FOUND from the accept or the link is the uniform refusal; a data exception or a lost connection is unavailable (only 23505 and 23503 are refused)', async () => {
     const run = async (err: () => Error) => {
       const h = await holder();
       const svc = mk({ links: { find: (...a) => links.find(...a), link: async (...a) => { await links.link(...a); throw err(); } } });
@@ -970,12 +971,83 @@ describe('invite path: accept and link are one transaction, the subject is check
     expect(await run(() => Object.assign(new Error('shutdown'), { code: '57P01' }))).toBe(`${CONSOLE}#error=unavailable`);
   });
 
-  it('an integrity violation (FK, check, unique) inside the transaction is the uniform refusal, rolled back', async () => {
-    const h = await holder();
-    const bad = mk({ links: { find: (...a) => links.find(...a), link: async (...a) => { await links.link(...a); throw Object.assign(new Error('fk'), { code: '23503' }); } } });
-    const s = await bad.startLink({ partyId: h.party, sessionId: people[h.name]!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge, inviteToken: h.token }, NOW);
-    expect((await bad.callback({ code: idp('idp-t1122-fk'), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(`${CONSOLE}#error=refused`);
-    await nothingWritten(h);
+  it('a foreign-key or unique violation (23503, 23505) inside the transaction is the uniform refusal, rolled back', async () => {
+    for (const code of ['23503', '23505']) {
+      const h = await holder();
+      const bad = mk({ links: { find: (...a) => links.find(...a), link: async (...a) => { await links.link(...a); throw Object.assign(new Error('integrity'), { code }); } } });
+      const s = await bad.startLink({ partyId: h.party, sessionId: people[h.name]!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge, inviteToken: h.token }, NOW);
+      expect((await bad.callback({ code: idp(`idp-t1131-${code}`), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(`${CONSOLE}#error=refused`);
+      await nothingWritten(h);
+    }
+  });
+
+  it('T-1131: any other integrity error (a real 23502 not-null, a 23514 check) is an internal error: `unavailable`, metered `internal`, logged by class, rolled back', async () => {
+    const real23502 = async (...a: Parameters<StaffIdpLinks['link']>) => {
+      await a[5]!.query('insert into org.staff_idp_link (id, institution_id, idp_subject, party_id, linked_at) values ($1, $2, null, $3, $4)', [uuidv7(), a[0], a[2], a[4]]);
+      return links.link(...a);
+    };
+    const thrown23514 = async (...a: Parameters<StaffIdpLinks['link']>) => {
+      await links.link(...a);
+      throw Object.assign(new Error('check'), { code: '23514' });
+    };
+    for (const link of [real23502, thrown23514]) {
+      const h = await holder();
+      const logged: string[] = [];
+      const before = lines.filter((l) => l.includes('"reason":"internal"')).length;
+      const bad = mk({ links: { find: (...a) => links.find(...a), link }, log: (l) => logged.push(l) });
+      const s = await bad.startLink({ partyId: h.party, sessionId: people[h.name]!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge, inviteToken: h.token }, NOW);
+      expect((await bad.callback({ code: idp('idp-t1131-notnull'), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(`${CONSOLE}#error=unavailable`);
+      expect(logged.filter((l) => l.includes('staff.sso_callback_internal'))).toHaveLength(1);
+      expect(lines.filter((l) => l.includes('"reason":"internal"')).length).toBe(before + 1);
+      await nothingWritten(h);
+    }
+  });
+
+  it('T-1131: the link transaction takes its subject and party locks first, before any row and before the audit chain lock, on both paths', async () => {
+    const order = async (invite: boolean) => {
+      const seen: string[] = [];
+      const params: unknown[] = [];
+      const spy: Database = {
+        query: (t, p) => db.query(t, p),
+        transaction: (fn) =>
+          db.transaction((raw) =>
+            fn({
+              query: (t, p) => {
+                seen.push(t);
+                params.push(p?.[0]);
+                return raw.query(t, p);
+              },
+            }),
+          ),
+      };
+      const audited = new StaffIdpLinks({ db: spy, audit: app.services.audit });
+      const svc = mk({ db: spy, links: audited });
+      const subject = `idp-t1131-order-${invite ? 'inv' : 'stf'}`;
+      let party: string;
+      let start: Awaited<ReturnType<StaffSso['startLink']>>;
+      if (invite) {
+        const h = await holder();
+        party = h.party;
+        start = await svc.startLink({ partyId: party, sessionId: people[h.name]!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge, inviteToken: h.token }, NOW);
+      } else {
+        party = await staffer('t1131-order', OHR);
+        start = await svc.startLink({ partyId: party, sessionId: people['t1131-order']!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge }, NOW);
+      }
+      expect((await svc.callback({ code: idp(subject), state: start.body.state }, start.setCookie.split(';')[0], NOW)).location).toMatch(/#code=/);
+      const keys = [linkLockKey('subject', OHR, subject), linkLockKey('party', party)].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+      const firstAudit = seen.findIndex((t) => t.includes('pg_advisory_xact_lock($1::int, $2::int)'));
+      const firstWrite = seen.findIndex((t) => /^\s*insert/i.test(t));
+      expect(seen.slice(0, 2)).toEqual(['select pg_advisory_xact_lock($1::bigint)', 'select pg_advisory_xact_lock($1::bigint)']);
+      expect(firstAudit).toBeGreaterThan(1);
+      expect(firstWrite).toBeGreaterThan(1);
+      expect(params.slice(0, 2)).toEqual(keys);
+    };
+    await order(true);
+    await order(false);
+    // The keys differ per subject and per party, and live in the one-bigint keyspace (the audit chain's key is two int4s).
+    expect(linkLockKey('subject', OHR, 'a')).not.toBe(linkLockKey('subject', OHR, 'b'));
+    expect(linkLockKey('subject', OHR, 'a')).not.toBe(linkLockKey('subject', NER, 'a'));
+    expect(linkLockKey('party', 'a')).not.toBe(linkLockKey('subject', 'a'));
   });
 
   it('the success path is unchanged: one staff row, one link, the invite consumed, the audit rows, the role, and a token on exchange', async () => {
@@ -1639,4 +1711,86 @@ describe('T-1141 forced IdP re-authentication on a link start, and the link alar
       expect(await links.find(OHR, 'idp-t1141-d3')).toBe(party);
     });
   });
+});
+
+describe('T-1133 a flood of unauthenticated sign-in starts cannot evict a login in flight (REQ-AUTH-008)', () => {
+  // The real WorkOS adapter and its default store shape, against a minimal WorkOS: an active connection for every organisation and a token
+  // exchange whose code is `<subject>|<workos org id>`. Starts are refused BEFORE any WorkOS call once an institution is at its cap.
+  const CAP = 20;
+  const wos = { ohr: 'org_workos_ohr', ner: 'org_workos_ner' };
+  const make = () => {
+    const calls = { connections: 0 };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/connections') {
+        calls.connections++;
+        return Response.json({ data: [{ id: 'conn', state: 'active' }] });
+      }
+      if (url.pathname === '/sso/token' && init?.method === 'POST') {
+        const [subject, org] = (new URLSearchParams(String(init.body)).get('code') ?? '').split('|');
+        return Response.json({ profile: { id: `prof_${subject}`, idp_id: subject, organization_id: org, email: `${subject}@example.com` } });
+      }
+      return new Response('', { status: 404 });
+    };
+    const store = new InMemoryWorkOsStateStore({ maxPendingPerOrg: CAP });
+    const adapter = new WorkOsOrgIdPAdapter({ clientId: 'client_test', apiKey: 'sk_test', orgs: { [OHR]: { workosOrganizationId: wos.ohr, scimBearer: 'b1' }, [NER]: { workosOrganizationId: wos.ner, scimBearer: 'b2' } }, fetch: fetchImpl, clock: { now: () => NOW }, store });
+    return { adapter, store, calls, svc: mk({ port: () => adapter }) };
+  };
+
+  it('2000 starts for one institution do not evict an in-flight login of another, which then signs in', async () => {
+    const { svc, store, calls } = make();
+    const victim = await staffer('t1133-victim', NER, 'staff', 'idp-t1133-victim');
+    const p = pair();
+    const real = await svc.startSignIn(NER, { deviceId: 'web-victim', challenge: p.challenge }, NOW);
+    const first = await svc.startSignIn(OHR, { deviceId: 'web-first', challenge: pair().challenge }, NOW); // the flooded institution's own first login
+    const probes = calls.connections;
+    const reasonsOf = () => lines.map((l) => JSON.parse(l) as { reason?: string; 'staff.sso_refused'?: number }).filter((m) => m['staff.sso_refused'] === 1).map((m) => m.reason);
+    const before = reasonsOf().length;
+    const answers = new Map<string, number>();
+    for (let i = 0; i < 2000; i++) {
+      try {
+        await svc.startSignIn(OHR, { deviceId: 'flood', challenge: pair().challenge }, NOW);
+        answers.set('ok', (answers.get('ok') ?? 0) + 1);
+      } catch (e) {
+        const k = e instanceof DomainError ? e.code : `not-a-domain-error:${String(e)}`;
+        answers.set(k, (answers.get(k) ?? 0) + 1);
+      }
+    }
+    expect(Object.fromEntries(answers)).toEqual({ ok: CAP - 1, PROVIDER_UNAVAILABLE: 2000 - (CAP - 1) });
+    expect(calls.connections - probes).toBe(CAP - 1); // a refused start costs no WorkOS call
+    // T-1133: each capacity refusal is counted under its own closed reason, never as an IdP outage.
+    expect(reasonsOf().slice(before)).toEqual(Array(2000 - (CAP - 1)).fill('sso_start_capacity'));
+    expect(store.pendingFor(NER)).toBe(1);
+    const res = await svc.callback({ code: `idp-t1133-victim|${wos.ner}`, state: real.body.state }, real.setCookie.split(';')[0], NOW);
+    const code = /#code=([^&]+)/.exec(res.location)?.[1];
+    expect(code, res.location).toBeDefined();
+    const done = await svc.exchange({ code: code!, verifier: p.verifier }, NOW);
+    expect(done.institutionId).toBe(NER);
+    expect((await app.services.tokens.verifyAccess(done.tokens.accessToken)).partyId).toBe(victim);
+    // The flooded institution's first login was not evicted either.
+    const own = await svc.callback({ code: `idp-nobody|${wos.ohr}`, state: first.body.state }, first.setCookie.split(';')[0], NOW);
+    expect(own.location).toMatch(/#error=refused$/); // not linked: the refusal comes from the link check, after the state was found
+    expect(store.pendingFor(OHR)).toBe(CAP - 1);
+  }, 120_000);
+
+  it('the cap answers the uniform start refusal (the outage answer: 503, no cookie, no state written), never a 500', async () => {
+    const { adapter } = make();
+    const sim = host.simulators['org-idp'];
+    const orig = sim.startSso.bind(sim);
+    try {
+      sim.startSso = async () => { throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'down'); };
+      const outage = shape(await startIn(OHR));
+      sim.startSso = (...a) => adapter.startSso(...a);
+      for (let i = 0; i < CAP; i++) expect((await startIn(OHR)).status).toBe(200);
+      const states = await markerCount('sso_state');
+      const capped = await startIn(OHR);
+      expect(capped.status).toBe(503);
+      expect(shape(capped)).toBe(outage);
+      expect(capped.headers?.['set-cookie']).toBeUndefined();
+      expect(await markerCount('sso_state')).toBe(states);
+      expect((await startIn(NER)).status).toBe(200); // another institution still starts
+    } finally {
+      sim.startSso = orig;
+    }
+  }, 60_000);
 });

@@ -6,7 +6,7 @@
 // WebCrypto cannot derive a public key from a bare private scalar (Chromium refuses a PKCS#8 key without
 // its public point), so the point is computed here, once per persona, with plain P-256 arithmetic. Not
 // constant-time and not for real keys: it only ever multiplies a demo seed.
-import type { PasskeyAuthenticationOptions, PasskeyAuthenticationResponse, PasskeyRegistrationOptions, PasskeyRegistrationResponse } from './auth.ts';
+import type { PasskeyAuthenticationOptions, PasskeyRegistrationOptions, SimulatorAuthenticationResponse, SimulatorRegistrationResponse } from './auth.ts';
 
 const P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
 const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
@@ -110,7 +110,7 @@ export class SeededPasskey {
     return new SeededPasskey(credentialId, key, b64u(spki), origin);
   }
 
-  async register(options: PasskeyRegistrationOptions): Promise<PasskeyRegistrationResponse> {
+  async register(options: PasskeyRegistrationOptions): Promise<SimulatorRegistrationResponse> {
     return { credentialId: this.credentialId, publicKey: this.publicKey, clientDataJSON: this.clientData(options.challenge, 'webauthn.create'), attestation: await this.sign(utf8(options.challenge)), transports: ['internal'] };
   }
 
@@ -118,7 +118,7 @@ export class SeededPasskey {
    * The server keeps the last counter and refuses one that does not grow. A derived key has no memory
    * between runs, so the counter follows the wall clock: a fresh process starts above the last one's.
    */
-  async authenticate(options: PasskeyAuthenticationOptions): Promise<PasskeyAuthenticationResponse> {
+  async authenticate(options: PasskeyAuthenticationOptions): Promise<SimulatorAuthenticationResponse> {
     this.counter = Math.max(this.counter + 1, Date.now());
     const clientDataJSON = this.clientData(options.challenge, 'webauthn.get');
     const authenticatorData = b64u(utf8(`${options.rpId}|uv|${this.counter}`));

@@ -134,8 +134,10 @@ export class PostgresIdentityRepository implements IdentityRepository {
     return r.rows[0] && this.passkey(r.rows[0]);
   }
 
-  async updatePasskeyCounter(credentialId: string, counter: number, usedAt: string): Promise<void> {
-    await this.db.query(`update identity.passkey set counter = $2, last_used_at = $3 where credential_id = $1`, [credentialId, counter, usedAt]);
+  async updatePasskeyCounter(credentialId: string, counter: number, usedAt: string): Promise<boolean> {
+    // One statement decides the race: only an assertion that raises the counter (or a synced 0 -> 0) writes.
+    const r = await this.db.query(`update identity.passkey set counter = $2, last_used_at = $3 where credential_id = $1 and (counter < $2 or (counter = 0 and $2 = 0))`, [credentialId, counter, usedAt]);
+    return r.rowCount === 1;
   }
 
   async removePasskeys(partyId: string): Promise<void> {
@@ -236,6 +238,19 @@ export class PostgresIdentityRepository implements IdentityRepository {
        on conflict (kind, session_id) do update set ceremony_id = excluded.ceremony_id, party_id = excluded.party_id, options = excluded.options, issued_at = excluded.issued_at, consumed_at = null`,
       [c.ceremonyId, c.kind, c.key, c.partyId, JSON.stringify(c.options), c.issuedAt],
     );
+  }
+
+  async hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string): Promise<number> {
+    // One statement: concurrent hits, on any instance, each get a distinct count.
+    const r = await this.db.query<{ hits: number }>(
+      `insert into identity.auth_rate_bucket (address_index, window_start, hits) values ($1, $2, 1)
+       on conflict (address_index, window_start) do update set hits = identity.auth_rate_bucket.hits + 1 returning hits`,
+      [Buffer.from(addressIndex), windowStart],
+    );
+    const hits = Number(r.rows[0]!.hits);
+    // The call that opens a minute sweeps the expired rows: once per address per minute, so the work stays bounded under attack.
+    if (hits === 1) await this.db.query(`delete from identity.auth_rate_bucket where window_start < $1`, [staleBefore]);
+    return hits;
   }
 
   async takeCeremony(kind: CeremonyKind, key: string, at: string): Promise<Ceremony | undefined> {

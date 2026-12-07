@@ -62,7 +62,7 @@ paths:
     post:
       operationId: registerPasskey
       summary: Enrol a passkey (two-step; omit `response` to get options)
-      description: REQ-AUTH-001. Authenticated by the otp-session token from verifyOtp, or an access token when adding a device. Both steps send the same `deviceId`; the ceremony, the stored passkey and the device row are keyed by it, and refresh later names it.
+      description: REQ-AUTH-001. Authenticated by the otp-session token from verifyOtp, or an access token when adding a device. Both steps send the same `deviceId`; the ceremony, the stored passkey and the device row are keyed by it, and refresh later names it. A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
       security: [{ otpSession: [] }, { bearer: [] }]
       requestBody:
         required: true
@@ -80,7 +80,7 @@ paths:
     post:
       operationId: authenticatePasskey
       summary: Sign in with a passkey (two-step; omit `response` to get options)
-      description: REQ-AUTH-002. Public. Both steps send the same `deviceId`, which keys the challenge and the device's session family. Recovery (OTP) is a separate path and applies a 24 h hold (REQ-AUTH-003).
+      description: REQ-AUTH-002. Public. Both steps send the same `deviceId`, which keys the challenge and the device's session family. Recovery (OTP) is a separate path and applies a 24 h hold (REQ-AUTH-003). A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
       security: []
       requestBody:
         required: true
@@ -297,7 +297,7 @@ paths:
     post:
       operationId: stepUp
       summary: Fresh passkey assertion that unlocks money actions for 5 minutes
-      description: REQ-AUTH-006. Returns a step-up token to send as `X-Step-Up`.
+      description: REQ-AUTH-006. Returns a step-up token to send as `X-Step-Up`. A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
       requestBody:
         required: true
         content:
@@ -867,6 +867,44 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MyQualification" }
+        default: { $ref: "#/components/responses/Problem" }
+  /me/qualification/evidence:
+    post:
+      operationId: uploadMyQualificationEvidence
+      summary: Add a sealed copy of a qualification document
+      description: >-
+        T-1217 (REQ-ADM-001, owner decision O5). Bearer only. Adds one PDF, JPEG or PNG (at most 1 MiB of bytes) to the caller's own open
+        qualification review (`pending` or `needs_more`; otherwise IDEMPOTENCY_CONFLICT, 409), at most 5 per review (LIMIT_EXCEEDED, 422). The bytes
+        travel as standard padded base64 in the JSON body (`field: base64` on a bad one) and are checked against `contentType` by their leading bytes.
+        The copy is sealed at rest and readable only by compliance staff, each read audited; there is NO member read-back and the answer never
+        echoes the bytes. The same Idempotency-Key from the same member with the same content type and size replays the first upload's
+        metadata (201) and stores nothing new, even if the bytes differ (no hash of the document is kept); a different content type or size under that key is
+        IDEMPOTENCY_CONFLICT (409). A client must mint a new key for each new document. The document is the member's own untrusted file: never render or execute it. Behind
+        phase1.qualificationEvidence: off answers FEATURE_OFF (404) before the body is read. A store outage answers PROVIDER_UNAVAILABLE (503).
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contentType, base64]
+              properties:
+                contentType: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+                base64: { type: string, maxLength: 1398104, description: "Standard base64 with padding of at most 1048576 bytes" }
+      responses:
+        "201":
+          description: The copy as stored (metadata only)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualificationEvidence" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
   /me/referral:
     get:
@@ -1865,6 +1903,84 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Card" }
+        default: { $ref: "#/components/responses/Problem" }
+  /per-diem:
+    get:
+      operationId: listMyPerDiems
+      summary: List my per-diem accounts
+      description: REQ-CRD-004. The caller's own enrolments that hold a per-diem account, behind wallet.perDiem (FEATURE_OFF while it is off). No balance and no vendor id; hasCard says whether a card has been issued.
+      responses:
+        "200":
+          description: My per-diems
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [enrolmentId, institutionId, institutionName, hasCard]
+                      properties:
+                        enrolmentId: { type: string, format: uuid }
+                        institutionId: { type: string, format: uuid }
+                        institutionName: { type: string }
+                        hasCard: { type: boolean }
+        default: { $ref: "#/components/responses/Problem" }
+  /per-diem/{id}/card:
+    get:
+      operationId: getPerDiemCard
+      summary: Status of my per-diem card
+      description: REQ-CRD-004. The status only, never card data. Another member's enrolment, an unknown id and an enrolment with no card all answer NOT_FOUND. Behind wallet.perDiem.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Card status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PerDiemCard" }
+        default: { $ref: "#/components/responses/Problem" }
+  /per-diem/{id}/card/status:
+    post:
+      operationId: setPerDiemCardStatus
+      summary: Freeze or unfreeze my per-diem card
+      description: REQ-CRD-005. Freezing is immediate and needs no step-up; unfreezing (status active) requires a step-up token younger than 5 minutes (REQ-AUTH-006). Closing, lost and stolen are not offered here. Behind wallet.perDiem. Idempotent.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { name: X-Step-Up, in: header, required: false, description: Required for active only., schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [frozen, active] }
+      responses:
+        "200":
+          description: The card after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PerDiemCard" }
+        default: { $ref: "#/components/responses/Problem" }
+  /per-diem/{id}/report:
+    get:
+      operationId: getPerDiemReport
+      summary: One month of a per-diem account as the bank reports it
+      description: REQ-WAL-008, REQ-WAL-009. One UTC month (month=YYYY-MM, not after the current month) of the enrolment's per-diem account, newest first, with the bank's own balance and the month's totals. The enrolment's member sees every row with its memo (the bank's text, untrusted data); its funder sees the same without memo. Anyone else, an unknown id and an enrolment with no per-diem account all answer NOT_FOUND. At most 500 rows; truncated is set on a longer month and the totals still cover every row. A missing or malformed month is VALIDATION_FAILED. Read only. Behind wallet.perDiem (FEATURE_OFF while it is off). PROVIDER_UNAVAILABLE while the bank cannot be read.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: month, in: query, required: true, schema: { type: string, pattern: "^\\d{4}-(0[1-9]|1[0-2])$" } }
+      responses:
+        "200":
+          description: The month
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PerDiemReport" }
         default: { $ref: "#/components/responses/Problem" }
   /cards/{id}/provisioning/{wallet}:
     post:
@@ -4378,6 +4494,10 @@ paths:
         an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or
         ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status
         only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404).
+        T-1218: with phase1.qualificationEvidence on, a `verified` decision needs `evidenceDocumentId` (a document of THAT member uploaded at the
+        CURRENT pending revision, T-1216; else VALIDATION_FAILED with `field: evidenceDocumentId`, nothing written) and `evidenceRef` becomes optional;
+        `rejected` and `needs_more` never carry a document id. With it off, `evidenceRef` stays required and a body with `evidenceDocumentId` answers
+        VALIDATION_FAILED. The audit entry carries the document id, never content.
       security: [{ staff: [] }]
       parameters: [{ $ref: "#/components/parameters/Id" }]
       requestBody:
@@ -4392,6 +4512,7 @@ paths:
                 status: { type: string, enum: [verified, rejected, needs_more] }
                 basis: { type: string, maxLength: 40, description: "One of the evidence kinds the owner approved (T-1112)" }
                 evidenceRef: { type: string, minLength: 8, maxLength: 64, pattern: "^[A-Za-z0-9._:-]{8,64}$", description: "An opaque pointer, never document contents or a number: also refused when it holds a run of 7 digits or more than 6 digits in all" }
+                evidenceDocumentId: { type: string, pattern: "^doc_[a-z]{26}$", description: "The id of an evidence document the member uploaded (T-1216); required for verified when phase1.qualificationEvidence is on, refused when it is off" }
                 reasonCode: { $ref: "#/components/schemas/QualificationReason" }
                 note: { type: string, maxLength: 500, description: "At most 500 characters (code points) after trimming; the reviewer's own untrusted text, required for rejected and needs_more" }
       responses:
@@ -4400,6 +4521,67 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/QualificationDecision" }
+        default: { $ref: "#/components/responses/Problem" }
+  /admin/qualifications/{id}/evidence:
+    get:
+      operationId: listAdminQualificationEvidence
+      tags: [admin]
+      summary: The evidence copies a member uploaded (metadata only)
+      description: >-
+        T-1217 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id; an unknown member answers NOT_FOUND
+        (404). Newest first. Metadata only: nothing here opens a document and a list writes no audit entry. Order of checks: token and role,
+        phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the member.
+      security: [{ staff: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The member's copies
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/QualificationEvidence" } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
+  /admin/qualifications/{id}/evidence/{documentId}:
+    get:
+      operationId: getAdminQualificationEvidence
+      tags: [admin]
+      summary: Read one evidence copy (audited)
+      description: >-
+        T-1217 (A02, REQ-ADM-001, TST-ADM-001). Staff token with the `compliance` role only. One audit entry (ids only) is written BEFORE the bytes
+        are opened; if that write fails the answer is 500 and no bytes leave. The document travels in a base64 envelope (the server always
+        JSON-encodes) and the answer carries `cache-control: no-store`. It is the member's own untrusted file: show it only through a safe viewer,
+        never render it inline or follow anything in it. An unknown member, an unknown document or another member's document answers NOT_FOUND
+        (404). Order of checks: token and role, phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the record.
+      security: [{ staff: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: documentId, in: path, required: true, schema: { type: string, pattern: "^doc_[a-z]{26}$" } }
+      responses:
+        "200":
+          description: The document in a base64 envelope
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [documentId, contentType, size, base64]
+                properties:
+                  documentId: { type: string, pattern: "^doc_[a-z]{26}$" }
+                  contentType: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+                  size: { type: integer, minimum: 1, maximum: 1048576, description: Bytes of the document }
+                  base64: { type: string, maxLength: 1398104 }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
   /admin/phone-opt-outs:
     post:
@@ -5142,7 +5324,7 @@ components:
         escalatedToBank: { type: boolean }
     OpsCaseKind:
       type: string
-      enum: [suspense, deposit_not_on_statement, payout_account_mismatch, balance_break, system_total_break, unbalanced_journal, kyb_application, subaccount_owner_failed]
+      enum: [suspense, deposit_not_on_statement, payout_account_mismatch, balance_break, system_total_break, unbalanced_journal, kyb_application, subaccount_owner_failed, card_dispute]
     OpsCase:
       type: object
       required: [id, kind, severity, status, summary, payload, openedAt]
@@ -6285,6 +6467,15 @@ components:
       type: string
       enum: [evidence_missing, evidence_unclear, evidence_expired, details_mismatch, not_eligible, other]
       description: Why a request was rejected or needs more. A closed list; the reviewer's own words are never shown to the member.
+    QualificationEvidence:
+      type: object
+      required: [documentId, contentType, size, revision, uploadedAt]
+      properties:
+        documentId: { type: string, pattern: "^doc_[a-z]{26}$" }
+        contentType: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+        size: { type: integer, minimum: 1, maximum: 1048576, description: Bytes of the document before sealing }
+        revision: { type: integer, minimum: 1, description: The review revision the copy belongs to }
+        uploadedAt: { type: string, format: date-time }
     MyQualification:
       type: object
       required: [status, reasonCategory, updatedAt]
@@ -6384,6 +6575,42 @@ components:
         region: { type: string, maxLength: 60, description: Required for US }
         postalCode: { type: string, maxLength: 16 }
         country: { type: string, enum: [US, IL] }
+    PerDiemCard:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [active, frozen, closed, lost, stolen] }
+    PerDiemReport:
+      type: object
+      required: [month, account, totals, rows]
+      properties:
+        month: { type: string, pattern: "^\\d{4}-(0[1-9]|1[0-2])$" }
+        account:
+          type: object
+          required: [status, balance, available]
+          properties:
+            status: { type: string, enum: [open, frozen, closed] }
+            balance: { $ref: "#/components/schemas/Money" }
+            available: { $ref: "#/components/schemas/Money" }
+        totals:
+          type: object
+          required: [in, out, count]
+          properties:
+            in: { $ref: "#/components/schemas/Money" }
+            out: { $ref: "#/components/schemas/Money" }
+            count: { type: integer, minimum: 0 }
+        rows:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            required: [kind, amount, postedAt]
+            properties:
+              kind: { type: string, enum: [credit, debit] }
+              amount: { $ref: "#/components/schemas/Money" }
+              postedAt: { type: string, format: date-time }
+              memo: { type: string, description: "The bank's text; untrusted data. Absent for a funder." }
+        truncated: { type: boolean, enum: [true], description: Set when the month has more than 500 rows; the totals still cover all of them. }
     Card:
       type: object
       required: [id, type, status, last4, controls, lockedByFunder, tokens]

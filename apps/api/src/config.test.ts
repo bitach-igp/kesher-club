@@ -5,7 +5,7 @@ import { ConfigError, Secret } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SimulatorHost } from '@zuz/simulators';
-import { assertAuthNotSimulated, assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, authPasskeyConfig, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
+import { assertAuthNotSimulated, assertDocumentKek, assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, authPasskeyConfig, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
 
 const SIGNING_JWK = '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"super-secret-d"}';
 const DATA_KEY = randomBytes(32).toString('base64');
@@ -49,6 +49,17 @@ describe('API and worker config (T-0020)', () => {
     for (const bad of ['*', 'https://*.example.com', 'http://app.example.com', 'https://app.example.com/', 'https://app.example.com/x', 'https://u:p@app.example.com', 'app.example.com']) {
       expect(thrown(() => loadApiConfig({ ...env, REQUEST_LINK_WEB_ORIGIN: bad })).invalid.join(' '), bad).toContain('REQUEST_LINK_WEB_ORIGIN');
     }
+  });
+
+  it('AUTH_CEREMONY_RATE_PER_MINUTE (T-1229) defaults to 30 and accepts whole numbers from 5 to 10000', () => {
+    expect(loadApiConfig(env).AUTH_CEREMONY_RATE_PER_MINUTE).toBe(30);
+    for (const good of ['5', '30', '10000']) expect(loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: good }).AUTH_CEREMONY_RATE_PER_MINUTE).toBe(Number(good));
+    for (const bad of ['0', '4', '10001', '-1', '2.5', 'abc']) {
+      const err = thrown(() => loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: bad }));
+      expect(err.invalid.join(' '), bad).toContain('AUTH_CEREMONY_RATE_PER_MINUTE');
+    }
+    // The message names the key and the rule, never the value.
+    for (const bad of ['2.5', 'abc', '-1']) expect(thrown(() => loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: bad })).message, bad).not.toContain(bad);
   });
 
   it('INVITES_PER_PHONE (T-1135) is optional (unset means the default of 3) and, when set, a whole number from 1 to 20', () => {
@@ -110,6 +121,34 @@ describe('API and worker config (T-0020)', () => {
       expect(e.message).not.toContain(v);
     }
     expect(thrown(() => loadApiConfig({ ...env, PII_INDEX_KEY: undefined })).missing).toEqual(['PII_INDEX_KEY']);
+  });
+
+  it('DOCUMENT_KEK is optional, 32 bytes base64, differs from both PII keys, and never prints (T-1216)', () => {
+    expect(loadApiConfig(env).DOCUMENT_KEK).toBeUndefined();
+    const kek = randomBytes(32).toString('base64');
+    const c = loadApiConfig({ ...env, DOCUMENT_KEK: kek });
+    expect(c.DOCUMENT_KEK?.reveal()).toBe(kek);
+    expect(loadWorkerConfig({ ...env, DOCUMENT_KEK: kek }).DOCUMENT_KEK?.reveal()).toBe(kek);
+    expect(JSON.stringify(c.DOCUMENT_KEK)).not.toContain(kek);
+    for (const bad of [randomBytes(16).toString('base64'), `${kek.slice(0, 10)}*${kek.slice(10)}`, DATA_KEY, env.PII_INDEX_KEY]) {
+      const e = thrown(() => loadApiConfig({ ...env, DOCUMENT_KEK: bad }));
+      expect(e.invalid.join()).toMatch(/DOCUMENT_KEK/);
+      expect(e.message).not.toContain(bad);
+    }
+  });
+
+  it('boot fails, with no fallback, when phase1.qualificationEvidence is on and DOCUMENT_KEK is missing (T-1216)', () => {
+    const none = loadApiConfig(env);
+    expect(() => assertDocumentKek(none, true)).toThrow(/phase1\.qualificationEvidence is on but DOCUMENT_KEK is not set/);
+    expect(() => assertDocumentKek(none, false)).not.toThrow();
+    const kek = randomBytes(32).toString('base64');
+    const set = loadApiConfig({ ...env, DOCUMENT_KEK: kek });
+    expect(() => assertDocumentKek(set, true)).not.toThrow();
+    try {
+      assertDocumentKek(none, true);
+    } catch (e) {
+      expect((e as Error).message).not.toContain(DATA_KEY);
+    }
   });
 
   it('refuses a staff JWKS that is not a key set', () => {
@@ -829,6 +868,51 @@ describe('org SSO directories and staff alert email (T-1118)', () => {
     }
     // a record with no WorkOS adapter bound (the simulator) is the same divergence, so the boot refuses rather than goes quietly inert
     expect(() => wireOrgSso(loadApiConfig(withRecord(one)), {} as { orgIdp?: undefined })).toThrow(/refusing to boot/);
+  });
+});
+
+// T-1192 (REQ-INS-028, TST-INS-028): the per-diem and card adapters are chosen by PROVIDER_MEMBER_ACCOUNT over the existing Crowded URL and token.
+describe('Crowded per-diem and card binding (T-1192, TST-INS-028)', () => {
+  const HMAC = 'member-hmac-key-do-not-print-0123456789';
+  const member = { PROVIDER_MEMBER_ACCOUNT: 'crowded', CROWDED_BASE_URL: 'https://sandbox-api.crowdedfinance.com/api/v1', CROWDED_API_TOKEN: TOKEN, CROWDED_WEBHOOK_SECRETS: WH_SECRET, CROWDED_MEMBER_HMAC_KEY: HMAC };
+
+  it('defaults to the simulator and needs no key', () => {
+    expect(loadApiConfig(env).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+    expect(loadWorkerConfig(env).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+    expect(loadApiConfig(env).CROWDED_MEMBER_HMAC_KEY).toBeUndefined();
+  });
+
+  it('reads the set in both processes; CROWDED_BINDING stays sandbox unless live is set, and is not part of the set', () => {
+    for (const load of [loadApiConfig, loadWorkerConfig]) {
+      const c = load({ ...env, ...member });
+      expect(c.PROVIDER_MEMBER_ACCOUNT).toBe('crowded');
+      expect(c.CROWDED_API_TOKEN?.reveal()).toBe(TOKEN);
+      expect(c.CROWDED_MEMBER_HMAC_KEY).toBeInstanceOf(Secret);
+      expect(c.CROWDED_BINDING).toBe('sandbox');
+      expect(load({ ...env, ...member, CROWDED_BINDING: 'live' }).CROWDED_BINDING).toBe('live');
+    }
+  });
+
+  it('a missing URL or token crashes the boot, named, with no fallback', () => {
+    for (const key of ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY']) {
+      const partial: Record<string, string> = { ...member };
+      delete partial[key];
+      expect(thrown(() => loadApiConfig({ ...env, ...partial })).missing).toEqual([key]);
+      expect(thrown(() => loadWorkerConfig({ ...env, ...partial })).missing).toEqual([key]);
+    }
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_MEMBER_ACCOUNT: 'crowded' })).missing).toEqual(['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY']);
+  });
+
+  it('a Crowded URL and token set for banking alone do not demand the member key', () => {
+    expect(loadApiConfig({ ...env, ...crowded }).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+  });
+
+  it('refuses a short key, an unknown provider and a base URL that is not https, never quoting a value', () => {
+    const short = thrown(() => loadApiConfig({ ...env, ...member, CROWDED_MEMBER_HMAC_KEY: 'too-short' }));
+    expect(short.invalid.join()).toMatch(/CROWDED_MEMBER_HMAC_KEY/);
+    expect(JSON.stringify(short.invalid) + short.message).not.toContain('too-short');
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_MEMBER_ACCOUNT: 'stripe' })).invalid.join()).toMatch(/PROVIDER_MEMBER_ACCOUNT/);
+    expect(thrown(() => loadApiConfig({ ...env, ...member, CROWDED_BASE_URL: 'http://crowded.example' })).invalid.join()).toMatch(/CROWDED_BASE_URL/);
   });
 });
 
