@@ -14,3 +14,12 @@ Steps (from repo root, PowerShell on Windows unless stated):
 11. docker exec -i kesher-pg psql -U postgres -d club -c "select version, source, provider, provider is null as provider_null from ops.fx_rate order by version"
 Expected: step 4 shows ok for every schema; step 5 is a no-op; step 6 shows the ledger revisions applied (latest 0040); step 7 shows one row: provider, text, YES, no default; step 8 inserts a row with no provider (INSERT 0 1, the shape of a row written before the migration); step 9 as club_app updates it (UPDATE 1: the status step-down still works); step 10 inserts a provider-fed row (INSERT 0 1); step 11 shows version 1 with provider null and version 2 with provider currencycloud. Re-running step 5 changes nothing.
 Report back: the output of steps 6 to 11 (trimmed) and the date. Then docker rm -f kesher-pg.
+
+## Result
+DONE 2026-12-07 (Asia/Jerusalem, desktop checker, postgres:16 on the PC, runner worktree at 21373695).
+- Step 4: `ok` for all nine schemas; step 5 a no-op ("No migration files to execute").
+- Step 6: ledger migrations 40, latest 0040.
+- Step 7: `provider | text | YES | (no default)`.
+- Step 8: `INSERT 0 1`; step 9 as club_app: `UPDATE 1`; step 10: `INSERT 0 1`.
+- Step 11: version 1 provider null (t); version 2 provider currencycloud (f).
+No result differed from expected. Container removed.
