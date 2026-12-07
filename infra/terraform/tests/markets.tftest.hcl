@@ -212,6 +212,13 @@ run "staging_with_us_enabled_runs_one_service_per_market" {
     error_message = "T-0069: the internal ALB admits the console's security group and not the whole VPC"
   }
 
+  # T-1133: the SSO rate rules are on the public ALB, which the browser reaches, and off on the internal ALB, whose every request comes from a
+  # console task's address.
+  assert {
+    condition     = contains(module.alb.waf_rule_names, "sso-start-rate-limit") && contains(module.alb.waf_rule_names, "sso-rate-limit") && length([for n in module.internal_alb.waf_rule_names : n if startswith(n, "sso-")]) == 0
+    error_message = "T-1133: the SSO rate rules are on the public ALB and not on the internal one"
+  }
+
   assert {
     condition     = aws_vpc_security_group_ingress_rule.api_il_from_internal_alb.from_port == 3000 && aws_vpc_security_group_ingress_rule.api_il_from_internal_alb.to_port == 3000
     error_message = "T-0069: the IL API tasks admit the internal ALB on the container port"
@@ -275,6 +282,13 @@ run "prod_with_us_enabled_runs_one_service_per_market" {
   assert {
     condition     = module.internal_alb.security_group_ingress_rule_count == 1 && !module.internal_alb.vpc_cidr_ingress
     error_message = "T-0069: the internal ALB admits the console's security group and not the whole VPC"
+  }
+
+  # T-1133: the SSO rate rules are on the public ALB, which the browser reaches, and off on the internal ALB, whose every request comes from a
+  # console task's address.
+  assert {
+    condition     = contains(module.alb.waf_rule_names, "sso-start-rate-limit") && contains(module.alb.waf_rule_names, "sso-rate-limit") && length([for n in module.internal_alb.waf_rule_names : n if startswith(n, "sso-")]) == 0
+    error_message = "T-1133: the SSO rate rules are on the public ALB and not on the internal one"
   }
 
   assert {
