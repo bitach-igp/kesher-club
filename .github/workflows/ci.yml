@@ -1,19 +1,27 @@
 # CI (T-0002, Tab 3 §9): lint, typecheck, unit + contract tests, trace, Spectral + oasdiff,
-# Semgrep, tfsec and pnpm audit, and (T-0091) roles plus every migration applied twice on a real Postgres 16. Every job
-# runs on each PR; nothing here needs a secret. Every container image carries a version tag or a digest, never :latest
+# Semgrep, tfsec and pnpm audit, (T-0091) roles plus every migration applied twice on a real Postgres 16, and (T-0093) every
+# service image built. Nothing here needs a secret. Every container image carries a version tag or a digest, never :latest
 # (tools/release/ci-workflow.test.mjs).
-# Pull requests only (T-0029): a merge to main re-ran the same jobs on the tree its PR had just
-# passed, which doubled the Actions minutes. Run it on main by hand from the Actions tab when needed.
+# T-0093 reverses T-0029 (pull requests only): CI runs again on every push to main, because a merged result is not the tree
+# its PR passed once other PRs merged in between and the staging deploy (T-0079) starts from a green main, and on the merge
+# queue (merge_group, harmless until the plan offers it for a private repository). workflow_dispatch stays. The `images` job
+# builds every service image on pull requests and merge-group runs only; images on main are release.yml's job (T-0095).
 name: ci
 on:
   pull_request:
+  merge_group:
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
   security-events: write
+# A group keeps one pending run and cancels the one waiting when a third arrives, so a single group on main would leave some
+# merges with no result, which the revert rule needs. Each push to main therefore gets its own group (ref plus commit); a pull
+# request keeps one group per ref and cancels the run in progress when a new commit arrives.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
@@ -55,13 +63,54 @@ jobs:
       - name: Lint OpenAPI
         run: npx --yes @stoplight/spectral-cli@6.15.0 lint contracts/openapi.yaml --ruleset .spectral.yaml
       # oasdiff pinned 2026-12-07 to v1.42.0, the release `stable` pointed at (was :latest, T-0091).
-      - name: Breaking-change check against the base branch (PRs only)
-        if: github.event_name == 'pull_request'
+      # The base is the PR's base branch, or on the merge queue the commit the merge group is built on.
+      - name: Breaking-change check against the base (pull requests and merge queue)
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
-          git show "origin/${{ github.base_ref }}:contracts/openapi.yaml" > /tmp/base-openapi.yaml
+          if [ "$EVENT" = "merge_group" ]; then base="$BASE_SHA"; else base="origin/${BASE_REF}"; fi
+          git show "${base}:contracts/openapi.yaml" > /tmp/base-openapi.yaml
           docker run --rm -v /tmp/base-openapi.yaml:/base.yaml:ro -v "$PWD/contracts/openapi.yaml:/rev.yaml:ro" \
             -v "$PWD/contracts/oasdiff-ignore.txt:/ignore.txt:ro" \
             tufin/oasdiff:v1.42.0 breaking /base.yaml /rev.yaml --fail-on ERR --err-ignore /ignore.txt
+
+  # T-0093: every image release.yml builds (the test holds the two lists equal), built but never pushed, on pull requests and
+  # merge-group runs; this replaces the desktop *-docker-build handoffs. No registry login and no OIDC token. The Buildx layer
+  # cache lives in the GitHub Actions cache in a scope of its own per app (ci-<app>), and also reads release's per-app scope.
+  images:
+    name: image · ${{ matrix.app }}
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: api, file: apps/api/Dockerfile }
+          - { app: worker, file: apps/worker/Dockerfile }
+          - { app: admin, file: apps/admin/Dockerfile }
+          - { app: console, file: apps/console/Dockerfile }
+          - { app: migrate, file: tools/migrate/Dockerfile }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          push: false
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: |
+            type=gha,scope=ci-${{ matrix.app }}
+            type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,scope=ci-${{ matrix.app }},mode=max
+          provenance: false
 
   semgrep:
     name: Semgrep
