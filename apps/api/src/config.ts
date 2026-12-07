@@ -636,6 +636,14 @@ export const apiConfigSchema = defineConfig({
    * so the authorisation host exposes nothing else. Terraform passes `jit` to the authorisation services and `api` to the rest.
    */
   SERVICE_ROLE: z.enum(['api', 'jit']).default('api'),
+  /**
+   * The release tag of the image this process runs (T-0095): Terraform passes `var.image_tag`, the `sha-<12 hex>` release.yml pushes.
+   * `GET /v1/status` answers it in `x-zuz-version`, so a deploy's smoke check can prove the new image is the one serving. Unset: no header.
+   */
+  IMAGE_TAG: z
+    .string()
+    .regex(/^sha-[0-9a-f]{12}$/, 'must be a release tag: sha- and 12 lowercase hex characters')
+    .optional(),
 }).superRefine(processRules);
 export const workerConfigSchema = defineConfig(shared).superRefine(processRules);
 

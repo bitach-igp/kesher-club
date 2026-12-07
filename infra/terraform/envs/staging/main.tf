@@ -84,6 +84,8 @@ locals {
     TOKEN_ISSUER          = local.token_issuer
     JWT_SIGNING_KID       = "zuz-${local.env}-1"
     PORT                  = "3000"
+    # The release tag the api and jit containers run, answered by GET /v1/status as x-zuz-version (T-0095).
+    IMAGE_TAG = var.image_tag
     # Which vendor backs each marketplace and identity port (T-0042). `sim` until an operator opts in with a tfvars value;
     # a named adapter also maps its credential set from Secrets Manager below.
     PROVIDER_ESIM          = var.provider_esim

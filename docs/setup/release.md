@@ -2,6 +2,16 @@
 
 `.github/workflows/release.yml` (T-0030) builds the `api`, `worker`, `admin`, `console` and `migrate` images (the last prepares the database, `docs/setup/database.md`) for one commit that
 is already on `main`. It pushes them to club-shared's ECR as `sha-<first 12 characters of the commit>`.
+
+- **When it runs (T-0095).** On every push to `main`, so every merge, except a push that changes only docs: `specs/**`, `docs/**`,
+  `handoff/**`, `review/**` and `*.md` files anywhere. It can still be started by hand for any commit already on `main` (below).
+  Runs are grouped per commit (`release-<sha>` on push, `release-<ref input>` when dispatched) and never cancelled, so each merge gets
+  its own release. Each image job is also grouped by the resolved commit and image (`release-<full sha>-<app>`), so two runs for the
+  same commit (a push run and a dispatch of `main`, say) wait for each other instead of racing to push the same tag.
+- **Cost.** Every non-docs merge now builds and pushes five images: ECR storage for each tag (immutable, kept), an Amazon Inspector
+  scan of each image, and the Actions minutes of the build. A docs-only merge costs nothing.
+- **The tag the API runs.** Staging and prod pass `IMAGE_TAG = var.image_tag` to the api and jit containers, and `GET /v1/status` answers
+  it in the `x-zuz-version` header, so the deploy smoke check `api-tag` can prove the new image is the one serving.
 That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{api,worker,admin,console}:${image_tag}`; the database task runs `zuz/migrate:${image_tag}`.
 
 - **Credentials.** The workflow gets them from GitHub OIDC, the way `preview.yml` does, so no access key
@@ -89,6 +99,7 @@ gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/zuzime --body "$(terraf
 gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/zuzime --body "<shared id>"
 gh variable set AWS_STAGING_ACCOUNT_ID --repo bitach-igp/zuzime --body "$(terraform output -json member_account_ids | jq -r .staging)"
 gh variable set AWS_PROD_ACCOUNT_ID    --repo bitach-igp/zuzime --body "$(terraform output -json member_account_ids | jq -r .prod)"
+gh variable set AWS_REGION             --repo bitach-igp/zuzime --body "<the region club-shared's ECR is in>"
 ```
 
 The deploy workflow also needs the GitHub environments `staging` and `prod` (required reviewers and a wait timer on prod), the environment variable `TERRAFORM_VARS` and the environment secret `PAGER_ENDPOINT` (on both): `docs/setup/deploy.md`, "Human steps".
@@ -100,6 +111,7 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
 | `AWS_STAGING_ACCOUNT_ID` | `envs/shared` output `member_account_ids.staging` | preview, deploy |
 | `AWS_PROD_ACCOUNT_ID` | `envs/shared` output `member_account_ids.prod` | deploy |
+| `AWS_REGION` | the region `envs/shared` was applied in (its ECR); **required**: release refuses to start without it (T-0095) | release |
 
 ## Two CI roles: prod is reachable only from the prod environment job (T-0070)
 
@@ -403,6 +415,7 @@ Roll-out (a person with AWS admin; the pull request applies nothing):
 
 ## Release a commit
 
+Merging to `main` releases the merged commit on its own (T-0095); start it by hand only to rebuild an older commit or retry a failed run.
 The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts `release.yml` only as a job without an environment on `main` (`infra/terraform/modules/oidc`, T-0074). Start the workflow from `main`
 and pass the commit to build as `ref`. The workflow refuses a commit that is not on `main`.
 
@@ -412,6 +425,7 @@ gh workflow run release.yml --repo bitach-igp/zuzime --ref main -f ref=<commit s
 
 In the Actions tab, this is release → Run workflow, with "Use workflow from" set to `main`. The run's
 summary prints the tag (and an older `terraform apply -var image_tag=…` line: deploy with `deploy.yml` and that `image_tag` instead, `docs/setup/deploy.md`).
+The `tag to deploy` job also exposes it as its job output `tag`.
 
 The run needs GitHub Actions minutes. While the account's minutes are used up, every job fails at once,
 with no runner and no log.
