@@ -741,3 +741,92 @@ run "prod_apex_serves_the_web_distribution" {
     error_message = "T-1178: the app. record keeps its place; the apex has its own resource"
   }
 }
+
+# T-1214: staging runs the WebAuthn passkey leg on rpId = the environment's domain. The api and worker containers of every market get the
+# three keys (jit none), the origins are the https origin plus one android:apk-key-hash: entry per element of auth_android_apk_key_hashes
+# (none by default), and prod passes none of them, so it keeps the simulated auth port and refuses to boot on it.
+run "staging_passkey_leg_is_webauthn_on_the_domain" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  assert {
+    condition     = alltrue([for svc in [module.api, module.worker] : alltrue([for k, m in svc : m.environment["PROVIDER_AUTH_PASSKEY"] == "webauthn" && m.environment["AUTH_RP_ID"] == "staging.zuz.example"])])
+    error_message = "T-1214: every staging api and worker container runs the webauthn passkey leg with the environment's domain as the rpId"
+  }
+
+  assert {
+    condition     = alltrue([for svc in [module.api, module.worker] : alltrue([for k, m in svc : m.environment["AUTH_ORIGINS"] == "https://staging.zuz.example"])])
+    error_message = "T-1214: with no Android hashes the origins are the https origin alone (Android cannot complete a passkey yet)"
+  }
+
+  assert {
+    condition     = alltrue([for k, m in module.jit : !contains(keys(m.environment), "PROVIDER_AUTH_PASSKEY") && !contains(keys(m.environment), "AUTH_RP_ID") && !contains(keys(m.environment), "AUTH_ORIGINS")])
+    error_message = "T-1214: the authorisation service has no auth routes and is given none of the passkey keys"
+  }
+}
+
+run "staging_passkey_origins_add_one_android_entry_per_hash" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    auth_android_apk_key_hashes = ["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO-_", "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"]
+  }
+
+  assert {
+    condition     = alltrue([for svc in [module.api, module.worker] : alltrue([for k, m in svc : m.environment["AUTH_ORIGINS"] == "https://staging.zuz.example,android:apk-key-hash:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO-_,android:apk-key-hash:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"])])
+    error_message = "T-1214: the origins are the https origin, then one android:apk-key-hash: entry per hash, in order"
+  }
+
+  assert {
+    condition     = module.api["il"].environment["AUTH_RP_ID"] == "staging.zuz.example" && module.worker["il"].environment["PROVIDER_AUTH_PASSKEY"] == "webauthn"
+    error_message = "T-1214: the hashes change the origins only, not the rpId or the adapter"
+  }
+}
+
+run "staging_refuses_a_malformed_android_hash" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    auth_android_apk_key_hashes = ["too-short"]
+  }
+
+  expect_failures = [var.auth_android_apk_key_hashes]
+}
+
+run "staging_refuses_a_repeated_android_hash" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    auth_android_apk_key_hashes = ["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO-_", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO-_"]
+  }
+
+  expect_failures = [var.auth_android_apk_key_hashes]
+}
+
+run "prod_passes_no_passkey_keys" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  assert {
+    condition     = alltrue([for svc in [module.api, module.jit, module.worker] : alltrue([for k, m in svc : !contains(keys(m.environment), "PROVIDER_AUTH_PASSKEY") && !contains(keys(m.environment), "AUTH_RP_ID") && !contains(keys(m.environment), "AUTH_ORIGINS")])])
+    error_message = "T-1214: prod sets no passkey key, so it keeps the simulated auth port and refuses to boot on it"
+  }
+}

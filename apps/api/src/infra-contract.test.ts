@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { apiConfigSchema, loadApiConfig, loadWorkerConfig, PROVIDER_PORTS, workerConfigSchema } from './config.ts';
+import { apiConfigSchema, AUTH_PASSKEY_PORT, loadApiConfig, loadWorkerConfig, PROVIDER_PORTS, workerConfigSchema } from './config.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (p: string): string => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -193,6 +193,55 @@ describe('marketplace and identity providers are opt-in in Terraform (T-0042)', 
       }
     });
   }
+});
+
+// T-1214: staging runs the WebAuthn passkey leg; prod passes none of its keys and so keeps refusing to boot on the simulated auth port.
+describe('staging passes the passkey keys the config reads, and prod passes none (T-1214)', () => {
+  const staging = read('infra/terraform/envs/staging/main.tf');
+  const prodHcl = read('infra/terraform/envs/prod/main.tf');
+  const moduleBody = (hcl: string, name: string) => hcl.slice(hcl.indexOf(`module "${name}" {`), hcl.indexOf('\nmodule "', hcl.indexOf(`module "${name}" {`) + 10));
+  const PASSKEY_KEYS = ['AUTH_ORIGINS', 'AUTH_RP_ID', 'PROVIDER_AUTH_PASSKEY'];
+
+  it('sets exactly the three keys, and both the API and the worker config read each of them', () => {
+    expect(keys(block(staging, 'auth_passkey_env')).sort()).toEqual(PASSKEY_KEYS);
+    for (const schema of [apiConfigSchema, workerConfigSchema]) {
+      for (const k of PASSKEY_KEYS) expect(Object.keys((schema as unknown as { shape: Shape }).shape), k).toContain(k);
+    }
+    expect(AUTH_PASSKEY_PORT.env).toBe('PROVIDER_AUTH_PASSKEY');
+    expect([...AUTH_PASSKEY_PORT.adapters.webauthn].sort()).toEqual(['AUTH_ORIGINS', 'AUTH_RP_ID']);
+  });
+
+  it('chooses webauthn, takes the rpId from the domain and builds the origins from it and the Android hash list', () => {
+    const body = block(staging, 'auth_passkey_env');
+    expect(body).toMatch(/PROVIDER_AUTH_PASSKEY\s*=\s*"webauthn"/);
+    expect(body).toMatch(/AUTH_RP_ID\s*=\s*var\.domain\s*$/m);
+    expect(body).toMatch(/AUTH_ORIGINS\s*=\s*join\(",", concat\(\["https:\/\/\$\{var\.domain\}"\], \[for h in var\.auth_android_apk_key_hashes : "android:apk-key-hash:\$\{h\}"\]\)\)/);
+    const variables = read('infra/terraform/envs/staging/variables.tf');
+    expect(variables).toMatch(/variable "auth_android_apk_key_hashes" \{[\s\S]*?type\s*=\s*list\(string\)[\s\S]*?default\s*=\s*\[\]/);
+    expect(variables).toContain('can(regex("^[A-Za-z0-9_-]{43}$", h))');
+  });
+
+  it('passes values the config accepts for staging: the https origin alone, and with an Android hash', () => {
+    const raw = { ...VALID, APP_ENV: 'staging', PROVIDER_MODE_DEFAULT: 'sandbox', PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: 'staging.zuzime.com' } as Record<string, string>;
+    const hash = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO-_';
+    for (const origins of ['https://staging.zuzime.com', `https://staging.zuzime.com,android:apk-key-hash:${hash}`]) {
+      for (const load of [loadApiConfig, loadWorkerConfig]) expect(() => load({ ...raw, AUTH_ORIGINS: origins }), origins).not.toThrow();
+    }
+    // Any other domain fails the config's own rule at boot, which is the intended loud failure.
+    expect(() => loadApiConfig({ ...raw, AUTH_RP_ID: 'staging.zuz.example', AUTH_ORIGINS: 'https://staging.zuz.example' })).toThrow(/AUTH_RP_ID/);
+  });
+
+  it('gives the api and worker services the keys and never jit', () => {
+    for (const name of ['api', 'worker']) expect(moduleBody(staging, name), name).toMatch(/environment\s*=\s*merge\([^\n]*local\.auth_passkey_env, local\.staff_alert_env/);
+    const jit = moduleBody(staging, 'jit');
+    expect(jit).not.toMatch(/auth_passkey_env|PROVIDER_AUTH_PASSKEY|AUTH_RP_ID|AUTH_ORIGINS/);
+    expect(block(staging, 'common_env')).not.toMatch(/PROVIDER_AUTH_PASSKEY|AUTH_RP_ID|AUTH_ORIGINS/);
+  });
+
+  it('leaves prod unchanged: no passkey key anywhere in its root', () => {
+    expect(prodHcl).not.toMatch(/PROVIDER_AUTH_PASSKEY|AUTH_RP_ID|AUTH_ORIGINS|auth_passkey_env|auth_android_apk_key_hashes/);
+    expect(read('infra/terraform/envs/prod/variables.tf')).not.toMatch(/auth_android_apk_key_hashes/);
+  });
 });
 
 describe('the service roles Terraform passes are ones the processes know (T-0063)', () => {

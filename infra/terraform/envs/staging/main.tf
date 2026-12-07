@@ -97,6 +97,16 @@ locals {
     PROVIDER_NOTIFY_PUSH  = var.provider_notify_push
   }
 
+  # T-1214: the passkey leg of the auth port runs the real WebAuthn adapter on staging (T-1213) so a store reviewer can create a passkey on the
+  # review build. The relying-party id is the environment's domain, which the config refuses unless it is staging.zuzime.com (T-1212); the
+  # origins are that site plus one android:apk-key-hash: entry per signing hash, none until the owner supplies them. Not for jit (it has no auth
+  # routes) and not in prod, which keeps the simulated auth port and refuses to boot on it.
+  auth_passkey_env = {
+    PROVIDER_AUTH_PASSKEY = "webauthn"
+    AUTH_RP_ID            = var.domain
+    AUTH_ORIGINS          = join(",", concat(["https://${var.domain}"], [for h in var.auth_android_apk_key_hashes : "android:apk-key-hash:${h}"]))
+  }
+
   common_secrets = {
     PGPASSWORD           = module.secrets.arns["db-app-password"]
     TEMPORAL_CLIENT_CERT = module.secrets.arns["temporal-client-cert"]
@@ -579,7 +589,7 @@ module "api" {
   desired_count              = 2
   min_capacity               = 2
   max_capacity               = 8
-  environment                = merge(local.common_env, { SERVICE_ROLE = "api", MARKET = each.value.code }, local.staff_alert_env, local.notify_plain_env)
+  environment                = merge(local.common_env, { SERVICE_ROLE = "api", MARKET = each.value.code }, local.auth_passkey_env, local.staff_alert_env, local.notify_plain_env)
   secrets                    = merge(local.common_secrets, { PROVIDER_WEBHOOK_SECRETS = module.secrets.arns["provider-webhook-secrets"] }, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id
@@ -691,7 +701,7 @@ module "worker" {
   desired_count              = 2
   min_capacity               = 2
   max_capacity               = 6
-  environment                = merge(local.common_env, { SERVICE_ROLE = "worker", MARKET = each.value.code }, local.staff_alert_env, local.notify_plain_env)
+  environment                = merge(local.common_env, { SERVICE_ROLE = "worker", MARKET = each.value.code }, local.auth_passkey_env, local.staff_alert_env, local.notify_plain_env)
   secrets                    = merge(local.common_secrets, local.provider_secrets)
   secret_kms_key_arns        = [module.kms_secrets.key_arn]
   database_security_group_id = module.rds.security_group_id

@@ -4,6 +4,7 @@
 import { DomainError } from '@zuz/domain';
 import type { PasskeyAuthenticationResponse, PasskeyRegistrationResponse } from '@zuz/ports';
 import { created, ok, requirePrincipal, route, type Handler, type HttpRequest, type Principal } from '../http.ts';
+import type { CeremonyRateLimiter } from './rate-limit.ts';
 import type { OtpService } from './otp.ts';
 import type { PasskeyService } from './passkeys.ts';
 import type { RecoveryService } from './recovery.ts';
@@ -16,6 +17,8 @@ export interface AuthDeps {
   recovery: RecoveryService;
   tokens: TokenService;
   stepUp: StepUpService;
+  /** The per-address limit shared by registerPasskey, authenticatePasskey and stepUp (T-1229). */
+  ceremonyRate: CeremonyRateLimiter;
 }
 
 /**
@@ -59,6 +62,7 @@ export function authHandlers(deps: AuthDeps): Record<string, Handler> {
 
   /** otp-session bearer for a new account; access bearer for adding a device; purpose=recovery runs recovery. */
   const registerPasskey: Handler<{ deviceId: string; deviceName?: string; response?: PasskeyRegistrationResponse; purpose?: 'register' | 'recovery'; referralCode?: unknown }> = async (req) => {
+    await deps.ceremonyRate.check(req);
     const deviceId = deviceIdOf(req.body);
     const deviceName = req.body.deviceName ?? 'This device';
     if (req.principal) {
@@ -71,12 +75,15 @@ export function authHandlers(deps: AuthDeps): Record<string, Handler> {
     return ok(await deps.passkeys.register({ otpSessionToken, deviceId, deviceName, ...(req.body.response ? { response: req.body.response } : {}), ...(req.body.referralCode !== undefined ? { referralCode: req.body.referralCode } : {}) }));
   };
 
-  const authenticatePasskey: Handler<{ deviceId: string; response?: PasskeyAuthenticationResponse }> = async (req) =>
-    ok(await deps.passkeys.authenticate({ deviceId: deviceIdOf(req.body), ...(req.body.response ? { response: req.body.response } : {}) }));
+  const authenticatePasskey: Handler<{ deviceId: string; response?: PasskeyAuthenticationResponse }> = async (req) => {
+    await deps.ceremonyRate.check(req);
+    return ok(await deps.passkeys.authenticate({ deviceId: deviceIdOf(req.body), ...(req.body.response ? { response: req.body.response } : {}) }));
+  };
 
   const refreshToken: Handler<{ deviceId: string }> = async (req) => ok(await deps.tokens.refresh(bearerToken(req), deviceIdOf(req.body)));
 
   const stepUp: Handler<{ response?: PasskeyAuthenticationResponse }> = async (req) => {
+    await deps.ceremonyRate.check(req);
     const principal = requirePrincipal(req);
     if (!req.body?.response) return ok(await deps.stepUp.start(principal));
     return ok(await deps.stepUp.complete(principal, req.body.response));
