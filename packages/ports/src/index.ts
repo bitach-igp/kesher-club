@@ -30,6 +30,7 @@ export * from './wallet-provisioning.ts';
 export * from './wallet-provisioning.simulator.ts';
 export * from './fx.ts';
 export * from './fx.simulator.ts';
+export * from './fx-router.ts';
 export * from './payout.ts';
 export * from './payout.simulator.ts';
 export * from './esim.ts';
