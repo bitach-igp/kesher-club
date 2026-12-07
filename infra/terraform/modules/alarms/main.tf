@@ -545,7 +545,7 @@ resource "aws_cloudwatch_metric_alarm" "staff_deprovision_lag" {
 
 resource "aws_cloudwatch_metric_alarm" "auth_alert_undelivered" {
   alarm_name          = "${var.name}-auth-alert-undelivered"
-  alarm_description   = "Security alert undelivered (ticket): a new-device or passkey-added alert was given up or left the 7-day window unsent (1 or more in 5 minutes). Nearest runbook RUN-01 (Provider outage: the push provider); the tries are in ops.auth_event_attempt."
+  alarm_description   = "Security alert undelivered (ticket): a new-device or passkey-added alert was given up or left the 7-day window unsent (1 or more in 5 minutes). Runbook RUN-13 (Security alert undelivered)."
   comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 1
   datapoints_to_alarm = 1
