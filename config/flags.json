@@ -322,6 +322,13 @@
     "turnOnTrigger": "Owner decides evidence kinds and who may decide (T-1112), the evidence list in code is filled, and the identity migration 0011 is applied on real Postgres"
   },
   {
+    "key": "phase1.qualificationEvidence",
+    "defaultProd": false,
+    "owner": "Kathleen",
+    "gates": "Members upload a sealed copy of their qualification evidence; compliance staff read it, each read audited (owner decision O5)",
+    "turnOnTrigger": "Counsel's retention and deletion policy is built (T-1219), the evidence kinds are decided (T-1112), a real DocumentStore binding and DOCUMENT_KEK exist in the environment, the identity evidence migration is applied on real Postgres, and phase1.qualification is on"
+  },
+  {
     "key": "phase1.phoneOptOut",
     "defaultProd": false,
     "owner": "Zvi",
