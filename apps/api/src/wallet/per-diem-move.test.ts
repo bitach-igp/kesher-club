@@ -1,0 +1,370 @@
+// TST-PAY-001 (and TST-WAL-002 for the flags) the per-diem move workflow (T-1163, REQ-PAY-001, ADR-019 consequence (b), R3): two legs through
+// the institution's home account, bank first, a compensating leg, a case when the compensation is rejected. Over the MemberAccountSimulator
+// and PGlite; the port is spied on to count and order calls. Money asserts compare bigint.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DomainError, money, uuidv7 } from '@zuz/domain';
+import { MemberAccountError, MemberAccountSimulator, type MoveInput, type MoveResult } from '@zuz/ports';
+import { StaticFlags } from '../billing/capabilities.ts';
+import { linkRef } from '../ops/external-ref.ts';
+import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { TransferService } from '../transfers/service.ts';
+import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
+import { legKey, legMemo, runPerDiemMove, stuckCaseKey, type PerDiemMoveDeps } from './per-diem-move.ts';
+
+const NOW = new Date('2026-12-07T09:00:00Z');
+const PROVIDER = 'crowded';
+const usd = (minor: bigint) => money(minor, 'USD');
+
+let db: TestDatabase;
+beforeAll(async () => {
+  db = await createTestDatabase();
+}, 60_000);
+afterAll(() => db.close());
+
+class SpySim extends MemberAccountSimulator {
+  moves: { input: MoveInput; key: string }[] = [];
+  statusReads: string[] = [];
+  /** Runs before the vendor sees a move with this key (to change the vendor's side mid-workflow). */
+  before: ((key: string) => void) | undefined;
+  /** Answers instead of the simulator. */
+  override: ((key: string) => MoveResult | Error | undefined) | undefined;
+  override async move(input: MoveInput, key: string): Promise<MoveResult> {
+    this.moves.push({ input, key });
+    this.before?.(key);
+    const o = this.override?.(key);
+    if (o instanceof Error) throw o;
+    if (o) return o;
+    return super.move(input, key);
+  }
+  override async moveStatus(ref: string) {
+    this.statusReads.push(ref);
+    return super.moveStatus(ref);
+  }
+  reset() {
+    this.moves = [];
+    this.statusReads = [];
+    this.before = undefined;
+    this.override = undefined;
+  }
+}
+const sim = new SpySim();
+let n = 0;
+
+interface World {
+  wf: string;
+  sender: string;
+  recipient: string;
+  senderAccount: string;
+  recipientAccount: string;
+  senderParty: string;
+  recipientParty: string;
+  home: string;
+  deps: PerDiemMoveDeps;
+  input: { workflowId: string; senderEnrolmentId: string; recipientEnrolmentId: string; amount: ReturnType<typeof usd> };
+}
+
+/** A fresh institution with its own home, two students with per-diems, the sender holding $100.00. */
+async function world(o: { flags?: Record<string, boolean>; port?: PerDiemMoveDeps['port']; home?: string | undefined; funds?: bigint; stuckAfterMs?: number; wf?: string } = {}): Promise<World> {
+  sim.reset();
+  const k = ++n;
+  const home = `h:chap${k}`;
+  const inst = uuidv7(NOW);
+  await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [inst]);
+  const mk = async (i: number) => {
+    const id = uuidv7(NOW);
+    const party = uuidv7(NOW);
+    await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Noa Example', $3, 'active')`, [id, inst, party]);
+    const opened = await sim.openAccount({ subjectId: id, homeRef: home, owner: { firstName: 'Test', lastName: 'Owner', email: 'owner@example.test', mobile: `+1415556${String(1000 + k * 10 + i)}` } }, `open-${id}`);
+    if (!('accountRef' in opened)) throw new Error('no account');
+    await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: id, provider: PROVIDER, externalId: opened.accountRef });
+    return { id, party, account: opened.accountRef };
+  };
+  const s = await mk(1);
+  const r = await mk(2);
+  sim.credit(s.account, usd(o.funds ?? 10_000n));
+  sim.reset();
+  const wf = o.wf ?? `wf-${k}-${uuidv7(NOW)}`;
+  const deps: PerDiemMoveDeps = {
+    db,
+    flags: new StaticFlags(undefined, { 'p2p.enabled': true, 'wallet.perDiem': true, ...(o.flags ?? {}) }),
+    transfers: new TransferService(db),
+    port: 'port' in o ? o.port : sim,
+    provider: PROVIDER,
+    homeOf: async () => ('home' in o ? o.home : home),
+    ...(o.stuckAfterMs !== undefined ? { stuckAfterMs: o.stuckAfterMs } : {}),
+  };
+  return { wf, sender: s.id, recipient: r.id, senderAccount: s.account, recipientAccount: r.account, senderParty: s.party, recipientParty: r.party, home, deps, input: { workflowId: wf, senderEnrolmentId: s.id, recipientEnrolmentId: r.id, amount: usd(2_500n) } };
+}
+
+async function instOf(enrolmentId: string): Promise<string> {
+  return (await db.query<{ institution_id: string }>('select institution_id from org.member where id = $1', [enrolmentId])).rows[0]!.institution_id;
+}
+const bal = async (acct: string) => (await sim.account(acct)).balance.minor;
+const code = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof DomainError) return e;
+    throw e;
+  }
+  throw new Error('expected a DomainError');
+};
+const transfersOf = async (wf: string) =>
+  (
+    await db.query<{ idempotency_key: string; kind: string; state: string; from_party_id: string | null; to_party_id: string | null; amount_minor: string; journal_id: string | null; failure_code: string | null }>(
+      `select idempotency_key, kind, state, from_party_id, to_party_id, amount_minor, journal_id, failure_code from ops.transfer where idempotency_key like $1 order by idempotency_key`,
+      [`${wf}:%`],
+    )
+  ).rows;
+const casesOf = async (wf: string) => (await db.query<{ kind: string; severity: string; dedupe_key: string; status: string; payload: Record<string, unknown> }>(`select kind, severity, dedupe_key, status, payload from ops.case where dedupe_key = $1`, [stuckCaseKey(wf)])).rows;
+const outcome = (w: World, now = NOW) => runPerDiemMove(w.deps, w.input, now);
+const legName = (key: string) => key.split(':').pop();
+
+describe('the per-diem move workflow (T-1163)', () => {
+  it('happy path: out then in through the home, one settled transfer per leg, no journal', async () => {
+    const w = await world();
+    const r = await outcome(w);
+    expect(r.status).toBe('settled');
+    expect(sim.moves.map((m) => m.key)).toEqual([legKey(w.wf, 'out'), legKey(w.wf, 'in')]);
+    expect(sim.moves[0]!.input).toMatchObject({ fromRef: w.senderAccount, toRef: w.home, amount: usd(2_500n), memo: `${w.wf}:out` });
+    expect(sim.moves[1]!.input).toMatchObject({ fromRef: w.home, toRef: w.recipientAccount, amount: usd(2_500n), memo: `${w.wf}:in` });
+    expect(await bal(w.senderAccount)).toBe(7_500n);
+    expect(await bal(w.recipientAccount)).toBe(2_500n);
+    expect(sim.homeBalance(w.home).minor).toBe(0n);
+    const t = await transfersOf(w.wf);
+    expect(t.map((x) => [legName(x.idempotency_key), x.kind, x.state, BigInt(x.amount_minor), x.journal_id])).toEqual([
+      ['in', 'p2p', 'settled', 2500n, null],
+      ['out', 'p2p', 'settled', 2500n, null],
+    ]);
+    expect(t.find((x) => x.idempotency_key.endsWith(':out'))).toMatchObject({ from_party_id: w.senderParty, to_party_id: null });
+    expect(t.find((x) => x.idempotency_key.endsWith(':in'))).toMatchObject({ from_party_id: null, to_party_id: w.recipientParty });
+    expect(r.transfers.in).toBeDefined();
+  });
+
+  it('a replay after the end makes no port call and answers the same outcome, with one transfer per leg', async () => {
+    const w = await world();
+    const a = await outcome(w);
+    sim.moves = [];
+    const b = await outcome(w);
+    expect(b).toEqual(a);
+    expect(sim.moves).toHaveLength(0);
+    expect(sim.statusReads).toHaveLength(0);
+    expect(await transfersOf(w.wf)).toHaveLength(2);
+    expect(await bal(w.recipientAccount)).toBe(2_500n);
+  });
+
+  it('is FEATURE_OFF with either flag off or a binding that is not a MemberAccountPort, with no call and no row', async () => {
+    for (const flags of [{ 'p2p.enabled': false }, { 'wallet.perDiem': false }]) {
+      const w = await world({ flags });
+      expect((await code(outcome(w))).code).toBe('FEATURE_OFF');
+      expect(sim.moves).toHaveLength(0);
+      expect(await transfersOf(w.wf)).toHaveLength(0);
+    }
+    for (const port of [undefined, {} as never]) {
+      const w = await world({ port });
+      expect((await code(outcome(w))).code).toBe('FEATURE_OFF');
+      expect(await transfersOf(w.wf)).toHaveLength(0);
+    }
+  });
+
+  it('refuses the shape before anything: id, amount, the same member, a side with no account or no home, two homes', async () => {
+    const w = await world();
+    const bad = async (input: Partial<World['input']>, c: string) => {
+      expect((await code(runPerDiemMove(w.deps, { ...w.input, ...input }, NOW))).code).toBe(c);
+      expect(sim.moves).toHaveLength(0);
+    };
+    await bad({ workflowId: 'x'.repeat(121) }, 'VALIDATION_FAILED');
+    await bad({ workflowId: 'abc' }, 'VALIDATION_FAILED');
+    await bad({ workflowId: 'Noa Example moves' }, 'VALIDATION_FAILED');
+    await bad({ amount: usd(0n) }, 'VALIDATION_FAILED');
+    await bad({ amount: { minor: 5n, currency: 'ILS' } }, 'VALIDATION_FAILED');
+    await bad({ amount: { minor: 5 as unknown as bigint, currency: 'USD' } }, 'VALIDATION_FAILED');
+    await bad({ recipientEnrolmentId: w.sender }, 'VALIDATION_FAILED');
+    await bad({ recipientEnrolmentId: uuidv7(NOW) }, 'NOT_FOUND');
+    // a recipient with no per-diem account
+    const bare = uuidv7(NOW);
+    await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Bare', $3, 'active')`, [bare, await instOf(w.sender), uuidv7(NOW)]);
+    await bad({ recipientEnrolmentId: bare }, 'FEATURE_OFF');
+    expect(await transfersOf(w.wf)).toHaveLength(0);
+
+    const none = await world({ home: undefined });
+    expect((await code(outcome(none))).code).toBe('FEATURE_OFF');
+    expect(sim.moves).toHaveLength(0);
+
+    // two institutions with two different homes
+    const two = await world();
+    const other = await world();
+    const otherInst = await instOf(other.sender);
+    await db.query('update org.member set institution_id = $1 where id = $2', [otherInst, two.recipient]);
+    two.deps.homeOf = async (id) => (id === otherInst ? other.home : two.home);
+    expect((await code(runPerDiemMove(two.deps, two.input, NOW))).code).toBe('VALIDATION_FAILED');
+    expect(sim.moves).toHaveLength(0);
+    expect(await transfersOf(two.wf)).toHaveLength(0);
+  });
+
+  it('a pending first leg waits (no second leg), and a later moveStatus of sent resumes it', async () => {
+    const w = await world();
+    sim.pendingPayment(legKey(w.wf, 'out'));
+    const a = await outcome(w);
+    expect(a).toMatchObject({ status: 'pending', waitingOn: 'out' });
+    expect(sim.moves).toHaveLength(1);
+    expect((await transfersOf(w.wf)).map((x) => [legName(x.idempotency_key), x.state])).toEqual([['out', 'submitted']]);
+    const b = await outcome(w);
+    expect(b.status).toBe('settled');
+    expect(sim.statusReads).toHaveLength(1);
+    expect(sim.moves.map((m) => m.key)).toEqual([legKey(w.wf, 'out'), legKey(w.wf, 'in')]);
+    expect(await bal(w.recipientAccount)).toBe(2_500n);
+  });
+
+  it('a pending second leg waits and resumes without a second movement', async () => {
+    const w = await world();
+    sim.pendingPayment(legKey(w.wf, 'in'));
+    expect(await outcome(w)).toMatchObject({ status: 'pending', waitingOn: 'in' });
+    expect((await outcome(w)).status).toBe('settled');
+    expect(await bal(w.recipientAccount)).toBe(2_500n);
+    expect(await bal(w.senderAccount)).toBe(7_500n);
+  });
+
+  it('a lost vendor answer is pending, never a second movement', async () => {
+    const w = await world();
+    sim.losePaymentAnswer(legKey(w.wf, 'out'));
+    expect(await outcome(w)).toMatchObject({ status: 'pending', waitingOn: 'out' });
+    expect(await bal(w.senderAccount)).toBe(7_500n);
+    expect((await outcome(w)).status).toBe('settled');
+    expect(await bal(w.senderAccount)).toBe(7_500n);
+    expect(await bal(w.recipientAccount)).toBe(2_500n);
+    expect(await transfersOf(w.wf)).toHaveLength(2);
+  });
+
+  it('a first leg rejected INSUFFICIENT_FUNDS is 422 INSUFFICIENT_FUNDS: nothing moved, no second leg, the same answer on replay with no call', async () => {
+    const w = await world({ funds: 100n });
+    expect((await code(outcome(w))).code).toBe('INSUFFICIENT_FUNDS');
+    expect(sim.moves).toHaveLength(1);
+    expect((await transfersOf(w.wf)).map((x) => [legName(x.idempotency_key), x.state, x.failure_code])).toEqual([['out', 'failed', 'INSUFFICIENT_FUNDS']]);
+    expect(await bal(w.senderAccount)).toBe(100n);
+    expect((await code(outcome(w))).code).toBe('INSUFFICIENT_FUNDS');
+    expect(sim.moves).toHaveLength(1);
+  });
+
+  it('a first leg rejected for a frozen or closed account is FEATURE_OFF naming the status, once the account confirms it', async () => {
+    for (const status of ['frozen', 'closed'] as const) {
+      const w = await world();
+      sim.setStatus(w.senderAccount, status);
+      const e = await code(outcome(w));
+      expect(e.code).toBe('FEATURE_OFF');
+      expect(e.message).toContain(status);
+      expect((await transfersOf(w.wf)).map((x) => x.state)).toEqual(['failed']);
+      const calls = sim.moves.length;
+      expect((await code(outcome(w))).message).toContain(status);
+      expect(sim.moves).toHaveLength(calls);
+    }
+  });
+
+  it('a frozen rejection the account does not confirm tells the student nothing about the account: a case, a failed leg, 503', async () => {
+    const w = await world();
+    sim.override = () => ({ status: 'rejected', reason: 'ACCOUNT_FROZEN' });
+    const e = await code(outcome(w));
+    expect(e.code).toBe('PROVIDER_UNAVAILABLE');
+    expect(e.message).not.toMatch(/frozen|closed/i);
+    expect((await transfersOf(w.wf)).map((x) => x.state)).toEqual(['failed']);
+    const cs = await casesOf(w.wf);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ kind: 'per_diem_move_stuck', severity: 'high' });
+    expect((await code(outcome(w))).code).toBe('PROVIDER_UNAVAILABLE');
+    expect(await casesOf(w.wf)).toHaveLength(1);
+  });
+
+  it('a second leg rejected (the recipient frozen meanwhile) runs the compensating leg: the sender is whole and the move failed', async () => {
+    const w = await world();
+    sim.before = (key) => {
+      if (key === legKey(w.wf, 'in')) sim.setStatus(w.recipientAccount, 'frozen');
+    };
+    const r = await outcome(w);
+    expect(r.status).toBe('failed');
+    expect(sim.moves.map((m) => m.key)).toEqual([legKey(w.wf, 'out'), legKey(w.wf, 'in'), legKey(w.wf, 'undo')]);
+    expect(sim.moves[2]!.input).toMatchObject({ fromRef: w.home, toRef: w.senderAccount, amount: usd(2_500n), memo: `${w.wf}:undo` });
+    expect(await bal(w.senderAccount)).toBe(10_000n);
+    expect(await bal(w.recipientAccount)).toBe(0n);
+    expect(sim.homeBalance(w.home).minor).toBe(0n);
+    const t = await transfersOf(w.wf);
+    expect(t.map((x) => [legName(x.idempotency_key), x.state])).toEqual([['in', 'failed'], ['out', 'settled'], ['undo', 'settled']]);
+    expect(t.find((x) => x.idempotency_key.endsWith(':undo'))).toMatchObject({ to_party_id: w.senderParty });
+    expect(await casesOf(w.wf)).toHaveLength(0);
+    const calls = sim.moves.length;
+    expect(await outcome(w)).toEqual(r);
+    expect(sim.moves).toHaveLength(calls);
+  });
+
+  it('a compensating leg that is itself rejected leaves the money in the home, holds the transfer and opens ONE case', async () => {
+    const w = await world();
+    sim.before = (key) => {
+      if (key === legKey(w.wf, 'in')) {
+        sim.setStatus(w.recipientAccount, 'frozen');
+        sim.setStatus(w.senderAccount, 'closed');
+      }
+    };
+    const r = await outcome(w);
+    expect(r.status).toBe('stuck');
+    expect(sim.homeBalance(w.home).minor).toBe(2_500n);
+    expect(await bal(w.senderAccount)).toBe(7_500n);
+    const t = await transfersOf(w.wf);
+    expect(t.map((x) => [legName(x.idempotency_key), x.state])).toEqual([['in', 'failed'], ['out', 'settled'], ['undo', 'pending_hold']]);
+    const cs = await casesOf(w.wf);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ kind: 'per_diem_move_stuck', severity: 'high', dedupe_key: `per-diem-move:${w.wf}`, status: 'open' });
+    const ids = (await db.query<{ id: string }>(`select id from ops.transfer where idempotency_key like $1`, [`${w.wf}:%`])).rows.map((x) => x.id).sort();
+    expect([...(cs[0]!.payload.transferIds as string[])].sort()).toEqual(ids);
+    expect(cs[0]!.payload.amount).toEqual({ minor: '2500', currency: 'USD' });
+    const text = JSON.stringify(cs[0]!.payload);
+    for (const s of ['Noa', 'Example', 'owner@', w.senderAccount, w.recipientAccount, w.home, w.senderParty]) expect(text).not.toContain(s);
+    // a replay: no call, no second case, the same answer
+    const calls = sim.moves.length;
+    expect(await outcome(w)).toEqual(r);
+    expect(sim.moves).toHaveLength(calls);
+    expect(await casesOf(w.wf)).toHaveLength(1);
+  });
+
+  it('PROVIDER_UNAVAILABLE waits for the replay: 503, the leg stays submitted, no second movement; after the window a person is asked', async () => {
+    const w = await world({ stuckAfterMs: 60_000 });
+    let down = true;
+    sim.override = () => (down ? new MemberAccountError('PROVIDER_UNAVAILABLE', 'Simulated outage') : undefined);
+    expect((await code(outcome(w))).code).toBe('PROVIDER_UNAVAILABLE');
+    expect((await transfersOf(w.wf)).map((x) => x.state)).toEqual(['submitted']);
+    expect(await casesOf(w.wf)).toHaveLength(0);
+    expect((await code(outcome(w, new Date(NOW.getTime() + 120_000)))).code).toBe('PROVIDER_UNAVAILABLE');
+    expect(await casesOf(w.wf)).toHaveLength(1);
+    down = false;
+    expect((await outcome(w)).status).toBe('settled');
+    expect(await transfersOf(w.wf)).toHaveLength(2);
+    expect(await bal(w.recipientAccount)).toBe(2_500n);
+  });
+
+  it('a port refusal a retry cannot cure opens the case and maps without the vendor words', async () => {
+    const w = await world();
+    sim.override = () => new MemberAccountError('IDEMPOTENCY_CONFLICT', 'vendor words');
+    const e = await code(outcome(w));
+    expect(e.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(e.message).not.toContain('vendor');
+    expect(await casesOf(w.wf)).toHaveLength(1);
+  });
+
+  it('a replay with different input is IDEMPOTENCY_CONFLICT and moves nothing', async () => {
+    const w = await world();
+    await outcome(w);
+    sim.moves = [];
+    expect((await code(runPerDiemMove(w.deps, { ...w.input, amount: usd(2_600n) }, NOW))).code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(sim.moves).toHaveLength(0);
+  });
+
+  it('the memo carries the workflow id for the read-back and stays within 80 characters, keeping the legs distinct', async () => {
+    expect(legMemo('wf-123456', 'out')).toBe('wf-123456:out');
+    const long = 'a'.repeat(120);
+    const memos = (['out', 'in', 'undo'] as const).map((l) => legMemo(long, l));
+    expect(new Set(memos).size).toBe(3);
+    for (const m of memos) expect(m.length).toBeLessThanOrEqual(80);
+    const w = await world({ wf: long });
+    expect((await outcome(w)).status).toBe('settled');
+    expect(sim.moves.map((m) => m.input.memo)).toEqual([legMemo(long, 'out'), legMemo(long, 'in')]);
+    expect(legKey(long, 'undo').length).toBeLessThanOrEqual(128);
+  });
+});
