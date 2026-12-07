@@ -9,6 +9,9 @@
 # module's logic over those strings, not that GitHub issues them. The prod role trusts NO GitHub OIDC subject in any shape (an Allow
 # for the account root alone, overridden by a Deny of every principal), so neither a template reset nor an apply before the template is set opens prod; no non-prod or plan subject matches a prod
 # subject in either shape (IAM's StringLike evaluated here as an anchored regex: `*` matches any run, `:` included).
+# T-0076: deploy.yml on environment:staging from main runs as its own role, zuz-github-staging-deploy, the only role that may assume
+# staging's zuz-deploy-record and write staging's state; the non-prod role loses that subject and staging's state. The trust is one
+# exact subject pinned to refs/heads/main and deploy.yml@refs/heads/main (the GitHub environments have no protection rules).
 
 mock_provider "aws" {
   mock_data "aws_partition" {
@@ -117,6 +120,9 @@ variables {
   state_kms_key_arn    = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"
 
   plan_assumable_role_arn = "arn:aws:iam::222222222222:role/zuz-plan"
+
+  staging_record_role_arn            = "arn:aws:iam::222222222222:role/zuz-deploy-record"
+  staging_deploy_assumable_role_arns = ["arn:aws:iam::222222222222:role/zuz-deploy", "arn:aws:iam::222222222222:role/zuz-deploy-record"]
 }
 
 # ---- the prod role trusts no GitHub subject (T-0074) -----------------------------------------------------------------
@@ -213,10 +219,9 @@ run "the_non_prod_role_trusts_named_workflows_on_main_staging_and_pull_requests"
       ])) == toset([
       "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
       "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
-      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
       "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
     ])
-    error_message = "the exact subjects are release.yml and deploy.yml (verify) on main, deploy.yml and deploy-web.yml on staging from main, and nothing else"
+    error_message = "the exact subjects are release.yml and deploy.yml (verify) on main and deploy-web.yml on staging from main, and nothing else (deploy.yml on staging has its own role, T-0076)"
   }
 
   assert {
@@ -312,6 +317,8 @@ run "the_patterns_refuse_another_workflow_branch_or_environment" {
         "repo:acme/club:environment:staging:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/evil",
         "repo:acme/club:environment:staging:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/pull/7/merge",
         "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/evil.yml@refs/heads/main",
+        # T-0076: the staging deploy itself, which runs as zuz-github-staging-deploy.
+        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
         "repo:acme/club:ref:refs/heads/evil:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
         "repo:other/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:other/club/.github/workflows/preview.yml@refs/pull/7/merge",
         ] : alltrue(flatten([
@@ -325,12 +332,12 @@ run "the_patterns_refuse_another_workflow_branch_or_environment" {
     error_message = "the non-prod role trusts a subject from another workflow, branch, environment or repository"
   }
 
-  # And the ones it must get: release on main, staging's deploy from main, and preview on any pull request number.
+  # And the ones it must get: release on main, the web deploy on staging from main, and preview on any pull request number.
   assert {
     condition = alltrue([
       for p in [
         "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
-        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
         "repo:acme/club:pull_request:ref:refs/pull/1234/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/1234/merge",
         ] : anytrue(flatten([
           for st in data.aws_iam_policy_document.trust.statement : [
@@ -401,8 +408,8 @@ run "the_non_prod_role_has_no_path_to_prod" {
   assert {
     condition = toset(one([
       for s in data.aws_iam_policy_document.ci.statement : s.resources if s.sid == "TerraformStateObjects"
-    ])) == toset(["arn:aws:s3:::tfstate/envs/staging.tfstate", "arn:aws:s3:::tfstate/preview/*"])
-    error_message = "the non-prod role reaches staging's and the previews' state, not prod's"
+    ])) == toset(["arn:aws:s3:::tfstate/preview/*"])
+    error_message = "the non-prod role reaches the previews' state only: not staging's (T-0076), not prod's"
   }
 
   assert {
@@ -519,7 +526,7 @@ run "the_non_prod_role_cannot_be_given_prod_state" {
   }
 
   variables {
-    state_object_keys = ["envs/staging.tfstate", "envs/prod.tfstate"]
+    state_object_keys = ["preview/*", "envs/prod.tfstate"]
   }
 
   expect_failures = [var.state_object_keys]
@@ -605,14 +612,14 @@ run "the_non_prod_role_changes_only_staging_dns_and_state_locks" {
   assert {
     condition = toset(one([
       for s in data.aws_iam_policy_document.ci.statement : one([for c in s.condition : c.values if c.variable == "dynamodb:LeadingKeys"]) if s.sid == "TerraformStateLock"
-    ])) == toset(["tfstate/envs/staging.tfstate*", "tfstate/preview/**"])
-    error_message = "the non-prod role locks only staging's and the previews' states (the -md5 digest item included)"
+    ])) == toset(["tfstate/preview/**"])
+    error_message = "the non-prod role locks only the previews' states (the -md5 digest item included), not staging's (T-0076)"
   }
 
   assert {
     condition = toset(one([
       for s in data.aws_iam_policy_document.ci.statement : one([for c in s.condition : c.values if c.variable == "s3:prefix"]) if s.sid == "TerraformStateBucket"
-    ])) == toset(["envs/staging.tfstate*", "preview/**", "env:/*"])
+    ])) == toset(["preview/**", "env:/*"])
     error_message = "the non-prod role lists only its own state prefixes"
   }
 }
@@ -713,6 +720,25 @@ run "each_role_carries_its_own_documents" {
   assert {
     condition     = aws_iam_role.plan.assume_role_policy == data.aws_iam_policy_document.trust_plan.json && aws_iam_role_policy.plan.policy == data.aws_iam_policy_document.plan.json
     error_message = "the plan role carries its own trust and permissions (T-0094)"
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.trust_staging_deploy
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"trust-staging-deploy\"}"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.staging_deploy
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"policy-staging-deploy\"}"
+    }
+  }
+
+  assert {
+    condition     = aws_iam_role.staging_deploy.assume_role_policy == data.aws_iam_policy_document.trust_staging_deploy.json && aws_iam_role_policy.staging_deploy.policy == data.aws_iam_policy_document.staging_deploy.json
+    error_message = "the staging-deploy role carries its own trust and permissions (T-0076)"
   }
 }
 
@@ -903,6 +929,361 @@ run "the_plan_role_cannot_read_prod_state" {
   }
 
   expect_failures = [var.plan_state_object_key]
+}
+
+# ---- the staging-deploy role (T-0076) --------------------------------------------------------------------------------
+
+run "the_staging_deploy_role_trusts_exactly_deploy_yml_on_staging" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition     = aws_iam_role.staging_deploy.name == "zuz-github-staging-deploy" && length(data.aws_iam_policy_document.trust_staging_deploy.statement) == 1
+    error_message = "the staging-deploy role is zuz-github-staging-deploy, with one trust statement"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust_staging_deploy.statement : [for c in st.condition : "${c.variable}=${c.test}"]
+      ])) == toset(["token.actions.githubusercontent.com:aud=StringEquals", "token.actions.githubusercontent.com:sub=StringEquals"]) && alltrue([
+      for st in data.aws_iam_policy_document.trust_staging_deploy.statement :
+      toset(st.actions) == toset(["sts:AssumeRoleWithWebIdentity"]) && length(st.condition) == 2 &&
+      toset(one([for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:aud"])) == toset(["sts.amazonaws.com"]) &&
+      alltrue([for p in st.principals : p.type == "Federated" && toset(p.identifiers) == toset(["arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"])])
+    ])
+    error_message = "web identity from the GitHub provider only, the STS audience, and the subject by StringEquals: no StringLike"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust_staging_deploy.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]
+      ])) == toset([
+      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+    ])
+    error_message = "the staging-deploy role trusts exactly one subject: deploy.yml on environment:staging from main"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for st in data.aws_iam_policy_document.trust_staging_deploy.statement : [
+        for c in st.condition : [
+          for v in c.values : !strcontains(v, "pull_request") && !strcontains(v, "deploy-web.yml") && !startswith(v, "repo:acme/club:ref:refs/heads/main") && !can(regex("[*?]", v))
+        ] if c.variable == "token.actions.githubusercontent.com:sub"
+      ]
+    ]))
+    error_message = "no pull_request subject, no ref:refs/heads/main (no-environment) subject, no deploy-web.yml and no wildcard"
+  }
+}
+
+# THE REF PIN. The GitHub environments have no protection rules on this plan, so only the ref keeps a pull request or a branch that
+# edits deploy.yml and declares `environment: staging` out of the role.
+run "the_staging_deploy_role_is_pinned_to_main" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for st in data.aws_iam_policy_document.trust_staging_deploy.statement : [
+        for c in st.condition : [
+          for v in c.values : strcontains(v, ":ref:refs/heads/main:") && endswith(v, "deploy.yml@refs/heads/main")
+        ] if c.variable == "token.actions.githubusercontent.com:sub"
+      ]
+    ]))
+    error_message = "the trusted subject contains :ref:refs/heads/main: and ends in deploy.yml@refs/heads/main"
+  }
+
+  # Refused: not equal to the trusted value, and matched by no value of the role read as a pattern either.
+  assert {
+    condition = alltrue([
+      for p in [
+        "repo:acme/club:environment:staging:ref:refs/pull/1/merge:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/pull/1/merge",
+        "repo:acme/club:environment:staging:ref:refs/heads/other:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/other",
+        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
+        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/heads/main",
+        ] : alltrue(flatten([
+          for st in data.aws_iam_policy_document.trust_staging_deploy.statement : [
+            for c in st.condition : [
+              for v in c.values : v != p && !can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", p))
+            ] if c.variable == "token.actions.githubusercontent.com:sub"
+          ]
+      ]))
+    ])
+    error_message = "the staging-deploy role trusts deploy.yml on staging from a pull request or another branch, or another workflow on main"
+  }
+}
+
+# THE HEADLINE. The non-prod role, which every pull-request preview job assumes, no longer trusts deploy.yml on environment:staging, and
+# no subject or pattern of the non-prod, plan or prod roles matches the staging-deploy subject.
+run "no_other_role_trusts_the_staging_deploy_subject" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = !anytrue([
+      for v in flatten([
+        for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]
+      ]) : strcontains(v, ":environment:staging:") && strcontains(v, "/deploy.yml@")
+    ])
+    error_message = "the non-prod role still trusts deploy.yml on environment:staging"
+  }
+
+  # Anchored-regex probe (StringLike semantics) of every subject value of the non-prod and plan roles against the staging-deploy subject.
+  assert {
+    condition = !anytrue([
+      for v in flatten([
+        for st in concat(data.aws_iam_policy_document.trust.statement, data.aws_iam_policy_document.trust_plan.statement) : [
+          for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+        ]
+        ]) : can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$",
+      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main"))
+    ])
+    error_message = "a subject or pattern of the non-prod or plan role matches deploy.yml on environment:staging"
+  }
+
+  # The prod trust, read with the evaluator of the first run (Deny ignored): no Allow admits the staging-deploy subject.
+  assert {
+    condition = !anytrue([
+      for st in data.aws_iam_policy_document.trust_prod.statement : (
+        (st.effect == null || st.effect == "Allow") &&
+        length(setintersection(toset(st.actions), toset(["sts:AssumeRoleWithWebIdentity", "sts:*", "*"]))) > 0 &&
+        anytrue([
+          for p in try(tolist(st.principals), []) : p.type == "*" || contains(p.identifiers, "*") || (p.type == "Federated" && (contains(p.identifiers, "*") || contains(p.identifiers, "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com")))
+        ]) &&
+        alltrue([
+          for c in try(tolist(st.condition), []) : c.test == "StringEquals" ? contains(c.values, "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main") : (
+            c.test == "StringLike" ? anytrue([for v in c.values : can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main"))]) : true
+          ) if c.variable == "token.actions.githubusercontent.com:sub"
+        ])
+      )
+    ])
+    error_message = "the prod role's trust admits the staging-deploy subject"
+  }
+}
+
+run "the_staging_deploy_role_assumes_staging_s_deploy_roles_and_writes_staging_state_only" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : s.actions
+      ])) == toset([
+      "sts:AssumeRole", "sts:TagSession",
+      "s3:ListBucket", "s3:GetBucketVersioning", "s3:GetObject", "s3:PutObject", "s3:DeleteObject",
+      "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:DescribeTable",
+      "kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey",
+      "route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:GetHostedZone",
+      "route53:GetChange", "route53:ListHostedZones", "route53:ListHostedZonesByName",
+    ])
+    error_message = "the staging-deploy role assumes, keeps staging's state and changes staging's records, nothing else"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : [for a in s.actions : !startswith(a, "ecr:") && !startswith(a, "inspector2:") && !startswith(a, "ssm:")]
+    ]))
+    error_message = "no ECR action, no inspector2 and no ssm (the release record /zuz/release/* is read by the verify job as zuz-github-ci)"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : s.resources if s.sid == "AssumeStagingDeployRoles"
+    ])) == toset(["arn:aws:iam::222222222222:role/zuz-deploy", "arn:aws:iam::222222222222:role/zuz-deploy-record"])
+    error_message = "the staging-deploy role assumes staging's zuz-deploy and zuz-deploy-record, nothing else"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : s.resources if s.sid == "TerraformStateObjects"
+    ])) == toset(["arn:aws:s3:::tfstate/envs/staging.tfstate"])
+    error_message = "the staging-deploy role reaches staging's state object only: no preview/*, no prod"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : one([for c in s.condition : c.values if c.variable == "dynamodb:LeadingKeys"]) if s.sid == "TerraformStateLock"
+      ])) == toset(["tfstate/envs/staging.tfstate*"]) && toset(one([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : one([for c in s.condition : c.values if c.variable == "s3:prefix"]) if s.sid == "TerraformStateBucket"
+    ])) == toset(["envs/staging.tfstate*", "env:/*"])
+    error_message = "the staging-deploy role locks and lists staging's state only, like the non-prod role's statements"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : one([for c in s.condition : c.values if c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames"]) if s.sid == "Route53Records"
+      ])) == toset(["staging.example.com", "*.staging.example.com"]) && alltrue([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : one(s.condition).test == "ForAllValues:StringLike" if s.sid == "Route53Records"
+    ])
+    error_message = "record changes only at the staging domain and under it (the non-prod role's condition)"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.staging_deploy.statement : [
+        for r in concat(tolist(s.resources), flatten([for c in s.condition : tolist(c.values)])) : !can(regex("(?i)prod|333333333333|preview", r))
+      ]
+    ]))
+    error_message = "no prod resource, no prod account and no preview state anywhere in the staging-deploy role's policy"
+  }
+}
+
+run "the_record_role_is_assumable_from_the_staging_deploy_role_alone" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.ci_prod.statement, data.aws_iam_policy_document.plan.statement) : [
+        for r in concat(tolist(s.resources), flatten([for c in s.condition : tolist(c.values)])) : strcontains(r, "zuz-deploy-record")
+      ]
+    ]))
+    error_message = "staging's zuz-deploy-record appears in a statement of the non-prod, prod or plan role"
+  }
+}
+
+run "the_non_prod_role_cannot_be_given_the_staging_deploy_subject" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    ci_workflow_subjects = [
+      { workflow = "deploy.yml", context = "ref:refs/heads/main" },
+      { workflow = "deploy.yml", context = "environment:staging" },
+      { workflow = "preview.yml", context = "pull_request" },
+    ]
+  }
+
+  expect_failures = [var.ci_workflow_subjects]
+}
+
+run "the_non_prod_role_cannot_be_given_staging_state" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    state_object_keys = ["preview/*", "envs/staging.tfstate"]
+  }
+
+  expect_failures = [var.state_object_keys]
+}
+
+run "the_non_prod_role_cannot_be_given_a_pattern_over_staging_state" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    state_object_keys = ["preview/*", "envs/*"]
+  }
+
+  expect_failures = [var.state_object_keys]
+}
+
+run "the_non_prod_role_cannot_assume_the_record_role" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    assumable_role_arns = ["arn:aws:iam::222222222222:role/zuz-deploy", "arn:aws:iam::222222222222:role/zuz-deploy-record"]
+  }
+
+  expect_failures = [var.assumable_role_arns]
+}
+
+run "the_plan_role_cannot_assume_the_record_role" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    plan_assumable_role_arn = "arn:aws:iam::222222222222:role/zuz-deploy-record"
+  }
+
+  expect_failures = [var.plan_assumable_role_arn]
+}
+
+run "the_staging_deploy_role_cannot_assume_prod_s_deploy_role" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_assumable_role_arns = ["arn:aws:iam::222222222222:role/zuz-deploy-record", "arn:aws:iam::333333333333:role/zuz-deploy"]
+  }
+
+  expect_failures = [var.staging_deploy_assumable_role_arns]
+}
+
+run "the_staging_deploy_role_cannot_take_the_ci_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_role_name = "zuz-github-ci"
+  }
+
+  expect_failures = [aws_iam_role.staging_deploy]
+}
+
+run "the_staging_deploy_role_cannot_take_the_prod_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_role_name = "zuz-github-ci-prod"
+  }
+
+  expect_failures = [aws_iam_role.staging_deploy]
+}
+
+run "the_staging_deploy_role_cannot_take_the_plan_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_role_name = "zuz-github-plan"
+  }
+
+  expect_failures = [aws_iam_role.staging_deploy]
 }
 
 # envs/staging's zuz-plan: trusts the plan role alone, ReadOnlyAccess, and an explicit deny on every data read. Only the plan role's
@@ -1110,5 +1491,17 @@ run "staging_container_environment_holds_no_sensitive_value" {
   assert {
     condition     = !issensitive(aws_ecs_task_definition.db_tool.container_definitions)
     error_message = "the preview db tool's container definition holds no sensitive value"
+  }
+
+  # T-0076: staging's zuz-deploy trusts exactly the non-prod role, the prod role (the gate reads the record) and the staging-deploy role.
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.deploy_trust.statement : [for p in st.principals : tolist(p.identifiers)]
+      ])) == toset([
+      "arn:aws:iam::111111111111:role/zuz-github-ci",
+      "arn:aws:iam::111111111111:role/zuz-github-ci-prod",
+      "arn:aws:iam::111111111111:role/zuz-github-staging-deploy",
+    ])
+    error_message = "staging's zuz-deploy trusts zuz-github-ci, zuz-github-ci-prod and zuz-github-staging-deploy, and nothing else (T-0076)"
   }
 }

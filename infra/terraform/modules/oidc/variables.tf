@@ -21,7 +21,8 @@ variable "ci_workflow_subjects" {
     `ref:refs/heads/main` (a job without an environment, on main), `environment:<name>` (a job on that GitHub environment, run from main)
     or `pull_request` (a pull request job without an environment). The module renders each in the customised subject shape, which is
     INFERRED for push, pull_request and workflow_dispatch jobs (GitHub documents only the environment example): docs/setup/release.md
-    verifies it against real tokens before any apply. Never prod.
+    verifies it against real tokens before any apply. Never prod, and never deploy.yml on environment:staging: that job has its own
+    role, zuz-github-staging-deploy (T-0076).
   EOT
   type = list(object({
     workflow = string
@@ -30,7 +31,6 @@ variable "ci_workflow_subjects" {
   default = [
     { workflow = "release.yml", context = "ref:refs/heads/main" },
     { workflow = "deploy.yml", context = "ref:refs/heads/main" }, # the verify job (no environment)
-    { workflow = "deploy.yml", context = "environment:staging" },
     { workflow = "deploy-web.yml", context = "environment:staging" },
     { workflow = "preview.yml", context = "pull_request" },
   ]
@@ -43,6 +43,11 @@ variable "ci_workflow_subjects" {
       !can(regex("(?i)prod", "${s.workflow} ${s.context}"))
     ])
     error_message = "ci_workflow_subjects: each workflow is one file name in .github/workflows (no path, no wildcard), each context is ref:refs/heads/main, pull_request or environment:<name>, and none names prod: prod is never reached through the non-prod role (T-0070, T-0074)."
+  }
+
+  validation {
+    condition     = !anytrue([for s in var.ci_workflow_subjects : s.workflow == "deploy.yml" && s.context == "environment:staging"])
+    error_message = "ci_workflow_subjects must not list deploy.yml on environment:staging: the staging deploy runs as zuz-github-staging-deploy, the only role that reaches staging's deploy record (T-0076)."
   }
 }
 
@@ -57,12 +62,17 @@ variable "ecr_repository_arns" {
 }
 
 variable "assumable_role_arns" {
-  description = "Deploy role ARNs the NON-PROD CI role may assume: club-staging's only. Refused if it lists prod's deploy role."
+  description = "Deploy role ARNs the NON-PROD CI role may assume: club-staging's zuz-deploy only. Refused if it lists prod's deploy role or staging's zuz-deploy-record."
   type        = list(string)
 
   validation {
     condition     = !contains(var.assumable_role_arns, var.prod_deploy_role_arn)
     error_message = "assumable_role_arns must not list prod's deploy role: the non-prod role (main, pull requests, staging) never reaches prod (T-0070)."
+  }
+
+  validation {
+    condition     = !contains(var.assumable_role_arns, var.staging_record_role_arn) && !anytrue([for a in var.assumable_role_arns : endswith(a, ":role/zuz-deploy-record")])
+    error_message = "assumable_role_arns must not list staging's zuz-deploy-record: a pull-request job never reaches the staging deploy record (T-0076)."
   }
 }
 
@@ -82,13 +92,21 @@ variable "staging_domain" {
 }
 
 variable "state_object_keys" {
-  description = "Terraform state object keys the non-prod role may read and write (the staging root and the per-PR previews). Never prod's."
+  description = "Terraform state object keys the non-prod role may read and write (the per-PR previews). Never prod's, never staging's."
   type        = list(string)
-  default     = ["envs/staging.tfstate", "preview/*"]
+  default     = ["preview/*"]
 
   validation {
     condition     = !anytrue([for k in var.state_object_keys : can(regex("(?i)prod", k))])
     error_message = "state_object_keys must not name prod's state: the prod role owns it (T-0070)."
+  }
+
+  # Each key is an S3 resource pattern (`*` any run, `?` one character): refused if it would reach staging's state object.
+  validation {
+    condition = !anytrue([
+      for k in var.state_object_keys : can(regex("^${replace(replace(replace(k, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", "envs/staging.tfstate"))
+    ])
+    error_message = "state_object_keys must not reach envs/staging.tfstate: only the staging deploy (zuz-github-staging-deploy) writes the state the staging apply runs from (T-0076)."
   }
 }
 
@@ -147,5 +165,49 @@ variable "plan_state_object_key" {
   validation {
     condition     = !can(regex("(?i)prod", var.plan_state_object_key)) && !can(regex("[*?]", var.plan_state_object_key))
     error_message = "plan_state_object_key must be one exact key and never prod's state (T-0094)."
+  }
+}
+
+# ---- the staging-deploy role (T-0076) --------------------------------------------------------------------------------
+
+variable "staging_deploy_role_name" {
+  description = "The staging-deploy role: assumable only by deploy.yml on environment:staging from main (subject fixed in the module, T-0076). Must differ from every other CI role."
+  type        = string
+  default     = "zuz-github-staging-deploy"
+}
+
+variable "staging_record_role_arn" {
+  description = "Staging's zuz-deploy-record role ARN (composed by envs/shared from the staging account id; created by T-0089): only the staging-deploy role may assume it."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/zuz-deploy-record$", var.staging_record_role_arn)) && split(":", var.staging_record_role_arn)[4] != split(":", var.prod_deploy_role_arn)[4]
+    error_message = "staging_record_role_arn must be a zuz-deploy-record role outside prod's account (T-0076)."
+  }
+}
+
+variable "staging_deploy_assumable_role_arns" {
+  description = "Role ARNs the staging-deploy role may assume: staging's zuz-deploy and zuz-deploy-record. Must list staging_record_role_arn; nothing in prod's account."
+  type        = list(string)
+
+  validation {
+    condition = contains(var.staging_deploy_assumable_role_arns, var.staging_record_role_arn) && !contains(var.staging_deploy_assumable_role_arns, var.prod_deploy_role_arn) && alltrue([
+      for a in var.staging_deploy_assumable_role_arns :
+      can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/zuz-deploy(-record)?$", a)) && split(":", a)[4] != split(":", var.prod_deploy_role_arn)[4]
+    ])
+    error_message = "staging_deploy_assumable_role_arns lists staging's zuz-deploy and zuz-deploy-record only (staging_record_role_arn included), never a role in prod's account (T-0076)."
+  }
+}
+
+variable "staging_deploy_state_object_keys" {
+  description = "Terraform state object keys the staging-deploy role may read and write: staging's root alone."
+  type        = list(string)
+  default     = ["envs/staging.tfstate"]
+
+  validation {
+    condition = length(var.staging_deploy_state_object_keys) > 0 && !anytrue([
+      for k in var.staging_deploy_state_object_keys : can(regex("(?i)prod", k)) || can(regex("[*?]", k)) || startswith(k, "preview/")
+    ])
+    error_message = "staging_deploy_state_object_keys names exact keys of staging's state: no wildcard, no preview state, never prod's (T-0076)."
   }
 }

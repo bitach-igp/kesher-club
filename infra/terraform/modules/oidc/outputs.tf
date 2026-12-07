@@ -14,3 +14,8 @@ output "plan_role_arn" {
   description = "The read-only plan role (T-0094): set it as the TF_PLAN_ROLE_ARN repository variable."
   value       = aws_iam_role.plan.arn
 }
+
+output "staging_deploy_role_arn" {
+  description = "The staging-deploy role (T-0076): deploy.yml on environment:staging from main alone. The AWS_STAGING_DEPLOY_ROLE_ARN repository variable (wired by T-0090)."
+  value       = aws_iam_role.staging_deploy.arn
+}

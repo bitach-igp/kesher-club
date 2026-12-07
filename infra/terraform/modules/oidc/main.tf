@@ -1,14 +1,27 @@
-# GitHub Actions OIDC trust: one identity provider and TWO CI roles (T-0070). No long-lived access keys
-# exist anywhere in the platform.
+# GitHub Actions OIDC trust: one identity provider and FOUR CI roles (T-0070, T-0094, T-0076; five with T-0086's release role). No
+# long-lived access keys exist anywhere in the platform.
 #
 #   zuz-github-ci       (var.role_name)       subjects: var.ci_workflow_subjects, each naming its workflow file and branch (T-0074):
-#                          release.yml and deploy.yml (verify) on main, deploy.yml and deploy-web.yml on environment:staging from main,
-#                          preview.yml on pull requests. Pushes images to the listed ECR repositories, manages records in the listed
-#                          hosted zones, reads/writes the staging and preview Terraform state and assumes ONLY the staging deploy role.
+#                          release.yml and deploy.yml (verify) on main, deploy-web.yml on environment:staging from main, preview.yml on
+#                          pull requests. Pushes images to the listed ECR repositories, manages records in the listed hosted zones,
+#                          reads/writes the previews' Terraform state (not staging's, T-0076) and assumes ONLY staging's zuz-deploy.
+#                          It no longer trusts deploy.yml on environment:staging (T-0076): see zuz-github-staging-deploy.
 #   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): an Allow to the account root, overridden by a Deny of all.
 #                          Its permissions are unchanged (prod's Terraform state, the listed hosted zones, the prod deploy role and staging's)
 #                          for T-0078, which re-trusts it to the AWS prod pipeline's deploy build alone. Prod is reached only through that
 #                          pipeline's manual approval (T-0096, T-0078), never from GitHub.
+#
+#   zuz-github-staging-deploy (var.staging_deploy_role_name)  subject: deploy.yml on environment:staging from main, exactly one
+#                          StringEquals value, and nothing else (T-0076). Why its own role: every pull-request preview job assumes
+#                          zuz-github-ci and through it staging's zuz-deploy, and inside zuz-deploy nothing unforgeable tells a preview
+#                          from the staging deploy (session tags and source identity are the caller's choice). The staging deploy record
+#                          the prod soak gate reads (/zuz/staging/deployed-*, deploy-in-progress) is therefore written by a role only this
+#                          one may assume (staging's zuz-deploy-record, T-0089), and this role alone writes staging's Terraform state.
+#                          It assumes staging's zuz-deploy and zuz-deploy-record, reads/writes envs/staging.tfstate and changes records
+#                          only under the staging domain: no ECR, no Inspector, no preview or prod state, no release record. The trust
+#                          pins ref:refs/heads/main and deploy.yml@refs/heads/main: the GitHub environments have no protection rules on
+#                          this plan, so the ref pin is the only thing stopping a branch that edits deploy.yml and declares
+#                          `environment: staging` from getting the role.
 #
 #   zuz-github-plan     (var.plan_role_name)  subject: terraform-plan.yml on a pull request, and nothing else (T-0094, T-0074). Read-only:
 #                          reads staging's state object (no write, no lock-table write), assumes ONLY staging's zuz-plan (ReadOnlyAccess with
@@ -109,6 +122,18 @@ locals {
     "^${replace(replace(replace(p, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"
   ]
   plan_subject_regex = "^${replace(replace(replace(local.plan_subject_pattern, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"
+
+  # ---- the staging-deploy role (T-0076) ----
+  # Fixed here, like the plan role's: deploy.yml on the staging environment, from main, and nothing else. One exact StringEquals value.
+  staging_deploy_subject = format(local.environment_subject_format, "staging", "deploy.yml")
+  # Jobs that must NOT get the role: deploy.yml on environment:staging from a pull request or another branch, and another workflow on
+  # environment:staging from main. The trust is checked against them below (and in tests/oidc.tftest.hcl).
+  staging_deploy_refused_probes = [
+    "repo:${var.github_repository}:environment:staging:ref:refs/pull/1/merge:job_workflow_ref:${local.workflow_path}/deploy.yml@refs/pull/1/merge",
+    "repo:${var.github_repository}:environment:staging:ref:refs/heads/other:job_workflow_ref:${local.workflow_path}/deploy.yml@refs/heads/other",
+    format(local.environment_subject_format, "staging", "deploy-web.yml"),
+    format(local.environment_subject_format, "staging", "preview.yml"),
+  ]
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -215,6 +240,10 @@ resource "aws_iam_role" "ci_prod" {
       condition     = var.prod_role_name != var.role_name
       error_message = "prod_role_name must differ from role_name: prod gets its own role (T-0070)."
     }
+    precondition {
+      condition     = !contains(local.prod_assumable_role_arns, var.staging_record_role_arn)
+      error_message = "the prod role must not list staging's zuz-deploy-record: only the staging-deploy role may assume it (T-0076)."
+    }
     # Fails the plan unless the prod trust is exactly: one Allow of sts:AssumeRole to the account root alone (no Federated principal,
     # no GitHub provider, no condition), and a Deny of every way into a role for every principal (T-0074). T-0078 changes this check
     # together with the trust when it re-trusts the role to the prod pipeline's deploy build.
@@ -282,7 +311,7 @@ data "aws_iam_policy_document" "ci" {
     resources = ["*"]
   }
 
-  # Staging's deploy role only: the variable's validation refuses prod's deploy role (T-0070).
+  # Staging's zuz-deploy only: the variable's validation refuses prod's deploy role (T-0070) and staging's zuz-deploy-record (T-0076).
   statement {
     sid       = "AssumeDeployRoles"
     actions   = ["sts:AssumeRole", "sts:TagSession"]
@@ -304,8 +333,8 @@ data "aws_iam_policy_document" "ci" {
     }
   }
 
-  # Only the keys this role's jobs use: staging's state and the previews' (preview/pr-*.tfstate). Prod's state object is
-  # not reachable from a pull request or from main (T-0070); the prod role below has it.
+  # Only the keys this role's jobs use: the previews' (preview/pr-*.tfstate). Staging's state is written by the staging-deploy role
+  # alone (T-0076), and prod's object is not reachable from a pull request or from main (T-0070); the prod role below has it.
   #tfsec:ignore:aws-iam-no-policy-wildcards
   statement {
     sid       = "TerraformStateObjects"
@@ -541,4 +570,146 @@ resource "aws_iam_role_policy" "plan" {
   name   = "${var.plan_role_name}-permissions"
   role   = aws_iam_role.plan.id
   policy = data.aws_iam_policy_document.plan.json
+}
+
+# ---- the staging-deploy role (T-0076) --------------------------------------------------------------------------------
+# deploy.yml's staging job alone (environment:staging, from main) runs as this role. It is the only principal that may assume staging's
+# zuz-deploy-record (T-0089), the role that writes the deploy record the prod soak gate reads, and the only one that writes staging's
+# Terraform state. No pull-request job can assume it: the trust is one exact subject, pinned to main and to deploy.yml on main.
+
+data "aws_iam_policy_document" "trust_staging_deploy" {
+  statement {
+    sid     = "DeployYmlOnStagingFromMain"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = [local.staging_deploy_subject]
+    }
+  }
+}
+
+resource "aws_iam_role" "staging_deploy" {
+  name                 = var.staging_deploy_role_name
+  assume_role_policy   = data.aws_iam_policy_document.trust_staging_deploy.json
+  max_session_duration = 3600
+  tags                 = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = !contains([var.role_name, var.prod_role_name, var.plan_role_name], var.staging_deploy_role_name)
+      error_message = "staging_deploy_role_name must differ from role_name, prod_role_name and plan_role_name: the staging deploy has its own role (T-0076)."
+    }
+    # The ref pin (T-0076): the GitHub environments have no protection rules on this plan, so only the ref keeps a branch or a pull
+    # request that edits deploy.yml and declares `environment: staging` out.
+    precondition {
+      condition = (
+        strcontains(local.staging_deploy_subject, ":environment:staging:ref:refs/heads/main:") &&
+        endswith(local.staging_deploy_subject, "/.github/workflows/deploy.yml@refs/heads/main") &&
+        !can(regex("[*?]", local.staging_deploy_subject)) &&
+        !contains(local.staging_deploy_refused_probes, local.staging_deploy_subject)
+      )
+      error_message = "the staging-deploy role trusts exactly deploy.yml on environment:staging, pinned to refs/heads/main, with no wildcard (T-0076)."
+    }
+    # No other GitHub role trusts the staging deploy's subject: the non-prod role (its exact subjects and its pull-request patterns)
+    # and the plan role (the prod role trusts no GitHub subject at all).
+    precondition {
+      condition     = !anytrue([for r in concat(local.ci_subject_regexes, [local.plan_subject_regex]) : can(regex(r, local.staging_deploy_subject))])
+      error_message = "no subject or pattern of the non-prod or plan role may match deploy.yml on environment:staging: only the staging-deploy role is trusted with it (T-0076)."
+    }
+    precondition {
+      condition     = !anytrue([for p in local.prod_probe_subjects : p == local.staging_deploy_subject])
+      error_message = "the staging-deploy role's subject must not be a prod subject (T-0076)."
+    }
+  }
+}
+
+data "aws_iam_policy_document" "staging_deploy" {
+  # Staging's zuz-deploy and zuz-deploy-record, nothing in prod's account (the variable's validation).
+  statement {
+    sid       = "AssumeStagingDeployRoles"
+    actions   = ["sts:AssumeRole", "sts:TagSession"]
+    resources = var.staging_deploy_assumable_role_arns
+  }
+
+  statement {
+    sid = "TerraformStateBucket"
+    actions = [
+      "s3:ListBucket",
+      "s3:GetBucketVersioning",
+    ]
+    resources = [var.state_bucket_arn]
+    # Listing is limited to the role's own keys (a request with no prefix, such as a missing-object lookup, carries no key to refuse).
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "s3:prefix"
+      values   = concat([for k in var.staging_deploy_state_object_keys : "${k}*"], ["env:/*"])
+    }
+  }
+
+  # Staging's state object only: no preview state, no prod state.
+  statement {
+    sid       = "TerraformStateObjects"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [for k in var.staging_deploy_state_object_keys : "${var.state_bucket_arn}/${k}"]
+  }
+
+  # Lock items are keyed "<bucket>/<key>" (and "<bucket>/<key>-md5"): the role may touch only its own state's items.
+  statement {
+    sid       = "TerraformStateLock"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:DescribeTable"]
+    resources = [var.state_lock_table_arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = [for k in var.staging_deploy_state_object_keys : "${local.state_bucket_name}/${k}*"]
+    }
+  }
+
+  statement {
+    sid       = "TerraformStateKey"
+    actions   = ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"]
+    resources = [var.state_kms_key_arn]
+  }
+
+  # envs/staging writes its records in the shared zone with the caller's own credentials (its `dns` provider): staging's names only,
+  # the same condition as the non-prod role's.
+  dynamic "statement" {
+    for_each = length(var.hosted_zone_arns) > 0 ? [1] : []
+    content {
+      sid       = "Route53Records"
+      actions   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:GetHostedZone"]
+      resources = var.hosted_zone_arns
+      condition {
+        test     = "ForAllValues:StringLike"
+        variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+        values   = local.staging_record_names
+      }
+    }
+  }
+
+  # Waiting for a record change to propagate (GetChange) and finding the zone; no record names are involved.
+  dynamic "statement" {
+    for_each = length(var.hosted_zone_arns) > 0 ? [1] : []
+    content {
+      sid       = "Route53Read"
+      actions   = ["route53:GetChange", "route53:ListHostedZones", "route53:ListHostedZonesByName"]
+      resources = ["arn:${data.aws_partition.current.partition}:route53:::change/*"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "staging_deploy" {
+  name   = "${var.staging_deploy_role_name}-permissions"
+  role   = aws_iam_role.staging_deploy.id
+  policy = data.aws_iam_policy_document.staging_deploy.json
 }
