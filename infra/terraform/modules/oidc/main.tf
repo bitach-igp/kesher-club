@@ -10,7 +10,7 @@
 #
 #   zuz-github-plan     (var.plan_role_name)  subject: pull_request and nothing else (T-0094). Read-only: reads staging's state object
 #                          (no write, no lock-table write), assumes ONLY staging's zuz-plan (ReadOnlyAccess with data reads denied) and
-#                          reads the listed hosted zones. A pull request's code runs with it, so these permissions are the whole control.
+#                          reads the listed hosted zones. A pull request's code runs with it, so these permissions are the main control.
 #
 # The prod role's subject is the GitHub environment `prod`, so AWS only issues its credentials to a job that
 # passed the environment's protection rules (required reviewers, wait timer, deployment branches). A pull request, a
@@ -347,13 +347,14 @@ data "aws_iam_policy_document" "plan" {
     resources = [var.plan_assumable_role_arn]
   }
 
-  # The S3 backend lists the workspace prefix on init; listing is limited to staging's key and the workspace prefix.
+  # The S3 backend lists the workspace prefix on init; listing is limited to staging's key and the workspace prefix. A plain
+  # StringLike (not ForAllValues) refuses a request without a prefix, which would otherwise list every key, prod's included.
   statement {
     sid       = "TerraformStateBucket"
     actions   = ["s3:ListBucket"]
     resources = [var.state_bucket_arn]
     condition {
-      test     = "ForAllValues:StringLike"
+      test     = "StringLike"
       variable = "s3:prefix"
       values   = ["${var.plan_state_object_key}*", "env:/*"]
     }

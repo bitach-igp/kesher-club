@@ -182,9 +182,15 @@ subscription's endpoint and the task definitions' environment, so a pull request
 
 **Threat model.** A `pull_request` run executes the pull request's own copy of this workflow, so anyone who can push a branch can
 make the job do anything `zuz-github-plan` and `zuz-plan` allow. The roles guard against mistakes, not against a hostile pull request;
-their permissions are the whole control. Adding `pull_request` to the plan role's trust widens no other role. The non-prod CI role
+their permissions are the main control, and they are not airtight: `zuz-plan` is `ReadOnlyAccess` minus a deny list, which narrows
+what a pull request can read but cannot promise to cover every data-returning action AWS adds to the managed policy (re-diff it when
+the policy version changes). Adding `pull_request` to the plan role's trust widens no other role. The non-prod CI role
 (`zuz-github-ci`) still trusts `pull_request` too (previews need it), so a pull request can already assume it; narrowing that is
-T-0074's subject scoping, which this does not fix. Forks are skipped.
+T-0074's subject scoping, which this does not fix.
+
+**Forks.** What keeps a fork's pull request away from these roles is the repository's fork pull request settings: keep "Send write
+tokens to workflows from fork pull requests" off (and fork workflows on approval), so a fork's run gets no OIDC token and no write
+token. The job's `if:` on the head repository only skips such runs tidily; it is not a control, because a pull request can edit it.
 
 Inputs, all optional until you want the plan (without `TF_PLAN_ROLE_ARN`, `AWS_REGION` or `TERRAFORM_VARS_STAGING` the job ends
 green with a `::warning::` and a comment saying no plan was made):

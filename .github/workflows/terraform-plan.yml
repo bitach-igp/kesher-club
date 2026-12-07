@@ -5,8 +5,8 @@
 # file and no apply step. The job has no GitHub environment: `environment:staging` is a subject the read-write CI role trusts.
 #
 # Threat model: a `pull_request` run executes the PR branch's own copy of this file, so whoever can push a branch can make this job do
-# anything the plan role allows. The plan role guards against mistakes, not against a hostile PR; its permissions are the whole
-# control (infra/terraform/modules/oidc, envs/staging). The tests are tools/release/terraform-plan-workflow.test.mjs; the setup and
+# anything the plan role allows. The plan role guards against mistakes, not against a hostile PR; its permissions are the main
+# control, and zuz-plan's deny list cannot be complete (infra/terraform/modules/oidc, envs/staging). The tests are tools/release/terraform-plan-workflow.test.mjs; the setup and
 # the owner's apply order are in docs/setup/release.md, "Terraform plan on pull requests".
 name: terraform-plan
 on:
@@ -35,14 +35,15 @@ jobs:
     name: terraform plan (staging)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # A fork's run gets neither an OIDC token nor a token that may comment; it is skipped, not failed.
+    # Skips fork runs instead of failing them. Not a control (a pull request can edit this line): forks are kept out by the
+    # repository's fork pull request settings, under which a fork's run gets no OIDC token and no write token.
     if: github.event.pull_request.head.repo.full_name == github.repository
     defaults:
       run:
         shell: bash
         working-directory: infra/terraform/envs/staging
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Without the plan role, the region or the tfvars there is nothing to plan with: say so (warning and comment) and end green.
       # Inputs reach the scripts only through env, never through the script text.
@@ -89,7 +90,7 @@ jobs:
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         if: ${{ steps.check.outputs.ready == 'true' }}
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
@@ -99,7 +100,7 @@ jobs:
       # zuz-plan from them (-var assume_role_name=zuz-plan below).
       - name: Assume the plan role (OIDC)
         if: ${{ steps.check.outputs.ready == 'true' }}
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.TF_PLAN_ROLE_ARN }}
           role-session-name: tf-plan-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}
@@ -131,6 +132,8 @@ jobs:
       - name: Read the image tag staging runs
         id: tag
         if: ${{ steps.check.outputs.ready == 'true' }}
+        env:
+          ROLE: ${{ vars.TF_PLAN_ROLE_ARN }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/tfplan"
@@ -139,7 +142,9 @@ jobs:
             echo "::error::TERRAFORM_VARS_STAGING sets no account_id (staging's account)."
             exit 1
           fi
-          aws configure set profile.plan.role_arn "arn:aws:iam::${account}:role/zuz-plan"
+          partition="${ROLE#arn:}"
+          partition="${partition%%:*}"
+          aws configure set profile.plan.role_arn "arn:${partition}:iam::${account}:role/zuz-plan"
           aws configure set profile.plan.credential_source Environment
           rc=0
           out="$(aws ssm get-parameter --profile plan --name /zuz/staging/deployed-image-tag --query Parameter.Value --output text 2>&1)" || rc=$?

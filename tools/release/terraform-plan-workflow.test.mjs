@@ -139,6 +139,13 @@ test('plans infra/terraform/envs/staging only, without a lock, as zuz-plan, and 
   assert.doesNotMatch(code, /-lock=true|-lock-timeout/);
 });
 
+test('with id-token: write, every action is pinned to a full commit SHA with its release tag beside it', () => {
+  const uses = lines.filter((l) => /^\s*(- )?uses:/.test(l)).map((l) => l.replace(/^\s*(- )?uses:\s*/, ''));
+  assert.ok(uses.length >= 3);
+  for (const u of uses) assert.match(u, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, u);
+  for (const a of ['actions/checkout@', 'hashicorp/setup-terraform@', 'aws-actions/configure-aws-credentials@']) assert.ok(uses.some((u) => u.startsWith(a)), a);
+});
+
 test('terraform is the pinned version, without the wrapper', () => {
   const tf = steps.find((s) => (s.uses ?? '').startsWith('hashicorp/setup-terraform@'));
   assert.ok(tf);
@@ -172,6 +179,13 @@ test('tfvars come from the repository variable TERRAFORM_VARS_STAGING and the pa
   assert.equal(step('Write the Terraform variables').env.PAGER, '${{ secrets.STAGING_PAGER_ENDPOINT }}');
   assert.doesNotMatch(code, /vars\.TERRAFORM_VARS\b(?!_STAGING)|secrets\.PAGER_ENDPOINT/);
   assert.match(step('Terraform plan').run, /-var-file="\$RUNNER_TEMP\/tfplan\/pager\.tfvars\.json"/);
+});
+
+test('the docs say fork safety rests on the repository settings, not on the job condition', () => {
+  const section = doc.slice(doc.indexOf('Terraform plan on pull requests'), doc.indexOf('## Release a commit'));
+  assert.match(section, /fork pull requests/i);
+  assert.match(section, /not a control/i);
+  assert.doesNotMatch(section, /the whole control/);
 });
 
 test('the docs name the variables, the secret and the apply order', () => {
@@ -283,7 +297,7 @@ test('the image tag is the one staging runs, read as zuz-plan; a missing record 
   let bin = stubs(dir, { aws });
   fs.mkdirSync(path.join(dir, 'tfplan'));
   tfvars(dir);
-  let r = runStep('Read the image tag staging runs', { AWS_MODE: 'ok' }, dir, bin);
+  let r = runStep('Read the image tag staging runs', { AWS_MODE: 'ok', ROLE }, dir, bin);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.outputs.tag, 'sha-0123456789ab');
   const log = fs.readFileSync(path.join(dir, 'aws.log'), 'utf8');
@@ -294,7 +308,7 @@ test('the image tag is the one staging runs, read as zuz-plan; a missing record 
   bin = stubs(dir, { aws });
   fs.mkdirSync(path.join(dir, 'tfplan'));
   tfvars(dir);
-  r = runStep('Read the image tag staging runs', { AWS_MODE: 'missing' }, dir, bin);
+  r = runStep('Read the image tag staging runs', { AWS_MODE: 'missing', ROLE }, dir, bin);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.outputs.tag, 'plan-placeholder');
   assert.match(fs.readFileSync(path.join(dir, 'tfplan', 'notes.md'), 'utf8'), /no deployed image tag/i);
@@ -303,8 +317,19 @@ test('the image tag is the one staging runs, read as zuz-plan; a missing record 
   bin = stubs(dir, { aws });
   fs.mkdirSync(path.join(dir, 'tfplan'));
   tfvars(dir);
-  r = runStep('Read the image tag staging runs', { AWS_MODE: 'denied' }, dir, bin);
+  r = runStep('Read the image tag staging runs', { AWS_MODE: 'denied', ROLE }, dir, bin);
   assert.notEqual(r.status, 0, 'any other error fails the job: the plan role is misconfigured');
+
+  // The partition comes from the plan role's ARN, never a literal.
+  assert.equal(step('Read the image tag staging runs').env.ROLE, '${{ vars.TF_PLAN_ROLE_ARN }}');
+  assert.doesNotMatch(step('Read the image tag staging runs').run, /arn:aws[:-]/);
+  dir = tmp();
+  bin = stubs(dir, { aws });
+  fs.mkdirSync(path.join(dir, 'tfplan'));
+  tfvars(dir);
+  r = runStep('Read the image tag staging runs', { AWS_MODE: 'ok', ROLE: ROLE.replace('arn:aws:', 'arn:aws-us-gov:') }, dir, bin);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(fs.readFileSync(path.join(dir, 'aws.log'), 'utf8'), new RegExp(`role_arn arn:aws-us-gov:iam::${'2'.repeat(12)}:role/zuz-plan`));
 });
 
 test('the comment carries the plan, is truncated with a pointer to the run when long, and is updated in place', { skip: !haveTools }, () => {

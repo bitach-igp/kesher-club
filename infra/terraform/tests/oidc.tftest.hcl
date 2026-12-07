@@ -28,6 +28,20 @@ mock_provider "aws" {
       json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
     }
   }
+
+  # For the whole-root plan of envs/staging at the end (ARNs are validated at plan time).
+  mock_resource "aws_acm_certificate" {
+    defaults = { arn = "arn:aws:acm:il-central-1:444444444444:certificate/00000000-0000-0000-0000-000000000000" }
+  }
+  mock_resource "aws_acm_certificate_validation" {
+    defaults = { certificate_arn = "arn:aws:acm:il-central-1:444444444444:certificate/00000000-0000-0000-0000-000000000000" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
 }
 
 # envs/staging declares these aliases; the zuz-plan runs below exercise that root, so they are mocked too (unused by the module runs).
@@ -36,6 +50,17 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
   }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
 }
 
 mock_provider "aws" {
@@ -43,12 +68,34 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
   }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
 }
 
 mock_provider "aws" {
   alias = "dns"
   mock_data "aws_partition" {
     defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
   }
 }
 
@@ -515,6 +562,14 @@ run "the_plan_role_reads_staging_state_only_and_assumes_staging_zuz_plan_only" {
     error_message = "the plan role lists only staging's state prefix"
   }
 
+  # ForAllValues passes a request with no prefix at all (an empty set), which would list every key in the bucket, prod's too.
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.plan.statement : [for c in s.condition : c.test if c.variable == "s3:prefix"] if s.sid == "TerraformStateBucket"
+    ])) == toset(["StringLike"])
+    error_message = "the listing condition is a plain StringLike on s3:prefix, so a request without a prefix is refused"
+  }
+
   assert {
     condition = toset(one([
       for s in data.aws_iam_policy_document.plan.statement : s.resources if s.sid == "AssumeStagingPlanRole"
@@ -658,6 +713,14 @@ run "staging_zuz_plan_denies_every_data_read" {
       "rds:DownloadCompleteDBLogFile", "logs:StartLiveTail", "lambda:GetFunctionConfiguration", "ssm:GetCommandInvocation",
       "dynamodb:GetRecords", "kinesis:GetRecords", "athena:GetQueryResults", "cognito-identity:GetCredentialsForIdentity",
       "s3:GetDataAccess", "es:ESHttpGet", "pi:GetDimensionKeyDetails", "lightsail:GetBucketAccessKeys",
+      # Secret material and personal data that ReadOnlyAccess v192 returns through describe/list calls (AdminGet* covers AdminGetUser).
+      "apigateway:GET", "cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminGet*",
+      "cognito-idp:DescribeUserPoolClient", "states:DescribeExecution", "states:GetExecutionHistory",
+      "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeInstanceAttribute", "codebuild:BatchGetProjects",
+      "codebuild:BatchGetBuilds", "glue:GetConnection", "glue:GetConnections", "cloudtrail:LookupEvents",
+      "amplify:GetApp", "amplify:GetBranch", "appsync:ListApiKeys", "batch:DescribeJobDefinitions",
+      "elasticbeanstalk:DescribeConfigurationSettings", "identitystore:DescribeUser", "identitystore:ListUsers",
+      "mobiletargeting:GetEndpoint", "connect:DescribeUser", "ses:GetContact", "ses:ListContacts",
       ]), toset(one([
         for s in data.aws_iam_policy_document.plan_deny.statement : s.actions if s.sid == "DenyDataReads"
     ])))) == 0
@@ -693,5 +756,111 @@ run "staging_zuz_plan_denies_every_data_read" {
   assert {
     condition     = aws_iam_role_policy.plan_deny.policy == data.aws_iam_policy_document.plan_deny.json && aws_iam_role.plan.assume_role_policy == data.aws_iam_policy_document.plan_trust.json
     error_message = "zuz-plan carries the deny document and the trust document above"
+  }
+}
+
+# The whole-root plan of envs/staging below needs the database's security group and the alarms module's outputs, which a mocked
+# plan cannot know; the oidc module runs have no such modules, so these overrides do not touch them.
+override_module {
+  target = module.rds
+  outputs = {
+    address                = "zuz.cluster-0000.il-central-1.rds.amazonaws.com"
+    port                   = 5432
+    database_name          = "club"
+    security_group_id      = "sg-0000000000000000d"
+    instance_arn           = "arn:aws:rds:il-central-1:444444444444:db:zuz"
+    instance_identifier    = "zuz"
+    master_user_secret_arn = "arn:aws:secretsmanager:il-central-1:444444444444:secret:rds-master-AbCdEf"
+    replica_address        = null
+  }
+}
+
+override_module {
+  target = module.alarms
+  outputs = {
+    pages_topic_arn    = "arn:aws:sns:il-central-1:444444444444:zuz-pages"
+    tickets_topic_arn  = "arn:aws:sns:il-central-1:444444444444:zuz-tickets"
+    kms_key_arn        = "arn:aws:kms:il-central-1:444444444444:key/00000000-0000-0000-0000-000000000000"
+    dashboard_names    = ["zuz-money-path", "zuz-infrastructure"]
+    alarm_descriptions = []
+  }
+}
+
+# The refresh reads the task definitions (ecs:DescribeTaskDefinition stays allowed on zuz-plan), so a pull request could print every
+# container's plain environment. That is safe only while no environment value comes from a sensitive input: secrets reach tasks as
+# Secrets Manager references. A mocked whole-root plan of envs/staging checks every service's environment and the preview db tool.
+run "staging_certificate_for_the_environment_check" {
+  command = apply
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    account_id              = "444444444444"
+    shared_account_id       = "111111111111"
+    hosted_zone_id          = "Z0000000000000000000"
+    ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    image_tag               = "abc1234"
+    locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
+    temporal_address        = "temporal.zuz.internal:7233"
+    temporal_namespace      = "zuz"
+    admin_oidc_issuer       = "https://identitycenter.example/oidc"
+    admin_oidc_client_id    = "zuz-admin"
+    admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
+    pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
+    region                  = "il-central-1"
+  }
+
+  plan_options {
+    target = [aws_acm_certificate.this]
+  }
+}
+
+run "staging_container_environment_holds_no_sensitive_value" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    account_id              = "444444444444"
+    shared_account_id       = "111111111111"
+    hosted_zone_id          = "Z0000000000000000000"
+    ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    image_tag               = "abc1234"
+    locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
+    temporal_address        = "temporal.zuz.internal:7233"
+    temporal_namespace      = "zuz"
+    admin_oidc_issuer       = "https://identitycenter.example/oidc"
+    admin_oidc_client_id    = "zuz-admin"
+    admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
+    pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
+    region                  = "il-central-1"
+    markets                 = ["il", "us"]
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for m in concat(values(module.api), values(module.jit), values(module.worker), [module.admin, module.console]) : [
+        for k, v in m.environment : !issensitive(v)
+      ]
+    ]))
+    error_message = "no container environment value of a staging service comes from a sensitive input (secrets go in `secrets`, as ARNs)"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for m in concat(values(module.api), values(module.jit), values(module.worker), [module.admin, module.console]) : [
+        for k, v in m.environment : !can(regex("(?i)(password|passwd|secret|private_key|api_key|client_secret)$", k))
+      ]
+    ]))
+    error_message = "no container environment variable is named like a secret"
+  }
+
+  assert {
+    condition     = !issensitive(aws_ecs_task_definition.db_tool.container_definitions)
+    error_message = "the preview db tool's container definition holds no sensitive value"
   }
 }

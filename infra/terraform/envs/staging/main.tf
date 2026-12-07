@@ -1136,7 +1136,8 @@ resource "aws_iam_role_policy" "deploy_iam" {
 # terraform-plan.yml plans this root from a pull request as zuz-plan (-var assume_role_name=zuz-plan). ReadOnlyAccess lets the
 # refresh describe everything; the explicit deny below takes back every action in it that returns data rather than configuration
 # (secret values, parameters, object bodies, items, log events, queue messages, image layers, code downloads, credentials).
-# A pull request's code runs with this role, so this list is the control. ssm:GetParameter* is spared for two paths: the deployed
+# A pull request's code runs with this role, so this list is the main control: a deny list over a managed policy AWS keeps extending,
+# so it narrows exposure but cannot promise completeness. ssm:GetParameter* is spared for two paths: the deployed
 # image tag the workflow reads, and the String exports under /zuz/staging/preview/ that this root manages (aws_ssm_parameter.preview,
 # names and ARNs, no secrets), whose refresh is a GetParameter. Two reads stay allowed because the refresh needs them and they return
 # configuration a pull request could print: sns:GetSubscriptionAttributes (the pager subscription's endpoint URL) and
@@ -1271,6 +1272,47 @@ locals {
     "codecommit:GitPull",
     "codecommit:GetBlob",
     "codecommit:GetFile",
+    # Secret material and personal data returned by describe/list/get calls ReadOnlyAccess v192 grants. None is needed by this root's
+    # refresh (it manages no API Gateway, Cognito, Step Functions, launch template, instance, CodeBuild, Glue, Amplify, AppSync,
+    # Batch, Beanstalk, Pinpoint, Connect or SES contact resource).
+    "apigateway:GET",
+    "cognito-idp:ListUsers",
+    "cognito-idp:ListUsersInGroup",
+    "cognito-idp:AdminGet*",
+    "cognito-idp:AdminList*",
+    "cognito-idp:DescribeUserPoolClient",
+    "states:DescribeExecution",
+    "ec2:DescribeLaunchTemplateVersions",
+    "ec2:DescribeInstanceAttribute",
+    "codebuild:BatchGetProjects",
+    "codebuild:BatchGetBuilds",
+    "codebuild:BatchGetBuildBatches",
+    "glue:GetConnection",
+    "glue:GetConnections",
+    "cloudtrail:LookupEvents",
+    "cloudtrail:GetQueryResults",
+    "amplify:GetApp",
+    "amplify:GetBranch",
+    "amplify:ListBranches",
+    "appsync:ListApiKeys",
+    "batch:DescribeJobDefinitions",
+    "batch:DescribeJobs",
+    "elasticbeanstalk:DescribeConfigurationSettings",
+    "identitystore:DescribeUser",
+    "identitystore:ListUsers",
+    "sso-directory:DescribeUser*",
+    "sso-directory:SearchUsers",
+    "sso:SearchUsers",
+    "workmail:DescribeUser",
+    "workmail:ListUsers",
+    "mobiletargeting:GetEndpoint",
+    "mobiletargeting:GetUserEndpoints",
+    "connect:DescribeUser",
+    "connect:GetContactAttributes",
+    "ses:GetContact",
+    "ses:ListContacts",
+    "sns:ListPhoneNumbersOptedOut",
+    "sns:ListSMSSandboxPhoneNumbers",
   ]
 
   # Parameters zuz-plan may still read (see above). Everything else under ssm:GetParameter* is denied.
