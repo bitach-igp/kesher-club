@@ -333,7 +333,7 @@
     "defaultProd": false,
     "owner": "Ezra",
     "gates": "A second FX provider behind the FX port (provider selection, fallback or exclusive mode); with it off exactly one provider is used, as today",
-    "turnOnTrigger": "Crowded names the second provider and its rates API in writing (Currencycloud, possibly exclusive); T-1193 to T-1196 and T-1198 are merged; a live adapter for it passes fxContract against its sandbox (a separate card, not yet written); the owner picks primary_fallback or exclusive (exclusive = one provider, no cold standby). Read once at boot: a flip takes effect at the next deploy"
+    "turnOnTrigger": "Crowded names the second provider and its rates API in writing (Currencycloud, possibly exclusive); T-1193 to T-1196 and the rates-feed card split from T-1196 are merged; a live adapter for it passes fxContract against its sandbox (a separate card, not yet written); the owner picks primary_fallback or exclusive (exclusive = one provider, no cold standby). Read once at boot: a flip takes effect at the next deploy"
   },
   {
     "key": "ui.hebrew",
