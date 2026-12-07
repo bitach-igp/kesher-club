@@ -104,6 +104,7 @@ export const ROUTES: readonly Route[] = [
   { method: 'GET', path: '/cards/{id}', operationId: 'getCard' },
   { method: 'GET', path: '/per-diem', operationId: 'listMyPerDiems' },
   { method: 'GET', path: '/per-diem/{id}/card', operationId: 'getPerDiemCard' },
+  { method: 'GET', path: '/per-diem/{id}/report', operationId: 'getPerDiemReport' },
   { method: 'POST', path: '/per-diem/{id}/card/status', operationId: 'setPerDiemCardStatus' },
   { method: 'PATCH', path: '/cards/{id}/controls', operationId: 'updateCardControls' },
   { method: 'POST', path: '/cards/{id}/provisioning/{wallet}', operationId: 'startPushProvisioning' },

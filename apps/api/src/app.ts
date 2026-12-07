@@ -97,6 +97,8 @@ import { TransferService } from './transfers/service.ts';
 import { AutoReloadService } from './wallet/auto-reload.ts';
 import { ClosureService } from './wallet/closure.ts';
 import { walletHandlers } from './wallet/handlers.ts';
+import { perDiemReportHandlers } from './wallet/per-diem-report-handlers.ts';
+import { PerDiemReportService } from './wallet/per-diem-report.ts';
 import { FUNDING_PROVIDER, LoadService } from './wallet/loads.ts';
 import { AddonOrderService } from './addons/orders.ts';
 import { CreditService } from './addons/credit.ts';
@@ -385,6 +387,9 @@ export function createApp(o: AppOptions): App {
   const cardPort: unknown = cardBinding ? o.registry.resolve<unknown>('member-card', o.market) : undefined;
   const perDiemCardOf = perDiemCardReader(o.db, cardBinding?.provider ?? 'none');
   const perDiemCard = new PerDiemCardService({ db: o.db, flags: s.flags, port: isMemberCardPort(cardPort) ? cardPort : undefined, provider: cardBinding?.provider ?? 'none', cardOf: perDiemCardOf, identity: s.identity, notify: o.registry.resolve<NotifyPort>('notify', o.market), audit: s.audit });
+  // T-1227: the per-diem account binding; with none bound the service gets no port and every call is FEATURE_OFF.
+  const accountBinding = o.registry.bindingFor('member-account', o.market);
+  const perDiemReport = new PerDiemReportService({ db: o.db, flags: s.flags, port: accountBinding ? o.registry.resolve<unknown>('member-account', o.market) : undefined, provider: accountBinding?.provider ?? 'none', ...(o.clock ? { now: o.clock } : {}) });
   const handlers: HandlerTable = {
     ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp }),
     ...socialHandlers(s.social),
@@ -393,6 +398,7 @@ export function createApp(o: AppOptions): App {
     ...kycHandlers(s.kyc),
     ...cardHandlers(s.cards, s.jit, s.provisioning, s.stepUp, s.physical),
     ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),
+    ...perDiemReportHandlers(s.flags, perDiemReport),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
