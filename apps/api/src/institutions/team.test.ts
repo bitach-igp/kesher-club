@@ -281,3 +281,149 @@ describe('accept guards the reviewers proved survive mutation (T-1124: T02, T03,
     expect((await db.query<{ institution_id: string; active: boolean }>('select institution_id, active from org.staff where party_id = $1', [people['t13-moved']!.partyId])).rows).toEqual([{ institution_id: OHR, active: true }]);
   });
 });
+
+describe('apply re-checks removal before the role stays written (TST-AUTH-008, T-1199)', () => {
+  const inTx = (tx: { query: Database['query'] }): Database => ({ query: tx.query, transaction: async (fn) => fn(tx as never) });
+  const invite = async (phone: string, role: 'staff' | 'finance') => {
+    await call('rivka', 'POST', `/institutions/${OHR}/staff-invites`, { phone, role }, { key: `t1199-${phone}-${role}` });
+    return { token: tokenOf(phone), id: (await db.query<{ id: string }>('select id from org.staff_invite where token_hash = $1', [createHash('sha256').update(tokenOf(phone)).digest('hex')])).rows[0]!.id };
+  };
+  const orgRoles = async (party: string) => (await app.services.identity.findUser(party))?.roles.filter((r) => r.startsWith('org_'));
+  const active = async (party: string) => (await db.query<{ active: boolean }>('select active from org.staff where party_id = $1', [party])).rows.map((r) => r.active);
+  /** Wraps `setUserRoles`: the first write is preceded by a removal (deactivate, then clearOrgRole); `writes` counts every call. */
+  const watch = (party: string, removeOnFirst: boolean) => {
+    const real = app.services.identity.setUserRoles.bind(app.services.identity);
+    let armed = removeOnFirst;
+    const writes: string[][] = [];
+    app.services.identity.setUserRoles = async (p, roles) => {
+      writes.push([...roles]);
+      if (armed) {
+        armed = false;
+        await app.services.team.deactivate(OHR, party);
+        await app.services.team.clearOrgRole(party);
+      }
+      return real(p, roles);
+    };
+    return { writes, restore: () => { app.services.identity.setUserRoles = real; } };
+  };
+  const grantAudits = async (party: string, grantId?: string) =>
+    (await db.query(`select 1 from audit.entry where subject = $1 and action = 'institution.staff.grant' and ($2::text is null or payload->>'grantId' = $2)`, [party, grantId ?? null])).rows.length;
+
+  it('(a) a removal landing in the settle of a FIRST accept (staff and finance) refuses the settle, leaves no org role, and never opens the finance grant', async () => {
+    for (const [phone, role] of [['+972501231001', 'staff'], ['+972501231002', 'finance']] as const) {
+      await person(`t1199a-${role}`, phone, ['member']);
+      const party = people[`t1199a-${role}`]!.partyId;
+      const { id } = await invite(phone, role);
+      const done = await db.transaction(async (raw) => app.services.team.acceptById(id, party, NOW, inTx(raw)));
+      const w = watch(party, true);
+      try {
+        await expect(done.settle!()).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      } finally {
+        w.restore();
+      }
+      expect(await orgRoles(party)).toEqual([]);
+      expect(await active(party)).toEqual([false]);
+      const grants = await db.query(`select 1 from ops.approval_request where kind = 'staff_grant' and payload->>'partyId' = $1`, [party]);
+      expect(grants.rows).toHaveLength(0);
+    }
+  });
+
+  it('(b) a first accept with no transaction, removal landing in the write: refused, no org role, row inactive, no grant audit line', async () => {
+    await person('t1199b', '+972501231003', ['member']);
+    const party = people['t1199b']!.partyId;
+    const { id } = await invite('+972501231003', 'finance');
+    const w = watch(party, true);
+    try {
+      await expect(app.services.team.acceptById(id, party, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    } finally {
+      w.restore();
+    }
+    expect(await orgRoles(party)).toEqual([]);
+    expect(await active(party)).toEqual([false]);
+    expect(await grantAudits(party)).toBe(0);
+  });
+
+  it('(c) approve of a finance grant with the removal landing in the write: 409, no org_finance, row inactive, no grant audit line for that grant, the grant stays approved', async () => {
+    await person('t1199c', '+972501231004', ['member']);
+    const party = people['t1199c']!.partyId;
+    const { token } = await invite('+972501231004', 'finance');
+    const accepted = await app.services.team.accept(token, party, NOW);
+    const gid = accepted.grant!.id;
+    const w = watch(party, true);
+    let res: Awaited<ReturnType<typeof call>>;
+    try {
+      res = await call('avi', 'POST', `/institutions/${OHR}/staff-grants/${gid}/approve`, undefined, { stepUp: true });
+    } finally {
+      w.restore();
+    }
+    expect(res.status).toBe(409);
+    expect((await app.services.identity.findUser(party))?.roles).not.toContain('org_finance');
+    expect(await orgRoles(party)).toEqual([]);
+    expect(await active(party)).toEqual([false]);
+    expect(await grantAudits(party, gid)).toBe(0);
+    expect((await db.query<{ status: string }>('select status from ops.approval_request where id = $1', [gid])).rows).toEqual([{ status: 'approved' }]);
+  });
+
+  it('(d) a change to staff with the removal landing in the write is refused the same way', async () => {
+    await person('t1199d', '+972501231005', ['member']);
+    const party = people['t1199d']!.partyId;
+    await db.query(`insert into org.staff (party_id, institution_id, role) values ($1, $2, 'finance')`, [party, OHR]);
+    await app.services.identity.setUserRoles(party, ['member', 'org_finance']);
+    const w = watch(party, true);
+    let res: Awaited<ReturnType<typeof call>>;
+    try {
+      res = await call('rivka', 'PATCH', `/institutions/${OHR}/team/${party}`, { role: 'staff' }, { key: 'dem-t1199d-1' });
+    } finally {
+      w.restore();
+    }
+    expect(res.status).toBe(409);
+    expect(await orgRoles(party)).toEqual([]);
+    expect(await active(party)).toEqual([false]);
+    expect(await grantAudits(party)).toBe(0);
+  });
+
+  it('regression: with no removal, approve, change and both accepts write exactly the role they wrote before, in one setUserRoles call each', async () => {
+    // accept without a transaction
+    await person('t1199e1', '+972501231006', ['member']);
+    const p1 = people['t1199e1']!.partyId;
+    const i1 = await invite('+972501231006', 'finance');
+    let w = watch(p1, false);
+    try {
+      await app.services.team.accept(i1.token, p1, NOW);
+    } finally {
+      w.restore();
+    }
+    expect(w.writes).toEqual([['member', 'org_staff']]);
+    // accept inside a transaction, settled after the commit
+    await person('t1199e2', '+972501231007', ['member']);
+    const p2 = people['t1199e2']!.partyId;
+    const i2 = await invite('+972501231007', 'staff');
+    w = watch(p2, false);
+    try {
+      const done = await db.transaction(async (raw) => app.services.team.acceptById(i2.id, p2, NOW, inTx(raw)));
+      await done.settle!();
+    } finally {
+      w.restore();
+    }
+    expect(w.writes).toEqual([['member', 'org_staff']]);
+    // approve (p1 is staff with a pending finance grant)
+    const gid = (await db.query<{ id: string }>(`select id from ops.approval_request where kind = 'staff_grant' and payload->>'partyId' = $1`, [p1])).rows[0]!.id;
+    w = watch(p1, false);
+    try {
+      expect((await call('avi', 'POST', `/institutions/${OHR}/staff-grants/${gid}/approve`, undefined, { stepUp: true })).status).toBe(200);
+    } finally {
+      w.restore();
+    }
+    expect(w.writes).toEqual([['member', 'org_finance']]);
+    expect(await orgRoles(p1)).toEqual(['org_finance']);
+    // change to staff
+    w = watch(p1, false);
+    try {
+      expect((await call('rivka', 'PATCH', `/institutions/${OHR}/team/${p1}`, { role: 'staff' }, { key: 'dem-t1199e-1' })).status).toBe(200);
+    } finally {
+      w.restore();
+    }
+    expect(w.writes).toEqual([['member', 'org_staff']]);
+    expect(await orgRoles(p1)).toEqual(['org_staff']);
+  });
+});
