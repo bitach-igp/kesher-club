@@ -40,6 +40,8 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-CRD-007 | P2 | Token lifecycle webhooks update card_token within 60 s |
 | REQ-CRD-008 | P3 | Parent setting for agent purchases |
 | REQ-CRD-009 | P2 | Physical card shipping and in-app activation |
+| REQ-CRD-010 | P2 | A physical card is mailed only to a country its issuer ships to (US only for the current issuer) |
+| REQ-CRD-011 | P2 | Member-visible copy shows the Zuz brand and never the banking provider's name |
 | REQ-PAY-001 | P2 | Send to a verified member via book transfer |
 | REQ-PAY-002 | P2 | Enforce the lower of entitlement and risk limits |
 | REQ-PAY-003 | P2 | New counterparty over 500 ILS or 150 USD holds 2 h |
@@ -48,6 +50,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-PAY-006 | P2 | Send from a chosen purse; recipient credited in their receiving currency at the club rate |
 | REQ-PAY-007 | P2 | Receiving currency preference: USD, ILS or as sent |
 | REQ-PAY-008 | P2 | Members set the name others see when paying them; only the first name and last initial are kept, sealed |
+| REQ-PAY-011 | P3 | DEFERRED (not built in v1): the receive-money direction, the full home choice screen and the wallet, card, eSIM and insurance surfaces are not part of the send wizard |
 | REQ-INS-001 | P1 | Roster CSV import, all or nothing |
 | REQ-INS-002 | P1 | Invites and onboarding funnel |
 | REQ-INS-003 | P2 | Allowance runs with dry run, one workflow per date |
@@ -74,6 +77,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-INS-024 | P3 | A linked institution funds its master account from the US account held for it, by ACH or book transfer, carrying its ZUZ- payment reference, after a quote and a second finance approver; the deposit posts only when the credit arrives |
 | REQ-INS-025 | P3 | Provider webhooks are accepted only with a valid HMAC-SHA256 signature over the raw body, deduplicated by event id, and payment state is re-read from the provider before it changes anything |
 | REQ-INS-026 | P3 | Nightly reconciliation of a linked US account's transactions and collected payments against Zuz's records opens a case for any break by 06:00 IL |
+| REQ-INS-028 | P3 | Moving the member-account and card vendor binding from sandbox to live changes configuration only: the same adapters, the same contract suites |
 | REQ-FX-001 | P2 | Quotes lock 30 s with rate, markup, total |
 | REQ-FX-002 | P2 | Markup from plan config stored on the journal |
 | REQ-FX-003 | P2 | Conversions use the club-published, versioned rate; the version is on the quote and the journal |
