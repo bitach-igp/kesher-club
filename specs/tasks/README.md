@@ -583,6 +583,6 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1179](T-1179.md) | INFRA | Phase 1 builds only the IL market: a `markets` variable (default `["il"]`) in the prod and staging env roots | — | later (built, PR pending) |
 | [T-1180](T-1180.md) | ADMIN | Make `ADMIN_API_URL_US` optional so an IL-only phase 1 does not need a US API | — | later (PR open) |
 | [T-1181](T-1181.md) | OPS | Repo rename to zuzime and model routing for the autopilot (subagent definitions) | — | later (built, PR pending) |
-| [T-1193](T-1193.md) | FX | FxPort carries the provider on quotes and conversions; FxSimulator configurable (name, rates, lifetime, outage) | REQ-FX-005, REQ-FX-006 | later · SCOPED, build-ready (money port) |
-| [T-1194](T-1194.md) | FX | FxRouter: one FxPort over several providers; primary-with-fallback and exclusive modes; quote routing (after T-1193) | REQ-FX-005, REQ-FX-006, REQ-FX-007 | later · SCOPED, build-ready after T-1193 (money port) |
 | [T-1182](T-1182.md) | OPS | Create the zuz-autopilot GitHub App through the manifest flow (desktop handoff) | — | later (built, PR pending) |
+| [T-1193](T-1193.md) | FX | FxPort carries the provider on vendor quotes and conversions; FxSimulator configurable (name, rates, lifetime, quote- and convert-time outage) | REQ-FX-005, REQ-FX-006 | later · SCOPED, build-ready, no after-card (money port) |
+| [T-1194](T-1194.md) | FX | FxRouter: one FxPort over several providers; primary-with-fallback and single-provider exclusive modes; vendor-quote routing and pinning (after T-1193) | REQ-FX-005, REQ-FX-006, REQ-FX-007 | later · SCOPED, build-ready after T-1193 (money port) |
