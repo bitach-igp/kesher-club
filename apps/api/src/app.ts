@@ -134,6 +134,7 @@ import { toWire, DomainError, Secret, stdoutMetrics, type Currency } from '@zuz/
 import { createPiiCipher, type PiiCipher } from './crypto/pii.ts';
 import { createBlobSealer, type BlobSealer } from './crypto/blob.ts';
 import { QualificationEvidenceService } from './identity/evidence.ts';
+import { evidenceHandlers } from './identity/evidence-handlers.ts';
 
 /** Stands in when DOCUMENT_KEK is not configured: every use fails, and nothing is sealed under a key that would not survive the process. */
 const unconfiguredSealer: BlobSealer = {
@@ -526,6 +527,7 @@ export function createApp(o: AppOptions): App {
     ...fundingDetailsHandlers(s.fundingDetails),
     ...recipientProfileHandlers(s.recipientProfile),
     ...qualificationHandlers(s.qualification),
+    ...evidenceHandlers({ svc: s.evidence, db: o.db }),
     ...referralHandlers(s.referral),
     ...legalHandlers(legalService),
     ...legalAdminHandlers(new LegalAdmin(o.db, s.approvals, s.audit)),
