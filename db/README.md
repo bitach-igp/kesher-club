@@ -69,7 +69,7 @@ A failing grant test is a new card (a migration fix), not an edit to the test.
 
 `db/it/probes.test.mjs` turns the `psql -c` probes of 18 `handoff/done` results (ledger, billing and addons migrations: T-0064, T-0065,
 T-0207, T-0306, T-0310, T-0313, T-0558, T-0659, T-0687, T-0768, T-0787, T-0928, T-0930, T-0932, T-1104, T-1105, T-1109, T-1135) into
-`node:test` cases, each titled with its source handoff. T-0077 reuses the runner for the identity and org results.
+`node:test` cases, each titled with its source handoff. T-0077 reuses the runner, unchanged, for 12 identity and org results (below).
 
 - `db/it/probes/<handoff name>.sql`: statements only, one file per handoff. Comment directives drive the runner: `-- case: <title>`
   (one transaction, rolled back, so cases share no rows), `-- role: club_app` (`SET LOCAL ROLE`; `superuser` is the default),
@@ -83,6 +83,21 @@ T-0207, T-0306, T-0310, T-0313, T-0558, T-0659, T-0687, T-0768, T-0787, T-0928, 
 - A probe whose handoff expectation no longer holds is not edited quietly: the case asserts today's outcome, a comment names the
   migration that changed it, and the PR reports it (T-0768: `delete` on `ops.workflow_marker` is now refused by the trigger of
   `ledger/0034`, not by a missing grant).
+
+## Identity and org handoff probes (T-0077)
+
+The same runner and fixture format, one SQL fixture per source handoff in `db/it/probes/`, for the org results T-0632, T-0636, T-0643,
+T-0650, T-0652, T-0653 and the identity results T-0682, T-0694, T-1101, T-1103, T-1110, T-1137. Where a handoff statement had no `where`
+(T-0636 step 9, T-0682 steps 15 and 16, the updates and deletes of T-1110 and T-1137) it is scoped to the case's own rows, so the case never reads or deletes a table's other rows.
+
+- Not ported, because they need a second live session and the card says the runner stays as it is: the advisory-lock races of T-1101
+  (steps 22 to 26), T-1103 (30 to 33), T-1110 (24 to 29) and T-1137 (29 to 34). The two-session tests of `probes.test.mjs` are the place for
+  them; that is a follow-up card (the runner file is not on this card's list).
+- Not ported: T-1137 steps 35 to 47 (0012 applied over existing data in a second database, `club_old`; the probe needs a second database
+  and the apply of one migration file, not a rolled-back statement), and the migration-count, re-apply and `\dt`/`\d` steps (T-0091).
+- Changed since its handoff: T-1110 step 11 (a second code for a member who has one) failed on `referral_code_pkey`; `identity/0012`
+  (T-1137) dropped that primary key, so it now fails on `referral_code_party_generation_idx`. T-1110's step 30d and the other cases hold.
+  Every other recorded SQLSTATE, constraint name and row count still holds on today's schema.
 
 ## Safety lint (T-0012)
 
