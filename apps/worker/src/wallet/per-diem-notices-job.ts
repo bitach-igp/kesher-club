@@ -7,7 +7,8 @@
 // No overlap (T-1223 review notes): "never two" holds within one process and one notify key store only, so this job must not run twice
 // at once. Three layers: (1) the Scheduler times the next run from the END of the last (scheduler.ts, `runOnce`), so one worker never
 // overlaps a job with itself; (2) the advisory lock (lock.ts, `advisoryLock`) skips a run while another worker task holds the job's lock;
-// (3) this class skips a call that arrives while a run is still going (a manual `run()`, a test, a future caller), answering `skipped`.
+// (3) this class skips a call that arrives while a run is still going (a manual `run()`, a test, a future caller), answering `skipped`;
+// defence in depth: unreachable under the Scheduler, which never calls a job while its run is going.
 // ASSUMPTION, owner decision pending: the notify adapters dedupe a key in memory, so a crash between the send and its marker, or a
 // lock lost with a dropped connection, can still send a row twice. Until a durable notify-key store or a claim-before-send exists,
 // run ONE worker replica per market.
@@ -30,8 +31,12 @@ export interface PerDiemNoticesJobDeps {
   /** The `ops.external_ref` provider name of that binding; called with the port. */
   provider: () => string;
   identity: Pick<IdentityRepository, 'findUser'>;
-  /** `send` only: this job never flushes. */
-  notify: Pick<NotifyService, 'send'>;
+  /**
+   * Called once per run, after the flag and the port: a FRESH service each time, so its in-memory deferred list (quiet-hours rows with
+   * phone numbers, never drained) is dropped after the sweep. `undefined` when `notify` is unbound: the run does nothing. `send` only:
+   * this job never flushes.
+   */
+  notify: () => Pick<NotifyService, 'send'> | undefined;
   clock?: () => Date;
 }
 
@@ -54,7 +59,9 @@ export class PerDiemNoticesJob {
       if (!(await this.d.flags.isOn(PER_DIEM_FLAG))) return nothing();
       const port = this.d.port();
       if (!port) return nothing();
-      const sweeper = new PerDiemNotices({ db: this.d.db, flags: this.d.flags, port, provider: this.d.provider(), identity: this.d.identity, notify: this.d.notify });
+      const notify = this.d.notify();
+      if (!notify) return nothing();
+      const sweeper = new PerDiemNotices({ db: this.d.db, flags: this.d.flags, port, provider: this.d.provider(), identity: this.d.identity, notify });
       return await sweeper.sweep((this.d.clock ?? (() => new Date()))());
     } finally {
       this.running = false;

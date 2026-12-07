@@ -91,11 +91,24 @@ describe('the per-diem notices job in the table (T-1224)', () => {
     const m = await market({ flag: false });
     const s = await m.student();
     m.bank.credit(s.accountRef, USD(500n));
-    // Building the job resolved nothing (resolved when it runs), and neither do its runs while the flag is off.
-    expect(m.factoryCalls.n).toBe(0);
+    // The app may resolve the binding itself at boot; what counts is that the job's runs add nothing while the flag is off.
+    const base = m.factoryCalls.n;
+    const resolved = vi.spyOn(m.registry, 'resolve');
     for (let i = 0; i < 3; i++) await expect(m.job!.run()).resolves.toMatchObject({ scanned: 0, sent: 0 });
-    expect(m.factoryCalls.n).toBe(0);
+    expect(m.factoryCalls.n).toBe(base);
+    expect(resolved).not.toHaveBeenCalledWith('notify', expect.anything());
+    expect(resolved).not.toHaveBeenCalledWith('member-account', expect.anything());
     expect(m.bank.listCalls).toBe(0);
+    expect(m.sms.sent).toHaveLength(0);
+  });
+
+  it('with the flag on and no notify binding it returns zeros and does not throw', async () => {
+    const m = await market({ flag: true });
+    const s = await m.student();
+    m.bank.credit(s.accountRef, USD(500n));
+    const real = m.registry.bindingFor.bind(m.registry);
+    vi.spyOn(m.registry, 'bindingFor').mockImplementation((c, mk) => (c === 'notify' ? undefined : real(c, mk)));
+    await expect(m.job!.run()).resolves.toEqual({ scanned: 0, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
     expect(m.sms.sent).toHaveLength(0);
   });
 });
@@ -106,9 +119,9 @@ describe('with the flag on and the simulator bound (T-1224)', () => {
     const s = await m.student();
     m.bank.credit(s.accountRef, USD(700n));
     m.bank.credit(s.accountRef, USD(900n));
-    expect(m.factoryCalls.n).toBe(0);
+    const base = m.factoryCalls.n;
     const first = await m.job!.run();
-    expect(m.factoryCalls.n).toBeGreaterThan(0);
+    expect(m.factoryCalls.n).toBeGreaterThan(base);
     expect(first).toEqual({ scanned: 2, sent: 2, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
     expect(await m.job!.run()).toMatchObject({ scanned: 2, sent: 0 });
     expect(m.sms.sent).toHaveLength(2);
@@ -120,7 +133,7 @@ describe('with the flag on and the simulator bound (T-1224)', () => {
 describe('PerDiemNoticesJob (T-1224)', () => {
   const flagsOn = new StaticFlags(undefined, { 'wallet.perDiem': true });
   const noNotify = { send: async () => ({ action: 'sent' }) } as unknown as Pick<NotifyService, 'send'>;
-  const deps = (port: () => MemberAccountPort | undefined) => ({ db, flags: flagsOn, port, provider: () => DEPS_PROVIDER, identity: { findUser: async () => undefined }, notify: noNotify, clock: () => NOW });
+  const deps = (port: () => MemberAccountPort | undefined) => ({ db, flags: flagsOn, port, provider: () => DEPS_PROVIDER, identity: { findUser: async () => undefined }, notify: () => noNotify, clock: () => NOW });
 
   it('never overlaps itself: a call while a run is going is skipped, and the next call after it ends runs', async () => {
     let release: (() => void) | undefined;
@@ -152,9 +165,28 @@ describe('PerDiemNoticesJob (T-1224)', () => {
     await expect(job.run()).resolves.toMatchObject({ scanned: 0, sent: 0 });
   });
 
-  it('never flushes: it is handed `send` only', () => {
-    const source = PerDiemNoticesJob.toString();
-    expect(source).not.toMatch(/flush/);
+  // Type-level guard: the job's notify type has `send` and no `flush`, so a call to flush stops compiling (checked by `pnpm typecheck`).
+  it('is handed `send` only: its notify type has no flush', () => {
+    const d = deps(() => undefined);
+    // @ts-expect-error flush is not on Pick<NotifyService, 'send'>
+    const f: unknown = d.notify()?.flush;
+    expect(f).toBeUndefined();
+  });
+
+  it('builds a fresh notify service per run, after the flag and the port, so nothing deferred persists between runs', async () => {
+    const made: object[] = [];
+    const job = new PerDiemNoticesJob({ ...deps(() => new Bank(fixedClock(T0) as AdvanceableClock) as MemberAccountPort), notify: () => { const n = { send: noNotify.send }; made.push(n); return n; } });
+    await job.run();
+    await job.run();
+    expect(made).toHaveLength(2);
+    expect(made[0]).not.toBe(made[1]);
+    const off = new PerDiemNoticesJob({ ...deps(() => undefined), flags: new StaticFlags(undefined, { 'wallet.perDiem': false }), notify: () => { throw new Error('resolved notify with the flag off'); } });
+    await expect(off.run()).resolves.toMatchObject({ scanned: 0 });
+  });
+
+  it('with no notify binding it returns zeros without throwing', async () => {
+    const job = new PerDiemNoticesJob({ ...deps(() => new Bank(fixedClock(T0) as AdvanceableClock) as MemberAccountPort), notify: () => undefined });
+    await expect(job.run()).resolves.toEqual({ scanned: 0, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
   });
 });
 
@@ -174,7 +206,7 @@ describe('under the scheduler (T-1224)', () => {
       },
       provider: () => DEPS_PROVIDER,
       identity: { findUser: async () => undefined },
-      notify: { send: async () => ({ action: 'sent' }) } as unknown as Pick<NotifyService, 'send'>,
+      notify: () => ({ send: async () => ({ action: 'sent' }) }) as unknown as Pick<NotifyService, 'send'>,
     });
     const table: Job = { name: 'per-diem-notices', scope: 'market', everyMs: PER_DIEM_NOTICES_CYCLE_MS, run: () => job.run() };
     const lines: string[] = [];

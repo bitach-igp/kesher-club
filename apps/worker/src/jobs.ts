@@ -166,7 +166,9 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     port: () => (registry.bindingFor('member-account', market) ? registry.resolve<MemberAccountPort>('member-account', market) : undefined),
     provider: () => registry.bindingFor('member-account', market)?.provider ?? '',
     identity: s.identity,
-    notify: new NotifyService(registry.resolve<NotifyPort>('notify', market), new PostgresPreferenceStore(db), clock),
+    // A NEW NotifyService per run, built only after the flag check: its deferred list (quiet-hours rows, phone included, never flushed)
+    // is dropped with the run instead of growing for the life of the process. No `notify` binding means no notice and no throw.
+    notify: () => (registry.bindingFor('notify', market) ? new NotifyService(registry.resolve<NotifyPort>('notify', market), new PostgresPreferenceStore(db), clock) : undefined),
     clock,
   });
   // The only sink today is the outbound-events service (T-0803); it ignores messages that are not institution events and
