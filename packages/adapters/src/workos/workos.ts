@@ -28,6 +28,14 @@ export interface WorkOsOptions {
   stateTtlMs?: number | undefined;
   /** Per-request budget for every WorkOS call, a directory page included; a hung call is a failed read. Default 10 s. */
   requestTimeoutMs?: number | undefined;
+  /** Total budget for one `listDirectory` call over all its pages (T-1134); past it the read FAILS, like the page bound. Default 60 s. */
+  directoryDeadlineMs?: number | undefined;
+  /**
+   * T-1134: set outside tests (the registry sets it when `APP_ENV` is not `test` or `development`). The constructor then refuses a missing clock
+   * (the default is a fixed one) and a clock more than 5 minutes from the wall clock: a frozen clock would accept every stale webhook
+   * and never expire an SSO state.
+   */
+  requireRealClock?: boolean | undefined;
   /**
    * Where the SSO states, the deactivations learned from webhooks and the seen event ids live. Default: an in-process store, which is only
    * correct for ONE API process (see `WorkOsStateStore`). With more than one process, inject a shared store.
@@ -152,6 +160,9 @@ const DSYNC_OP: Record<WorkOsDsyncEvent['event'], ScimOp> = { 'dsync.user.create
 const PORT_OPS: ReadonlySet<string> = new Set<ScimOp>(['create', 'update', 'deactivate']);
 const DEFAULT_STATE_TTL_MS = 10 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const DEFAULT_DIRECTORY_DEADLINE_MS = 60_000;
+/** How far an injected clock may sit from the wall clock when `requireRealClock` is set (the webhook tolerance). */
+export const REAL_CLOCK_TOLERANCE_MS = 5 * 60_000;
 /** Directory pages read per listing (100 users each); past it the read FAILS rather than answering a short list. */
 export const MAX_DIRECTORY_PAGES = 100;
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -176,6 +187,7 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
   private readonly clock: Clock;
   private readonly stateTtl: number;
   private readonly timeoutMs: number;
+  private readonly directoryDeadlineMs: number;
   /** SSO states, deactivations learned from webhooks (they refuse SSO before the next directory read) and seen event ids. */
   private readonly store: WorkOsStateStore;
 
@@ -185,9 +197,14 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
     if (!opts.clientId || !opts.apiKey) throw new Error('WorkOS adapter needs clientId and apiKey');
     this.fetchImpl = opts.fetch ?? globalThis.fetch;
     this.base = (opts.baseUrl ?? 'https://api.workos.com').replace(/\/$/, '');
+    if (opts.requireRealClock) {
+      if (!opts.clock) throw new Error('WorkOS adapter needs a real clock outside tests (the default is a fixed clock)');
+      if (Math.abs(opts.clock.now().getTime() - Date.now()) > REAL_CLOCK_TOLERANCE_MS) throw new Error('WorkOS adapter refuses a clock that is not the wall clock outside tests');
+    }
     this.clock = opts.clock ?? fixedClock();
     this.stateTtl = opts.stateTtlMs ?? DEFAULT_STATE_TTL_MS;
     this.timeoutMs = opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.directoryDeadlineMs = opts.directoryDeadlineMs ?? DEFAULT_DIRECTORY_DEADLINE_MS;
     this.store = opts.store ?? new InMemoryWorkOsStateStore();
   }
 
@@ -246,10 +263,11 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
     const unusable: DirectoryUser[] = [];
     const seenCursors = new Set<string>();
     let after: string | undefined;
+    const deadline = Date.now() + this.directoryDeadlineMs; // real time: the injected clock may be fixed
     for (let pages = 0; ; pages++) {
       if (pages >= MAX_DIRECTORY_PAGES) throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS directory has more pages than the read allows');
       const q = new URLSearchParams({ directory: org.directoryId, limit: '100', ...(after ? { after } : {}) });
-      const page = await this.json(await this.call('GET', `/directory_users?${q.toString()}`));
+      const page = await this.json(await this.call('GET', `/directory_users?${q.toString()}`, undefined, deadline), deadline);
       // A failed or odd page is a failed read, never an empty one: a short list would make linked users on later pages look absent.
       if (!isRecord(page) || !Array.isArray(page['data'])) throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS directory page has no data');
       const meta = page['list_metadata'];
@@ -309,11 +327,12 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
     if (c.state !== 'active') throw new OrgIdPError('PROVIDER_UNAVAILABLE', `SSO connection is ${c.state ?? 'inactive'}`);
   }
 
-  private async call(method: 'GET' | 'POST', path: string, body?: URLSearchParams): Promise<Response> {
+  private async call(method: 'GET' | 'POST', path: string, body?: URLSearchParams, deadline?: number): Promise<Response> {
     let res: Response;
     try {
-      res = await this.bounded((signal) => this.fetchImpl(`${this.base}${path}`, { method, signal, headers: { authorization: `Bearer ${this.opts.apiKey}`, accept: 'application/json', ...(body ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, ...(body ? { body: body.toString() } : {}) }));
-    } catch {
+      res = await this.bounded((signal) => this.fetchImpl(`${this.base}${path}`, { method, signal, headers: { authorization: `Bearer ${this.opts.apiKey}`, accept: 'application/json', ...(body ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, ...(body ? { body: body.toString() } : {}) }), deadline);
+    } catch (e) {
+      if (e instanceof OrgIdPError) throw e;
       throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS unreachable');
     }
     if (res.status === 429 || res.status >= 500) throw new OrgIdPError('PROVIDER_UNAVAILABLE', `WorkOS returned ${res.status}`);
@@ -325,14 +344,17 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
   }
 
   /** Runs one request within the budget: the abort signal is passed on, and a stub that ignores it is still cut off by the race. */
-  private async bounded<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  private async bounded<T>(run: (signal: AbortSignal) => Promise<T>, deadline?: number): Promise<T> {
+    // A `deadline` (epoch ms) caps this request at what is left of a multi-request read; none left fails the read before the call.
+    const budget = deadline === undefined ? this.timeoutMs : Math.min(this.timeoutMs, deadline - Date.now());
+    if (budget <= 0) throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS directory read exceeded its total deadline');
     const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         ac.abort();
         reject(new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS timed out'));
-      }, this.timeoutMs);
+      }, budget);
     });
     try {
       return await Promise.race([run(ac.signal), timeout]);
@@ -341,10 +363,10 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
     }
   }
 
-  private async json(res: Response): Promise<unknown> {
+  private async json(res: Response, deadline?: number): Promise<unknown> {
     if (!res.ok) throw new OrgIdPError('PROVIDER_UNAVAILABLE', `WorkOS returned ${res.status}`);
     try {
-      return await this.bounded(() => res.json());
+      return await this.bounded(() => res.json(), deadline);
     } catch {
       throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS returned a non-JSON body');
     }
