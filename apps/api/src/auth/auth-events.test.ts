@@ -257,7 +257,7 @@ describe('T-1127 retries: backoff, give-up and expiry', () => {
     expect(alertsTo('ExponentPushToken[ex-ok]')).toHaveLength(0);
   });
 
-  it('a failed delivery result is that device\'s final answer: not counted, not retried, the other device still counted', async () => {
+  it('a final failed result (UNSUBSCRIBED, INVALID_RECIPIENT) is that device\'s final answer: not counted, not retried, the other device still counted', async () => {
     now = new Date('2026-12-21T09:00:00Z');
     const partyId = await eventFor('fr', 'bounce@example.com', now); // not a push token: refused for good by the provider
     await app.services.identity.upsertDevice({ partyId, deviceId: 'other-fr', firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString(), pushToken: 'ExponentPushToken[fr-ok]' });
@@ -269,6 +269,53 @@ describe('T-1127 retries: backoff, give-up and expiry', () => {
     expect(await c.run()).toMatchObject({ failed: 0 });
     expect(await deliveries(partyId)).toEqual([{ recipients: 1 }]);
     expect(await deliveries(unsub)).toEqual([{ recipients: 0 }]);
+  });
+});
+
+describe('T-1127 a transient failed result (RATE_LIMITED, PROVIDER_UNAVAILABLE) is retried for that device only', () => {
+  it('the rate-limited device is retried under a new key and alerted once later; the other device is alerted exactly once', async () => {
+    let now = new Date('2026-12-22T09:00:00Z');
+    const partyId = crypto.randomUUID();
+    for (const [deviceId, token] of [['ok-tr', 'ExponentPushToken[tr-ok]'], ['rl-tr', 'ExponentPushToken[tr-rl]']] as const) {
+      await app.services.identity.upsertDevice({ partyId, deviceId, firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString(), pushToken: token });
+    }
+    await app.services.authEvents.emit({ type: 'new_device_sign_in', partyId, deviceId: 'new-tr', at: now.toISOString() });
+    // A provider idempotent by key, as the port contract says: a key answers its first result again. tr-rl is rate limited for its first two keys.
+    const byKey = new Map<string, Delivery>();
+    const real: string[] = [];
+    let limited = 2;
+    const port: NotifyPort = {
+      send: async (n, k) => {
+        const prior = byKey.get(k);
+        if (prior) return prior;
+        let d: Delivery;
+        if (n.to === 'ExponentPushToken[tr-rl]' && limited > 0) {
+          limited -= 1;
+          d = { messageId: `m${byKey.size}`, channel: 'push', status: 'failed', failureCode: 'RATE_LIMITED' };
+        } else {
+          real.push(n.to);
+          d = { messageId: `m${byKey.size}`, channel: 'push', status: 'sent' };
+        }
+        byKey.set(k, d);
+        return d;
+      },
+      getDelivery: async () => { throw new NotifyError('UNKNOWN_MESSAGE', 'x'); },
+    };
+    const c = new AuthEventDelivery({ db, identity: app.services.identity, notify: () => port, clock: { now: () => now }, metrics: { put: () => undefined } });
+    const tries = async () => (await db.query<{ error_class: string }>('select t.error_class from ops.auth_event_attempt t join ops.auth_event e on e.id = t.event_id where e.party_id = $1 order by t.attempt', [partyId])).rows.map((r) => r.error_class);
+    expect(await c.run()).toMatchObject({ delivered: 0, failed: 1, errorClasses: ['TransientDeliveryError'] });
+    expect(real).toEqual(['ExponentPushToken[tr-ok]']);
+    expect(await tries()).toEqual(['TransientDeliveryError']);
+    now = new Date(now.getTime() + authEventBackoffMs(1));
+    expect(await c.run()).toMatchObject({ delivered: 0, failed: 1 }); // the retry key is rate limited too
+    now = new Date(now.getTime() + authEventBackoffMs(2));
+    expect(await c.run()).toMatchObject({ delivered: 1, failed: 0 });
+    expect(real.sort()).toEqual(['ExponentPushToken[tr-ok]', 'ExponentPushToken[tr-rl]']);
+    expect(await tries()).toEqual(['TransientDeliveryError', 'TransientDeliveryError']);
+    expect(await deliveries(partyId)).toEqual([{ recipients: 2 }]);
+    // three keys for the rate-limited device (base, r1, r2), one for the other
+    expect([...byKey.keys()].filter((k) => /:r\d$/.test(k))).toHaveLength(2);
+    expect(byKey.size).toBe(4);
   });
 });
 

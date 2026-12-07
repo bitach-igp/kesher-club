@@ -102,6 +102,17 @@ export interface AuthEventDeliveryResult {
   errorClasses: string[];
 }
 
+/** A `failed` delivery result the provider may turn into a send on a later try. */
+const TRANSIENT_FAILURES: readonly string[] = ['RATE_LIMITED', 'PROVIDER_UNAVAILABLE'];
+
+/** At least one device answered a transient `failed` result: the event is retried with backoff (the class name is what the attempt row keeps). */
+export class TransientDeliveryError extends Error {
+  constructor() {
+    super('A device answered a transient delivery failure');
+    this.name = 'TransientDeliveryError';
+  }
+}
+
 /** A recipient the provider will never take: skipped, not retried. */
 const permanent = (e: unknown): boolean => e instanceof NotifyError && (e.code === 'VALIDATION_FAILED' || e.code === 'UNSUPPORTED_CHANNEL');
 
@@ -134,7 +145,7 @@ export class AuthEventDelivery {
     );
     for (const row of rows.rows) {
       try {
-        const recipients = await this.deliver(row.id, toEvent(row));
+        const recipients = await this.deliver(row.id, toEvent(row), Number(row.attempts));
         await this.d.db.query('insert into ops.auth_event_delivery (event_id, recipients, delivered_at) values ($1, $2, $3) on conflict (event_id) do nothing', [row.id, recipients, this.d.clock.now().toISOString()]);
         out.delivered += 1;
       } catch (e) {
@@ -178,23 +189,37 @@ export class AuthEventDelivery {
 
   /**
    * Sends the alert to every other device of the member with a push token; the device that signed in is never told about itself.
-   * Counts the devices the provider accepted. A `failed` delivery (INVALID_RECIPIENT, UNSUBSCRIBED, or a RATE_LIMITED / PROVIDER_UNAVAILABLE
-   * the provider reported as a result rather than an error) is that device's final answer and is not counted: the port is idempotent by key,
-   * so a resend under the same key returns the same failure, and a new key would send the others a second alert. A thrown error (the
-   * provider unreachable) fails the whole event, which is retried with backoff; the devices already sent are not sent again (same key).
+   * Returns the number of devices the provider accepted.
+   * - A thrown error (the provider unreachable) fails the whole event, which is retried with backoff.
+   * - A `failed` result with RATE_LIMITED or PROVIDER_UNAVAILABLE is transient: the other devices are still tried, then the event fails
+   *   (TransientDeliveryError) and is retried with backoff.
+   * - Any other `failed` result (INVALID_RECIPIENT, UNSUBSCRIBED) is that device's final answer: not counted, not retried.
+   * Keys: the port is idempotent by key, so a device is first asked under `auth-event:{event}:{device hash}`; a device already sent answers
+   * its cached result and is not alerted again. Only a device whose answer under that key is a transient failure is asked again, under
+   * `…:r1`, then `…:r2`, up to the number of tries already recorded, stopping at the first answer that is not transient. Each suffix is used
+   * at most once per device: a device that succeeded under `…:r1` answers that cached success on every later try and never gets a second alert.
    */
-  private async deliver(eventId: string, e: AuthEvent): Promise<number> {
+  private async deliver(eventId: string, e: AuthEvent, priorAttempts: number): Promise<number> {
     const port = this.d.notify();
     const targets = (await this.d.identity.listDevices(e.partyId)).filter((d) => d.deviceId !== e.deviceId && d.pushToken);
     let sent = 0;
+    let transient = false;
     for (const t of targets) {
+      const base = `auth-event:${eventId}:${sha256Url(t.deviceId).slice(0, 22)}`;
+      const message = { channel: 'push' as const, to: t.pushToken!, template: AUTH_EVENT_TEMPLATES[e.type], locale: 'en' as const, data: { at: e.at }, category: 'security' as const };
       try {
-        const delivery = await port.send({ channel: 'push', to: t.pushToken!, template: AUTH_EVENT_TEMPLATES[e.type], locale: 'en', data: { at: e.at }, category: 'security' }, `auth-event:${eventId}:${sha256Url(t.deviceId).slice(0, 22)}`);
-        if (delivery.status !== 'failed') sent += 1;
+        let outcome: 'sent' | 'final' | 'transient' = 'transient';
+        for (let suffix = 0; suffix <= priorAttempts && outcome === 'transient'; suffix += 1) {
+          const delivery = await port.send(message, suffix === 0 ? base : `${base}:r${suffix}`);
+          outcome = delivery.status !== 'failed' ? 'sent' : TRANSIENT_FAILURES.includes(delivery.failureCode ?? '') ? 'transient' : 'final';
+        }
+        if (outcome === 'sent') sent += 1;
+        if (outcome === 'transient') transient = true;
       } catch (err) {
         if (!permanent(err)) throw err;
       }
     }
+    if (transient) throw new TransientDeliveryError();
     return sent;
   }
 }
