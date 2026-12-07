@@ -79,7 +79,9 @@ jobs:
 
   # T-0091: every migration proven on a real Postgres 16 on each PR, the step the desktop handoff used to run. Roles first,
   # then db/migrate.mjs twice: the second run must report "No migration files to execute" for every schema. Then each
-  # schema's atlas.sum is validated (a hand-edited sum fails here). TEST_PG_URL stays exported for the integration suite (T-0092).
+  # schema's atlas.sum is validated (a hand-edited sum fails here). Then (T-0092) the real-Postgres suites: db/it (ledger grants,
+  # NOT VALID constraints, two-connection races) and the API's *.pg.test.ts, each guarded so that running nothing, or skipping,
+  # fails the job instead of passing it.
   postgres:
     name: postgres 16 · roles · migrate twice
     runs-on: ubuntu-latest
@@ -102,10 +104,17 @@ jobs:
           --health-retries 12
     env:
       TEST_PG_URL: postgres://postgres:postgres@localhost:5432/club?sslmode=disable
+      # The service roles of db/roles.sql, as logins with one throwaway CI-only password set by the "Service roles" step below on
+      # a container that lives as long as the job; not a secret. TEST_PG_JIT_URL is the name apps/api's jit.pg.test.ts reads.
+      TEST_PG_URL_APP: postgres://club_app:ci-only-it-password@localhost:5432/club?sslmode=disable
+      TEST_PG_URL_JIT: postgres://club_jit:ci-only-it-password@localhost:5432/club?sslmode=disable
+      TEST_PG_URL_READONLY: postgres://club_readonly:ci-only-it-password@localhost:5432/club?sslmode=disable
+      TEST_PG_JIT_URL: postgres://club_jit:ci-only-it-password@localhost:5432/club?sslmode=disable
       # db/migrate.mjs SCHEMA_ORDER (the test holds the two equal).
       SCHEMAS: ledger identity org billing legal addons notify audit agent
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -149,6 +158,43 @@ jobs:
             atlas migrate validate --dir "file://db/migrations/${schema}"
             echo "valid ${schema}"
           done
+      - name: Service roles for the integration suite
+        run: |
+          psql "$TEST_PG_URL" -v ON_ERROR_STOP=1 \
+            -c "alter role club_app password 'ci-only-it-password'" \
+            -c "alter role club_jit password 'ci-only-it-password'" \
+            -c "alter role club_readonly password 'ci-only-it-password'" \
+            -c "grant connect on database club to club_app, club_jit, club_readonly"
+      - run: pnpm install --frozen-lockfile
+      - name: Integration suite (db/it)
+        env:
+          # A missing TEST_PG_URL fails the suite instead of skipping it (db/it/harness.mjs).
+          DB_IT_REQUIRED: '1'
+        run: |
+          set -o pipefail
+          pnpm db:it 2>&1 | tee db-it.log
+      - name: db/it ran and skipped nothing
+        run: |
+          grep -Eq '^# pass [1-9][0-9]*$' db-it.log || { echo "::error::db/it reported no passing test"; exit 1; }
+          grep -Eq '^# skipped 0$' db-it.log || { echo "::error::db/it skipped tests"; exit 1; }
+          grep -Eq '^# fail 0$' db-it.log || { echo "::error::db/it has failures"; exit 1; }
+          suites="$(grep -Ec '^# Subtest: .*\(real Postgres\)' db-it.log || true)"
+          [ "$suites" -ge 3 ] || { echo "::error::db/it ran ${suites} real-Postgres suites, expected grants, constraints and races"; exit 1; }
+      - name: API suites that need a real Postgres (*.pg.test.ts)
+        run: pnpm --filter @zuz/api exec vitest run .pg.test.ts --reporter=default --reporter=json --outputFile.json="$GITHUB_WORKSPACE/vitest-pg.json"
+      - name: The *.pg.test.ts suites ran and none was skipped
+        run: |
+          expected="$(find apps/api/src -name '*.pg.test.ts' | wc -l)"
+          node -e '
+            const [file, expected] = process.argv.slice(1);
+            const r = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+            const files = r.testResults.filter((f) => f.name.endsWith(".pg.test.ts")).length;
+            const bad = r.numTotalTests === 0 || r.numPassedTests !== r.numTotalTests || r.numPendingTests !== 0 || r.numTodoTests !== 0 || r.numFailedTests !== 0 || files !== Number(expected);
+            if (bad) {
+              console.error(`::error::pg.test suites: ${r.numPassedTests} passed of ${r.numTotalTests}, ${r.numPendingTests} skipped, ${r.numFailedTests} failed, ${files} of ${expected} files`);
+              process.exit(1);
+            }
+          ' "$GITHUB_WORKSPACE/vitest-pg.json" "$expected"
 
   tfsec:
     name: tfsec (infra/terraform)
@@ -205,7 +251,7 @@ jobs:
       - run: terraform fmt -check -recursive infra
       - name: Validate every root without a backend
         run: |
-          for d in infra/terraform/bootstrap infra/terraform/envs/shared infra/terraform/envs/staging infra/terraform/envs/prod infra/preview; do
+          for d in infra/terraform/bootstrap infra/terraform/envs/shared infra/terraform/envs/staging infra/terraform/envs/prod infra/terraform/envs/prod-pipeline infra/preview; do
             (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
           done
       - name: Module tests (plan mode, mocked provider)

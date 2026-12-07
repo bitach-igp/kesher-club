@@ -40,6 +40,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-CRD-007 | P2 | Token lifecycle webhooks update card_token within 60 s |
 | REQ-CRD-008 | P3 | Parent setting for agent purchases |
 | REQ-CRD-009 | P2 | Physical card shipping and in-app activation |
+| REQ-CRD-010 | P2 | A physical card is mailed only to a country its issuer ships to (US only for the current issuer) |
 | REQ-CRD-011 | P2 | Member-visible copy shows the Zuz brand and never the banking provider's name |
 | REQ-PAY-001 | P2 | Send to a verified member via book transfer |
 | REQ-PAY-002 | P2 | Enforce the lower of entitlement and risk limits |
@@ -49,6 +50,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-PAY-006 | P2 | Send from a chosen purse; recipient credited in their receiving currency at the club rate |
 | REQ-PAY-007 | P2 | Receiving currency preference: USD, ILS or as sent |
 | REQ-PAY-008 | P2 | Members set the name others see when paying them; only the first name and last initial are kept, sealed |
+| REQ-PAY-011 | P3 | DEFERRED (not built in v1): the receive-money direction, the full home choice screen and the wallet, card, eSIM and insurance surfaces are not part of the send wizard |
 | REQ-INS-001 | P1 | Roster CSV import, all or nothing |
 | REQ-INS-002 | P1 | Invites and onboarding funnel |
 | REQ-INS-003 | P2 | Allowance runs with dry run, one workflow per date |
