@@ -17,7 +17,7 @@ import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { SqlClient } from '../db.ts';
 import { refOf } from '../ops/external-ref.ts';
 
-export const PER_DIEM_FLAG = 'wallet.perDiem';
+import { PER_DIEM_FLAG } from '../wallet/member-accounts.ts';
 export const PERDIEM_CARD_REF = 'perdiem_card';
 export const NOTICE_FROZEN = 'card.perdiem.frozen';
 export const NOTICE_UNFROZEN = 'card.perdiem.unfrozen';
