@@ -1,0 +1,488 @@
+# T-0089 (part 2 of T-0076): staging's deploy record (/zuz/staging/deployed-image-tag, deployed-at, deploy-in-progress), which the
+# prod soak gate reads, is writable only by staging's zuz-deploy-record, which only club-shared's zuz-github-staging-deploy (deploy.yml
+# on environment:staging from main) may assume. zuz-deploy, which every pull-request preview job reaches through zuz-github-ci, gets an
+# explicit deny on the record and on the record role. The organization SCP zuz-guardrails denies the same writes to every principal
+# in a member account other than staging's zuz-deploy-record. Providers are mocked, so nothing reaches AWS; the asserts read the
+# policy documents' `statement` blocks, which a mocked plan knows (the rendered `json` is a mock).
+# Not covered here: zuz-deploy can still edit its own policies and zuz-deploy-record's trust until T-0039, and the SCP binds nothing
+# until the organization is applied.
+
+mock_provider "aws" {
+  mock_resource "aws_acm_certificate" {
+    defaults = { arn = "arn:aws:acm:il-central-1:444444444444:certificate/00000000-0000-0000-0000-000000000000" }
+  }
+  mock_resource "aws_acm_certificate_validation" {
+    defaults = { certificate_arn = "arn:aws:acm:il-central-1:444444444444:certificate/00000000-0000-0000-0000-000000000000" }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+
+  # envs/shared (the SCP runs at the end). ARNs are validated at plan time, so they must look real.
+  mock_data "aws_s3_bucket" {
+    defaults = { arn = "arn:aws:s3:::zuzime-tfstate" }
+  }
+  mock_data "aws_dynamodb_table" {
+    defaults = { arn = "arn:aws:dynamodb:us-east-1:111111111111:table/zuzime-tfstate-lock" }
+  }
+  mock_data "aws_kms_alias" {
+    defaults = { target_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001" }
+  }
+  mock_resource "aws_ecr_repository" {
+    defaults = { arn = "arn:aws:ecr:us-east-1:111111111111:repository/zuz/api" }
+  }
+  mock_resource "aws_route53_zone" {
+    defaults = { arn = "arn:aws:route53:::hostedzone/Z000000000000" }
+  }
+  mock_resource "aws_iam_openid_connect_provider" {
+    defaults = { arn = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111111111111:role/mock" }
+  }
+}
+
+# envs/staging declares these aliases; unused by the asserts, but an unmocked alias would look for real credentials.
+mock_provider "aws" {
+  alias = "dr"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "ses"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "dns"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+}
+
+# The whole-root plan of envs/staging needs the database's security group and the alarms module's outputs, which a mocked plan cannot
+# know (as in oidc.tftest.hcl and markets.tftest.hcl).
+override_module {
+  target = module.rds
+  outputs = {
+    address                = "zuz.cluster-0000.il-central-1.rds.amazonaws.com"
+    port                   = 5432
+    database_name          = "club"
+    security_group_id      = "sg-0000000000000000d"
+    instance_arn           = "arn:aws:rds:il-central-1:444444444444:db:zuz"
+    instance_identifier    = "zuz"
+    master_user_secret_arn = "arn:aws:secretsmanager:il-central-1:444444444444:secret:rds-master-AbCdEf"
+    replica_address        = null
+  }
+}
+
+override_module {
+  target = module.alarms
+  outputs = {
+    pages_topic_arn    = "arn:aws:sns:il-central-1:444444444444:zuz-pages"
+    tickets_topic_arn  = "arn:aws:sns:il-central-1:444444444444:zuz-tickets"
+    kms_key_arn        = "arn:aws:kms:il-central-1:444444444444:key/00000000-0000-0000-0000-000000000000"
+    dashboard_names    = ["zuz-money-path", "zuz-infrastructure"]
+    alarm_descriptions = []
+  }
+}
+
+# The two member accounts get distinct ids, so the SCP's exemption can be shown to name staging's and not prod's.
+override_resource {
+  target = aws_organizations_account.member["staging"]
+  values = { id = "444444444444" }
+}
+
+override_resource {
+  target = aws_organizations_account.member["prod"]
+  values = { id = "555555555555" }
+}
+
+variables {
+  account_id              = "444444444444"
+  shared_account_id       = "111111111111"
+  hosted_zone_id          = "Z0000000000000000000"
+  ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+  image_tag               = "abc1234"
+  locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
+  temporal_address        = "temporal.zuz.internal:7233"
+  temporal_namespace      = "zuz"
+  admin_oidc_issuer       = "https://identitycenter.example/oidc"
+  admin_oidc_client_id    = "zuz-admin"
+  admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
+  pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
+  region                  = "il-central-1"
+}
+
+# A mocked plan cannot know the ACM validation records, so the certificate is applied alone first (against the mocks), as the other
+# whole-root runs of envs/staging do.
+run "staging_certificate" {
+  command = apply
+
+  module {
+    source = "./envs/staging"
+  }
+
+  plan_options {
+    target = [aws_acm_certificate.this]
+  }
+}
+
+run "staging_deploy_record_is_written_only_by_zuz_deploy_record" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  # ---- zuz-deploy-record: the role, its trust ----
+
+  assert {
+    condition     = aws_iam_role.deploy_record.name == "zuz-deploy-record" && aws_iam_role.deploy_record.max_session_duration == 3600
+    error_message = "the record role is zuz-deploy-record, with one-hour sessions"
+  }
+
+  assert {
+    condition     = aws_iam_role.deploy_record.assume_role_policy == data.aws_iam_policy_document.deploy_record_trust.json
+    error_message = "zuz-deploy-record carries the trust document asserted below"
+  }
+
+  assert {
+    condition = length(data.aws_iam_policy_document.deploy_record_trust.statement) == 1 && alltrue([
+      for s in data.aws_iam_policy_document.deploy_record_trust.statement :
+      s.effect == "Allow" && toset(s.actions) == toset(["sts:AssumeRole"]) && s.not_actions == null && length(s.not_principals) == 0 &&
+      length(s.principals) == 1 && length(s.condition) == 0
+    ])
+    error_message = "the trust is one Allow of sts:AssumeRole alone (no TagSession, no other action), with one principal block"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.deploy_record_trust.statement : alltrue([
+        for p in s.principals : p.type == "AWS" && toset(p.identifiers) == toset(["arn:aws:iam::111111111111:role/zuz-github-staging-deploy"])
+      ])
+    ])
+    error_message = "zuz-deploy-record trusts exactly club-shared's zuz-github-staging-deploy (T-0076): no Federated or Service principal"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.deploy_record_trust.statement : [
+        for p in s.principals : [
+          for id in p.identifiers :
+          !can(regex("(zuz-github-ci|zuz-github-ci-prod|role/zuz-deploy)$|:root$|^\\*$|^[0-9]{12}$", id))
+        ]
+      ]
+    ]))
+    error_message = "the record role's trust names neither zuz-github-ci, zuz-github-ci-prod, zuz-deploy, an account root nor *"
+  }
+
+  # ---- zuz-deploy-record: its one inline policy ----
+
+  assert {
+    condition     = aws_iam_role_policy.deploy_record.role == "zuz-deploy-record" && aws_iam_role_policy.deploy_record.policy == data.aws_iam_policy_document.deploy_record.json
+    error_message = "the record role's inline policy is attached to zuz-deploy-record and carries the document asserted below"
+  }
+
+  assert {
+    condition = length(data.aws_iam_policy_document.deploy_record.statement) == 1 && alltrue([
+      for s in data.aws_iam_policy_document.deploy_record.statement :
+      s.effect == "Allow" && toset(s.actions) == toset(["ssm:PutParameter", "ssm:DeleteParameter"]) && s.not_actions == null &&
+      s.not_resources == null && length(s.condition) == 0 && toset(s.resources) == toset([
+        "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deployed-image-tag",
+        "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deployed-at",
+        "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deploy-in-progress",
+      ])
+    ])
+    error_message = "zuz-deploy-record may put and delete exactly the three record parameters, and nothing else"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.deploy_record.statement : [
+        [for r in s.resources : !strcontains(r, "*")],
+        [for a in s.actions : !startswith(a, "kms:") && !strcontains(a, "*")],
+      ]
+    ]))
+    error_message = "the record role's policy has no wildcard resource or action and no kms: action (the record stays String)"
+  }
+
+  # ---- zuz-deploy-guard on zuz-deploy ----
+
+  assert {
+    condition     = aws_iam_role_policy.deploy_guard.name == "zuz-deploy-guard" && aws_iam_role_policy.deploy_guard.role == "zuz-deploy" && aws_iam_role_policy.deploy_guard.policy == data.aws_iam_policy_document.deploy_guard.json
+    error_message = "zuz-deploy carries the inline policy zuz-deploy-guard"
+  }
+
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.deploy_guard.statement : s.effect == "Deny" && length(s.condition) == 0])
+    error_message = "every statement of zuz-deploy-guard is an unconditional Deny"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.deploy_guard.statement : s.actions if s.sid == "DenyRecordWrites"
+      ])) == toset([
+      "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
+      "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
+    ])
+    error_message = "DenyRecordWrites denies every SSM write on the record (put, delete, labels, tags, resource policies)"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.deploy_guard.statement : s.resources if s.sid == "DenyRecordWrites"
+      ])) == toset([
+      "arn:aws:ssm:*:444444444444:parameter/zuz/staging/deployed-*",
+      "arn:aws:ssm:*:444444444444:parameter/zuz/staging/deploy-in-progress*",
+    ])
+    error_message = "DenyRecordWrites covers deployed-* and deploy-in-progress* under /zuz/staging/ in staging's account, in any region"
+  }
+
+  assert {
+    condition = alltrue([
+      for p in [
+        "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deployed-image-tag",
+        "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deployed-at",
+        "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deploy-in-progress",
+        ] : anytrue([
+          for r in one([for s in data.aws_iam_policy_document.deploy_guard.statement : s.resources if s.sid == "DenyRecordWrites"]) :
+          can(regex("^${replace(replace(r, ".", "\\."), "*", ".*")}$", p))
+      ])
+    ])
+    error_message = "each record parameter the record role writes is matched by the deny on zuz-deploy"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.deploy_guard.statement : s.not_actions if s.sid == "DenyRecordRole"
+      ])) == toset(["iam:Get*", "iam:List*"]) && one([
+      for s in data.aws_iam_policy_document.deploy_guard.statement : s.actions if s.sid == "DenyRecordRole"
+      ]) == null && toset(one([
+        for s in data.aws_iam_policy_document.deploy_guard.statement : s.resources if s.sid == "DenyRecordRole"
+    ])) == toset(["arn:aws:iam::444444444444:role/zuz-deploy-record"])
+    error_message = "DenyRecordRole denies everything but iam:Get*/List* on zuz-deploy-record (trust, policies, delete, tags, PassRole, AssumeRole)"
+  }
+
+  assert {
+    condition     = toset([for s in data.aws_iam_policy_document.deploy_guard.statement : s.sid]) == toset(["DenyRecordWrites", "DenyRecordRole"])
+    error_message = "zuz-deploy-guard holds DenyRecordWrites and DenyRecordRole (T-0039 extends it)"
+  }
+
+  # ---- nothing else in the root opens the record ----
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.plan_deny.statement : s.not_resources if s.sid == "DenyParameterValues"
+      ])) == toset([
+      "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deployed-image-tag",
+      "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/preview/*",
+    ])
+    error_message = "zuz-plan's readable parameters are unchanged: deployed-image-tag and preview/*"
+  }
+
+  # Every policy document declared in this root other than the record role's and the guard (db_tool_execution's resources are the RDS
+  # master secret and two KMS keys, unknown to a mocked plan, so it is left out). Documents inside modules are rendered by the mock and
+  # cannot be read here; none of them names /zuz/staging/deploy* or zuz-deploy-record (grep).
+  assert {
+    condition = alltrue(flatten([
+      for d in [
+        data.aws_iam_policy_document.deploy_trust, data.aws_iam_policy_document.deploy_iam, data.aws_iam_policy_document.plan_trust,
+        data.aws_iam_policy_document.plan_deny, data.aws_iam_policy_document.backup_trust, data.aws_iam_policy_document.ecs_tasks_trust,
+        ] : [
+        for s in d.statement : [
+          for r in concat(s.resources == null ? [] : tolist(s.resources), s.not_resources == null ? [] : tolist(s.not_resources)) :
+          !can(regex("zuz-deploy-record|/zuz/staging/deploy", r))
+        ] if s.effect != "Deny"
+      ]
+    ]))
+    error_message = "no Allow of another role in this root names a record parameter or zuz-deploy-record"
+  }
+
+  assert {
+    condition = alltrue([
+      for k, p in aws_ssm_parameter.preview : !contains([
+        "/zuz/staging/deployed-image-tag", "/zuz/staging/deployed-at", "/zuz/staging/deploy-in-progress",
+      ], p.name) && p.type == "String"
+    ])
+    error_message = "the root declares no aws_ssm_parameter for the record: deploy.yml writes it, as String (T-0090)"
+  }
+
+  # ---- output ----
+
+  assert {
+    condition     = output.deploy_record_role_arn == "arn:aws:iam::444444444444:role/zuz-deploy-record"
+    error_message = "deploy_record_role_arn equals the ARN envs/shared composes for module.oidc (T-0076)"
+  }
+}
+
+# ---- envs/shared: the SCP statement ----------------------------------------------------------------------------------------
+# The member accounts are applied alone first (against the mocks), so their ids are known to the plan, as a real organization's are
+# after its first apply.
+
+run "shared_member_accounts" {
+  command = apply
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    github_repository    = "acme/club"
+    dmarc_report_address = "dmarc@zuz.test"
+    root_domain          = "zuz.test"
+    member_accounts = {
+      staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
+      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
+    }
+  }
+
+  plan_options {
+    target = [aws_organizations_account.member]
+  }
+}
+
+run "the_scp_protects_staging_deploy_record" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    github_repository    = "acme/club"
+    dmarc_report_address = "dmarc@zuz.test"
+    root_domain          = "zuz.test"
+    member_accounts = {
+      staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
+      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
+    }
+  }
+
+  assert {
+    condition     = aws_organizations_policy.guardrails.name == "zuz-guardrails" && aws_organizations_policy.guardrails.content == data.aws_iam_policy_document.scp.json
+    error_message = "the statement is in zuz-guardrails"
+  }
+
+  assert {
+    condition = length([
+      for s in data.aws_iam_policy_document.scp.statement : s if s.sid == "ProtectStagingDeployRecord" && s.effect == "Deny"
+    ]) == 1
+    error_message = "the SCP has one Deny ProtectStagingDeployRecord"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.scp.statement : s.actions if s.sid == "ProtectStagingDeployRecord"
+      ])) == toset([
+      "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
+      "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
+    ])
+    error_message = "the SCP denies the same SSM writes as zuz-deploy-guard's DenyRecordWrites"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.scp.statement : s.resources if s.sid == "ProtectStagingDeployRecord"
+      ])) == toset([
+      "arn:aws:ssm:*:*:parameter/zuz/staging/deployed-*",
+      "arn:aws:ssm:*:*:parameter/zuz/staging/deploy-in-progress*",
+    ])
+    error_message = "the SCP covers deployed-* and deploy-in-progress* under /zuz/staging/ in every region and member account"
+  }
+
+  assert {
+    condition = length(one([
+      for s in data.aws_iam_policy_document.scp.statement : s.condition if s.sid == "ProtectStagingDeployRecord"
+      ])) == 1 && alltrue([
+      for c in one([for s in data.aws_iam_policy_document.scp.statement : s.condition if s.sid == "ProtectStagingDeployRecord"]) :
+      c.test == "ArnNotEquals" && c.variable == "aws:PrincipalArn" && toset(c.values) == toset(["arn:aws:iam::444444444444:role/zuz-deploy-record"])
+    ])
+    error_message = "only staging's zuz-deploy-record is exempt (ArnNotEquals aws:PrincipalArn, the staging member account's id)"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.scp.statement : [
+        for c in s.condition : [for v in c.values : !strcontains(v, "*") && !strcontains(v, "555555555555")]
+      ] if s.sid == "ProtectStagingDeployRecord"
+    ]))
+    error_message = "the exemption has no wildcard and does not name the prod account: a zuz-deploy-record elsewhere is not exempt"
+  }
+
+  # The existing statements are unchanged.
+  assert {
+    condition     = toset([for s in data.aws_iam_policy_document.scp.statement : s.sid]) == toset(["DenyLeavingOrganization", "ProtectAuditTrailAndGuardrails", "DenyRegionsOutsideAllowList", "ProtectStagingDeployRecord"])
+    error_message = "the SCP's statements are the three existing ones and ProtectStagingDeployRecord"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.scp.statement : s.actions if s.sid == "DenyLeavingOrganization"
+      ])) == toset(["organizations:LeaveOrganization"]) && toset(one([
+      for s in data.aws_iam_policy_document.scp.statement : s.actions if s.sid == "ProtectAuditTrailAndGuardrails"
+      ])) == toset([
+      "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail", "s3:PutAccountPublicAccessBlock",
+      "securityhub:DisableSecurityHub", "backup:DeleteBackupVaultLockConfiguration",
+    ])
+    error_message = "DenyLeavingOrganization and ProtectAuditTrailAndGuardrails are unchanged"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.scp.statement : s.not_actions if s.sid == "DenyRegionsOutsideAllowList"
+      ])) == toset([
+      "a4b:*", "access-analyzer:*", "account:*", "acm:*", "aws-marketplace:*", "aws-portal:*",
+      "budgets:*", "ce:*", "cloudfront:*", "cur:*", "globalaccelerator:*", "health:*", "iam:*",
+      "kms:*", "organizations:*", "pricing:*", "route53:*", "route53domains:*", "s3:GetAccountPublicAccessBlock",
+      "s3:ListAllMyBuckets", "shield:*", "sso:*", "sts:*", "support:*", "tag:*", "trustedadvisor:*",
+      "waf:*", "wafv2:*",
+      ]) && alltrue([
+      for c in one([for s in data.aws_iam_policy_document.scp.statement : s.condition if s.sid == "DenyRegionsOutsideAllowList"]) :
+      c.test == "StringNotEquals" && c.variable == "aws:RequestedRegion" && toset(c.values) == toset(["us-east-1", "us-west-2"])
+    ])
+    error_message = "DenyRegionsOutsideAllowList is unchanged"
+  }
+}

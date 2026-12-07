@@ -65,6 +65,16 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    ```
    Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
    assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
+
+   **The guarded set (T-0089, T-0076 decision (e)).** In `envs/staging` the operator apply also creates the guarded set:
+   `zuz-deploy-record` and its policy (the only role that may write staging's deploy record), `zuz-deploy` and its policies
+   (`zuz-deploy-guard` included) and T-0039's permissions boundary. Every later change to one of them goes the same way: an operator
+   apply with `-var assume_role_name=OrganizationAccountAccessRole`, before the next deploy. A CI apply (as `zuz-deploy`) whose plan
+   changes one of them fails with AccessDenied by design: `zuz-deploy-guard` denies `zuz-deploy` everything but reads on
+   `zuz-deploy-record`, and after T-0039 its own policies and the boundary too (until T-0039 it can still edit itself). A CI apply that
+   leaves them unchanged still refreshes them (`iam:Get*`, `iam:List*` stay allowed). T-0090's deploy refuses such a plan before it
+   applies. Do not apply `envs/staging` or `envs/shared` with T-0089 in before T-0090 is merged: `deploy.yml` still writes the record as
+   `zuz-deploy`, which the guard and the SCP statement `ProtectStagingDeployRecord` refuse.
 5. Set secret values. Terraform creates only the containers under `zuz/<env>/…`. Generate and load the
    key material with `node tools/secrets/index.mjs --env <env> --region <region>` and load each vendor secret
    from its dashboard; `docs/setup/secrets.md` lists every container, its source and its rotation. `tfvars` never

@@ -129,6 +129,18 @@ and the only one that writes `envs/staging.tfstate`; `zuz-github-ci` loses both.
 in force yet. T-0090 sets it to `true` in the same pull request that moves `deploy.yml`; that apply removes both from `zuz-github-ci`.
 The roll-out of all five cards (T-0076, T-0089, T-0019, T-0039, T-0090) is described in T-0090's docs.
 
+**T-0089: who may write the deploy record.** Only staging's `zuz-deploy-record` may write (`ssm:PutParameter`, `ssm:DeleteParameter`)
+`/zuz/staging/deployed-image-tag`, `deployed-at` and `deploy-in-progress`, and only `zuz-github-staging-deploy` may assume it (trust:
+`sts:AssumeRole` alone, so the job assumes it without session tags). Staging's `zuz-deploy` carries `zuz-deploy-guard`, an explicit deny
+of every SSM write on the record and of everything but `iam:Get*`/`iam:List*` on `zuz-deploy-record`; the organization SCP
+`zuz-guardrails` denies the same writes to every principal in a member account except staging's `zuz-deploy-record`
+(`ProtectStagingDeployRecord`; service-linked roles and the management account are not bound by an SCP). Reading is unchanged:
+`zuz-deploy` reads the record (the prod gate as `zuz-github-ci-prod`, T-0096), and `zuz-plan` reads `deployed-image-tag` alone. The
+record stays a `String` parameter written by `deploy.yml`, not a Terraform resource. Because the SCP binds `OrganizationAccountAccessRole`
+too, a stuck `deploy-in-progress` marker is cleared by a successful staging deploy, or by the audited recovery in `docs/setup/deploy.md`
+(T-0090: relax the statement by a reviewed pull request applied from club-shared, delete the marker, revert). Until T-0039,
+`zuz-deploy` can still edit its own policies and `zuz-deploy-record`'s trust, so the goal is not reached by this card alone.
+
 `envs/shared` creates two roles in club-shared through one OIDC provider:
 
 | Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
