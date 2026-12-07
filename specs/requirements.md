@@ -40,6 +40,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-CRD-007 | P2 | Token lifecycle webhooks update card_token within 60 s |
 | REQ-CRD-008 | P3 | Parent setting for agent purchases |
 | REQ-CRD-009 | P2 | Physical card shipping and in-app activation |
+| REQ-CRD-011 | P2 | Member-visible copy shows the Zuz brand and never the banking provider's name |
 | REQ-PAY-001 | P2 | Send to a verified member via book transfer |
 | REQ-PAY-002 | P2 | Enforce the lower of entitlement and risk limits |
 | REQ-PAY-003 | P2 | New counterparty over 500 ILS or 150 USD holds 2 h |
