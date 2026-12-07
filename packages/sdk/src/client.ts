@@ -66,7 +66,7 @@ export interface ClientOptions {
 const HEADER_OPS: Record<string, { idempotency: boolean; stepUp: boolean }> = {
   'post /memberships': { idempotency: true, stepUp: true },
   'post /memberships/{id}/cancel': { idempotency: true, stepUp: false },
-  'post /per-diem/{id}/card/status': { idempotency: true, stepUp: true },
+  'post /per-diem/{id}/card/status': { idempotency: true, stepUp: false },
   'post /institution-applications': { idempotency: true, stepUp: false },
   'post /institution-applications/{id}/signatories': { idempotency: true, stepUp: false },
   'post /institutions/{id}/cohorts': { idempotency: true, stepUp: false },
