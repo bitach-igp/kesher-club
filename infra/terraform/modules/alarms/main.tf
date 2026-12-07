@@ -17,6 +17,7 @@ locals {
   # or go stale; the rest open a ticket. alarms-contract.test.ts fails when this table and the worker's job names differ.
   jobs = {
     "outbox-publish"       = { cycle_s = 10, money = false }
+    "auth-event-deliver"   = { cycle_s = 30, money = false }
     "metrics-market"       = { cycle_s = 60, money = false }
     "metrics-recon"        = { cycle_s = 60, money = false }
     "card-token-events"    = { cycle_s = 30, money = true }

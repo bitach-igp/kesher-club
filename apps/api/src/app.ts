@@ -72,6 +72,7 @@ import { BANK_PROVIDER, bankCreditVerifier, depositHandlers, InstitutionDeposits
 import { StaffTokenVerifier, staffBearerMiddleware } from './admin/staff-token.ts';
 import type { JWK } from 'jose';
 import { OtpService } from './auth/otp.ts';
+import { AuthEventDelivery, AuthEventOutbox } from './auth/auth-events.ts';
 import { PasskeyService } from './auth/passkeys.ts';
 import { RecoveryService } from './auth/recovery.ts';
 import { InMemoryIdentityRepository, type IdentityRepository } from './auth/repository.ts';
@@ -204,7 +205,10 @@ function buildServices(o: AppOptions) {
 
   const tokens = new TokenService(identity, o.signingKey, { issuer: o.issuer, audience: o.issuer, clock });
   const otp = new OtpService(authPort, identity, clock);
-  const passkeys = new PasskeyService(authPort, identity, tokens, clock, otp, { attribute: (partyId, code, now) => referral.attribute(partyId, code, now) });
+  // T-1127: every sign-in method emits its auth events to this durable outbox; the worker's auth-event-deliver sends them.
+  const authEvents = new AuthEventOutbox(o.db);
+  const authEventDelivery = new AuthEventDelivery({ db: o.db, identity, notify: () => notifyPort, clock });
+  const passkeys = new PasskeyService(authPort, identity, tokens, clock, otp, { attribute: (partyId, code, now) => referral.attribute(partyId, code, now) }, authEvents);
   const stepUp = new StepUpService(authPort, identity, clock);
   const recovery = new RecoveryService(identity, otp, passkeys, tokens, notifyPort, clock);
   const ledger = new PostgresLedger(o.db);
@@ -219,7 +223,7 @@ function buildServices(o: AppOptions) {
   const referral = new ReferralService({ db: o.db, identity, flags });
   const pii = o.pii ?? createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
   const socialLinks = new SocialLinks({ identity, pii, clock });
-  const social = new SocialSignIn({ db: o.db, flags, port: () => o.registry.resolve<FederatedIdPPort>('federated-idp', o.market), identity, tokens, clock, events: passkeys.events });
+  const social = new SocialSignIn({ db: o.db, flags, port: () => o.registry.resolve<FederatedIdPPort>('federated-idp', o.market), identity, tokens, clock, events: authEvents });
   const orders = new AddonOrderService(o.db, ledger, accounts, new CreditService(entitlements), o.market);
   const roster = new RosterService(o.db);
   const inbound = new InboundEventStore(o.db, o.market);
@@ -280,7 +284,7 @@ function buildServices(o: AppOptions) {
   }
   const ssoUrls = validateOrgIdpConfig(o.orgIdp, !!o.refuseFlagsOnSimulators);
   const staffSso = new StaffSso({
-    db: o.db, flags, identity, events: passkeys.events, tokens, links: new StaffIdpLinks({ db: o.db, audit }), team, metrics: stdoutMetrics, port: () => o.registry.resolve<OrgIdPPort>('org-idp', o.market),
+    db: o.db, flags, identity, events: authEvents, tokens, links: new StaffIdpLinks({ db: o.db, audit }), team, metrics: stdoutMetrics, port: () => o.registry.resolve<OrgIdPPort>('org-idp', o.market),
     configured: () => !!ssoUrls && !!o.registry.bindingFor('org-idp', o.market), orgs: o.orgIdp?.orgs ?? {}, consoleUrl: ssoUrls?.consoleUrl ?? '', callbackUrl: ssoUrls?.callbackUrl ?? '',
     ...(o.orgIdp?.callbackFloorMs !== undefined ? { floorMs: o.orgIdp.callbackFloorMs } : {}),
   });
@@ -357,7 +361,7 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
-  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, authEvents, authEventDelivery, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */

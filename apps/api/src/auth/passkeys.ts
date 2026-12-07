@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { DomainError, uuidv7 } from '@zuz/domain';
 import { passkeyCredentialId, type AuthPort, type Clock, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse, type PasskeyRegistrationOptions, type PasskeyRegistrationResponse } from '@zuz/ports';
 import { sha256Url } from '../crypto/hash.ts';
+import { MemoryAuthEvents, type AuthEventSink } from './auth-events.ts';
 import type { Principal } from '../http.ts';
 import type { OtpService } from './otp.ts';
 import type { IdentityRepository, StoredPasskey } from './repository.ts';
@@ -49,11 +50,11 @@ export interface AuthenticateResult {
   recovery: { label: string; path: string };
 }
 
-export type AuthEvent = { type: 'new_device_sign_in'; partyId: string; deviceId: string; at: string } | { type: 'passkey_added'; partyId: string; deviceId: string; at: string };
+export type { AuthEvent } from './auth-events.ts';
 
 export class PasskeyService {
-  /** Domain events for notifications (consumed by the outbox / NotifyService). */
-  readonly events: AuthEvent[] = [];
+  /** Where `new_device_sign_in` and `passkey_added` go (T-1127): the durable ops.auth_event outbox in the app, a memory sink in unit tests. */
+  readonly events: AuthEventSink;
 
   private readonly port: AuthPort;
   private readonly repo: IdentityRepository;
@@ -68,7 +69,9 @@ export class PasskeyService {
     clock: Clock,
     otp?: OtpService,
     referral?: ReferralAttributor,
+    events: AuthEventSink = new MemoryAuthEvents(),
   ) {
+    this.events = events;
     this.port = port;
     this.repo = repo;
     this.tokens = tokens;
@@ -118,9 +121,10 @@ export class PasskeyService {
     }
 
     const stored: StoredPasskey = { credentialId: cred.credentialId, partyId, publicKey: cred.publicKey, counter: cred.counter, deviceId: input.deviceId, deviceName: input.deviceName, createdAt: now.toISOString() };
+    // The event before the writes (T-1127): a failure after it can only repeat the alert's insert, which the key makes a no-op.
+    if (input.principal) await this.events.emit({ type: 'passkey_added', partyId, deviceId: input.deviceId, at: now.toISOString() });
     await this.repo.addPasskey(stored);
     await this.repo.upsertDevice({ partyId, deviceId: input.deviceId, firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString() });
-    if (input.principal) this.events.push({ type: 'passkey_added', partyId, deviceId: input.deviceId, at: now.toISOString() });
     const tokens = input.principal ? undefined : await this.tokens.issue({ partyId, deviceId: input.deviceId, roles });
     return { credentialId: cred.credentialId, ...(tokens ? { tokens } : {}) };
   }
@@ -152,9 +156,20 @@ export class PasskeyService {
     if (!result.verified) throw new DomainError('UNAUTHENTICATED', 'Passkey assertion rejected');
     await this.repo.updatePasskeyCounter(stored.credentialId, result.newCounter, now.toISOString());
 
-    const { isNew } = await this.repo.upsertDevice({ partyId: user.partyId, deviceId: input.deviceId, firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString() });
-    if (isNew) this.events.push({ type: 'new_device_sign_in', partyId: user.partyId, deviceId: input.deviceId, at: now.toISOString() });
+    await recordSignIn(this.repo, this.events, user.partyId, input.deviceId, now.toISOString());
     const tokens = await this.tokens.issue({ partyId: user.partyId, deviceId: input.deviceId, roles: user.roles });
     return { tokens, recovery };
   }
+}
+
+/**
+ * The device step of every sign-in method (T-1127): an unknown device emits `new_device_sign_in` to the durable sink FIRST, then the
+ * device row is written. A failure between the two leaves the device unknown, so the retry emits again (one row, by key) and the alert
+ * survives; a session is issued only after both, so no session exists without its event. A device known before the outbox existed
+ * emits nothing.
+ */
+export async function recordSignIn(identity: Pick<IdentityRepository, 'listDevices' | 'upsertDevice'>, events: AuthEventSink, partyId: string, deviceId: string, at: string): Promise<void> {
+  const known = (await identity.listDevices(partyId)).some((d) => d.deviceId === deviceId);
+  if (!known) await events.emit({ type: 'new_device_sign_in', partyId, deviceId, at });
+  await identity.upsertDevice({ partyId, deviceId, firstSeenAt: at, lastSeenAt: at });
 }

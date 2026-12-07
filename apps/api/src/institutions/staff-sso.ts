@@ -19,7 +19,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DomainError, guarded, isUuidShape, uuidv7, type Metrics } from '@zuz/domain';
 import { OrgIdPError, type OrgIdPPort } from '@zuz/ports';
-import type { AuthEvent } from '../auth/passkeys.ts';
+import type { AuthEventSink } from '../auth/auth-events.ts';
+import { recordSignIn } from '../auth/passkeys.ts';
 import type { IdentityRepository } from '../auth/repository.ts';
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { TokenPair, TokenService } from '../auth/tokens.ts';
@@ -81,9 +82,9 @@ export interface SsoStart {
 export interface StaffSsoDeps {
   db: Database;
   flags: FeatureFlags;
-  identity: Pick<IdentityRepository, 'findSession' | 'findUser' | 'upsertDevice'>;
-  /** The same sink the passkey and social sign-ins push `new_device_sign_in` to (`PasskeyService.events`). */
-  events: Pick<AuthEvent[], 'push'>;
+  identity: Pick<IdentityRepository, 'findSession' | 'findUser' | 'listDevices' | 'upsertDevice'>;
+  /** The same durable sink the passkey and social sign-ins emit `new_device_sign_in` to (`PasskeyService.events`, T-1127). */
+  events: AuthEventSink;
   tokens: Pick<TokenService, 'issue'>;
   links: Pick<StaffIdpLinks, 'find' | 'link'>;
   team: Pick<InstitutionTeam, 'acceptById' | 'healRole'>;
@@ -325,10 +326,9 @@ export class StaffSso {
       try {
         // The device first (as passkey and social sign-in do), from the STORED state's device id, on the claimed generation only: a replayed or
         // refused code never reaches here. A failed write fails the exchange and releases the claim like a failed issue (fail closed: no token
-        // without the device row, so no session without the alert); a retry finds the device already known and emits nothing a second time.
-        const seen = now.toISOString();
-        const { isNew } = await this.d.identity.upsertDevice({ partyId: rec.party, deviceId: rec.device, firstSeenAt: seen, lastSeenAt: seen });
-        if (isNew) this.d.events.push({ type: 'new_device_sign_in', partyId: rec.party, deviceId: rec.device, at: seen });
+        // without the device row, so no session without the alert). T-1127: the event goes to the durable outbox BEFORE the device row, so a
+        // failure in between leaves the device unknown and the retry emits again (one row, by key): the alert survives the released claim.
+        await recordSignIn(this.d.identity, this.d.events, rec.party, rec.device, now.toISOString());
         return { tokens: await this.d.tokens.issue({ partyId: rec.party, deviceId: rec.device, roles: user.roles }), institutionId: rec.inst };
       } catch (e) {
         await putMarker(this.d.db, { kind: 'sso_code_released', subjectId: row.subject_id, seq: g, value: 'released' });

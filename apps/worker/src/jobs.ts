@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import type { App } from '@zuz/api/app';
 import { OutboxPublisher } from '@zuz/api/transfers/outbox';
+import { AUTH_EVENT_CYCLE_MS } from '@zuz/api/auth/auth-events';
 import { cardIssuingProcessor } from '@zuz/api/cards/settlement';
 import type { Database } from '@zuz/api/db';
 import { US_BANKING_FLAG } from '@zuz/api/institutions/us-banking';
@@ -201,6 +202,8 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     { name: 'metrics-recon', scope: 'club', everyMs: METRICS_SWEEP_CYCLE_MS, run: () => reportReconBreaks(db, metrics, clock()) },
     { name: 'card-token-events', scope: 'market', everyMs: TOKEN_EVENTS_CYCLE_MS, run: () => tokenEvents.run() },
     { name: 'outbox-publish', scope: 'club', everyMs: OUTBOX_PUBLISH_CYCLE_MS, run: () => outbox.publishBatch() },
+    // New-device and passkey-added alerts from the durable auth-event outbox (T-1127); counts and error classes only.
+    { name: 'auth-event-deliver', scope: 'club', everyMs: AUTH_EVENT_CYCLE_MS, run: () => s.authEventDelivery.run() },
     { name: 'load-sweep', scope: 'market', everyMs: LOAD_SWEEP_CYCLE_MS, run: () => loads.sweep() },
     { name: 'send-sweep', scope: 'club', everyMs: SEND_SWEEP_CYCLE_MS, run: () => sends.sweep() },
     { name: 'payout-sweep', scope: 'market', everyMs: PAYOUT_SWEEP_CYCLE_MS, run: () => payouts.sweep() },
