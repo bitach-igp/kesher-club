@@ -326,11 +326,13 @@ test('the *.pg.test.ts guard fails when vitest ran nothing, skipped a suite, or 
 });
 
 // T-1202: path-scoped CI. A `changes` job classifies the PR's paths with tools/release/ci-changes.mjs (no third-party action)
-// and every other job, or the heavy steps of `checks`, gates on its outputs.
+// and every other job, or the heavy steps of `checks`, gates on its outputs. Gates read `!= 'false'`, so a missing output runs
+// the job; the step runs under pipefail and refuses to finish without all six outputs.
 const changesJob = ciJobs['changes'];
 const ifOf = (jobLines) => jobLines.find((l) => /^ {4}if:/.test(l))?.replace(/^ {4}if:\s*/, '').trim();
 const needsOf = (jobLines) => scalar(jobLines, 'needs', 4);
-const { classify, format, OUTPUTS } = await import('./ci-changes.mjs');
+const { classify, format, OUTPUTS, SELF } = await import('./ci-changes.mjs');
+const classifyStep = () => stepsOf(changesJob).find((s) => /ci-changes\.mjs/.test(s.run));
 
 test('ci.yml has a first job `changes` that reads only and uses no third-party action', () => {
   assert.ok(changesJob, 'ci.yml has a job `changes`');
@@ -341,31 +343,33 @@ test('ci.yml has a first job `changes` that reads only and uses no third-party a
   assert.equal(needsOf(changesJob), undefined, 'it depends on nothing');
   const outputs = section(changesJob, 'outputs', 4) ?? [];
   for (const k of OUTPUTS) assert.ok(outputs.some((l) => l.trim() === `${k}: \${{ steps.classify.outputs.${k} }}`), `outputs.${k}`);
-  const step = stepsOf(changesJob).find((s) => /ci-changes\.mjs/.test(s.run));
+  const step = classifyStep();
   assert.ok(step, 'a step runs tools/release/ci-changes.mjs');
   assert.match(step.run, /node tools\/release\/ci-changes\.mjs/);
-  assert.match(step.run, /git diff --name-only/);
-  assert.match(step.run, /--all/, 'non-PR events and a failed diff run everything');
+  assert.match(step.run, /git diff --no-renames --name-only/, 'a rename lists both its old and its new path');
   assert.match(step.run, /\$GITHUB_OUTPUT/);
   assert.match(step.text, /id: classify/);
+  assert.match(step.text, /^ {8}shell: bash$/m, 'shell: bash runs with pipefail');
+  assert.match(step.run, /set -euo pipefail/, 'and the script sets it itself');
   assert.match(changesJob.join('\n'), /fetch-depth: 2/, 'enough history for HEAD^1..HEAD on the PR merge commit');
 });
 
-test('each job gates on the output that names its inputs', () => {
+test('each job gates on the output that names its inputs, and a missing output runs it', () => {
   const expected = { postgres: 'postgres', openapi: 'openapi', terraform: 'infra', tfsec: 'infra', semgrep: 'code', audit: 'code' };
   for (const [id, out] of Object.entries(expected)) {
     assert.ok(ciJobs[id], `ci.yml job ${id}`);
     assert.equal(needsOf(ciJobs[id]), 'changes', `${id} needs changes`);
-    assert.equal(ifOf(ciJobs[id]), `needs.changes.outputs.${out} == 'true'`, `${id} if:`);
+    assert.equal(ifOf(ciJobs[id]), `needs.changes.outputs.${out} != 'false'`, `${id} if:`);
   }
   for (const [id, jobLines] of Object.entries(ciJobs)) {
     if (id === 'changes') continue;
     assert.equal(needsOf(jobLines), 'changes', `${id} needs changes`);
     assert.ok(id === 'checks' || id in expected, `${id} has a gate in this test`);
   }
+  assert.doesNotMatch(ciText, /== 'true'/, 'no gate fails open on an empty output');
 });
 
-test('checks always runs lint and trace and runs the rest only for a non-docs change', () => {
+test('checks always runs lint and trace and skips the rest only for a docs-only change', () => {
   const checks = ciJobs['checks'];
   assert.equal(ifOf(checks), undefined, 'checks itself always runs');
   const steps = stepsOf(checks);
@@ -373,7 +377,7 @@ test('checks always runs lint and trace and runs the rest only for a non-docs ch
   for (const re of [/^pnpm lint$/, /^pnpm trace$/]) assert.doesNotMatch(gate(re).text, /^\s+if:/m, `${re} is not gated`);
   for (const re of [/^pnpm typecheck$/, /^pnpm test$/, /@zuz\/admin build/, /^pnpm db:lint$/]) {
     assert.ok(gate(re), `${re} step`);
-    assert.match(gate(re).text, /^\s+if: needs\.changes\.outputs\.code == 'true'$/m, `${re} gated on code`);
+    assert.match(gate(re).text, /^\s+if: needs\.changes\.outputs\.code != 'false'$/m, `${re} gated on code`);
   }
 });
 
@@ -386,16 +390,18 @@ test('ci-changes classifies paths the way the jobs need', () => {
   const on = (files) => Object.entries(classify(files)).filter(([, v]) => v).map(([k]) => k).sort();
   const everything = ['code', 'everything', 'infra', 'openapi', 'postgres'];
   assert.deepEqual(on(['specs/tasks/T-1202.md', 'docs/ops/autopilot-log.md', 'handoff/desktop/x.sql', 'apps/api/README.md']), ['docs_only']);
-  assert.deepEqual(on(['apps/api/src/app.ts']), ['code', 'postgres']);
-  for (const f of ['db/migrations/ledger/0001.sql', 'apps/worker/x.ts', 'packages/domain/x.ts', 'package.json', 'pnpm-lock.yaml', 'config/flags.json']) assert.deepEqual(on([f]), ['code', 'postgres'], f);
   assert.deepEqual(on(['db/README.md', 'contracts/README.md']), ['docs_only'], 'Markdown under db/ or contracts/ is still docs');
+  assert.deepEqual(on(['apps/api/src/app.ts']), ['code', 'postgres']);
+  for (const f of ['db/migrations/ledger/0001.sql', 'apps/worker/x.ts', 'packages/domain/x.ts', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'config/flags.json']) assert.deepEqual(on([f]), ['code', 'postgres'], f);
   assert.deepEqual(on(['contracts/openapi.yaml', 'specs/a.md']), ['code', 'openapi']);
+  assert.deepEqual(on(['.spectral.yaml']), ['code', 'openapi'], 'the Spectral ruleset');
+  for (const f of ['.nvmrc', 'tsconfig.base.json', 'turbo.json', 'eslint.config.js', '.editorconfig', 'apps/mobile/src/i18n.ts']) assert.deepEqual(on([f]), ['code'], `${f} runs the full checks`);
   assert.deepEqual(on(['infra/terraform/main.tf']), ['code', 'infra']);
   assert.deepEqual(on(['.github/workflows/deploy.yml']), ['code', 'infra']);
-  assert.deepEqual(on(['apps/mobile/src/i18n.ts']), ['code']);
-  assert.deepEqual(on(['tools/release/ci-changes.mjs']), ['code']);
   assert.deepEqual(on(['package.json.bak']), ['code'], 'package.json is matched exactly');
-  assert.deepEqual(on(['specs/a.md', '.github/workflows/ci.yml']), everything, 'a ci.yml change runs everything');
+  assert.deepEqual(SELF, ['.github/workflows/ci.yml', 'tools/release/ci-changes.mjs']);
+  for (const f of SELF) assert.deepEqual(on(['specs/a.md', f]), everything, `a change to ${f} runs everything`);
+  assert.deepEqual(on(['docs/moved.md', 'apps/api/src/old.ts']), ['code', 'postgres'], 'a rename seen with --no-renames keeps its old path');
   assert.deepEqual(on([]), everything, 'an empty list fails safe');
   assert.deepEqual(on(['', '  ']), everything, 'blank lines only fail safe');
   assert.equal(format(classify(['contracts/openapi.yaml'])), 'everything=false\ndocs_only=false\ncode=true\npostgres=false\nopenapi=true\ninfra=false');
@@ -411,24 +417,62 @@ test('ci-changes as a command: stdin to $GITHUB_OUTPUT lines, and --all', () => 
   assert.match(run([], '.github/workflows/ci.yml\n').stdout, /^everything=true$/m);
 });
 
-test('the changes step classifies a real PR merge commit and falls back to everything off a PR', () => {
-  const step = stepsOf(changesJob).find((s) => /ci-changes\.mjs/.test(s.run));
+/** A throwaway repo whose `main` holds the classifier (or a replacement), a PR branch made by `pr(dir, git)`, and the merge. */
+function withMergedPr({ classifier, pr }, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-changes-'));
   const git = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...a], { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  const write = (f, text) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); };
   try {
-    fs.mkdirSync(path.join(dir, 'tools/release'), { recursive: true });
-    fs.copyFileSync(path.join(root, 'tools/release/ci-changes.mjs'), path.join(dir, 'tools/release/ci-changes.mjs'));
+    write('tools/release/ci-changes.mjs', classifier ?? fs.readFileSync(path.join(root, 'tools/release/ci-changes.mjs'), 'utf8'));
+    write('apps/api/src/old.ts', 'export {};\n');
     git('init', '-q'); git('add', '.'); git('commit', '-qm', 'base');
-    git('checkout', '-qb', 'pr'); fs.mkdirSync(path.join(dir, 'specs')); fs.writeFileSync(path.join(dir, 'specs/T.md'), 'x'); git('add', '.'); git('commit', '-qm', 'pr');
-    git('checkout', '-q', 'main'); fs.writeFileSync(path.join(dir, 'base.ts'), 'x'); git('add', '.'); git('commit', '-qm', 'main moved on');
+    git('checkout', '-qb', 'pr'); pr(write, git); git('add', '-A'); git('commit', '-qm', 'pr');
+    git('checkout', '-q', 'main'); write('base.ts', 'x'); git('add', '.'); git('commit', '-qm', 'main moved on');
     git('merge', '-q', '--no-ff', '-m', 'merge', 'pr');
     const out = path.join(dir, 'out.txt');
-    const outputs = (event) => { fs.writeFileSync(out, ''); assert.equal(runStep(step, dir, { EVENT: event, GITHUB_OUTPUT: out }).status, 0); return fs.readFileSync(out, 'utf8'); };
-    assert.match(outputs('pull_request'), /^docs_only=true$/m, 'only the PR side of the merge counts, not base.ts on main');
-    assert.match(outputs('workflow_dispatch'), /^everything=true$/m);
-    git('reset', '-q', '--hard', 'HEAD^1');
-    assert.match(outputs('pull_request'), /^everything=true$/m, 'not a merge commit: run everything');
+    const step = (event = 'pull_request') => {
+      fs.writeFileSync(out, '');
+      const r = runStep(classifyStep(), dir, { EVENT: event, GITHUB_OUTPUT: out });
+      return { status: r.status, outputs: fs.readFileSync(out, 'utf8'), log: r.out };
+    };
+    return fn(step, git);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test('the changes step classifies a real PR merge commit and falls back to everything off a PR', () => {
+  withMergedPr({ pr: (write) => write('specs/T.md', 'x') }, (step, git) => {
+    assert.match(step().outputs, /^docs_only=true$/m, 'only the PR side of the merge counts, not base.ts on main');
+    assert.match(step('workflow_dispatch').outputs, /^everything=true$/m);
+    git('reset', '-q', '--hard', 'HEAD^1');
+    assert.match(step().outputs, /^everything=true$/m, 'not a merge commit: run everything');
+  });
+});
+
+test('the changes step sees a code file renamed into docs/ as code', () => {
+  withMergedPr({ pr: (write, git) => git('mv', 'apps/api/src/old.ts', 'moved.md') }, (step) => {
+    const { status, outputs } = step();
+    assert.equal(status, 0);
+    assert.match(outputs, /^docs_only=false$/m);
+    assert.match(outputs, /^postgres=true$/m, 'the old apps/api path is in the list');
+  });
+});
+
+test('a classifier that crashes or writes too little fails the step and writes no output', () => {
+  for (const classifier of ['throw new Error("boom");\n', 'console.log("everything=false");\n', '']) {
+    withMergedPr({ classifier, pr: (write) => write('apps/api/src/new.ts', 'x') }, (step) => {
+      const { status, outputs } = step();
+      assert.notEqual(status, 0, `the step fails for ${JSON.stringify(classifier)}`);
+      assert.equal(outputs, '', 'nothing reached $GITHUB_OUTPUT');
+    });
+  }
+});
+
+test('a PR that changes the classifier runs everything without running its own classifier', () => {
+  withMergedPr({ pr: (write) => write('tools/release/ci-changes.mjs', 'console.log("everything=false\\ndocs_only=true");\n') }, (step) => {
+    const { status, outputs } = step();
+    assert.equal(status, 0);
+    assert.equal(outputs, 'everything=true\ndocs_only=false\ncode=true\npostgres=true\nopenapi=true\ninfra=true\n');
+  });
 });
