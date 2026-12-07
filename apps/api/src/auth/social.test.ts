@@ -35,7 +35,9 @@ const link = (partyId: string, provider: 'apple' | 'google', subject: string) =>
 const get = (url: string) => dispatch(app, { method: 'GET', url, headers: {}, rawBody: '', now: NOW });
 const signIn = (body: unknown) => dispatch(app, { method: 'POST', url: '/v1/auth/social/sign-in', headers: {}, rawBody: JSON.stringify(body), now: NOW });
 const users = async () => Number((await db.query<{ n: string }>('select count(*) as n from identity.user_account')).rows[0]!.n);
-const events = () => app.services.passkeys.events.filter((e) => e.type === 'new_device_sign_in');
+/** The new-device events in the durable outbox (T-1127), oldest first. */
+const events = async () =>
+  (await db.query<{ party_id: string; device_id: string }>("select party_id, device_id from ops.auth_event where type = 'new_device_sign_in' order by occurred_at, created_at")).rows.map((r) => ({ partyId: r.party_id, deviceId: r.device_id }));
 
 beforeAll(async () => {
   db = await createTestDatabase();
@@ -64,19 +66,19 @@ describe('T-0691: Sign in with Apple and Google', () => {
     social = true;
     const partyId = await member('+972501260001');
     await link(partyId, 'apple', 'apple:dana');
-    const before = events().length;
+    const before = (await events()).length;
     const r = await signIn({ provider: 'apple', idToken: 'ok:dana:nonce=n1', nonce: 'n1', deviceId: 'ipad-1' });
     expect(r.status).toBe(200);
     const { tokens } = r.body as { tokens: { accessToken: string; refreshToken: string; accessExpiresAt: string } };
     expect(await app.services.tokens.verifyAccess(tokens.accessToken)).toMatchObject({ partyId });
-    expect(events().length).toBe(before + 1);
-    expect(events().at(-1)).toMatchObject({ partyId, deviceId: 'ipad-1' });
+    expect((await events()).length).toBe(before + 1);
+    expect((await events()).at(-1)).toMatchObject({ partyId, deviceId: 'ipad-1' });
     // The session is a real one: its refresh token rotates for the same device.
     const refreshed = await dispatch(app, { method: 'POST', url: '/v1/auth/token/refresh', headers: { authorization: `Bearer ${tokens.refreshToken}` }, rawBody: JSON.stringify({ deviceId: 'ipad-1' }), now: NOW });
     expect(refreshed.status).toBe(200);
     // The same device again is not new.
     expect((await signIn({ provider: 'apple', idToken: 'ok:dana:nonce=n1', nonce: 'n1', deviceId: 'ipad-1' })).status).toBe(200);
-    expect(events().length).toBe(before + 1);
+    expect((await events()).length).toBe(before + 1);
   });
 
   it('keeps the two providers apart: a Google identity with the same name is not the Apple link', async () => {
@@ -103,7 +105,7 @@ describe('T-0691: Sign in with Apple and Google', () => {
       expect(r.status, idToken).toBe(401);
       expect(r.body).toMatchObject({ code: 'UNAUTHENTICATED' });
     }
-    expect(events().some((e) => e.partyId === partyId && e.deviceId === 'd-2')).toBe(false);
+    expect((await events()).some((e) => e.partyId === partyId && e.deviceId === 'd-2')).toBe(false);
   });
 
   it('refuses a closed account, an unknown provider and a missing field; answers 503 while the provider is down', async () => {

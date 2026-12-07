@@ -162,6 +162,11 @@ run "staff_sso_link_alarms_page_on_any_occurrence" {
     condition     = aws_cloudwatch_metric_alarm.sso_link_written.metric_name == "staff.sso_link_written" && aws_cloudwatch_metric_alarm.sso_invite_accepted.metric_name == "staff.sso_invite_accepted" && try(length(aws_cloudwatch_metric_alarm.sso_link_written.dimensions), 0) == 0 && try(length(aws_cloudwatch_metric_alarm.sso_invite_accepted.dimensions), 0) == 0
     error_message = "the link alarms read the dimensionless staff.sso_link_written and staff.sso_invite_accepted series the API emits"
   }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.auth_alert_undelivered.metric_name == "auth.alert_undelivered" && try(length(aws_cloudwatch_metric_alarm.auth_alert_undelivered.dimensions), 0) == 0 && aws_cloudwatch_metric_alarm.auth_alert_undelivered.threshold == 1 && contains(aws_cloudwatch_metric_alarm.auth_alert_undelivered.alarm_actions, aws_sns_topic.this["tickets"].arn)
+    error_message = "one security alert given up or expired in five minutes opens a ticket (T-1127)"
+  }
 }
 
 # T-1117: the WorkOS removal path. Counts are pinned: 2 refusal alarms (one per paging reason), 1 guard ticket, 1 standing-guard page,
@@ -208,7 +213,7 @@ run "dead_worker_pages" {
   }
 
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.job_stale) == 31 && alltrue([for a in values(aws_cloudwatch_metric_alarm.job_stale) : a.treat_missing_data == "breaching" && a.metric_name == "job.age_s" && a.namespace == "Zuz"])
+    condition     = length(aws_cloudwatch_metric_alarm.job_stale) == 32 && alltrue([for a in values(aws_cloudwatch_metric_alarm.job_stale) : a.treat_missing_data == "breaching" && a.metric_name == "job.age_s" && a.namespace == "Zuz"])
     error_message = "job.age_s is emitted only when a run finishes, so every job's alarm must treat missing data as breaching"
   }
 

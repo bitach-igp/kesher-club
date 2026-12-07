@@ -61,6 +61,9 @@ export const METRIC_DEFS = {
   // the IdP looks like, and a legitimate link is rare and expected.
   'staff.sso_link_written': { unit: 'Count', dimensions: [] },
   'staff.sso_invite_accepted': { unit: 'Count', dimensions: [] },
+  // A security alert (new device, passkey added) that will never be sent (T-1127): its last try failed, or it left the 7-day window
+  // undelivered. No dimensions (a party or device id is never a dimension). Alarmed as a ticket.
+  'auth.alert_undelivered': { unit: 'Count', dimensions: [] },
 } as const satisfies Record<string, MetricDef>;
 export type MetricName = keyof typeof METRIC_DEFS;
 
