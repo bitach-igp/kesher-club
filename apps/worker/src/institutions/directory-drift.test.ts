@@ -670,7 +670,7 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124: D24,
     expect(await active(who(I, 'e'))).toEqual([false]);
   });
 
-  it('a subject listed twice with one suspect entry is never removed, in either order (the duplicate at the sweep: pinned as it is today)', async () => {
+  it('a subject listed twice with one suspect entry is never removed, in either order, and one listed twice inactive both times is removed (T-1130)', async () => {
     reset();
     for (const order of ['suspended-then-inactive', 'inactive-then-suspended'] as const) {
       const I = await institution(['a', 'b', 'c', 'd']);
@@ -679,6 +679,10 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124: D24,
       expect(await job([I]).run(), order).toMatchObject({ corrected: 0, failed: 0 });
       expect(await active(who(I, 'a')), order).toEqual([true]);
     }
+    const J = await institution(['a', 'b', 'c', 'd']);
+    listing = async () => [entry('a', false, 'inactive'), entry('a', false, 'inactive'), entry('b', true, 'active'), entry('c', true, 'active'), entry('d', true, 'active')];
+    expect(await job([J]).run()).toMatchObject({ corrected: 1, failed: 0 });
+    expect(await active(who(J, 'a'))).toEqual([false]);
   });
 
   it('C4: a failing finish is abandoned after exactly 20 failed attempts by default: the 19th leaves it retrying, the 20th abandons it, the 21st cycle does not try again', async () => {

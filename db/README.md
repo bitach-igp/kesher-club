@@ -37,9 +37,67 @@ the same again (it fails unless every schema reports "No migration files to exec
 each directory in `SCHEMA_ORDER` (a hand-edited `atlas.sum` fails there). The Atlas binary is the version pinned by
 `ARG ATLAS_IMAGE` in `tools/migrate/Dockerfile` (also `ATLAS_IMAGE` in `migrate.mjs`, held equal by `migrate.test.mjs`),
 downloaded from Ariga's release site and checked against its SHA-256. A migration therefore no longer needs a desktop
-handoff to prove that it applies; one is still needed for behaviour the job does not exercise (grants, constraint
-violations, races) until the integration suite (T-0092) covers it. To move Atlas, change the Dockerfile's `ARG`,
+handoff to prove that it applies; one is still needed for behaviour the job does not exercise (the per-migration probes
+of the old handoff results that T-0077 has not yet ported; T-0099 ported the ledger, billing and addons ones). To move Atlas, change the Dockerfile's `ARG`,
 `ATLAS_IMAGE`, and `ATLAS_VERSION` plus `ATLAS_SHA256` in `ci.yml` together.
+
+## Integration suite on a real Postgres (T-0092)
+
+After the second apply the same job runs `db/it/*.test.mjs` (`pnpm db:it`, node:test and `pg`) and the API's
+`*.pg.test.ts` suites, both with `TEST_PG_URL` set; each is followed by a guard step that fails the job when the run
+passed nothing or skipped anything.
+
+- `grants.test.mjs`: connected as `club_app`, `club_jit` and `club_readonly`, `UPDATE`, `DELETE` and `TRUNCATE` on every
+  `ledger.*` table answer 42501; `role_table_grants` and the column grants list none of them for any role but the table
+  owner; no table, sequence, schema, type or database privilege is granted to `PUBLIC`. Functions `PUBLIC` can EXECUTE must be on an
+  allowlist in the test (`org.balance_band` only; trigger functions cannot be called), and a SECURITY DEFINER one always fails.
+- `constraints.test.mjs`: every constraint a migration added `NOT VALID` (read from `db/migrations/**/*.sql`, so a new one
+  is covered without editing the test) exists and refuses a violating row (23514 or 23503, naming it). One a later
+  migration dropped is reported by name as a diagnostic.
+- `races.test.mjs`: two real connections insert one `ledger.journal.idempotency_key` and one `ops.transfer.idempotency_key`
+  (exactly one commits, the other gets 23505, no posting is left behind), and race debits of one wallet through the
+  `postNoOverdraft` lock protocol, with a no-lock control that does overdraw.
+
+To run it locally, apply `db/roles.sql` and every migration to a Postgres 16 and set `TEST_PG_URL` to a superuser URL;
+`TEST_PG_URL_APP`, `_JIT` and `_READONLY` name logins for the three roles (CI sets throwaway passwords and builds them;
+without them the suites use `SET ROLE` on the superuser connection, which makes the same privilege checks). Without
+`TEST_PG_URL` the suites skip with a message, so `pnpm test` stays green on a laptop; CI sets `DB_IT_REQUIRED=1`, which turns
+that skip into a failure. The suites serialise through a database advisory lock, and each test works in rows of its own.
+A failing grant test is a new card (a migration fix), not an edit to the test.
+
+## Handoff probes as regression tests (T-0099)
+
+`db/it/probes.test.mjs` turns the `psql -c` probes of 18 `handoff/done` results (ledger, billing and addons migrations: T-0064, T-0065,
+T-0207, T-0306, T-0310, T-0313, T-0558, T-0659, T-0687, T-0768, T-0787, T-0928, T-0930, T-0932, T-1104, T-1105, T-1109, T-1135) into
+`node:test` cases, each titled with its source handoff. T-0077 reuses the runner, unchanged, for 12 identity and org results (below).
+
+- `db/it/probes/<handoff name>.sql`: statements only, one file per handoff. Comment directives drive the runner: `-- case: <title>`
+  (one transaction, rolled back, so cases share no rows), `-- role: club_app` (`SET LOCAL ROLE`; `superuser` is the default),
+  `-- expect: ok [N]`, `-- expect: error <SQLSTATE> [constraint=<name>] [message=<text>]`, `-- expect: rows [["a","b"]]` (text columns).
+  A failing statement runs in a savepoint, so a case goes on past a deliberate failure, as each handoff `-c` ran alone.
+- Probes that need two live sessions (a lock wait, a unique-index conflict, `SKIP LOCKED`, a REPEATABLE READ snapshot, a sweep racing a
+  claim) are written in the test file and wait on `pg_stat_activity` instead of the handoffs' sleeps. They commit rows with fresh
+  UUIDv7 ids and random phone and token bytes, and leave them.
+- Not ported: migration counts and "no pending", `atlas migrate hash`, lint, Docker, and the vitest runs the handoffs also did
+  (`jit.pg.test.ts`, `memberships.pg.test.ts` drive the app and run in the same CI job). The superseded first T-0768 result is not ported.
+- A probe whose handoff expectation no longer holds is not edited quietly: the case asserts today's outcome, a comment names the
+  migration that changed it, and the PR reports it (T-0768: `delete` on `ops.workflow_marker` is now refused by the trigger of
+  `ledger/0034`, not by a missing grant).
+
+## Identity and org handoff probes (T-0077)
+
+The same runner and fixture format, one SQL fixture per source handoff in `db/it/probes/`, for the org results T-0632, T-0636, T-0643,
+T-0650, T-0652, T-0653 and the identity results T-0682, T-0694, T-1101, T-1103, T-1110, T-1137. Where a handoff statement had no `where`
+(T-0636 step 9, T-0682 steps 15 and 16, the updates and deletes of T-1110 and T-1137) it is scoped to the case's own rows, so the case never reads or deletes a table's other rows.
+
+- Not ported, because they need a second live session and the card says the runner stays as it is: the advisory-lock races of T-1101
+  (steps 22 to 26), T-1103 (30 to 33), T-1110 (24 to 29) and T-1137 (29 to 34). The two-session tests of `probes.test.mjs` are the place for
+  them; that is a follow-up card (the runner file is not on this card's list).
+- Not ported: T-1137 steps 35 to 47 (0012 applied over existing data in a second database, `club_old`; the probe needs a second database
+  and the apply of one migration file, not a rolled-back statement), and the migration-count, re-apply and `\dt`/`\d` steps (T-0091).
+- Changed since its handoff: T-1110 step 11 (a second code for a member who has one) failed on `referral_code_pkey`; `identity/0012`
+  (T-1137) dropped that primary key, so it now fails on `referral_code_party_generation_idx`. T-1110's step 30d and the other cases hold.
+  Every other recorded SQLSTATE, constraint name and row count still holds on today's schema.
 
 ## Safety lint (T-0012)
 
