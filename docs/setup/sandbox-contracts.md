@@ -37,3 +37,14 @@ Airalo, Cover Genius, WorkOS and Apple/Google sign-in have contract suites again
 credential for them, so this workflow has nothing to run and lists them in a notice. When one gains a sandbox suite, add its job
 to the workflow, its secret names to the table above and to `tools/release/sandbox-contract-workflow.test.mjs`'s expectations.
 (`packages/adapters/README.md` names the vendor credentials those adapters take in production; those are not Actions secrets here.)
+
+## Crowded per-diem and card adapters (T-1192)
+
+`PROVIDER_MEMBER_ACCOUNT=crowded` binds `CrowdedPerDiemAccounts` (capability `member-account`) and `CrowdedMemberCards` (`member-card`) over
+one `CrowdedClient`, in `sandbox` mode, from `CROWDED_BASE_URL`, `CROWDED_API_TOKEN` and `CROWDED_MEMBER_HMAC_KEY` (32 or more characters, no
+default); a missing one stops the process at boot. `memberAccountContract` and `memberCardContract` run against `FakeCrowded` on every PR and,
+when `CROWDED_SANDBOX_TOKEN` is set, against the sandbox in the nightly `crowded` job above, with the same suites in both places.
+
+Amounts are integer US cents on the wire. A per-diem funding of 12.34 USD (`Money` 1234n) goes to the vendor as the JSON number `1234`: never
+`12.34` and never a string. `FakeCrowded` refuses both (a book item whose amount is not a positive integer fails with `VALIDATION_ERROR`), and
+the unit tests with an injected `fetch` assert the body.
