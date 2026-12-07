@@ -1395,7 +1395,9 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
         sc.modes.set(key, outcome);
         const q = await f.svc.quote(f.member, usd10, `${key}-q`, f.t0);
         await expect(f.svc.convert(f.member, { quoteId: q.quoteId }, key, f.t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+        return q;
       };
+      const ilsAvailable = async (f: Fresh) => (await f.services.accounts.purses(f.member)).find((p) => p.currency === 'ILS')?.available.minor ?? 0n;
       const jcount = async (f: Fresh, key: string) => (await f.db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [key])).rows[0]!.n;
       const stateOf = async (f: Fresh, key: string) => (await f.services.transfers.byKey(key))!.state;
       const usdAvailable = async (f: Fresh) => (await f.services.accounts.purses(f.member)).find((p) => p.currency === 'USD')!.available.minor;
@@ -1425,7 +1427,8 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
         try {
           const sc = script(f);
           const before = await usdAvailable(f);
-          await attempt(f, 'sw5-fill', 'lose', sc);
+          const ilsBefore = await ilsAvailable(f);
+          const fillQuote = await attempt(f, 'sw5-fill', 'lose', sc);
           await attempt(f, 'sw5-exp', 'down', sc);
           await attempt(f, 'sw5-down', 'down', sc);
           expect(await usdAvailable(f)).toBe(before - 3_000n);
@@ -1449,6 +1452,8 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
           // The expired one's reserve is back, the fill spent its own, the outage is still held.
           expect(await usdAvailable(f)).toBe(before - 2_000n);
           expect(await pendingUsd(f)).toBe(-1_000n);
+          // The fill credits the member the quoted total (the member's price), not the vendor's.
+          expect(await ilsAvailable(f)).toBe(ilsBefore + BigInt(fillQuote.total.minor));
           // A second run replays only the outage again; nothing else moves.
           sc.converted.length = 0;
           expect(await f.svc.voidStale(stale(f, 10_000))).toEqual([]);

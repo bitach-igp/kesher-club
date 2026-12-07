@@ -396,7 +396,7 @@ export class FxService {
    * The sweep (T-0520, amended by T-1233): fails every conversion still submitted STALE_CONVERSION_MS after it was submitted that the vendor
    * was never asked to fill (no ops.fx_hedge_attempt row: no convert was ever sent). A hedged conversion is left alone, so no number of
    * unanswered hedged ones holds back a void (T-1235 then replays them, below); the one exception is a hedged conversion whose settle journal already posted
-   * (a crash before the transfer settled), which the sweep finishes as before. It makes no vendor call. A close is refused when an attempt was recorded
+   * (a crash before the transfer settled), which the sweep finishes as before. The void step makes no vendor call; T-1235's replay step below calls the vendor at most `hedgedPerRun` times a run (per instance). A close is refused when an attempt was recorded
    * after the select. A conversion whose settle journal already posted is settled instead. Idempotent: a failed conversion is not submitted any more.
    */
   async voidStale(now: Date, olderThanMs = STALE_CONVERSION_MS, limit = 100, hedgedPerRun = HEDGED_REPLAYS_PER_RUN): Promise<Transfer[]> {
