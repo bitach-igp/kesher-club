@@ -3,6 +3,10 @@
 # no prod subject, no prod deploy role and no prod state object. Applied against a mock provider, so nothing is created.
 # T-0094: the read-only plan role trusts exactly `pull_request`, reads only staging's state (no write, no lock write), may assume only
 # staging's zuz-plan and names nothing of prod; staging's zuz-plan denies every data-reading action (the envs/staging runs at the end).
+# T-0074: the repository's subject template is customised (repo, context, ref, job_workflow_ref), so every non-prod and plan subject
+# names its workflow file and ref; pull-request subjects are StringLike patterns whose only wildcard is the PR number. The prod role keeps
+# the default-shape `environment:prod`, which no customised token carries, so GitHub has no prod path; no non-prod or plan subject
+# matches a prod subject in either shape (IAM's StringLike evaluated here as an anchored regex).
 
 mock_provider "aws" {
   mock_data "aws_partition" {
@@ -156,30 +160,207 @@ run "a_pull_request_or_main_subject_cannot_assume_prod" {
 
   assert {
     condition = alltrue([
-      for s in ["pull_request", "ref:refs/heads/main", "environment:staging"] : !contains(tolist(one([
-        for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-      ])), "repo:acme/club:${s}")
+      for s in [
+        "repo:acme/club:pull_request",
+        "repo:acme/club:ref:refs/heads/main",
+        "repo:acme/club:environment:staging",
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/7/merge",
+        ] : !contains(tolist(one([
+          for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+      ])), s)
     ])
     error_message = "none of the PR, main or staging subjects is in the prod role's trust"
   }
 
   assert {
-    condition = toset(one([
-      for c in one(data.aws_iam_policy_document.trust.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-    ])) == toset(["repo:acme/club:ref:refs/heads/main", "repo:acme/club:pull_request", "repo:acme/club:environment:staging"])
-    error_message = "the non-prod role trusts main, pull requests and staging, and nothing else"
-  }
-
-  assert {
-    condition = alltrue([
-      for c in one(data.aws_iam_policy_document.trust.statement).condition : c.test == "StringEquals"
-    ])
-    error_message = "exact matches only on the non-prod role too"
-  }
-
-  assert {
     condition     = aws_iam_role.ci.name != aws_iam_role.ci_prod.name && aws_iam_role.ci_prod.name == "zuz-github-ci-prod"
     error_message = "prod has its own role"
+  }
+}
+
+# ---- subject shape (T-0074) ------------------------------------------------------------------------------------------
+
+run "the_non_prod_role_trusts_named_workflows_on_main_staging_and_pull_requests" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub" && c.test == "StringEquals"]
+      ])) == toset([
+      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
+    ])
+    error_message = "the exact subjects are release.yml and deploy.yml (verify) on main, deploy.yml and deploy-web.yml on staging from main, and nothing else"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub" && c.test == "StringLike"]
+      ])) == toset([
+      "repo:acme/club:pull_request:ref:refs/pull/*/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/*/merge",
+    ])
+    error_message = "the only pattern is preview.yml on a pull request, the PR number its only wildcard"
+  }
+
+  # Conditions in one statement are ANDed: the exact subjects and the pattern live in separate statements, each with its own audience.
+  assert {
+    condition = length(data.aws_iam_policy_document.trust.statement) == 2 && alltrue([
+      for st in data.aws_iam_policy_document.trust.statement :
+      toset(st.actions) == toset(["sts:AssumeRoleWithWebIdentity"]) &&
+      length([for c in st.condition : c if c.variable == "token.actions.githubusercontent.com:sub"]) == 1 &&
+      toset(one([for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:aud" && c.test == "StringEquals"])) == toset(["sts.amazonaws.com"])
+    ])
+    error_message = "two statements, each web-identity only, with one subject condition and the STS audience"
+  }
+
+  # StringLike is used only where the PR number forces it, and every wildcard sits in a refs/pull/*/merge.
+  assert {
+    condition = alltrue(flatten([
+      for st in data.aws_iam_policy_document.trust.statement : [
+        for c in st.condition : [
+          for v in c.values : c.test == "StringLike" ? replace(v, "refs/pull/*/merge", "") == replace(replace(v, "refs/pull/*/merge", ""), "/[*?]/", "") : !can(regex("[*?]", v))
+        ] if c.variable == "token.actions.githubusercontent.com:sub"
+      ]
+    ]))
+    error_message = "no wildcard but the pull request number"
+  }
+}
+
+run "no_non_prod_or_plan_subject_matches_a_prod_subject" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # Every subject of the non-prod and plan roles, as an anchored regex (StringLike: * any run, ? one character), against every subject a
+  # prod job could carry: the default shape the prod role trusts, and the customised shape of a prod-environment job of either deploy
+  # workflow from main, another branch or a pull request.
+  assert {
+    condition = alltrue(flatten([
+      for v in flatten([
+        for st in concat(data.aws_iam_policy_document.trust.statement, data.aws_iam_policy_document.trust_plan.statement) : [
+          for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+        ]
+        ]) : [
+        for p in [
+          "repo:acme/club:environment:prod",
+          "repo:acme/club:environment:prod:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+          "repo:acme/club:environment:prod:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
+          "repo:acme/club:environment:prod:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/evil",
+          "repo:acme/club:environment:prod:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/7/merge",
+        ] : !can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", p))
+      ]
+    ]))
+    error_message = "a non-prod or plan subject matches a prod subject"
+  }
+
+  # The prod role's one subject is GitHub's default shape: a customised token always carries :ref: and :job_workflow_ref:, so no job
+  # matches it once the template is set (T-0078 then deletes the trust; GitHub gets no new prod subject here).
+  assert {
+    condition = toset(one([
+      for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+    ])) == toset(["repo:acme/club:environment:prod"])
+    error_message = "the prod role keeps exactly the default-shape environment:prod subject, which no customised token carries"
+  }
+}
+
+run "the_patterns_refuse_another_workflow_branch_or_environment" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # Subjects GitHub would issue under the customised template to jobs that must get no role here: another workflow on a pull request,
+  # the plan workflow (its own role), a workflow on another branch, a job that declares staging from another branch, a pull request job
+  # that declares staging, a recreated environment's job from another workflow.
+  assert {
+    condition = alltrue([
+      for p in [
+        "repo:acme/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/evil.yml@refs/pull/7/merge",
+        "repo:acme/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/terraform-plan.yml@refs/pull/7/merge",
+        "repo:acme/club:ref:refs/heads/evil:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/evil",
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/evil.yml@refs/heads/main",
+        "repo:acme/club:environment:staging:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/evil",
+        "repo:acme/club:environment:staging:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/pull/7/merge",
+        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/evil.yml@refs/heads/main",
+        "repo:acme/club:ref:refs/heads/evil:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:other/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:other/club/.github/workflows/preview.yml@refs/pull/7/merge",
+        ] : alltrue(flatten([
+          for st in data.aws_iam_policy_document.trust.statement : [
+            for c in st.condition : [
+              for v in c.values : !can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", p))
+            ] if c.variable == "token.actions.githubusercontent.com:sub"
+          ]
+      ]))
+    ])
+    error_message = "the non-prod role trusts a subject from another workflow, branch, environment or repository"
+  }
+
+  # And the ones it must get: release on main, staging's deploy from main, and preview on any pull request number.
+  assert {
+    condition = alltrue([
+      for p in [
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+        "repo:acme/club:pull_request:ref:refs/pull/1234/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/1234/merge",
+        ] : anytrue(flatten([
+          for st in data.aws_iam_policy_document.trust.statement : [
+            for c in st.condition : [
+              for v in c.values : can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", p))
+            ] if c.variable == "token.actions.githubusercontent.com:sub"
+          ]
+      ]))
+    ])
+    error_message = "the non-prod role refuses a subject it must trust"
+  }
+
+  # The plan role: terraform-plan.yml on any pull request, nothing else.
+  assert {
+    condition = alltrue([
+      for p in [
+        "repo:acme/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/7/merge",
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/terraform-plan.yml@refs/heads/main",
+        "repo:acme/club:environment:staging:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/terraform-plan.yml@refs/pull/7/merge",
+        "repo:acme/club:pull_request",
+      ] : !can(regex("^${replace(replace(replace(one(one([for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"])), "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", p))
+    ]) && can(regex("^${replace(replace(replace(one(one([for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"])), "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", "repo:acme/club:pull_request:ref:refs/pull/42/merge:job_workflow_ref:acme/club/.github/workflows/terraform-plan.yml@refs/pull/42/merge"))
+    error_message = "the plan role trusts terraform-plan.yml on a pull request and nothing else"
+  }
+}
+
+run "the_non_prod_role_takes_another_workflow_in_the_same_shape" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    ci_workflow_subjects = [
+      { workflow = "release.yml", context = "ref:refs/heads/main" },
+      { workflow = "preview.yml", context = "pull_request" },
+      { workflow = "smoke.yaml", context = "pull_request" },
+    ]
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]
+      ])) == toset([
+      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+      "repo:acme/club:pull_request:ref:refs/pull/*/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/*/merge",
+      "repo:acme/club:pull_request:ref:refs/pull/*/merge:job_workflow_ref:acme/club/.github/workflows/smoke.yaml@refs/pull/*/merge",
+    ])
+    error_message = "each entry renders in the customised shape"
   }
 }
 
@@ -245,10 +426,55 @@ run "the_non_prod_role_cannot_be_given_a_prod_subject" {
   }
 
   variables {
-    allowed_subjects = ["ref:refs/heads/main", "environment:prod"]
+    ci_workflow_subjects = [
+      { workflow = "release.yml", context = "ref:refs/heads/main" },
+      { workflow = "deploy.yml", context = "environment:prod" },
+    ]
   }
 
-  expect_failures = [var.allowed_subjects]
+  expect_failures = [var.ci_workflow_subjects]
+}
+
+run "the_non_prod_role_cannot_be_given_a_prod_workflow" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    ci_workflow_subjects = [{ workflow = "deploy-prod.yml", context = "ref:refs/heads/main" }]
+  }
+
+  expect_failures = [var.ci_workflow_subjects]
+}
+
+run "the_non_prod_role_cannot_be_given_another_branch" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    ci_workflow_subjects = [{ workflow = "release.yml", context = "ref:refs/heads/release" }]
+  }
+
+  expect_failures = [var.ci_workflow_subjects]
+}
+
+run "the_non_prod_role_cannot_be_given_a_workflow_path" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    ci_workflow_subjects = [{ workflow = "../other/release.yml", context = "ref:refs/heads/main" }]
+  }
+
+  expect_failures = [var.ci_workflow_subjects]
 }
 
 run "the_non_prod_role_cannot_be_given_a_wildcard_subject" {
@@ -259,10 +485,10 @@ run "the_non_prod_role_cannot_be_given_a_wildcard_subject" {
   }
 
   variables {
-    allowed_subjects = ["environment:*"]
+    ci_workflow_subjects = [{ workflow = "*.yml", context = "environment:*" }]
   }
 
-  expect_failures = [var.allowed_subjects]
+  expect_failures = [var.ci_workflow_subjects]
 }
 
 run "the_non_prod_role_cannot_be_given_prod_state" {
@@ -482,15 +708,15 @@ run "the_plan_role_trusts_exactly_pull_request" {
   assert {
     condition = toset(one([
       for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-    ])) == toset(["repo:acme/club:pull_request"])
-    error_message = "the plan role's subject is exactly repo:<repository>:pull_request"
+    ])) == toset(["repo:acme/club:pull_request:ref:refs/pull/*/merge:job_workflow_ref:acme/club/.github/workflows/terraform-plan.yml@refs/pull/*/merge"])
+    error_message = "the plan role's subject is terraform-plan.yml on a pull request, in the customised shape (T-0074)"
   }
 
   assert {
-    condition = alltrue([
-      for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : c.test == "StringEquals"
-    ]) && toset(one(data.aws_iam_policy_document.trust_plan.statement).actions) == toset(["sts:AssumeRoleWithWebIdentity"])
-    error_message = "exact matches only, web-identity assumption only"
+    condition = toset([
+      for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : "${c.variable}=${c.test}"
+    ]) == toset(["token.actions.githubusercontent.com:aud=StringEquals", "token.actions.githubusercontent.com:sub=StringLike"]) && toset(one(data.aws_iam_policy_document.trust_plan.statement).actions) == toset(["sts:AssumeRoleWithWebIdentity"])
+    error_message = "the audience exact, the subject a pattern whose only wildcard is the PR number; web-identity assumption only"
   }
 
   assert {
@@ -505,14 +731,16 @@ run "the_plan_role_trusts_exactly_pull_request" {
     error_message = "the plan role is its own role"
   }
 
-  # Adding the plan role widens no other trust: the CI roles keep exactly their subjects.
+  # Adding the plan role widens no other trust: no CI role trusts terraform-plan.yml.
   assert {
-    condition = toset(one([
-      for c in one(data.aws_iam_policy_document.trust.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-      ])) == toset(["repo:acme/club:ref:refs/heads/main", "repo:acme/club:pull_request", "repo:acme/club:environment:staging"]) && toset(one([
-      for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-    ])) == toset(["repo:acme/club:environment:prod"])
-    error_message = "the CI roles' trusts are unchanged by the plan role"
+    condition = length([
+      for v in flatten([
+        for st in concat(data.aws_iam_policy_document.trust.statement, data.aws_iam_policy_document.trust_prod.statement) : [
+          for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+        ]
+      ]) : v if strcontains(v, "terraform-plan.yml")
+    ]) == 0
+    error_message = "the CI roles' trusts do not name the plan workflow"
   }
 }
 

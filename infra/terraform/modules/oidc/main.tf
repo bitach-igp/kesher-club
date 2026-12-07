@@ -1,20 +1,34 @@
 # GitHub Actions OIDC trust: one identity provider and TWO CI roles (T-0070). No long-lived access keys
 # exist anywhere in the platform.
 #
-#   zuz-github-ci       (var.role_name)       subjects: main, pull_request, environment:staging.
-#                          Pushes images to the listed ECR repositories, manages records in the listed hosted zones,
-#                          reads/writes the staging and preview Terraform state and assumes ONLY the staging deploy role.
-#   zuz-github-ci-prod  (var.prod_role_name)  subject: environment:prod and nothing else.
-#                          Reads/writes prod's Terraform state, manages records in the listed hosted zones and assumes the
-#                          prod deploy role (and staging's, which the prod gate reads).
+#   zuz-github-ci       (var.role_name)       subjects: var.ci_workflow_subjects, each naming its workflow file and branch (T-0074):
+#                          release.yml and deploy.yml (verify) on main, deploy.yml and deploy-web.yml on environment:staging from main,
+#                          preview.yml on pull requests. Pushes images to the listed ECR repositories, manages records in the listed
+#                          hosted zones, reads/writes the staging and preview Terraform state and assumes ONLY the staging deploy role.
+#   zuz-github-ci-prod  (var.prod_role_name)  subject: environment:prod, in GitHub's DEFAULT shape. Reads/writes prod's Terraform state,
+#                          manages records in the listed hosted zones and assumes the prod deploy role (and staging's, which the prod gate reads).
 #
-#   zuz-github-plan     (var.plan_role_name)  subject: pull_request and nothing else (T-0094). Read-only: reads staging's state object
-#                          (no write, no lock-table write), assumes ONLY staging's zuz-plan (ReadOnlyAccess with data reads denied) and
-#                          reads the listed hosted zones. A pull request's code runs with it, so these permissions are the main control.
+#   zuz-github-plan     (var.plan_role_name)  subject: terraform-plan.yml on a pull request, and nothing else (T-0094, T-0074). Read-only:
+#                          reads staging's state object (no write, no lock-table write), assumes ONLY staging's zuz-plan (ReadOnlyAccess with
+#                          data reads denied) and reads the listed hosted zones. A pull request's code runs with it, so these permissions are
+#                          the main control.
 #
-# The prod role's subject is the GitHub environment `prod`, so AWS only issues its credentials to a job that
-# passed the environment's protection rules (required reviewers, wait timer, deployment branches). A pull request, a
-# push to main or a job on any other environment cannot assume it, and the non-prod role has no path to a prod role.
+# Subject shape (T-0074). The repository's OIDC subject template is customised (an owner step, docs/setup/release.md) to the claim keys
+# in local.subject_claim_keys, so every job's `sub` reads
+#   repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/workflows/<file>@<ref>
+# where <context> is GitHub's default one (ref:refs/heads/<branch>, pull_request or environment:<name>). A trust that names the workflow
+# file and the ref therefore refuses a job from another workflow or another branch, including one that declares the same environment.
+# A pull request's ref is refs/pull/<n>/merge, so the pull-request subjects are StringLike patterns whose only wildcard is that number;
+# every other subject is an exact StringEquals value.
+#
+# The prod role deliberately keeps the default-shape subject `environment:prod`: once the template is customised no token carries that
+# shape, so GitHub has no path to prod at all. Prod's gate is moving into an AWS CodePipeline (T-0096); T-0078 then deletes this trust
+# and the GitHub `prod` paths go with T-0079. Nothing here may give GitHub a new prod subject. The module refuses a non-prod or plan
+# subject that would match a prod subject in either shape.
+#
+# What a subject cannot do: whoever can push to main, or open a pull request, can change the workflow file the subject names. Naming the
+# workflow narrows which runs get a role (another branch, another workflow, a recreated environment); it does not make a hostile pull
+# request or a direct push to main safe. The roles' permissions remain the main control.
 
 data "aws_partition" "current" {}
 
@@ -26,10 +40,55 @@ locals {
   # Names the non-prod role may change in the shared zone: the staging domain and everything under it (preview hostnames, ACM validation).
   staging_record_names = [var.staging_domain, "*.${var.staging_domain}"]
 
-  # Fixed here, not a variable: nothing a caller passes can widen who reaches prod.
+  # Fixed here, not a variable: nothing a caller passes can widen who reaches prod. GitHub's default shape, which no job carries once
+  # the subject template is customised (T-0074): see the header. T-0078 deletes it.
   prod_subject = "repo:${var.github_repository}:environment:prod"
-  # Fixed here too: the plan role is for pull requests alone, and adding it widens no other role's trust.
-  plan_subject = "repo:${var.github_repository}:pull_request"
+
+  # ---- subject shape (T-0074) ----
+  # The claim keys of the repository's OIDC subject template, in order: the owner PUTs exactly this list (docs/setup/release.md).
+  subject_claim_keys = ["repo", "context", "ref", "job_workflow_ref"]
+  workflow_path      = "${var.github_repository}/.github/workflows"
+  main_ref           = "refs/heads/main"
+  # A pull_request run's ref is refs/pull/<number>/merge; the number is the pattern's only wildcard.
+  pull_request_ref = "refs/pull/*/merge"
+
+  # format(local.main_subject_format, "<file>"): a job WITHOUT an environment, from main, running that workflow file (T-0078's handoff
+  # role trusts format(local.main_subject_format, "release.yml")).
+  main_subject_format = "repo:${var.github_repository}:ref:${local.main_ref}:ref:${local.main_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.main_ref}"
+  # format(local.environment_subject_format, "<environment>", "<file>"): a job on that GitHub environment, from main, running that file.
+  environment_subject_format = "repo:${var.github_repository}:environment:%s:ref:${local.main_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.main_ref}"
+  # format(local.pull_request_subject_pattern_format, "<file>"): a pull_request job (no environment) running that file. StringLike only.
+  pull_request_subject_pattern_format = "repo:${var.github_repository}:pull_request:ref:${local.pull_request_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.pull_request_ref}"
+
+  ci_exact_subjects = distinct([
+    for s in var.ci_workflow_subjects : (
+      s.context == "ref:${local.main_ref}"
+      ? format(local.main_subject_format, s.workflow)
+      : format(local.environment_subject_format, trimprefix(s.context, "environment:"), s.workflow)
+    ) if s.context != "pull_request"
+  ])
+  ci_pull_request_patterns = distinct([
+    for s in var.ci_workflow_subjects : format(local.pull_request_subject_pattern_format, s.workflow) if s.context == "pull_request"
+  ])
+
+  # Fixed here too: the plan role is for terraform-plan.yml on pull requests alone, and adding it widens no other role's trust.
+  plan_subject_pattern = format(local.pull_request_subject_pattern_format, "terraform-plan.yml")
+
+  # Every subject that reaches, or ever reached, prod from GitHub: today's default-shape prod subject and the customised shape of a prod
+  # environment job of either deploy workflow from any branch. No non-prod or plan subject may match one (preconditions below).
+  prod_probe_subjects = concat([local.prod_subject], flatten([
+    for f in ["deploy.yml", "deploy-web.yml"] : [
+      format(local.environment_subject_format, "prod", f),
+      "repo:${var.github_repository}:environment:prod:ref:refs/heads/other:job_workflow_ref:${local.workflow_path}/${f}@refs/heads/other",
+      "repo:${var.github_repository}:environment:prod:ref:refs/pull/1/merge:job_workflow_ref:${local.workflow_path}/${f}@refs/pull/1/merge",
+    ]
+  ]))
+  # IAM StringLike semantics as an anchored RE2 expression: escape the metacharacters, then * is any run and ? any one character.
+  ci_subject_regexes = [
+    for p in concat(local.ci_exact_subjects, local.ci_pull_request_patterns) :
+    "^${replace(replace(replace(p, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"
+  ]
+  plan_subject_regex = "^${replace(replace(replace(local.plan_subject_pattern, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -39,9 +98,11 @@ resource "aws_iam_openid_connect_provider" "github" {
   tags            = var.tags
 }
 
-# Exact matches only (no wildcard), so a subject cannot be widened by a pattern.
+# Two statements: the exact subjects (StringEquals) and the pull-request patterns (StringLike, the PR number the only wildcard). They
+# are separate statements because conditions inside one statement are ANDed.
 data "aws_iam_policy_document" "trust" {
   statement {
+    sid     = "WorkflowOnMainOrStaging"
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
@@ -55,7 +116,29 @@ data "aws_iam_policy_document" "trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = [for s in var.allowed_subjects : "repo:${var.github_repository}:${s}"]
+      values   = local.ci_exact_subjects
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(local.ci_pull_request_patterns) > 0 ? [1] : []
+    content {
+      sid     = "WorkflowOnPullRequest"
+      actions = ["sts:AssumeRoleWithWebIdentity"]
+      principals {
+        type        = "Federated"
+        identifiers = [aws_iam_openid_connect_provider.github.arn]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "token.actions.githubusercontent.com:aud"
+        values   = ["sts.amazonaws.com"]
+      }
+      condition {
+        test     = "StringLike"
+        variable = "token.actions.githubusercontent.com:sub"
+        values   = local.ci_pull_request_patterns
+      }
     }
   }
 }
@@ -85,6 +168,13 @@ resource "aws_iam_role" "ci" {
   assume_role_policy   = data.aws_iam_policy_document.trust.json
   max_session_duration = 3600
   tags                 = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = length(local.ci_exact_subjects) > 0 && alltrue([for r in local.ci_subject_regexes : alltrue([for p in local.prod_probe_subjects : !can(regex(r, p))])])
+      error_message = "ci_workflow_subjects needs at least one main or staging entry, and no non-prod subject may match a prod subject in either shape: prod is never reached through the non-prod role (T-0070, T-0074)."
+    }
+  }
 }
 
 resource "aws_iam_role" "ci_prod" {
@@ -317,10 +407,11 @@ data "aws_iam_policy_document" "trust_plan" {
       variable = "token.actions.githubusercontent.com:aud"
       values   = ["sts.amazonaws.com"]
     }
+    # terraform-plan.yml on a pull request; the PR number is the only wildcard (T-0074).
     condition {
-      test     = "StringEquals"
+      test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = [local.plan_subject]
+      values   = [local.plan_subject_pattern]
     }
   }
 }
@@ -335,6 +426,10 @@ resource "aws_iam_role" "plan" {
     precondition {
       condition     = var.plan_role_name != var.role_name && var.plan_role_name != var.prod_role_name
       error_message = "plan_role_name must differ from role_name and prod_role_name: the read-only plan role is its own role (T-0094)."
+    }
+    precondition {
+      condition     = alltrue([for p in local.prod_probe_subjects : !can(regex(local.plan_subject_regex, p))])
+      error_message = "the plan role's subject must match no prod subject (T-0074)."
     }
   }
 }

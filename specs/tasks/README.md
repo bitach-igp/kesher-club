@@ -73,7 +73,7 @@
 | [T-0072](T-0072.md) | SETUP | Decided: first Zuz admin only in the identity provider (documented step); legal documents get no draft state, published only through the console | — | 16 deploy |
 | [T-0062](T-0062.md) | BIL | The app shows the terms at sign-up and re-accept, and links them from settings | — | 16 deploy |
 | [T-0073](T-0073.md) | SETUP | Re-record the committed screenshots after the navy and sky redesign | — | 16 deploy |
-| [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
+| [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy · built (branch `claude/t-0074-oidc-subject`, PR pending) |
 | [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
 | [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
 | [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline · built (branch `claude/t-0077-id-org-probes`, PR pending) |

@@ -4,29 +4,43 @@ variable "github_repository" {
 }
 
 variable "role_name" {
-  description = "The non-prod CI role: main, pull requests and the staging environment. It can never reach a prod role."
+  description = "The non-prod CI role: the workflows in ci_workflow_subjects on main, staging and pull requests. It can never reach a prod role."
   type        = string
   default     = "zuz-github-ci"
 }
 
 variable "prod_role_name" {
-  description = "The prod CI role: assumable only by a job on the prod GitHub environment (subject environment:prod, fixed in the module)."
+  description = "The prod CI role: its trust is the default-shape subject environment:prod, fixed in the module, which no job carries once the subject template is customised (T-0074); T-0078 re-trusts it to the AWS prod pipeline."
   type        = string
   default     = "zuz-github-ci-prod"
 }
 
-variable "allowed_subjects" {
-  description = "Subject suffixes (after repo:owner/repo:) allowed to assume the non-prod role. Exact values, never the prod environment."
-  type        = list(string)
+variable "ci_workflow_subjects" {
+  description = <<-EOT
+    Who may assume the non-prod role (T-0074): each entry names a workflow file in .github/workflows and the context it runs in,
+    `ref:refs/heads/main` (a job without an environment, on main), `environment:<name>` (a job on that GitHub environment, run from main)
+    or `pull_request` (a pull request job without an environment). The module renders each in the customised subject shape. Never prod.
+  EOT
+  type = list(object({
+    workflow = string
+    context  = string
+  }))
   default = [
-    "ref:refs/heads/main",
-    "pull_request",
-    "environment:staging",
+    { workflow = "release.yml", context = "ref:refs/heads/main" },
+    { workflow = "deploy.yml", context = "ref:refs/heads/main" }, # the verify job (no environment)
+    { workflow = "deploy.yml", context = "environment:staging" },
+    { workflow = "deploy-web.yml", context = "environment:staging" },
+    { workflow = "preview.yml", context = "pull_request" },
   ]
 
   validation {
-    condition     = length(var.allowed_subjects) > 0 && alltrue([for s in var.allowed_subjects : !can(regex("[*?]", s)) && !can(regex("(?i)prod", s))])
-    error_message = "allowed_subjects must be exact subjects (no * or ? wildcard) and must not name a prod subject: prod is reached only through the prod role (T-0070)."
+    condition = length(var.ci_workflow_subjects) > 0 && alltrue([
+      for s in var.ci_workflow_subjects :
+      can(regex("^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.ya?ml$", s.workflow)) &&
+      can(regex("^(ref:refs/heads/main|pull_request|environment:[A-Za-z0-9_-]+)$", s.context)) &&
+      !can(regex("(?i)prod", "${s.workflow} ${s.context}"))
+    ])
+    error_message = "ci_workflow_subjects: each workflow is one file name in .github/workflows (no path, no wildcard), each context is ref:refs/heads/main, pull_request or environment:<name>, and none names prod: prod is never reached through the non-prod role (T-0070, T-0074)."
   }
 }
 
@@ -108,7 +122,7 @@ variable "tags" {
 # ---- the plan role (T-0094) ------------------------------------------------------------------------------------------
 
 variable "plan_role_name" {
-  description = "The read-only plan role: assumable only by a pull_request job (subject fixed in the module); reads staging's state and assumes staging's zuz-plan. Must differ from both CI roles."
+  description = "The read-only plan role: assumable only by terraform-plan.yml on a pull request (subject fixed in the module, T-0074); reads staging's state and assumes staging's zuz-plan. Must differ from both CI roles."
   type        = string
   default     = "zuz-github-plan"
 }
