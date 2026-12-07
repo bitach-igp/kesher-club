@@ -550,6 +550,9 @@ module "internal_alb" {
   log_kms_key_arn          = module.kms_logs.key_arn
   deletion_protection      = var.deletion_protection
   rate_limit_per_5_minutes = 100000
+  # T-1133: every request here comes from a console task's address, so a per-IP SSO limit would be shared by all staff: off. The SSO rules
+  # sit on the public ALB, which the browser reaches directly.
+  sso_rate_limits = null
 
   # The trust boundary (T-0069): the API believes the client address the sender forwards, so only the console's tasks may connect, not the VPC
   # (Client VPN users are source-NATed into it and could forge x-forwarded-for).

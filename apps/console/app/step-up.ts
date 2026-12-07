@@ -9,11 +9,11 @@ import { asStaff } from '../src/request.ts';
 import { cookieOptions, secondsUntil, STEP_UP_COOKIE } from '../src/session.ts';
 
 export async function beginStepUp(): Promise<Result<unknown>> {
-  return asStaff(async (api) => (await api.stepUp()).options);
+  return asStaff(async (api) => (await api.stepUp()).options, { forwardIp: true });
 }
 
 export async function finishStepUp(response: unknown): Promise<Result<true>> {
-  const r = await asStaff((api) => api.stepUp(response));
+  const r = await asStaff((api) => api.stepUp(response), { forwardIp: true });
   if (!r.ok) return r;
   if (!r.value.stepUpToken || !r.value.expiresAt) return { ok: false, code: 'UNAUTHENTICATED' };
   (await cookies()).set(STEP_UP_COOKIE, r.value.stepUpToken, cookieOptions(getConfig().CONSOLE_ENVIRONMENT, secondsUntil(r.value.expiresAt, new Date())));

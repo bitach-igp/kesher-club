@@ -13,3 +13,15 @@ Source: the 2026-12-01/02 Crowded calls and [README.md](README.md). Card T-1191,
 
 ## Where the word is allowed
 Code, logs and `docs/` only. The web scan keeps a path allowlist in `apps/web/src/brand-copy.test.ts`; a new use needs a visible edit there.
+
+## Sandbox to production (T-1192, REQ-INS-028)
+Moving the per-diem and card binding from the sandbox to production changes configuration and the recorded approval only. The same adapter
+classes resolve, over one client, and the same contract suites (`memberAccountContract`, `memberCardContract`) pass; no adapter reads which
+environment it is in. What changes: `CROWDED_BINDING=live` (the recorded mode), `CROWDED_BASE_URL` and `CROWDED_API_TOKEN`. A test builds
+both bindings and diffs the resolved graphs. Missing URL, token or `CROWDED_MEMBER_HMAC_KEY` stops the process at boot; there is no fallback.
+
+- The `provider_binding` approval for `live` stays a human step: the env switch only changes the label and logs a warning.
+- UNVERIFIED with Crowded: the production host (not documented; the owner supplies it as `CROWDED_BASE_URL`), how production tokens are
+  issued, and whether the sandbox mirrors production behaviour for the per-diem and card routes (README question 15).
+- Zvi's front end talks to Zuz's API only (the send flow), never to Crowded's hosted pages or login. The hosted bank-application form stays
+  Crowded's (REQ-INS-022) and is the one place the provider's own page shows.

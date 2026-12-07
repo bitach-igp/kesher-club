@@ -12,12 +12,14 @@ import { createHash } from 'node:crypto';
 import { DomainError, guarded, type Metrics } from '@zuz/domain';
 import { OrgIdPError, parseWebhookSignature, webhookTimestampFresh, type NotifyPort, type OrgIdPPort, type ScimEvent } from '@zuz/ports';
 import { AuditService } from '../audit/service.ts';
+import type { IdentityRepository } from '../auth/repository.ts';
 import type { TokenService } from '../auth/tokens.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database, SqlClient } from '../db.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import { simulatorVerifier, type Verified, type WebhookVerifier } from '../webhooks/verify.ts';
 import { getMarker, putMarker } from '../ops/workflow-marker.ts';
+import { ORG_ROLE } from '../admin/institutions.ts';
 import { StaffIdpLinks } from './staff-idp-link.ts';
 import type { InstitutionTeam } from './team.ts';
 
@@ -30,6 +32,8 @@ const PROMISE_MS = 15 * 60_000;
  */
 export const removalKey = (institutionId: string, eventId: string): string => `${institutionId}:${createHash('sha256').update(eventId).digest('hex')}`;
 const SYSTEM = { actorId: '00000000-0000-7000-8000-000000000000', actorRole: 'system' };
+/** The institution roles a session can carry (`org_staff`, `org_finance`, `org_admin`): a bounded finish revokes any session holding one. */
+const ORG_ROLES: ReadonlySet<string> = new Set(Object.values(ORG_ROLE));
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 
 export interface DirectoryOrg {
@@ -61,6 +65,8 @@ export interface StaffDeprovisionDeps {
   links: Pick<StaffIdpLinks, 'find'>;
   team: Pick<InstitutionTeam, 'deactivate' | 'clearOrgRole'>;
   tokens: Pick<TokenService, 'revokeAll'>;
+  /** The session store, for a finish bounded by the removal time (the staff re-drive, T-1117); absent, a bounded finish fails closed. */
+  sessions?: Pick<IdentityRepository, 'listSessions' | 'revokeSession'> | undefined;
   flags: FeatureFlags;
   port: () => OrgIdPPort;
   /** The `org-idp` binding's mode: `sim` takes the simulators' signature header, anything else the adapter's own check. */
@@ -219,19 +225,35 @@ export class StaffDeprovisioner {
   /**
    * After the commit: role, sessions, alert. Idempotent; a throw leaves the event unprocessed so the replay retries it. The check and the
    * role strip are two steps (the role lives in the identity repository, not in SQL): a hire between them is possible only in that
-   * instant, and the new institution's grant (`InstitutionTeam.apply`) writes the role again. Skipped for a party who is active staff anywhere (a stale link must not reach their new job). */
-  async finish(done: Done): Promise<void> {
+   * instant, and the new institution's grant (`InstitutionTeam.apply`) writes the role again. Skipped for a party who is active staff anywhere (a stale link must not reach their new job).
+   * `issuedBefore` (the staff re-drive of an abandoned removal, T-1117) revokes the sessions opened before that instant AND every session,
+   * whenever opened, whose roles carry an institution role (`org_staff`, `org_finance`, `org_admin`; a session keeps the roles it was issued with, so one opened after the removal while the
+   * role strip kept failing still carries it); a later session without one (a member sign-in) survives. Nothing is revoked for a
+   * party who is active staff anywhere. It needs `sessions` and throws before any step without it. Returns the sessions revoked (0 when the
+   * marker says it already ran). */
+  async finish(done: Done, opts: { issuedBefore?: Date | undefined } = {}): Promise<number> {
     // Runs to completion once: the write-once marker ends it, so a replay never revokes a session the person opened AFTER the removal.
     const kind = `deprovision_finished:${removalKey(done.institutionId, done.eventId)}`;
-    if ((await getMarker(this.d.db, kind, done.partyId)) !== undefined) return;
+    if ((await getMarker(this.d.db, kind, done.partyId)) !== undefined) return 0;
+    const sessions = this.d.sessions;
+    if (opts.issuedBefore && !sessions) throw new Error('finish: a bounded finish needs the session store');
     const active = await this.d.db.query('select 1 from org.staff where party_id = $1 and active', [done.partyId]);
+    let revoked = 0;
     if (!active.rowCount) {
       await this.d.team.clearOrgRole(done.partyId);
-      await this.d.tokens.revokeAll(done.partyId, 'idp_deprovision');
+      if (opts.issuedBefore && sessions) {
+        const at = this.d.now().toISOString();
+        for (const s of await sessions.listSessions(done.partyId)) {
+          if (s.revokedAt || (Date.parse(s.createdAt) >= opts.issuedBefore.getTime() && !s.roles.some((r) => ORG_ROLES.has(r)))) continue;
+          await sessions.revokeSession(s.sessionId, 'idp_deprovision', at);
+          revoked += 1;
+        }
+      } else revoked = await this.d.tokens.revokeAll(done.partyId, 'idp_deprovision');
     }
     if (done.adminNone && this.d.alertTo) {
       await this.d.notify.send({ channel: 'email', to: this.d.alertTo, template: 'institution.admin_none', locale: 'en', data: { institutionId: done.institutionId }, category: 'service' }, `deprovision:${done.eventId}:admin-none`);
     }
     await putMarker(this.d.db, { kind, subjectId: done.partyId, value: 'done' });
+    return revoked;
   }
 }

@@ -3,14 +3,17 @@
 // nothing here knows about sockets. Secrets arrive through the config loader (T-0004).
 import { validateOrgIdpConfig } from './institutions/org-idp-config.ts';
 import type { Database } from './db.ts';
-import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market } from '@zuz/ports';
+import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market, DocumentStorePort } from '@zuz/ports';
+import { isMemberCardPort } from '@zuz/ports';
 import { ok, requireIdempotencyKey, requirePrincipal, requireRole, route, type Handler, type HttpRequest } from './http.ts';
 import { authHandlers, bearerMiddleware } from './auth/handlers.ts';
+import { CeremonyRateLimiter } from './auth/rate-limit.ts';
 import { adminHandlers } from './admin/handlers.ts';
 import { fxAdminHandlers } from './fx/admin.ts';
 import { PriceRules, priceRuleHandlers } from './addons/price-rules.ts';
 import { LegalService } from './legal/service.ts';
 import { legalHandlers } from './legal/routes.ts';
+import { CONSENT_GATED_OPERATIONS, withConsentGate } from './legal/gate.ts';
 import { LegalAdmin, legalAdminHandlers } from './legal/admin.ts';
 import { DisplayNameService, displayNameHandlers } from './me/display-name.ts';
 import { FundingDetailsService, fundingDetailsHandlers } from './me/funding-details.ts';
@@ -32,11 +35,14 @@ import { ReferralService, referralHandlers } from './referral/referral.ts';
 import { QualificationService, qualificationHandlers } from './admin/qualification.ts';
 import { RateService } from './fx/rates.ts';
 import { cardHandlers } from './cards/handlers.ts';
+import { perDiemCardHandlers } from './cards/per-diem-card-handlers.ts';
+import { PerDiemCardService, perDiemCardReader } from './cards/per-diem-card.ts';
 import { CardService } from './cards/service.ts';
 import { JitService } from './cards/jit.ts';
 import { PhysicalCardService } from './cards/physical.ts';
 import { detailsTokenProvisioning, ProvisioningService, TOKEN_EVENT_PROVIDER } from './cards/provisioning.ts';
 import { CardSettlementService, cardIssuingProcessor } from './cards/settlement.ts';
+import { CardDisputeService } from './cards/disputes.ts';
 import { fxHandlers } from './fx/handlers.ts';
 import { FxService } from './fx/service.ts';
 import { kycHandlers } from './kyc/handlers.ts';
@@ -87,11 +93,14 @@ import { TransactionService, transactionHandlers } from './wallet/transactions.t
 import { EntitlementService } from './billing/entitlements.ts';
 import { MembershipService, type Membership } from './billing/memberships.ts';
 import { capabilitiesHandler, type FeatureFlags } from './billing/capabilities.ts';
+import { BILLING_WEBHOOK_PROVIDER, billingWebhookVerifier, leaveForBillingJob } from './billing/billing-events.ts';
 import { statusHandler } from './status/handler.ts';
 import { TransferService } from './transfers/service.ts';
 import { AutoReloadService } from './wallet/auto-reload.ts';
 import { ClosureService } from './wallet/closure.ts';
 import { walletHandlers } from './wallet/handlers.ts';
+import { perDiemReportHandlers } from './wallet/per-diem-report-handlers.ts';
+import { PerDiemReportService } from './wallet/per-diem-report.ts';
 import { FUNDING_PROVIDER, LoadService } from './wallet/loads.ts';
 import { AddonOrderService } from './addons/orders.ts';
 import { CreditService } from './addons/credit.ts';
@@ -124,6 +133,19 @@ import { ROUTES, type HandlerTable } from './routes.ts';
 import { randomBytes } from 'node:crypto';
 import { toWire, DomainError, Secret, stdoutMetrics, type Currency } from '@zuz/domain';
 import { createPiiCipher, type PiiCipher } from './crypto/pii.ts';
+import { createBlobSealer, type BlobSealer } from './crypto/blob.ts';
+import { QualificationEvidenceService } from './identity/evidence.ts';
+import { evidenceHandlers } from './identity/evidence-handlers.ts';
+
+/** Stands in when DOCUMENT_KEK is not configured: every use fails, and nothing is sealed under a key that would not survive the process. */
+const unconfiguredSealer: BlobSealer = {
+  sealBlob: () => {
+    throw new Error('DOCUMENT_KEK is not configured');
+  },
+  openBlob: () => {
+    throw new Error('DOCUMENT_KEK is not configured');
+  },
+};
 
 export interface AppOptions {
   db: Database;
@@ -153,8 +175,18 @@ export interface AppOptions {
   requestLinkWebOrigin?: string;
   /** Distinct senders one phone may be texted for in a rolling 7 days (T-1135). Unset: INVITES_PER_PHONE (3). main.ts passes the validated INVITES_PER_PHONE config. */
   invitesPerPhone?: number;
+  /** Calls a minute per source address across registerPasskey, authenticatePasskey and stepUp (T-1229). Unset: 30. main.ts passes the validated AUTH_CEREMONY_RATE_PER_MINUTE config. */
+  authCeremonyRatePerMinute?: number;
   /** The evidence kinds the owner approved for qualification review (T-1103, T-1112). Unset: the shipped list, which is empty, so no decision can be recorded. Tests inject one. */
   qualificationBases?: readonly string[];
+  /**
+   * Sealed qualification evidence copies (T-1216). `documentStore` defaults to the registry's `document-store` port (the simulator today); tests inject one.
+   * `documentKek` is DOCUMENT_KEK (main.ts passes it). With neither it nor `blobSealer` the service refuses to seal or open anything, so a flag turned on
+   * without the key fails loudly instead of sealing under a throwaway key. `blobSealer` is a test seam.
+   */
+  documentStore?: DocumentStorePort;
+  documentKek?: Secret;
+  blobSealer?: BlobSealer;
   /** Per currency, the send amount (minor units) from which `recipientContext` is required while `phase1.recipientContext` is on (T-1105). Unset: always optional. */
   recipientContextThresholds?: Partial<Record<Currency, bigint>>;
   /** The provider's id of Zuz's US collection account, for a book transfer from a platform sub-account (T-0653). */
@@ -216,6 +248,7 @@ function buildServices(o: AppOptions) {
   const flags: FeatureFlags = o.flags ?? new FlagService(o.db, approvals, audit, simulatorFlipGuard(o));
   const referral = new ReferralService({ db: o.db, identity, flags });
   const pii = o.pii ?? createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+  const ceremonyRate = new CeremonyRateLimiter({ repo: identity, index: (v, c) => pii.index(v, c), limitPerMinute: o.authCeremonyRatePerMinute ?? 30 });
   const socialLinks = new SocialLinks({ identity, pii, clock });
   const social = new SocialSignIn({ db: o.db, flags, port: () => o.registry.resolve<FederatedIdPPort>('federated-idp', o.market), identity, tokens, clock, events: passkeys.events });
   const orders = new AddonOrderService(o.db, ledger, accounts, new CreditService(entitlements), o.market);
@@ -269,7 +302,7 @@ function buildServices(o: AppOptions) {
   let deprovision: StaffDeprovisioner | undefined;
   if (o.registry.bindingFor('org-idp', o.market)) {
     deprovision = new StaffDeprovisioner({
-      db: o.db, audit, links: new StaffIdpLinks({ db: o.db, audit }), team, tokens, flags, notify: notifyPort, metrics: stdoutMetrics, now: clock.now,
+      db: o.db, audit, links: new StaffIdpLinks({ db: o.db, audit }), team, tokens, sessions: identity, flags, notify: notifyPort, metrics: stdoutMetrics, now: clock.now,
       port: () => o.registry.resolve<OrgIdPPort>('org-idp', o.market), mode: () => o.registry.bindingFor('org-idp', o.market)?.mode,
       directories: directoryResolver(o.orgIdp?.orgs), institutions: directoryInstitutions(o.orgIdp?.orgs), alertTo: o.orgIdp?.staffAlertEmail,
     });
@@ -291,7 +324,7 @@ function buildServices(o: AppOptions) {
   // receipt; the worker's token-events job sweeps anything left pending within its cycle (REQ-CRD-007).
   // A clearing settles its authorisation's hold (T-0410).
   const settlement = new CardSettlementService(o.db, ledger, accounts);
-  const cardEvents = cardIssuingProcessor({ provisioning, settlement });
+  const cardEvents = cardIssuingProcessor({ provisioning, settlement, disputes: new CardDisputeService(o.db) });
   webhooks.bind(TOKEN_EVENT_PROVIDER, { verifier: ProvisioningService.verifier(o.registry.bindingFor('card-issuing', o.market)?.mode), process: (e) => cardEvents(e, clock.now()).then(() => undefined) });
   // The KYC provider's decisions arrive on /hooks/kyc; the port verifies and parses, the service applies,
   // and a T2 approval issues the virtual card while card.virtual is on (REQ-CRD-001). A processor failure
@@ -325,6 +358,13 @@ function buildServices(o: AppOptions) {
   const fundingDetails = new FundingDetailsService({ db: o.db, pii, identity, audit });
   const recipientProfile = new RecipientProfileService({ db: o.db, pii, flags });
   const qualification = new QualificationService({ db: o.db, pii, flags, audit, profiles: recipientProfile, ...(o.qualificationBases ? { bases: o.qualificationBases } : {}) });
+  const evidence = new QualificationEvidenceService({
+    db: o.db,
+    flags,
+    audit,
+    documents: o.documentStore ?? o.registry.resolve<DocumentStorePort>('document-store', o.market),
+    sealer: o.blobSealer ?? (o.documentKek ? createBlobSealer({ kek: o.documentKek }) : unconfiguredSealer),
+  });
   const recipients = new RecipientLookup({ identity, kyc, names: displayNames });
   const oauthConfig: OAuthConfig = { issuer: o.issuer, resource: o.oauth?.resource ?? `${o.issuer.replace(/\/$/, '')}/mcp`, consentUrl: o.oauth?.consentUrl ?? 'zuz://connect' };
   const cimd = new CimdRegistry(o.db, o.cimd?.resolve ?? (async (host) => (await lookup(host, { all: true })).map((a) => a.address)), o.cimd?.fetch ?? ((url, init) => fetch(url, init)), clock.now);
@@ -355,7 +395,11 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
-  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  // Stripe billing webhooks (T-0794): on a real billing binding only; the verifier answers 404 while billing.stripe is off. Stored, never
+  // applied here: the worker's billing-events job (T-0795) feeds DunningService from the stored rows.
+  const billingMode = o.registry.bindingFor('billing', o.market)?.mode;
+  if (billingMode && billingMode !== 'sim') webhooks.bind(BILLING_WEBHOOK_PROVIDER, { verifier: billingWebhookVerifier(billingPort, flags), process: leaveForBillingJob });
+  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
@@ -374,13 +418,24 @@ export function createApp(o: AppOptions): App {
   const flagStore = s.flags instanceof FlagService ? s.flags : new FlagService(o.db, s.approvals, s.audit, simulatorFlipGuard(o));
   const staffInstitution = async (partyId: string) => (await o.db.query<{ institution_id: string }>('select institution_id from org.staff where party_id = $1 and active', [partyId])).rows[0]?.institution_id;
   const staffOf: StaffOf = async (partyId) => (await o.db.query<{ institution_id: string; role: 'staff' | 'finance' | 'admin' }>('select institution_id, role from org.staff where party_id = $1 and active', [partyId])).rows.map((x) => ({ institutionId: x.institution_id, role: x.role }))[0];
+  const legalService = new LegalService(o.db);
+  // T-1222: the per-diem card binding T-1192 resolves; with none bound the service gets no port and every call is FEATURE_OFF.
+  const cardBinding = o.registry.bindingFor('member-card', o.market);
+  const cardPort: unknown = cardBinding ? o.registry.resolve<unknown>('member-card', o.market) : undefined;
+  const perDiemCardOf = perDiemCardReader(o.db, cardBinding?.provider ?? 'none');
+  const perDiemCard = new PerDiemCardService({ db: o.db, flags: s.flags, port: isMemberCardPort(cardPort) ? cardPort : undefined, provider: cardBinding?.provider ?? 'none', cardOf: perDiemCardOf, identity: s.identity, notify: o.registry.resolve<NotifyPort>('notify', o.market), audit: s.audit });
+  // T-1227: the per-diem account binding; with none bound the service gets no port and every call is FEATURE_OFF.
+  const accountBinding = o.registry.bindingFor('member-account', o.market);
+  const perDiemReport = new PerDiemReportService({ db: o.db, flags: s.flags, port: accountBinding ? o.registry.resolve<unknown>('member-account', o.market) : undefined, provider: accountBinding?.provider ?? 'none', ...(o.clock ? { now: o.clock } : {}) });
   const handlers: HandlerTable = {
-    ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp }),
+    ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp, ceremonyRate: s.ceremonyRate }),
     ...socialHandlers(s.social),
     getCapabilities: capabilitiesHandler({ flags: s.flags, memberships: s.memberships, entitlements: s.entitlements }),
     getStatus: statusHandler({ flags: s.flags, registry: o.registry, market: o.market }),
     ...kycHandlers(s.kyc),
     ...cardHandlers(s.cards, s.jit, s.provisioning, s.stepUp, s.physical),
+    ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),
+    ...perDiemReportHandlers(s.flags, perDiemReport),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
@@ -477,8 +532,9 @@ export function createApp(o: AppOptions): App {
     ...fundingDetailsHandlers(s.fundingDetails),
     ...recipientProfileHandlers(s.recipientProfile),
     ...qualificationHandlers(s.qualification),
+    ...evidenceHandlers({ svc: s.evidence, db: o.db }),
     ...referralHandlers(s.referral),
-    ...legalHandlers(new LegalService(o.db)),
+    ...legalHandlers(legalService),
     ...legalAdminHandlers(new LegalAdmin(o.db, s.approvals, s.audit)),
     ...oauthHandlers({ authorize: s.authorize, cfg: s.oauthConfig, jwks: () => s.tokens.jwks(), flags: s.flags }),
     ...consentHandlers({ consent: s.consent, stepUp: s.stepUp, flags: s.flags }),
@@ -518,6 +574,8 @@ export function createApp(o: AppOptions): App {
     crowdedWebhook: s.crowdedWebhook.handler(),
     ...adminHandlers({ flags: flagStore, approvals: s.approvals, audit: s.audit, registry: o.registry, market: o.market, customers: new CustomerReadModel({ db: o.db, identity: s.identity, ledger: s.ledger, audit: s.audit }), complaints: new ComplaintService(o.db, s.audit), alerts: new AlertService(o.db, s.audit) }),
   };
+  // T-0066: money routes refuse a member with an unaccepted required document, behind legal.consentRequired.
+  withConsentGate(handlers, CONSENT_GATED_OPERATIONS, { flags: s.flags, pending: (partyId, at) => legalService.pending(partyId, at) });
   for (const r of ROUTES) if (!handlers[r.operationId]) handlers[r.operationId] = notYet(r.operationId);
   const staff = staffBearerMiddleware(o.staffJwks && o.staffJwks.length ? new StaffTokenVerifier({ jwks: o.staffJwks, clock: s.clock }) : undefined);
   const member = bearerMiddleware(s.tokens);
