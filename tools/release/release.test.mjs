@@ -227,6 +227,12 @@ test('T-0095: one release per commit at a time, never cancelled, and no commit d
   assert.doesNotMatch(releaseYml(), /^ {2}group: release$/m);
 });
 
+test('T-0095: the image job serialises per resolved commit and image, so a dispatch of `main` and the push run never race to push one tag', () => {
+  const image = yamlBlock(releaseYml(), 'image:', 2).join('\n');
+  const concurrency = yamlBlock(image, 'concurrency:', 4).map((l) => l.trim());
+  assert.deepEqual(concurrency, ['group: release-${{ needs.resolve.outputs.sha }}-${{ matrix.app }}', 'cancel-in-progress: false']);
+});
+
 test('T-0095: the summary still prints the tag and exposes it as a job output', () => {
   const yml = releaseYml();
   assert.match(yamlBlock(yml, 'summary:', 2).join('\n'), /outputs:\n\s+tag: \$\{\{ needs\.resolve\.outputs\.tag \}\}/);

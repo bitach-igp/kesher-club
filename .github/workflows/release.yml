@@ -29,9 +29,10 @@ permissions:
   contents: read
   id-token: write
 
-# One release per commit at a time (T-0095), so two runs for the same commit cannot race to push the same tag. The group is the
-# commit on push and the ref input when dispatched. Not one shared group: a group keeps only its newest pending run, and a burst
-# of merges would then drop the releases of the commits in between. Never cancelled in progress.
+# One release per commit at a time (T-0095). The group is the commit on push and the ref input when dispatched. Not one shared
+# group: a group keeps only its newest pending run, and a burst of merges would then drop the releases of the commits in between.
+# Never cancelled in progress. A dispatch spelled `main` or a short sha lands in another group than the push run for the same
+# commit, so the image job also serialises per resolved commit and image (below): two runs never race to push the same tag.
 concurrency:
   group: release-${{ github.event_name == 'push' && github.sha || inputs.ref }}
   cancel-in-progress: false
@@ -87,6 +88,10 @@ jobs:
     name: ${{ matrix.app }}
     needs: resolve
     runs-on: ubuntu-latest
+    # Per resolved commit and image, however the ref was written: the second run waits, then finds the tag and skips the push.
+    concurrency:
+      group: release-${{ needs.resolve.outputs.sha }}-${{ matrix.app }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:

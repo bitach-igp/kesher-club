@@ -6,7 +6,8 @@ is already on `main`. It pushes them to club-shared's ECR as `sha-<first 12 char
 - **When it runs (T-0095).** On every push to `main`, so every merge, except a push that changes only docs: `specs/**`, `docs/**`,
   `handoff/**`, `review/**` and `*.md` files anywhere. It can still be started by hand for any commit already on `main` (below).
   Runs are grouped per commit (`release-<sha>` on push, `release-<ref input>` when dispatched) and never cancelled, so each merge gets
-  its own release and two runs for the same commit wait for each other instead of racing to push the same tag.
+  its own release. Each image job is also grouped by the resolved commit and image (`release-<full sha>-<app>`), so two runs for the
+  same commit (a push run and a dispatch of `main`, say) wait for each other instead of racing to push the same tag.
 - **Cost.** Every non-docs merge now builds and pushes five images: ECR storage for each tag (immutable, kept), an Amazon Inspector
   scan of each image, and the Actions minutes of the build. A docs-only merge costs nothing.
 - **The tag the API runs.** Staging and prod pass `IMAGE_TAG = var.image_tag` to the api and jit containers, and `GET /v1/status` answers
