@@ -80,7 +80,7 @@
 | [T-0078](T-0078.md) | SETUP | Shared-account roles for the AWS prod pipeline: the prod CI role stops trusting GitHub, and a handoff role may only start the pipeline (split from T-0096; after T-0074, T-0094, T-0096) | — | 17 pipeline |
 | [T-0079](T-0079.md) | SETUP | GitHub side of the release chain: staging deploys and smokes on every release, then hands the tag to the AWS prod pipeline; no prod path left in GitHub (split from T-0096; after T-0078, T-0082, T-0096) | — | 17 pipeline |
 | [T-0080](T-0080.md) | SETUP | Push-to-main audit: an issue for every commit on main that did not arrive through a reviewed pull request (early warning only) (split from T-0098; after T-0098) | — | 17 pipeline |
-| [T-0081](T-0081.md) | SETUP | Prod pipeline root: artifact store, deploy parameters, GitHub read token and the named approvers, each scoped by resource policy (split from T-0096) | — | 17 pipeline |
+| [T-0081](T-0081.md) | SETUP | Prod pipeline root: artifact store, deploy parameters, GitHub read token and the named approvers, each scoped by resource policy (split from T-0096) | — | 17 pipeline · built (branch `claude/t-0081-prod-pipeline-base`, PR pending) |
 | [T-0082](T-0082.md) | SETUP | Prod gate scripts embedded in the pipeline, not read from the release: verify, commit provenance and soak (split from T-0096; after T-0076) | — | 17 pipeline |
 | [T-0083](T-0083.md) | SETUP | Audit every IAM principal in the shared prod account for reach into the prod pipeline (split from T-0096; after T-0085) | — | 17 pipeline |
 | [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline |
@@ -583,4 +583,8 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1179](T-1179.md) | INFRA | Phase 1 builds only the IL market: a `markets` variable (default `["il"]`) in the prod and staging env roots | — | later (built, PR pending) |
 | [T-1180](T-1180.md) | ADMIN | Make `ADMIN_API_URL_US` optional so an IL-only phase 1 does not need a US API | — | later (PR open) |
 | [T-1181](T-1181.md) | OPS | Repo rename to zuzime and model routing for the autopilot (subagent definitions) | — | later (built, PR pending) |
+| [T-1190](T-1190.md) | CRD | Ship-to countries come from the card issuer: a Crowded-issued physical card ships to a US address only | REQ-CRD-010, REQ-CRD-009 | later · SCOPED, build-ready (money-adjacent: independent review) |
+| [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
 | [T-1182](T-1182.md) | OPS | Create the zuz-autopilot GitHub App through the manifest flow (desktop handoff) | — | later (built, PR pending) |
+| [T-1187](T-1187.md) | PAY | DEFERRED, scope marker only: receive direction, full home choice, wallet, card, eSIM and insurance surfaces | REQ-PAY-011 | later · DEFERRED (no build) |
+| [T-1192](T-1192.md) | INS | Bind the Crowded per-diem and card adapters in sandbox mode by config; live is config only | REQ-INS-028, REQ-INS-022, REQ-WAL-002 | later · SCOPED, build-ready after T-1161, T-1169 and T-1191 |
