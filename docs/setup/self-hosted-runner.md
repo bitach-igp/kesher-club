@@ -96,9 +96,20 @@ are affected the same way.
   to another instance's running job; the networks and volumes that appeared during the job; processes the job left running in the
   instance's service cgroup outside the runner's own process tree; the instance's `_work` directory and `HOME`; and anything written
   into `/home/runner` itself (`.gitconfig`, `.aws`, `.cache`, `.npm`, `.docker/config.json`, …). Files containers wrote as root are
-  removed through Docker.
+  removed through a digest-pinned Alpine container that mounts only `/home/runner`.
+- How the hooks stay safe: the instance number comes from the root-owned unit drop-in, found through the kernel's cgroup record of
+  the hook's process, never from the job's environment (a step can set variables through `GITHUB_ENV`); it must be 1 to 99. Nothing
+  is cleaned unless `/home/runner`, the instance directory, its `_work`, its `HOME` and its state directory are real directories with
+  no symlink anywhere on their paths (`realpath` equals the expected path). Deletion is `find -P … -xdev -delete`, which never
+  follows a symlink. `tools/runner/setup.test.mjs` runs the hook against a scratch tree with bad instance values and symlinked
+  directories and checks that nothing is deleted and Docker is never called.
+- Not done, and why: `PrivateTmp=yes` would give each runner its own `/tmp`, but Docker resolves `-v /tmp/…` on the host's `/tmp`,
+  so ci.yml's oasdiff step would mount an empty path; a root cron sweeps runner-owned files older than 12 hours from `/tmp` and
+  `/var/tmp` instead. The snapshot files are owned by the runner user because the hooks run as that user; a tampered snapshot can
+  only make the hook remove fewer things, or containers that neither mount another instance's work dir nor sit on a runner network.
 - `unattended-upgrades` (security updates), sshd with password and keyboard-interactive logins off, `ufw` allowing only SSH inbound,
-  and a nightly 03:17 `docker system prune -af --volumes`.
+  a nightly 04:41 `docker system prune -af --volumes` (clear of the 02:23 loadtest and 03:17 sandbox-contract schedules) and a 04:53
+  sweep of stale runner-owned files in `/tmp` and `/var/tmp`.
 
 The only credential the script leaves on disk is each runner's own registration (`.credentials`). Secrets a moved job reads (the
 sandbox and staging-signing repository secrets) are in that job's process environment while it runs.
@@ -111,7 +122,9 @@ host exactly as persistent as before. The hooks clean the same per-job state wit
 ## Security notes
 
 - **The docker group is root-equivalent.** Any job can run `docker run -v /:/host …` and change anything on the machine, including
-  the runner itself and the hooks. The cleanup hooks remove leftovers and casual implants; they are not a security boundary against
+  the runner itself and the hooks. Even without Docker, the runner's own files (`.env`, `.path`, its binaries in
+  `actions-runner-N/`) belong to the `runner` user, so a job could disable the hooks for later jobs on that instance; this is accepted
+  for the same reason. The cleanup hooks remove leftovers and casual implants; they are not a security boundary against
   a determined pull request. That is why the jobs above stay on GitHub-hosted runners, and why the machine must stay dedicated.
 - **The repository is private, and PR code runs on this machine.** Anyone who can push a branch can run arbitrary commands there.
   Never log in to other services from it, and never put production credentials, cloud keys or personal files on it.

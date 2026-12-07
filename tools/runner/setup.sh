@@ -156,13 +156,56 @@ rm -rf /usr/local/aws-cli /usr/local/bin/aws /usr/local/bin/aws_completer
 log "job hooks"
 install -d -m 0755 "$HOOK_DIR"
 install -d -m 0755 "$STATE_DIR"
+# Shared by both hooks. Nothing here comes from the job's environment (a step can change that through GITHUB_ENV): the unit comes
+# from the kernel's cgroup record of this process, the instance number from that unit's root-owned systemd drop-in.
+cat >"${HOOK_DIR}/lib.sh" <<'HOOK'
+# shellcheck shell=bash disable=SC2034
+# T-1203: helpers for the runner job hooks (sourced, not run; the variables are read by the hooks).
+ZUZ_BASE="/home/runner"
+ZUZ_STATE="/var/lib/zuz-runner"
+ZUZ_UNITS="/etc/systemd/system"
+ZUZ_CGROUP_FILE="/proc/self/cgroup"
+ZUZ_ROOT_UID=0
+
+# Sets ZUZ_UNIT, ZUZ_CG and ZUZ_N, or fails: the unit must look like a runner service and its drop-in must be a root-owned
+# regular file that names an instance number from 1 to 99.
+zuz_instance() {
+  local cg unit conf n
+  cg="$(awk -F: '$1 == "0" { print $3; exit }' "$ZUZ_CGROUP_FILE" 2>/dev/null)"
+  unit="${cg##*/}"
+  [[ "$unit" =~ ^actions\.runner\.[A-Za-z0-9._-]+\.service$ ]] || return 1
+  conf="${ZUZ_UNITS}/${unit}.d/zuz.conf"
+  [ -f "$conf" ] && [ ! -L "$conf" ] && [ "$(stat -c %u -- "$conf")" = "$ZUZ_ROOT_UID" ] || return 1
+  n="$(sed -n 's/^Environment=ZUZ_RUNNER_INSTANCE=//p' "$conf" | head -n 1)"
+  [[ "$n" =~ ^[1-9][0-9]?$ ]] || return 1
+  ZUZ_UNIT="$unit"
+  ZUZ_CG="$cg"
+  ZUZ_N="$n"
+}
+
+# True when the absolute path is a directory, every component of it is a real directory (no symlink anywhere on the way) and
+# its canonical path is the path itself.
+zuz_real_dir() {
+  local p="$1" acc="" part
+  local -a parts
+  [ "$(realpath -e -- "$p" 2>/dev/null)" = "$p" ] || return 1
+  IFS=/ read -ra parts <<<"${p#/}"
+  for part in "${parts[@]}"; do
+    acc="${acc}/${part}"
+    [ -d "$acc" ] && [ ! -L "$acc" ] || return 1
+  done
+}
+HOOK
 cat >"${HOOK_DIR}/job-started.sh" <<'HOOK'
 #!/usr/bin/env bash
 # ACTIONS_RUNNER_HOOK_JOB_STARTED (T-1203): note the containers, networks and volumes that exist before this job, so the
 # job-completed hook removes only what appeared during the job (other instances' running jobs are left alone).
 set -uo pipefail
-n="${ZUZ_RUNNER_INSTANCE:?}"
-state="/var/lib/zuz-runner/${n}"
+# shellcheck source=/dev/null
+. /opt/zuz-runner/lib.sh
+zuz_instance || { echo "job-started hook: cannot tell which runner instance this is; no snapshot" >&2; exit 0; }
+state="${ZUZ_STATE}/${ZUZ_N}"
+zuz_real_dir "$state" || { echo "job-started hook: ${state} is not a plain directory; no snapshot" >&2; exit 0; }
 docker ps -aq --no-trunc >"${state}/containers" 2>/dev/null || :
 docker network ls -q --no-trunc >"${state}/networks" 2>/dev/null || :
 docker volume ls -q >"${state}/volumes" 2>/dev/null || :
@@ -176,14 +219,22 @@ cat >"${HOOK_DIR}/job-completed.sh" <<'HOOK'
 # written into the shared /home/runner. A container that appeared during the job but belongs to another instance's running job
 # (it mounts that instance's work dir, or sits on a runner-made github_network_*) is left alone. This is hygiene against leftovers
 # and casual implants, not a security boundary: the docker group is root-equivalent (docs/setup/self-hosted-runner.md).
+# Safety: the instance comes from the root-owned drop-in, never the job's environment; nothing is touched unless every directory
+# below is a real directory with no symlink on its path; deletion uses `find -P -xdev -delete`, which never follows a symlink.
 set -uo pipefail
-n="${ZUZ_RUNNER_INSTANCE:?}"
-base="/home/runner"
+# shellcheck source=/dev/null
+. /opt/zuz-runner/lib.sh
+zuz_instance || { echo "job-completed hook: cannot tell which runner instance this is; cleaning nothing" >&2; exit 0; }
+n="$ZUZ_N"
+base="$ZUZ_BASE"
 work="${base}/actions-runner-${n}/_work"
 home="${base}/home-${n}"
-state="/var/lib/zuz-runner/${n}"
+state="${ZUZ_STATE}/${n}"
+for d in "$base" "${base}/actions-runner-${n}" "$work" "$home" "$state"; do
+  zuz_real_dir "$d" || { echo "job-completed hook: ${d} is not a plain directory; cleaning nothing" >&2; exit 0; }
+done
 have_snapshot=0
-[ -s "${state}/containers" ] && have_snapshot=1
+[ -f "${state}/containers" ] && [ ! -L "${state}/containers" ] && [ -s "${state}/containers" ] && have_snapshot=1
 
 # Containers.
 for id in $(docker ps -aq --no-trunc 2>/dev/null); do
@@ -209,14 +260,12 @@ if [ "$have_snapshot" -eq 1 ]; then
     grep -qx "$v" "${state}/volumes" || docker volume rm "$v" >/dev/null 2>&1
   done
 fi
-rm -f "${state}/containers" "${state}/networks" "${state}/volumes"
+find -P "$state" -xdev -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null
 
 # Processes in this instance's service cgroup that are not under the runner's own process tree (daemons the job detached).
-unit="${ZUZ_RUNNER_UNIT:-}"
-main=0
-[ -n "$unit" ] && main="$(systemctl show -p MainPID --value "$unit" 2>/dev/null || echo 0)"
-cg="$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)"
-if [ "${main:-0}" -gt 1 ] && [ -n "$cg" ] && [ -r "/sys/fs/cgroup${cg}/cgroup.procs" ]; then
+main="$(systemctl show -p MainPID --value "$ZUZ_UNIT" 2>/dev/null || echo 0)"
+procs="/sys/fs/cgroup${ZUZ_CG}/cgroup.procs"
+if [ "${main:-0}" -gt 1 ] 2>/dev/null && [ -r "$procs" ]; then
   keep=" ${main} "
   frontier="$main"
   while [ -n "$frontier" ]; do
@@ -231,23 +280,29 @@ if [ "${main:-0}" -gt 1 ] && [ -n "$cg" ] && [ -r "/sys/fs/cgroup${cg}/cgroup.pr
   done
   while read -r pid; do
     case "$keep" in *" ${pid} "*) ;; *) kill -9 "$pid" 2>/dev/null ;; esac
-  done <"/sys/fs/cgroup${cg}/cgroup.procs"
+  done <"$procs"
 fi
 
-# Files: the work dir (except _temp, which the runner still uses), the instance's HOME, and the shared home's dotfiles and caches.
-wipe() { find "$1" -mindepth 1 -maxdepth 1 "${@:2}" -exec rm -rf {} + 2>/dev/null; }
-wipe "$work" ! -name _temp
-wipe "$work/_temp"
-wipe "$home"
-wipe "$base" ! -name 'actions-runner-*' ! -name 'home-*'
-# Files a container wrote as root are not the runner user's to delete; remove them through Docker.
-if [ -n "$(find "$work" "$home" -mindepth 1 ! -path "$work/_temp" -print -quit 2>/dev/null)" ]; then
-  docker run --rm -v "${work}:/w" -v "${home}:/h" alpine:3.22 sh -c \
-    'find /w -mindepth 1 -maxdepth 1 ! -name _temp -exec rm -rf {} +; find /w/_temp /h -mindepth 1 -maxdepth 1 -exec rm -rf {} +' \
-    >/dev/null 2>&1
+# Files: the work dir (all but the _temp directory itself, which the runner still uses), the instance's HOME, and every entry of the
+# shared home except the instance directories. `find -P` never follows a symlink and -xdev never leaves the file system.
+find -P "$work" -xdev -mindepth 1 ! -path "${work}/_temp" -delete 2>/dev/null
+find -P "$home" -xdev -mindepth 1 -delete 2>/dev/null
+find -P "$base" -mindepth 1 -maxdepth 1 ! -name 'actions-runner-*' ! -name 'home-*' -print0 2>/dev/null |
+  while IFS= read -r -d '' entry; do find -P "$entry" -xdev -delete 2>/dev/null; done
+# Files a container wrote as root are not the runner user's to delete. Docker removes them, with only the shared home mounted
+# (by its checked real path), so a symlink planted inside can only point into that container's own throwaway file system.
+if [ -n "$(find -P "$work" "$home" -xdev -mindepth 1 ! -path "${work}/_temp" -print -quit 2>/dev/null)" ]; then
+  docker run --rm --network none --mount "type=bind,source=${base},target=/r" \
+    alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -c '
+      case "$1" in [1-9] | [1-9][0-9]) ;; *) exit 0 ;; esac
+      r="/r/actions-runner-$1"; w="$r/_work"; h="/r/home-$1"
+      for p in "$r" "$w" "$h"; do [ -d "$p" ] && [ ! -L "$p" ] || exit 0; done
+      find "$w" -xdev -mindepth 1 ! -path "$w/_temp" -delete
+      find "$h" -xdev -mindepth 1 -delete' zuz-clean "$n" >/dev/null 2>&1
 fi
 exit 0
 HOOK
+chmod 0644 "${HOOK_DIR}/lib.sh"
 chmod 0755 "${HOOK_DIR}/job-started.sh" "${HOOK_DIR}/job-completed.sh"
 
 log "actions/runner v${RUNNER_VERSION}"
@@ -265,6 +320,7 @@ for i in $(seq 1 "$COUNT"); do
   [ "$i" -eq 1 ] && labels="${LABELS},${SERIAL_LABEL}"
   log "instance ${i}: ${name} (${labels})"
   install -d -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0700 "${RUNNER_HOME}/home-${i}"
+  # Owned by the runner user, because the hooks run as that user and write the snapshot there (see the doc for why not root).
   install -d -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0700 "${STATE_DIR}/${i}"
   if [ ! -f "${dir}/.runner" ]; then
     need_token
@@ -285,7 +341,6 @@ for i in $(seq 1 "$COUNT"); do
 [Service]
 Environment=HOME=${RUNNER_HOME}/home-${i}
 Environment=ZUZ_RUNNER_INSTANCE=${i}
-Environment=ZUZ_RUNNER_UNIT=${unit}
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=${HOOK_DIR}/job-started.sh
 Environment=ACTIONS_RUNNER_HOOK_JOB_COMPLETED=${HOOK_DIR}/job-completed.sh
 UNIT
@@ -308,12 +363,14 @@ ufw default allow outgoing >/dev/null
 ufw allow OpenSSH >/dev/null
 ufw --force enable >/dev/null
 
-log "nightly docker prune"
+log "nightly docker prune and /tmp sweep"
 cat >/etc/cron.d/zuz-docker-prune <<'CRON'
-# T-1203: reclaim disk from images, build cache, stopped containers and volumes no running job uses.
+# T-1203 (04:41, clear of the 02:23 loadtest and 03:17 sandbox-contract schedules): reclaim disk from images, build cache, stopped containers and volumes no running job uses.
 SHELL=/bin/sh
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-17 3 * * * root docker system prune -af --volumes >/dev/null 2>&1
+41 4 * * * root docker system prune -af --volumes >/dev/null 2>&1
+# Runner-owned files a job left in the shared /tmp and /var/tmp for more than 12 hours (no symlink is followed).
+53 4 * * * root find -P /tmp /var/tmp -xdev -mindepth 1 -user runner ! -type s -mmin +720 -delete >/dev/null 2>&1
 CRON
 chmod 0644 /etc/cron.d/zuz-docker-prune
 systemctl enable --now cron
