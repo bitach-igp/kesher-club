@@ -18,6 +18,11 @@ output "ci_prod_role_arn" {
   value       = module.oidc.prod_role_arn
 }
 
+output "plan_role_arn" {
+  description = "The read-only plan role (T-0094), assumable only by a pull_request job. Set this as the TF_PLAN_ROLE_ARN repository variable."
+  value       = module.oidc.plan_role_arn
+}
+
 output "ecr_repository_urls" {
   value = { for k, r in aws_ecr_repository.this : k => r.repository_url }
 }

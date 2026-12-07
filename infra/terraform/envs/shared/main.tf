@@ -18,6 +18,8 @@ data "aws_partition" "current" {}
 locals {
   deploy_role_arns = { for k, a in aws_organizations_account.member : k => "arn:${data.aws_partition.current.partition}:iam::${a.id}:role/zuz-deploy" }
   member_ids       = [for a in aws_organizations_account.member : a.id]
+  # T-0094: staging's read-only plan role (created by envs/staging), the only role the plan role may assume.
+  staging_plan_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-plan"
 }
 
 # ---- Organization ------------------------------------------------------------------------------
@@ -308,6 +310,9 @@ module "oidc" {
   state_bucket_arn     = data.aws_s3_bucket.state.arn
   state_lock_table_arn = data.aws_dynamodb_table.lock.arn
   state_kms_key_arn    = data.aws_kms_alias.state.target_key_arn
+
+  # T-0094: the read-only plan role (pull_request only) assumes staging's zuz-plan and reads staging's state.
+  plan_assumable_role_arn = local.staging_plan_role_arn
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------
