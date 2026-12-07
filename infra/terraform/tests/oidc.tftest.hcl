@@ -1,6 +1,8 @@
 # Checks for modules/oidc (T-0070): prod is reachable only from a job on the prod GitHub environment. The prod role's trust
 # policy allows the subject repo:<repository>:environment:prod and no other; the non-prod role (main, pull requests, staging) has
 # no prod subject, no prod deploy role and no prod state object. Applied against a mock provider, so nothing is created.
+# T-0094: the read-only plan role trusts exactly `pull_request`, reads only staging's state (no write, no lock write), may assume only
+# staging's zuz-plan and names nothing of prod; staging's zuz-plan denies every data-reading action (the envs/staging runs at the end).
 
 mock_provider "aws" {
   mock_data "aws_partition" {
@@ -26,6 +28,75 @@ mock_provider "aws" {
       json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
     }
   }
+
+  # For the whole-root plan of envs/staging at the end (ARNs are validated at plan time).
+  mock_resource "aws_acm_certificate" {
+    defaults = { arn = "arn:aws:acm:il-central-1:444444444444:certificate/00000000-0000-0000-0000-000000000000" }
+  }
+  mock_resource "aws_acm_certificate_validation" {
+    defaults = { certificate_arn = "arn:aws:acm:il-central-1:444444444444:certificate/00000000-0000-0000-0000-000000000000" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+}
+
+# envs/staging declares these aliases; the zuz-plan runs below exercise that root, so they are mocked too (unused by the module runs).
+mock_provider "aws" {
+  alias = "dr"
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "ses"
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "dns"
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "il-central-1" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
 }
 
 variables {
@@ -38,6 +109,8 @@ variables {
   state_bucket_arn     = "arn:aws:s3:::tfstate"
   state_lock_table_arn = "arn:aws:dynamodb:us-east-1:111111111111:table/tfstate-lock"
   state_kms_key_arn    = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"
+
+  plan_assumable_role_arn = "arn:aws:iam::222222222222:role/zuz-plan"
 }
 
 run "prod_role_trusts_only_the_prod_environment_subject" {
@@ -357,6 +430,20 @@ run "each_role_carries_its_own_documents" {
     }
   }
 
+  override_data {
+    target = data.aws_iam_policy_document.trust_plan
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"trust-plan\"}"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.plan
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"policy-plan\"}"
+    }
+  }
+
   assert {
     condition     = aws_iam_role.ci_prod.assume_role_policy == data.aws_iam_policy_document.trust_prod.json && aws_iam_role.ci.assume_role_policy == data.aws_iam_policy_document.trust.json
     error_message = "each role carries its own trust policy"
@@ -375,5 +462,405 @@ run "each_role_carries_its_own_documents" {
   assert {
     condition     = aws_iam_role_policy.ci_prod.policy != aws_iam_role_policy.ci.policy
     error_message = "the two permission documents are different"
+  }
+
+  assert {
+    condition     = aws_iam_role.plan.assume_role_policy == data.aws_iam_policy_document.trust_plan.json && aws_iam_role_policy.plan.policy == data.aws_iam_policy_document.plan.json
+    error_message = "the plan role carries its own trust and permissions (T-0094)"
+  }
+}
+
+# ---- the plan role (T-0094) ------------------------------------------------------------------------------------------
+
+run "the_plan_role_trusts_exactly_pull_request" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = toset(one([
+      for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+    ])) == toset(["repo:acme/club:pull_request"])
+    error_message = "the plan role's subject is exactly repo:<repository>:pull_request"
+  }
+
+  assert {
+    condition = alltrue([
+      for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : c.test == "StringEquals"
+    ]) && toset(one(data.aws_iam_policy_document.trust_plan.statement).actions) == toset(["sts:AssumeRoleWithWebIdentity"])
+    error_message = "exact matches only, web-identity assumption only"
+  }
+
+  assert {
+    condition = toset(one([
+      for c in one(data.aws_iam_policy_document.trust_plan.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:aud"
+    ])) == toset(["sts.amazonaws.com"])
+    error_message = "the audience is STS"
+  }
+
+  assert {
+    condition     = aws_iam_role.plan.name == "zuz-github-plan" && aws_iam_role.plan.name != aws_iam_role.ci.name && aws_iam_role.plan.name != aws_iam_role.ci_prod.name
+    error_message = "the plan role is its own role"
+  }
+
+  # Adding the plan role widens no other trust: the CI roles keep exactly their subjects.
+  assert {
+    condition = toset(one([
+      for c in one(data.aws_iam_policy_document.trust.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+      ])) == toset(["repo:acme/club:ref:refs/heads/main", "repo:acme/club:pull_request", "repo:acme/club:environment:staging"]) && toset(one([
+      for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+    ])) == toset(["repo:acme/club:environment:prod"])
+    error_message = "the CI roles' trusts are unchanged by the plan role"
+  }
+}
+
+run "the_plan_role_reads_staging_state_only_and_assumes_staging_zuz_plan_only" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.plan.statement : s.actions
+      ])) == toset([
+      "sts:AssumeRole", "s3:ListBucket", "s3:GetObject", "dynamodb:GetItem", "kms:Decrypt", "route53:GetHostedZone", "route53:ListResourceRecordSets",
+    ])
+    error_message = "the plan role reads and assumes, nothing else: no PutObject, no DeleteObject, no lock-table write, no Encrypt, no record change"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.plan.statement : length(setintersection(toset(s.actions), toset([
+        "s3:PutObject", "s3:DeleteObject", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:UpdateItem", "kms:Encrypt", "kms:GenerateDataKey", "sts:TagSession", "route53:ChangeResourceRecordSets",
+      ]))) == 0
+    ])
+    error_message = "no write action of any kind"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.plan.statement : s.resources if s.sid == "TerraformStateRead"
+    ])) == toset(["arn:aws:s3:::tfstate/envs/staging.tfstate"])
+    error_message = "the plan role reads staging's state object only"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.plan.statement : one([for c in s.condition : c.values if c.variable == "dynamodb:LeadingKeys"]) if s.sid == "TerraformStateDigestRead"
+    ])) == toset(["tfstate/envs/staging.tfstate-md5"])
+    error_message = "the lock table is read for staging's state digest only"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.plan.statement : one([for c in s.condition : c.values if c.variable == "s3:prefix"]) if s.sid == "TerraformStateBucket"
+    ])) == toset(["envs/staging.tfstate*", "env:/*"])
+    error_message = "the plan role lists only staging's state prefix"
+  }
+
+  # ForAllValues passes a request with no prefix at all (an empty set), which would list every key in the bucket, prod's too.
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.plan.statement : [for c in s.condition : c.test if c.variable == "s3:prefix"] if s.sid == "TerraformStateBucket"
+    ])) == toset(["StringLike"])
+    error_message = "the listing condition is a plain StringLike on s3:prefix, so a request without a prefix is refused"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.plan.statement : s.resources if s.sid == "AssumeStagingPlanRole"
+    ])) == toset(["arn:aws:iam::222222222222:role/zuz-plan"])
+    error_message = "the plan role may assume staging's zuz-plan only (not zuz-deploy, nothing in prod's account)"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.plan.statement : [
+        for r in concat(tolist(s.resources), flatten([for c in s.condition : tolist(c.values)])) : !can(regex("(?i)prod|333333333333|zuz-deploy", r))
+      ]
+    ]))
+    error_message = "no prod resource, no prod account and no deploy role anywhere in the plan role's policy"
+  }
+}
+
+run "the_plan_role_cannot_take_the_ci_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    plan_role_name = "zuz-github-ci"
+  }
+
+  expect_failures = [aws_iam_role.plan]
+}
+
+run "the_plan_role_cannot_take_the_prod_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    plan_role_name = "zuz-github-ci-prod"
+  }
+
+  expect_failures = [aws_iam_role.plan]
+}
+
+run "the_plan_role_cannot_assume_a_role_in_prod_s_account" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    plan_assumable_role_arn = "arn:aws:iam::333333333333:role/zuz-plan"
+  }
+
+  expect_failures = [var.plan_assumable_role_arn]
+}
+
+run "the_plan_role_cannot_assume_a_deploy_role" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    plan_assumable_role_arn = "arn:aws:iam::222222222222:role/zuz-deploy"
+  }
+
+  expect_failures = [var.plan_assumable_role_arn]
+}
+
+run "the_plan_role_cannot_read_prod_state" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    plan_state_object_key = "envs/prod.tfstate"
+  }
+
+  expect_failures = [var.plan_state_object_key]
+}
+
+# envs/staging's zuz-plan: trusts the plan role alone, ReadOnlyAccess, and an explicit deny on every data read. Only the plan role's
+# resources are planned (a targeted plan against the mocks: nothing is applied, so nothing needs cleaning up), so the rest of the root
+# needs no stand-ins.
+run "staging_zuz_plan_denies_every_data_read" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    account_id              = "444444444444"
+    shared_account_id       = "111111111111"
+    hosted_zone_id          = "Z0000000000000000000"
+    ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    image_tag               = "abc1234"
+    locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
+    temporal_address        = "temporal.zuz.internal:7233"
+    temporal_namespace      = "zuz"
+    admin_oidc_issuer       = "https://identitycenter.example/oidc"
+    admin_oidc_client_id    = "zuz-admin"
+    admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
+    pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
+    region                  = "il-central-1"
+  }
+
+  plan_options {
+    target = [aws_iam_role.plan, aws_iam_role_policy_attachment.plan_read_only, aws_iam_role_policy.plan_deny]
+  }
+
+  assert {
+    condition     = aws_iam_role.plan.name == "zuz-plan"
+    error_message = "the role the plan role assumes is staging's zuz-plan"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.plan_trust.statement : flatten([for p in s.principals : tolist(p.identifiers)])
+    ])) == toset(["arn:aws:iam::111111111111:role/zuz-github-plan"]) && toset(one(data.aws_iam_policy_document.plan_trust.statement).actions) == toset(["sts:AssumeRole"])
+    error_message = "zuz-plan trusts the shared account's zuz-github-plan alone (not the CI roles)"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.plan_read_only.policy_arn == "arn:aws:iam::aws:policy/ReadOnlyAccess"
+    error_message = "zuz-plan reads configuration through ReadOnlyAccess"
+  }
+
+  assert {
+    condition = length(setsubtract(toset([
+      "secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "kms:Decrypt", "s3:GetObject*", "dynamodb:GetItem",
+      "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:PartiQL*", "logs:GetLogEvents", "logs:FilterLogEvents",
+      "logs:StartQuery", "logs:GetQueryResults", "lambda:GetFunction", "ec2:GetPasswordData", "sqs:ReceiveMessage",
+      "rds:DownloadDBLogFilePortion", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage",
+      "rds:DownloadCompleteDBLogFile", "logs:StartLiveTail", "lambda:GetFunctionConfiguration", "ssm:GetCommandInvocation",
+      "dynamodb:GetRecords", "kinesis:GetRecords", "athena:GetQueryResults", "cognito-identity:GetCredentialsForIdentity",
+      "s3:GetDataAccess", "es:ESHttpGet", "pi:GetDimensionKeyDetails", "lightsail:GetBucketAccessKeys",
+      # Secret material and personal data that ReadOnlyAccess v192 returns through describe/list calls (AdminGet* covers AdminGetUser).
+      "apigateway:GET", "cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminGet*",
+      "cognito-idp:DescribeUserPoolClient", "states:DescribeExecution", "states:GetExecutionHistory",
+      "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeInstanceAttribute", "codebuild:BatchGetProjects",
+      "codebuild:BatchGetBuilds", "glue:GetConnection", "glue:GetConnections", "cloudtrail:LookupEvents",
+      "amplify:GetApp", "amplify:GetBranch", "appsync:ListApiKeys", "batch:DescribeJobDefinitions",
+      "elasticbeanstalk:DescribeConfigurationSettings", "identitystore:DescribeUser", "identitystore:ListUsers",
+      "mobiletargeting:GetEndpoint", "connect:DescribeUser", "ses:GetContact", "ses:ListContacts",
+      ]), toset(one([
+        for s in data.aws_iam_policy_document.plan_deny.statement : s.actions if s.sid == "DenyDataReads"
+    ])))) == 0
+    error_message = "the deny covers the card's list and the other data reads found in ReadOnlyAccess"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.plan_deny.statement : s.effect == "Deny"
+      ]) && toset(one([
+        for s in data.aws_iam_policy_document.plan_deny.statement : s.resources if s.sid == "DenyDataReads"
+    ])) == toset(["*"])
+    error_message = "every statement denies, over every resource"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.plan_deny.statement : s.actions if s.sid == "DenyParameterValues"
+      ])) == toset(["ssm:GetParameter*"]) && toset(one([
+      for s in data.aws_iam_policy_document.plan_deny.statement : s.not_resources if s.sid == "DenyParameterValues"
+      ])) == toset([
+      "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/deployed-image-tag",
+      "arn:aws:ssm:il-central-1:444444444444:parameter/zuz/staging/preview/*",
+    ])
+    error_message = "parameter values are denied except the deployed image tag and the preview exports this root manages"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy.plan_deny.role == "zuz-plan" && aws_iam_role_policy_attachment.plan_read_only.role == "zuz-plan"
+    error_message = "the deny and ReadOnlyAccess are attached to zuz-plan"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy.plan_deny.policy == data.aws_iam_policy_document.plan_deny.json && aws_iam_role.plan.assume_role_policy == data.aws_iam_policy_document.plan_trust.json
+    error_message = "zuz-plan carries the deny document and the trust document above"
+  }
+}
+
+# The whole-root plan of envs/staging below needs the database's security group and the alarms module's outputs, which a mocked
+# plan cannot know; the oidc module runs have no such modules, so these overrides do not touch them.
+override_module {
+  target = module.rds
+  outputs = {
+    address                = "zuz.cluster-0000.il-central-1.rds.amazonaws.com"
+    port                   = 5432
+    database_name          = "club"
+    security_group_id      = "sg-0000000000000000d"
+    instance_arn           = "arn:aws:rds:il-central-1:444444444444:db:zuz"
+    instance_identifier    = "zuz"
+    master_user_secret_arn = "arn:aws:secretsmanager:il-central-1:444444444444:secret:rds-master-AbCdEf"
+    replica_address        = null
+  }
+}
+
+override_module {
+  target = module.alarms
+  outputs = {
+    pages_topic_arn    = "arn:aws:sns:il-central-1:444444444444:zuz-pages"
+    tickets_topic_arn  = "arn:aws:sns:il-central-1:444444444444:zuz-tickets"
+    kms_key_arn        = "arn:aws:kms:il-central-1:444444444444:key/00000000-0000-0000-0000-000000000000"
+    dashboard_names    = ["zuz-money-path", "zuz-infrastructure"]
+    alarm_descriptions = []
+  }
+}
+
+# The refresh reads the task definitions (ecs:DescribeTaskDefinition stays allowed on zuz-plan), so a pull request could print every
+# container's plain environment. That is safe only while no environment value comes from a sensitive input: secrets reach tasks as
+# Secrets Manager references. A mocked whole-root plan of envs/staging checks every service's environment and the preview db tool.
+run "staging_certificate_for_the_environment_check" {
+  command = apply
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    account_id              = "444444444444"
+    shared_account_id       = "111111111111"
+    hosted_zone_id          = "Z0000000000000000000"
+    ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    image_tag               = "abc1234"
+    locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
+    temporal_address        = "temporal.zuz.internal:7233"
+    temporal_namespace      = "zuz"
+    admin_oidc_issuer       = "https://identitycenter.example/oidc"
+    admin_oidc_client_id    = "zuz-admin"
+    admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
+    pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
+    region                  = "il-central-1"
+  }
+
+  plan_options {
+    target = [aws_acm_certificate.this]
+  }
+}
+
+run "staging_container_environment_holds_no_sensitive_value" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  variables {
+    account_id              = "444444444444"
+    shared_account_id       = "111111111111"
+    hosted_zone_id          = "Z0000000000000000000"
+    ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    image_tag               = "abc1234"
+    locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
+    temporal_address        = "temporal.zuz.internal:7233"
+    temporal_namespace      = "zuz"
+    admin_oidc_issuer       = "https://identitycenter.example/oidc"
+    admin_oidc_client_id    = "zuz-admin"
+    admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
+    pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
+    region                  = "il-central-1"
+    markets                 = ["il", "us"]
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for m in concat(values(module.api), values(module.jit), values(module.worker), [module.admin, module.console]) : [
+        for k, v in m.environment : !issensitive(v)
+      ]
+    ]))
+    error_message = "no container environment value of a staging service comes from a sensitive input (secrets go in `secrets`, as ARNs)"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for m in concat(values(module.api), values(module.jit), values(module.worker), [module.admin, module.console]) : [
+        for k, v in m.environment : !can(regex("(?i)(password|passwd|secret|private_key|api_key|client_secret)$", k))
+      ]
+    ]))
+    error_message = "no container environment variable is named like a secret"
+  }
+
+  assert {
+    condition     = !issensitive(aws_ecs_task_definition.db_tool.container_definitions)
+    error_message = "the preview db tool's container definition holds no sensitive value"
   }
 }
