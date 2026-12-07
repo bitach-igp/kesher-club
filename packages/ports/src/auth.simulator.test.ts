@@ -67,6 +67,33 @@ describe('AuthSimulator and WebAuthn JSON responses (T-1210)', () => {
     expect(await sim.verifyAuthentication(authOptions, body as PasskeyAuthenticationResponse, stored)).toMatchObject({ verified: false });
   });
 
+  it('a well-formed registration with a bad publicKey is BAD_SIGNATURE, not a DOMException', async () => {
+    const sim = new AuthSimulator();
+    const options = await sim.registrationOptions({ id: 'u', name: 'n' });
+    const response = { ...(await new SimPasskeyDevice().register(options)), publicKey: 'AAAA' };
+    await expect(sim.verifyRegistration(options, response)).rejects.toMatchObject({ name: 'AuthError', code: 'BAD_SIGNATURE' });
+  });
+
+  it('an assertion against a stored credential with a bad publicKey is { verified: false }', async () => {
+    const sim = new AuthSimulator();
+    const device = new SimPasskeyDevice();
+    const options = await sim.registrationOptions({ id: 'u', name: 'n' });
+    const stored = await sim.verifyRegistration(options, await device.register(options));
+    const authOptions = await sim.authenticationOptions([stored]);
+    expect(await sim.verifyAuthentication(authOptions, await device.authenticate(authOptions), { ...stored, publicKey: 'AAAA' })).toMatchObject({ verified: false });
+  });
+
+  it('the counter that counts is the signed one: an unsigned counter field cannot lift a replay', async () => {
+    const sim = new AuthSimulator();
+    const device = new SimPasskeyDevice();
+    const options = await sim.registrationOptions({ id: 'u', name: 'n' });
+    const stored = await sim.verifyRegistration(options, await device.register(options));
+    const authOptions = await sim.authenticationOptions([stored]);
+    const assertion = await device.authenticate(authOptions);
+    const result = await sim.verifyAuthentication(authOptions, { ...assertion, counter: 999_999 }, { ...stored, counter: 5 });
+    expect(result).toMatchObject({ verified: false, reason: 'counter replay' });
+  });
+
   it('a clientDataJSON that is not JSON is a CHALLENGE_MISMATCH, not a SyntaxError', async () => {
     const sim = new AuthSimulator();
     const device = new SimPasskeyDevice();

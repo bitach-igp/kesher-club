@@ -141,8 +141,24 @@ export function passkeyContract(name: string, make: () => AuthPort, opts: Passke
       const result = await port.verifyAuthentication(authOptions, assertion, stored);
       expect(result.verified).toBe(true);
       if (!result.verified) return;
+      expect(result.newCounter).toBeGreaterThan(stored.counter);
       // A replay of the same assertion (same challenge, same counter) must fail.
       const replay = await port.verifyAuthentication(authOptions, assertion, { ...stored, counter: result.newCounter });
+      expect(replay.verified).toBe(false);
+    });
+
+    it('refuses a fresh, validly signed assertion whose counter does not exceed the stored one', async () => {
+      const port = make();
+      const authenticator = device();
+      const regOptions = await port.registrationOptions({ id: 'u_6', name: 'dani' });
+      const stored = await port.verifyRegistration(regOptions, await authenticator.register(regOptions));
+      const firstOptions = await port.authenticationOptions([stored]);
+      const result = await port.verifyAuthentication(firstOptions, await authenticator.authenticate(firstOptions), stored);
+      expect(result.verified).toBe(true);
+      if (!result.verified) return;
+      const freshOptions = await port.authenticationOptions([stored]);
+      const second = await authenticator.authenticate(freshOptions);
+      const replay = await port.verifyAuthentication(freshOptions, second, { ...stored, counter: result.newCounter + 1000 });
       expect(replay.verified).toBe(false);
     });
 

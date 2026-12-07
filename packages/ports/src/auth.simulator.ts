@@ -108,8 +108,13 @@ export class AuthSimulator implements AuthPort {
     // The simulator speaks only its own form; a WebAuthn JSON (or any other) body is refused, never parsed.
     if (!isSimulatorRegistration(response)) throw new AuthError('BAD_SIGNATURE', 'Registration response is not in the simulator form');
     this.consumeChallenge(options.challenge, response.clientDataJSON);
-    const key = await importKey(response.publicKey);
-    const ok = await crypto.subtle.verify(SIGN, key, fromB64u(response.attestation), utf8(options.challenge));
+    let ok: boolean;
+    try {
+      const key = await importKey(response.publicKey);
+      ok = await crypto.subtle.verify(SIGN, key, fromB64u(response.attestation), utf8(options.challenge));
+    } catch {
+      ok = false;
+    }
     if (!ok) throw new AuthError('BAD_SIGNATURE', 'Attestation signature invalid');
     return {
       credentialId: response.credentialId,
@@ -143,13 +148,18 @@ export class AuthSimulator implements AuthPort {
     } catch (e) {
       return { verified: false, reason: (e as Error).message };
     }
-    if (response.counter <= stored.counter && !(response.counter === 0 && stored.counter === 0)) {
-      return { verified: false, reason: 'counter replay' };
+    try {
+      const key = await importKey(stored.publicKey);
+      const signed = new Uint8Array([...fromB64u(response.authenticatorData), ...utf8(response.clientDataJSON)]);
+      if (!(await crypto.subtle.verify(SIGN, key, fromB64u(response.signature), signed))) return { verified: false, reason: 'bad signature' };
+    } catch {
+      return { verified: false, reason: 'bad signature' };
     }
-    const key = await importKey(stored.publicKey);
-    const signed = new Uint8Array([...fromB64u(response.authenticatorData), ...utf8(response.clientDataJSON)]);
-    const ok = await crypto.subtle.verify(SIGN, key, fromB64u(response.signature), signed);
-    return ok ? { verified: true, newCounter: response.counter } : { verified: false, reason: 'bad signature' };
+    // The counter that counts is the one inside the signed authenticatorData (`rpId|uv|N`), never the unsigned field.
+    const signedCounter = Number(Buffer.from(response.authenticatorData, 'base64url').toString('utf8').split('|')[2]);
+    if (!Number.isSafeInteger(signedCounter) || signedCounter < 0) return { verified: false, reason: 'authenticatorData has no counter' };
+    if (signedCounter <= stored.counter && !(signedCounter === 0 && stored.counter === 0)) return { verified: false, reason: 'counter replay' };
+    return { verified: true, newCounter: signedCounter };
   }
 
   private newChallenge(): string {
