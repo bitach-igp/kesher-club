@@ -17,6 +17,13 @@ mock_provider "aws" {
     }
   }
 
+  # Its issuing role, with the path IAM Identity Center gives SSO roles.
+  mock_data "aws_iam_session_context" {
+    defaults = {
+      issuer_arn = "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0123456789abcdef"
+    }
+  }
+
   mock_data "aws_iam_policy_document" {
     defaults = {
       json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
@@ -476,8 +483,8 @@ run "planner_outside_the_pattern_is_allowed" {
   }
 
   assert {
-    condition     = local.caller_principal_arn == "arn:aws:iam::111111111111:role/AWSReservedSSO_AdministratorAccess_0123456789abcdef"
-    error_message = "an assumed-role session is checked as its role ARN"
+    condition     = local.caller_principal_arn == "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0123456789abcdef"
+    error_message = "the caller is checked as its issuing role ARN, path included"
   }
 
   assert {
@@ -498,6 +505,13 @@ run "planner_iam_user_named_zuz_is_not_a_role" {
     values = {
       account_id = "111111111111"
       arn        = "arn:aws:iam::111111111111:user/zuz-admin"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = {
+      issuer_arn = "arn:aws:iam::111111111111:user/zuz-admin"
     }
   }
 
@@ -522,6 +536,13 @@ run "planner_matching_the_pattern_refused" {
     }
   }
 
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = {
+      issuer_arn = "arn:aws:iam::111111111111:role/zuz-github-ci"
+    }
+  }
+
   expect_failures = [data.aws_iam_policy_document.repository]
 }
 
@@ -537,6 +558,13 @@ run "planner_new_zuz_role_refused" {
     values = {
       account_id = "111111111111"
       arn        = "arn:aws:sts::111111111111:assumed-role/zuz-terraform-apply/session"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = {
+      issuer_arn = "arn:aws:iam::111111111111:role/zuz-terraform-apply"
     }
   }
 
@@ -583,4 +611,57 @@ run "pull_accounts_without_patterns_refused" {
   }
 
   expect_failures = [var.release_pull_principal_patterns]
+}
+
+run "planner_zuz_role_under_a_path_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = {
+      account_id = "111111111111"
+      arn        = "arn:aws:sts::111111111111:assumed-role/zuz-apply/session"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = {
+      issuer_arn = "arn:aws:iam::111111111111:role/zuz-ops/zuz-apply"
+    }
+  }
+
+  expect_failures = [data.aws_iam_policy_document.repository]
+}
+
+run "planner_role_path_is_matched_as_aws_principal_arn" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = {
+      account_id = "111111111111"
+      arn        = "arn:aws:sts::111111111111:assumed-role/zuz-apply/session"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = {
+      issuer_arn = "arn:aws:iam::111111111111:role/ops/zuz-apply"
+    }
+  }
+
+  assert {
+    condition     = local.caller_principal_arn == "arn:aws:iam::111111111111:role/ops/zuz-apply" && !local.caller_matches_denied_pattern
+    error_message = "the check uses the role ARN with its path, exactly as ArnLike on aws:PrincipalArn sees it (role/ops/zuz-apply is not role/zuz-*)"
+  }
 }

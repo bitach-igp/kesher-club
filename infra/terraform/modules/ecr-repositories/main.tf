@@ -18,9 +18,9 @@
 # RULE: the identity that applies the root calling this module (an administrator user or role, or a future apply role) must NEVER be
 # named zuz-* (more exactly: must never match var.denied_admin_principal_pattern), or it locks itself out of the repositories it
 # manages and only the account root could repair them. The admin Deny is a pattern, not a blanket deny of all but one principal, for
-# that reason. A precondition enforces the rule at plan time: the caller (aws_caller_identity, an assumed-role session turned into its
-# role ARN) must not match the pattern. An assumed-role ARN carries no role path, so the check sees role/<name>, not role/<path>/<name>;
-# keep the pattern path-free (role/zuz-*) and the applier's role path-free too. Account administrators and the break-glass role can still change a repository policy (out of scope).
+# that reason. A precondition enforces the rule at plan time: the caller's issuing role ARN (aws_iam_session_context of
+# aws_caller_identity, the role ARN with its path, as aws:PrincipalArn carries it) must not match the pattern. Account administrators
+# and the break-glass role can still change a repository policy (out of scope).
 #
 # Registry-level actions (replication configuration, pull-through cache rules, the registry policy) are outside any repository policy:
 # no zuz-* role may ever be granted them (T-0086), since a replication or pull-through rule could feed images in around the push Deny.
@@ -35,6 +35,11 @@
 data "aws_partition" "current" {}
 
 data "aws_caller_identity" "current" {}
+
+# The IAM role (with its path) behind the caller's session; for a caller that is not an assumed role, the caller's own ARN.
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
 
 locals {
   partition = data.aws_partition.current.partition
@@ -78,14 +83,8 @@ locals {
   release_pushers_outside_pattern = [for arn in var.release_pusher_role_arns : arn if !can(regex(local.denied_admin_regex, arn))]
   preview_pushers_outside_pattern = [for arn in var.preview_pusher_role_arns : arn if !can(regex(local.denied_admin_regex, arn))]
 
-  # The identity planning this module, as the ARN aws:PrincipalArn would carry: an STS assumed-role session becomes its IAM role ARN
-  # (arn:<p>:sts::<acct>:assumed-role/<name>/<session> to arn:<p>:iam::<acct>:role/<name>); any other ARN (a user) is kept.
-  caller_arn = data.aws_caller_identity.current.arn
-  caller_principal_arn = (
-    can(regex("^arn:[^:]+:sts::[0-9]{12}:assumed-role/[^/]+/", local.caller_arn))
-    ? replace(local.caller_arn, "/^arn:([^:]+):sts::([0-9]{12}):assumed-role/([^/]+)/.*$/", "arn:$1:iam::$2:role/$3")
-    : local.caller_arn
-  )
+  # The identity planning this module, as the ARN aws:PrincipalArn would carry: the issuing role ARN, path included.
+  caller_principal_arn          = data.aws_iam_session_context.current.issuer_arn
   caller_matches_denied_pattern = can(regex(local.denied_admin_regex, local.caller_principal_arn))
 
   sets = {
