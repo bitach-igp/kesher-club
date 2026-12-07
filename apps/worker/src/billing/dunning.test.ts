@@ -1,11 +1,13 @@
 // T-0303: dunning, pause/resume, and the 10-month term. Driven by BillingPort webhooks
 // (invoice.payment_failed / invoice.paid) with retries at days 3, 5, 7 then pause; resume after a
 // successful payment; the term ends after 10 monthly invoices (cancel at period end).
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { money, uuidv7 } from '@zuz/domain';
 import { BillingSimulator, NotifySimulator } from '@zuz/ports';
 import { MembershipService } from '@zuz/api/billing/memberships';
 import { PlanService } from '@zuz/api/billing/plans';
+import { InboundEventStore } from '@zuz/api/webhooks/store';
 import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { DUNNING_SCHEDULE_DAYS, DunningService, termEnd } from './dunning.ts';
 
@@ -23,7 +25,7 @@ beforeAll(async () => {
   billing = new BillingSimulator();
   notify = new NotifySimulator();
   memberships = new MembershipService(db, plans, billing);
-  dunning = new DunningService(db, memberships, billing, notify);
+  dunning = new DunningService(db, memberships, billing, notify, async (p) => ({ channel: 'email', to: `${p}@funders.test` }));
   await plans.ensurePlan('club', 'Club');
   await plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
 }, 60_000);
@@ -104,5 +106,51 @@ describe('dunning', () => {
     await dunning.onBillingEvent(e, t0);
     await dunning.onBillingEvent(e, t0);
     expect((await memberships.get(m.id))!.dunningAttempts).toBe(1);
+  });
+
+  it('its dedupe markers are processed records: never a pending webhook, never webhook lag', async () => {
+    const { sub } = await activeMembership();
+    const hook = failed(sub, 1);
+    await dunning.onBillingEvent(await billing.parseWebhook(hook.headers, hook.rawBody), t0);
+    const store = new InboundEventStore(db, 'IL');
+    expect(await store.pending(100, 'stripe')).toEqual([]);
+    expect(await store.lagMs(new Date(t0.getTime() + 3_600_000))).toBe(0);
+  });
+
+  it('a replayed event id leaves one marker and one attempt', async () => {
+    const { m, sub } = await activeMembership();
+    const hook = failed(sub, 1);
+    const e = await billing.parseWebhook(hook.headers, hook.rawBody);
+    await dunning.onBillingEvent(e, t0);
+    const sent = notify.sent.length;
+    await dunning.onBillingEvent(e, t0);
+    expect((await memberships.get(m.id))!.dunningAttempts).toBe(1);
+    expect(notify.sent.length).toBe(sent);
+    expect((await db.query(`select 1 from ops.inbound_event where event_id = $1`, [`dunning:${e.eventId}`])).rowCount).toBe(1);
+    expect(await new InboundEventStore(db, 'IL').pending(100, 'stripe')).toEqual([]);
+  });
+
+  it('notices go to the funder by party lookup, not a placeholder address; no contact means no send', async () => {
+    const { m, sub } = await activeMembership();
+    const hook = failed(sub, 1);
+    await dunning.onBillingEvent(await billing.parseWebhook(hook.headers, hook.rawBody), t0);
+    expect(notify.sent.at(-1)).toMatchObject({ channel: 'email', to: `${m.funderPartyId}@funders.test`, template: 'billing.payment_failed' });
+    const silent = new NotifySimulator();
+    const none = new DunningService(db, memberships, billing, silent, async () => undefined);
+    const h2 = failed(sub, 2);
+    await none.onBillingEvent(await billing.parseWebhook(h2.headers, h2.rawBody), t0);
+    expect(silent.sent).toEqual([]);
+    expect(readFileSync(new URL('./dunning.ts', import.meta.url), 'utf8')).not.toContain('members.zuz.example');
+  });
+
+  it('the third failure pauses the vendor with key dunning-pause:{id}:3', async () => {
+    const { m, sub } = await activeMembership();
+    const pause = vi.spyOn(billing, 'pause');
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const hook = failed(sub, attempt);
+      await dunning.onBillingEvent(await billing.parseWebhook(hook.headers, hook.rawBody), t0);
+    }
+    expect(pause).toHaveBeenCalledWith(sub, `dunning-pause:${m.id}:3`);
+    pause.mockRestore();
   });
 });
