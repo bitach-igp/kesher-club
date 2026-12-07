@@ -91,7 +91,7 @@
 | [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline |
 | [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline |
 | [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
-| [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline |
+| [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline · built (branch `claude/t-0097-card-graph`) |
 | [T-0098](T-0098.md) | SETUP | Autopilot v2: review verdict posted as a status record, procedural REST merge gate, three lanes, per-card logs, a bot identity (after T-0091..T-0097, T-0078, T-0079) | — | 17 pipeline |
 | [T-0099](T-0099.md) | SETUP | Port the ledger, billing and addons probes of the desktop handoff results into the real-Postgres suite (split from T-0092; after T-0092) | — | 17 pipeline |
 | [T-0110](T-0110.md) | AUTH | OTP start/verify + passkey register | REQ-AUTH-001 | 1 |
