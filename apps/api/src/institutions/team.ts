@@ -150,6 +150,11 @@ export class InstitutionTeam {
     if (!inv.party_id && new Date(inv.expires_at).getTime() <= now.getTime()) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This invite has expired; ask for a new one');
     const elsewhere = await db.query<{ institution_id: string }>('select institution_id from org.staff where party_id = $1 and active', [partyId]);
     if (elsewhere.rows[0] && elsewhere.rows[0].institution_id !== inv.institution_id) throw new DomainError('IDEMPOTENCY_CONFLICT', 'Already staff of another institution');
+    // A replay by the party this invite was accepted by heals a member; it never revives one who was removed since (their row is inactive).
+    if (inv.party_id) {
+      const removed = await db.query('select 1 from org.staff where party_id = $1 and institution_id = $2 and not active', [partyId, inv.institution_id]);
+      if (removed.rowCount) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This invite was already accepted');
+    }
     if (!inv.party_id) {
       const claimed = await db.query('insert into org.staff_invite_acceptance (invite_id, party_id, accepted_at) values ($1, $2, $3) on conflict do nothing', [inv.id, partyId, now]);
       // A concurrent acceptance committed between the read and the insert: it wins, and only its own party may carry on.
@@ -255,12 +260,18 @@ export class InstitutionTeam {
   }
 
   /**
-   * Reconciles the token role from the active staff row (T-1128): the SSO exchange calls it so a member whose post-commit `settle` failed
+   * Reconciles the token role from the active staff row (T-1128), and says whether the member is still active afterwards (false: nothing was granted): the SSO exchange calls it so a member whose post-commit `settle` failed
    * is whole at the next sign-in. Writes only when the stored role differs, and never for a party with no active staff row.
    */
-  async healRole(partyId: string): Promise<void> {
+  async healRole(partyId: string): Promise<boolean> {
     const r = await this.d.db.query<{ role: StaffRole }>('select role from org.staff where party_id = $1 and active', [partyId]);
-    if (r.rows[0]) await this.ensureOrgRole(partyId, r.rows[0].role);
+    if (!r.rows[0]) return false;
+    await this.ensureOrgRole(partyId, r.rows[0].role);
+    // A removal (deactivate, then clearOrgRole) can land between the read and the write above, and the write would then outlive it:
+    // look again, and take the role back out if the row is no longer active. The caller must not treat that member as healed.
+    if ((await this.d.db.query('select 1 from org.staff where party_id = $1 and active', [partyId])).rowCount) return true;
+    await this.clearOrgRole(partyId);
+    return false;
   }
 
   private async ensureOrgRole(partyId: string, role: StaffRole): Promise<void> {

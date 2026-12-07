@@ -1067,6 +1067,46 @@ describe('invite path: accept and link are one transaction, the subject is check
       expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
     });
 
+    it('a removal that lands between the heal\'s read and its write is not undone: no org role in the token, the exchange is refused, the role is cleared', async () => {
+      const h = await halfState('staff', 'idp-t1128-race');
+      const r = await signIn(OHR, idp('idp-t1128-race'));
+      const real = app.services.identity.setUserRoles.bind(app.services.identity);
+      let armed = true;
+      app.services.identity.setUserRoles = async (p, roles) => {
+        if (armed) {
+          armed = false;
+          await app.services.team.deactivate(OHR, h.party);
+          await app.services.team.clearOrgRole(h.party);
+        }
+        return real(p, roles);
+      };
+      try {
+        expect((await ex(r.f.slice(5), r.p.verifier)).status).toBe(401);
+      } finally {
+        app.services.identity.setUserRoles = real;
+      }
+      expect((await app.services.identity.findUser(h.party))?.roles.filter((x) => x.startsWith('org_'))).toEqual([]);
+    });
+
+    it('a replay of the accept by a removed member is refused, from the id and from the public token route, and the row stays inactive', async () => {
+      const h = await halfState('staff', 'idp-t1128-removed');
+      await app.services.team.deactivate(OHR, h.party);
+      await app.services.team.clearOrgRole(h.party);
+      await expect(app.services.team.acceptById(await inviteId(h.token), h.party, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      await expect(app.services.team.accept(h.token, h.party, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      expect((await db.query<{ active: boolean }>('select active from org.staff where party_id = $1', [h.party])).rows).toEqual([{ active: false }]);
+      expect((await app.services.identity.findUser(h.party))?.roles).not.toContain('org_staff');
+    });
+
+    it('a second link start still answers 409 for a linked account, before and after the sign-in heals the role', async () => {
+      const h = await halfState('staff', 'idp-t1128-409');
+      expect((await linkIn(h.name, OHR)).status).toBe(409);
+      const r = await signIn(OHR, idp('idp-t1128-409'));
+      expect((await ex(r.f.slice(5), r.p.verifier)).status).toBe(200);
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+      expect((await linkIn(h.name, OHR)).status).toBe(409);
+    });
+
     it('a healthy sign-in writes no role, and a removed member is not healed back in', async () => {
       const party = await staffer('t1128-ok', OHR, 'staff', 'idp-t1128-ok');
       const writes: string[][] = [];

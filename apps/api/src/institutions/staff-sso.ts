@@ -315,7 +315,7 @@ export class StaffSso {
     if (!live || !found || found.status === 'closed') throw fail('exchange_stale');
     // T-1128: a link accepted through an invite whose post-commit settle failed has a staff row and no token role; the role is reconciled from the
     // staff row before the token is issued, so the next sign-in is whole. A failure here fails the exchange and the code is not consumed.
-    await this.d.team.healRole(rec.party);
+    if (!(await this.d.team.healRole(rec.party))) throw fail('exchange_stale');
     const user = (await this.d.identity.findUser(rec.party)) ?? found;
     for (let g = 0; g < MAX_GENERATIONS; g += 1) {
       if (!(await putMarker(this.d.db, { kind: 'sso_code_used', subjectId: row.subject_id, seq: g, value: 'used' }))) {
