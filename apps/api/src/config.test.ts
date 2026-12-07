@@ -5,7 +5,7 @@ import { ConfigError, Secret } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SimulatorHost } from '@zuz/simulators';
-import { assertAuthNotSimulated, assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
+import { assertAuthNotSimulated, assertDocumentKek, assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, authPasskeyConfig, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
 
 const SIGNING_JWK = '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"super-secret-d"}';
 const DATA_KEY = randomBytes(32).toString('base64');
@@ -49,6 +49,17 @@ describe('API and worker config (T-0020)', () => {
     for (const bad of ['*', 'https://*.example.com', 'http://app.example.com', 'https://app.example.com/', 'https://app.example.com/x', 'https://u:p@app.example.com', 'app.example.com']) {
       expect(thrown(() => loadApiConfig({ ...env, REQUEST_LINK_WEB_ORIGIN: bad })).invalid.join(' '), bad).toContain('REQUEST_LINK_WEB_ORIGIN');
     }
+  });
+
+  it('AUTH_CEREMONY_RATE_PER_MINUTE (T-1229) defaults to 30 and accepts whole numbers from 5 to 10000', () => {
+    expect(loadApiConfig(env).AUTH_CEREMONY_RATE_PER_MINUTE).toBe(30);
+    for (const good of ['5', '30', '10000']) expect(loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: good }).AUTH_CEREMONY_RATE_PER_MINUTE).toBe(Number(good));
+    for (const bad of ['0', '4', '10001', '-1', '2.5', 'abc']) {
+      const err = thrown(() => loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: bad }));
+      expect(err.invalid.join(' '), bad).toContain('AUTH_CEREMONY_RATE_PER_MINUTE');
+    }
+    // The message names the key and the rule, never the value.
+    for (const bad of ['2.5', 'abc', '-1']) expect(thrown(() => loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: bad })).message, bad).not.toContain(bad);
   });
 
   it('INVITES_PER_PHONE (T-1135) is optional (unset means the default of 3) and, when set, a whole number from 1 to 20', () => {
@@ -110,6 +121,34 @@ describe('API and worker config (T-0020)', () => {
       expect(e.message).not.toContain(v);
     }
     expect(thrown(() => loadApiConfig({ ...env, PII_INDEX_KEY: undefined })).missing).toEqual(['PII_INDEX_KEY']);
+  });
+
+  it('DOCUMENT_KEK is optional, 32 bytes base64, differs from both PII keys, and never prints (T-1216)', () => {
+    expect(loadApiConfig(env).DOCUMENT_KEK).toBeUndefined();
+    const kek = randomBytes(32).toString('base64');
+    const c = loadApiConfig({ ...env, DOCUMENT_KEK: kek });
+    expect(c.DOCUMENT_KEK?.reveal()).toBe(kek);
+    expect(loadWorkerConfig({ ...env, DOCUMENT_KEK: kek }).DOCUMENT_KEK?.reveal()).toBe(kek);
+    expect(JSON.stringify(c.DOCUMENT_KEK)).not.toContain(kek);
+    for (const bad of [randomBytes(16).toString('base64'), `${kek.slice(0, 10)}*${kek.slice(10)}`, DATA_KEY, env.PII_INDEX_KEY]) {
+      const e = thrown(() => loadApiConfig({ ...env, DOCUMENT_KEK: bad }));
+      expect(e.invalid.join()).toMatch(/DOCUMENT_KEK/);
+      expect(e.message).not.toContain(bad);
+    }
+  });
+
+  it('boot fails, with no fallback, when phase1.qualificationEvidence is on and DOCUMENT_KEK is missing (T-1216)', () => {
+    const none = loadApiConfig(env);
+    expect(() => assertDocumentKek(none, true)).toThrow(/phase1\.qualificationEvidence is on but DOCUMENT_KEK is not set/);
+    expect(() => assertDocumentKek(none, false)).not.toThrow();
+    const kek = randomBytes(32).toString('base64');
+    const set = loadApiConfig({ ...env, DOCUMENT_KEK: kek });
+    expect(() => assertDocumentKek(set, true)).not.toThrow();
+    try {
+      assertDocumentKek(none, true);
+    } catch (e) {
+      expect((e as Error).message).not.toContain(DATA_KEY);
+    }
   });
 
   it('refuses a staff JWKS that is not a key set', () => {
@@ -829,5 +868,164 @@ describe('org SSO directories and staff alert email (T-1118)', () => {
     }
     // a record with no WorkOS adapter bound (the simulator) is the same divergence, so the boot refuses rather than goes quietly inert
     expect(() => wireOrgSso(loadApiConfig(withRecord(one)), {} as { orgIdp?: undefined })).toThrow(/refusing to boot/);
+  });
+});
+
+// T-1192 (REQ-INS-028, TST-INS-028): the per-diem and card adapters are chosen by PROVIDER_MEMBER_ACCOUNT over the existing Crowded URL and token.
+describe('Crowded per-diem and card binding (T-1192, TST-INS-028)', () => {
+  const HMAC = 'member-hmac-key-do-not-print-0123456789';
+  const member = { PROVIDER_MEMBER_ACCOUNT: 'crowded', CROWDED_BASE_URL: 'https://sandbox-api.crowdedfinance.com/api/v1', CROWDED_API_TOKEN: TOKEN, CROWDED_WEBHOOK_SECRETS: WH_SECRET, CROWDED_MEMBER_HMAC_KEY: HMAC };
+
+  it('defaults to the simulator and needs no key', () => {
+    expect(loadApiConfig(env).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+    expect(loadWorkerConfig(env).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+    expect(loadApiConfig(env).CROWDED_MEMBER_HMAC_KEY).toBeUndefined();
+  });
+
+  it('reads the set in both processes; CROWDED_BINDING stays sandbox unless live is set, and is not part of the set', () => {
+    for (const load of [loadApiConfig, loadWorkerConfig]) {
+      const c = load({ ...env, ...member });
+      expect(c.PROVIDER_MEMBER_ACCOUNT).toBe('crowded');
+      expect(c.CROWDED_API_TOKEN?.reveal()).toBe(TOKEN);
+      expect(c.CROWDED_MEMBER_HMAC_KEY).toBeInstanceOf(Secret);
+      expect(c.CROWDED_BINDING).toBe('sandbox');
+      expect(load({ ...env, ...member, CROWDED_BINDING: 'live' }).CROWDED_BINDING).toBe('live');
+    }
+  });
+
+  it('a missing URL or token crashes the boot, named, with no fallback', () => {
+    for (const key of ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY']) {
+      const partial: Record<string, string> = { ...member };
+      delete partial[key];
+      expect(thrown(() => loadApiConfig({ ...env, ...partial })).missing).toEqual([key]);
+      expect(thrown(() => loadWorkerConfig({ ...env, ...partial })).missing).toEqual([key]);
+    }
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_MEMBER_ACCOUNT: 'crowded' })).missing).toEqual(['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY']);
+  });
+
+  it('a Crowded URL and token set for banking alone do not demand the member key', () => {
+    expect(loadApiConfig({ ...env, ...crowded }).PROVIDER_MEMBER_ACCOUNT).toBe('sim');
+  });
+
+  it('refuses a short key, an unknown provider and a base URL that is not https, never quoting a value', () => {
+    const short = thrown(() => loadApiConfig({ ...env, ...member, CROWDED_MEMBER_HMAC_KEY: 'too-short' }));
+    expect(short.invalid.join()).toMatch(/CROWDED_MEMBER_HMAC_KEY/);
+    expect(JSON.stringify(short.invalid) + short.message).not.toContain('too-short');
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_MEMBER_ACCOUNT: 'stripe' })).invalid.join()).toMatch(/PROVIDER_MEMBER_ACCOUNT/);
+    expect(thrown(() => loadApiConfig({ ...env, ...member, CROWDED_BASE_URL: 'http://crowded.example' })).invalid.join()).toMatch(/CROWDED_BASE_URL/);
+  });
+});
+
+// T-1212 (TST-AUTH-001, TST-AUTH-002): the passkey leg's provider choice, rpId and origins, with the per-environment rpId rule.
+describe('passkey provider, rpId and origins (T-1212)', () => {
+  const HASH = 'A'.repeat(43);
+  const web = { PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: 'zuzime.test', AUTH_ORIGINS: 'https://zuzime.test' };
+  const STAGING = { ...env, APP_ENV: 'staging' };
+  const PROD = { ...env, APP_ENV: 'prod' };
+  const keyIssues = (e: ConfigError, key: string) => e.invalid.filter((m) => m.startsWith(`${key}:`)).join('\n');
+
+  it('(a) defaults to sim and needs no key; a stray rpId or origin list under sim is a boot error naming the key', () => {
+    const c = loadApiConfig(env);
+    expect(c.PROVIDER_AUTH_PASSKEY).toBe('sim');
+    expect(c.AUTH_RP_ID).toBeUndefined();
+    expect(loadWorkerConfig(env).PROVIDER_AUTH_PASSKEY).toBe('sim');
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_AUTH_PASSKEY: 'passkeys' })).invalid.join()).toMatch(/PROVIDER_AUTH_PASSKEY/);
+    for (const e of [env, STAGING, PROD]) {
+      expect(keyIssues(thrown(() => loadApiConfig({ ...e, AUTH_RP_ID: 'zuzime.test' })), 'AUTH_RP_ID')).toContain('PROVIDER_AUTH_PASSKEY is sim');
+      expect(keyIssues(thrown(() => loadApiConfig({ ...e, AUTH_ORIGINS: 'https://zuzime.test' })), 'AUTH_ORIGINS')).toContain('PROVIDER_AUTH_PASSKEY is sim');
+      expect(() => loadApiConfig({ ...e, PROVIDER_AUTH_PASSKEY: 'sim', AUTH_RP_ID: 'zuzime.test' })).toThrow(ConfigError);
+    }
+    expect(authPasskeyConfig(c)).toBeUndefined();
+  });
+
+  it('(b) webauthn needs both keys, for the API and the worker; either missing is a ConfigError naming it', () => {
+    expect(() => loadApiConfig({ ...env, ...web })).not.toThrow();
+    expect(() => loadWorkerConfig({ ...env, ...web })).not.toThrow();
+    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_AUTH_PASSKEY: 'webauthn' })).missing).toEqual(['AUTH_RP_ID', 'AUTH_ORIGINS']);
+    expect(thrown(() => loadApiConfig({ ...env, ...web, AUTH_RP_ID: undefined })).missing).toEqual(['AUTH_RP_ID']);
+    expect(thrown(() => loadWorkerConfig({ ...env, ...web, AUTH_ORIGINS: undefined })).missing).toEqual(['AUTH_ORIGINS']);
+    // reported alongside another problem, not behind it
+    const { MARKET: _m, ...noMarket } = env;
+    expect(thrown(() => loadApiConfig({ ...noMarket, ...web, AUTH_ORIGINS: undefined })).missing).toEqual(['MARKET', 'AUTH_ORIGINS']);
+  });
+
+  it('(c) staging takes exactly staging.zuzime.com and prod exactly zuzime.com; each is refused in the other and in development, preview and test', () => {
+    const origins = (host: string) => ({ AUTH_ORIGINS: `https://${host}` });
+    for (const [e, host] of [[STAGING, 'staging.zuzime.com'], [PROD, 'zuzime.com']] as const) {
+      const c = loadApiConfig({ ...e, PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: host, ...origins(host) });
+      expect(authPasskeyConfig(c)).toEqual({ provider: 'webauthn', rpId: host, origins: [`https://${host}`] });
+    }
+    for (const [e, host] of [[STAGING, 'zuzime.com'], [PROD, 'staging.zuzime.com'], [STAGING, 'zuzime.test'], [PROD, 'app.zuzime.com'], [STAGING, 'x.staging.zuzime.com']] as const) {
+      const err = thrown(() => loadApiConfig({ ...e, PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: host, ...origins(host) }));
+      expect(keyIssues(err, 'AUTH_RP_ID')).toMatch(/must be exactly (staging\.zuzime\.com|zuzime\.com) in (staging|prod)/);
+      expect(keyIssues(err, 'AUTH_ORIGINS')).toBe(''); // the origins have nothing sound to be compared with
+    }
+    for (const appEnv of ['development', 'preview', 'test']) {
+      for (const host of ['zuzime.com', 'staging.zuzime.com']) {
+        const err = thrown(() => loadApiConfig({ ...env, APP_ENV: appEnv, PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: host, ...origins(host) }));
+        expect(keyIssues(err, 'AUTH_RP_ID'), `${appEnv} ${host}`).toContain(`refused in ${appEnv}`);
+      }
+      for (const host of ['zuzime.test', 'localhost', 'app.zuzime.com', 'preview.zuzime.com']) {
+        expect(authPasskeyConfig(loadApiConfig({ ...env, APP_ENV: appEnv, PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: host, ...origins(host) }))?.rpId).toBe(host);
+      }
+    }
+  });
+
+  it('refuses an rpId that is not a lower-case host, without printing it', () => {
+    for (const bad of ['https://zuzime.com', 'zuzime.com:443', 'zuzime.com/', '*.zuzime.com', 'Zuzime.com', 'zuzime.com.', '127.0.0.1', 'a b.com', '-a.com']) {
+      const err = thrown(() => loadApiConfig({ ...env, ...web, AUTH_RP_ID: bad }));
+      expect(keyIssues(err, 'AUTH_RP_ID'), bad).not.toBe('');
+      expect(`${err.message} ${err.invalid.join()}`).not.toContain(bad);
+    }
+  });
+
+  it('an empty AUTH_RP_ID is a missing one', () => {
+    expect(thrown(() => loadApiConfig({ ...env, ...web, AUTH_RP_ID: '' })).missing).toContain('AUTH_RP_ID');
+  });
+
+  it('(d) AUTH_ORIGINS is a list of https://<rpId>, https://<host under rpId> and Android key-hash origins', () => {
+    const ok = (list: string) => loadApiConfig({ ...env, ...web, AUTH_ORIGINS: list });
+    expect(authPasskeyConfig(ok(`https://zuzime.test,https://app.zuzime.test,android:apk-key-hash:${HASH}`))?.origins).toEqual(['https://zuzime.test', 'https://app.zuzime.test', `android:apk-key-hash:${HASH}`]);
+    expect(authPasskeyConfig(ok(`android:apk-key-hash:${'a-_9'.repeat(10)}abc`))?.origins).toHaveLength(1);
+    // staging and prod: an https origin is exactly https://<rpId>; an Android origin is still allowed
+    for (const [e, host] of [[STAGING, 'staging.zuzime.com'], [PROD, 'zuzime.com']] as const) {
+      const base = { ...e, PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: host };
+      expect(authPasskeyConfig(loadApiConfig({ ...base, AUTH_ORIGINS: `https://${host},android:apk-key-hash:${HASH}` }))?.origins).toHaveLength(2);
+      expect(keyIssues(thrown(() => loadApiConfig({ ...base, AUTH_ORIGINS: `https://${host},https://app.${host}` })), 'AUTH_ORIGINS')).toContain('entry 2 must be exactly https://<AUTH_RP_ID>');
+    }
+    const bad: [string, string][] = [
+      ['http://zuzime.test', 'entry 1 must be https, not http'],
+      ['https://zuzime.test,https://zuzime.test:8443', 'entry 2 must be a bare https host'],
+      ['https://zuzime.test/path', 'entry 1 must be a bare https host'],
+      ['https://zuzime.test?x=1', 'entry 1 must be a bare https host'],
+      ['https://zuzime.test/', 'entry 1 must be a bare https host'],
+      ['https://u@zuzime.test', 'entry 1 must be a bare https host'],
+      ['https://*.zuzime.test', 'entry 1 must not contain a wildcard'],
+      ['https://zuzime.test,https://zuzime.test', 'entry 2 repeats an earlier entry'],
+      ['https://zuzime.test,https://other.example', 'entry 2 must be https://<AUTH_RP_ID> or a host under it'],
+      ['https://evilzuzime.test', 'entry 1 must be https://<AUTH_RP_ID> or a host under it'],
+      ['https://Zuzime.test', 'entry 1 must be a lower-case https host'],
+      ['zuzime.test', 'entry 1 must be an https origin'],
+      ['https://zuzime.test,', 'entry 2 is empty'],
+      ['android:apk-key-hash:short', 'entry 1 must be android:apk-key-hash:'],
+      [`android:apk-key-hash:${'A'.repeat(44)}`, 'entry 1 must be android:apk-key-hash:'],
+      [`android:apk-key-hash:${'A'.repeat(42)}=`, 'entry 1 must be android:apk-key-hash:'],
+      [`android:apk-key-hash:${HASH},android:apk-key-hash:${HASH}`, 'entry 2 repeats an earlier entry'],
+    ];
+    for (const [list, message] of bad) {
+      const err = thrown(() => ok(list));
+      expect(keyIssues(err, 'AUTH_ORIGINS'), list).toContain(message);
+      expect(`${err.message} ${err.invalid.join()}`, list).not.toContain(HASH);
+      expect(`${err.message} ${err.invalid.join()}`, list).not.toContain('other.example');
+    }
+  });
+
+  it('(e) exposes authPasskey as parsed, frozen config for the adapter, and nothing while sim', () => {
+    const c = loadApiConfig({ ...env, ...web, AUTH_ORIGINS: ' https://zuzime.test , https://app.zuzime.test ' });
+    const a = authPasskeyConfig(c);
+    expect(a).toEqual({ provider: 'webauthn', rpId: 'zuzime.test', origins: ['https://zuzime.test', 'https://app.zuzime.test'] });
+    expect(Object.isFrozen(a)).toBe(true);
+    expect(Object.isFrozen(a?.origins)).toBe(true);
+    expect(authPasskeyConfig(loadWorkerConfig(env))).toBeUndefined();
   });
 });
