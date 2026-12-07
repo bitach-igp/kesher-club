@@ -30,3 +30,12 @@ Expected:
 - Step 13: `CREATE ROLE`, `GRANT`, `SET`, then `ERROR:  permission denied for function balance_band` (the function's denial; a message naming schema `org` is a FAIL). The error rolls the whole -c back, so step 14 prints `0`.
 - Step 15: `SET`, `INSERT 0 1`, `INSERT 0 1` (two lines, not three: the posting insert succeeds, but the deferred balance trigger fires at the implicit commit of the -c and psql prints its error in place of the third statement's result; verified on a local Postgres 16 with psql 16), then `ERROR:  UNBALANCED journal 01938a00-0000-7000-8000-000000001207` with context `PL/pgSQL function ledger.assert_balanced()` (the trigger fired with PUBLIC EXECUTE revoked; a 42501 permission error is a FAIL). Step 16 prints `0`.
 Report back: the output of steps 3 to 16 (trimmed), the date, and any difference from the expected. Then step 17.
+
+## Result
+PASS, 2026-12-07 (Asia/Jerusalem 23:08), runner worktree at 04505df0, throwaway postgres:16 (docker 29.10.1). Step 3 piped through docker cp + psql -f (PowerShell pipe did not apply roles.sql here); same file.
+- Step 6: ok for all nine schemas (ledger 43 / org 15, Atlas accepted both atlas.sum); step 7: nothing to apply.
+- Step 8: 5 rows (ledger.assert_balanced, ops.request_link_guard, ops.workflow_marker_delete_guard, org.balance_band, org.staff_idp_link_unlink_once), owner club_migrator, public_exec f.
+- Step 9: club_migrator | f | 0 | {club_migrator=X/club_migrator}. Step 10: public_exec f. Step 11: band ok. Step 12: jit_exec f.
+- Step 13: ERROR: permission denied for function balance_band; step 14: 0.
+- Step 15: SET, INSERT 0 1, INSERT 0 1, ERROR: UNBALANCED journal 01938a00-0000-7000-8000-000000001207 (assert_balanced trigger fired); step 16: 0.
+- Container removed. No differences from expected.
