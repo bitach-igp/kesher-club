@@ -51,6 +51,10 @@ export async function serviceStatus(d: Deps): Promise<ServiceStatus> {
   return { capabilities, ...(latest ? { incident: { title: latest.title, body: latest.body, since: latest.since } } : {}) };
 }
 
-export function statusHandler(d: Deps): Handler {
-  return route(async () => ok(await serviceStatus(d)));
+/** The response header naming the image tag the API runs (T-0095); the deploy smoke check reads it (tools/smoke/checks.mjs). */
+export const VERSION_HEADER = 'x-zuz-version';
+
+/** `imageTag`, when configured, is answered in `x-zuz-version`; without it the status sends no version header (T-0095). */
+export function statusHandler(d: Deps & { imageTag?: string | undefined }): Handler {
+  return route(async () => ({ ...ok(await serviceStatus(d)), ...(d.imageTag ? { headers: { [VERSION_HEADER]: d.imageTag } } : {}) }));
 }
