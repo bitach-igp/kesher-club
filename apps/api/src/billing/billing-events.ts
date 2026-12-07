@@ -18,8 +18,8 @@ export type StoredBillingEvent =
   | { eventId: string; type: 'invoice.payment_failed'; subscriptionId: string; attempt: number }
   | { eventId: string; type: 'subscription.updated'; subscription: Omit<Extract<BillingEvent, { type: 'subscription.updated' }>['subscription'], 'price'> & { price: { minor: string; currency: string } } };
 
-/** What `/hooks/stripe` stores: the parsed event, or, for a verified delivery the port does not map, its type for the job to skip. */
-export type StoredBillingPayload = { event: StoredBillingEvent } | { unmapped: { code: string; type?: string } };
+/** What `/hooks/stripe` stores: the parsed event, or, for a verified event type the port does not handle, its type for the job to skip. */
+export type StoredBillingPayload = { event: StoredBillingEvent } | { unmapped: { code: 'INVALID_STATE'; type?: string } };
 
 export function toStoredBillingEvent(e: BillingEvent): StoredBillingEvent {
   switch (e.type) {
@@ -34,8 +34,9 @@ export function toStoredBillingEvent(e: BillingEvent): StoredBillingEvent {
 
 /**
  * Verifies with `port.parseWebhook` and returns the event id and the parsed event only; the raw body is never stored, a refused
- * delivery included. `BAD_SIGNATURE` is a refusal (401); any other port error comes after the signature check, so the delivery is
- * genuine but unmapped and is stored for the job to skip. A non-port error propagates (500, nothing stored, the vendor retries).
+ * delivery included. `BAD_SIGNATURE` is a refusal (401). `INVALID_STATE` is the adapter's refusal of an unhandled event type, raised
+ * after the signature check, so it is stored as `unmapped` for the job to skip. Every other error propagates (5xx, nothing stored,
+ * the event id is not consumed and Stripe retries).
  */
 export function billingWebhookVerifier(port: BillingPort, flags: Pick<FeatureFlags, 'isOn'>): WebhookVerifier {
   return {
@@ -47,10 +48,15 @@ export function billingWebhookVerifier(port: BillingPort, flags: Pick<FeatureFla
         const payload: StoredBillingPayload = { event: toStoredBillingEvent(event) };
         return { ok: true, eventId: event.eventId, payload };
       } catch (e) {
-        if (!(e instanceof BillingError)) throw e;
-        if (e.code === 'BAD_SIGNATURE') return { ok: false, eventId: peek.eventId, payload: {}, reason: e.message };
-        const payload: StoredBillingPayload = { unmapped: { code: e.code, ...(peek.type ? { type: peek.type } : {}) } };
-        return { ok: true, eventId: peek.eventId, payload };
+        if (e instanceof BillingError && e.code === 'BAD_SIGNATURE') return { ok: false, eventId: peek.eventId, payload: {}, reason: e.message };
+        if (e instanceof BillingError && e.code === 'INVALID_STATE') {
+          // The adapter's refusal of an event type it does not handle: genuine (signature checked first), stored for the job to skip.
+          const payload: StoredBillingPayload = { unmapped: { code: e.code, ...(peek.type ? { type: peek.type } : {}) } };
+          return { ok: true, eventId: peek.eventId, payload };
+        }
+        // Anything else (a mapped type in a shape the adapter cannot read, a currency we do not hold, a status it does not know) is a 5xx:
+        // nothing is stored, so the event id is not consumed and Stripe retries once the adapter can read it.
+        throw e;
       }
     },
   };

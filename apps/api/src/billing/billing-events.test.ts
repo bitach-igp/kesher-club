@@ -75,6 +75,13 @@ describe('POST /hooks/stripe (T-0794)', () => {
     expect((await rejected('evt_stale')).map((r) => r.payload)).toEqual([{}]);
   });
 
+  it('answers 401 to a delivery with no stripe-signature header, keeping only the empty forensic row', async () => {
+    const raw = failed('evt_unsigned');
+    expect((await hook(raw, {})).status).toBe(401);
+    expect(await rows('evt_unsigned')).toHaveLength(0);
+    expect((await rejected('evt_unsigned')).map((r) => r.payload)).toEqual([{}]);
+  });
+
   it('answers duplicate: true to the same event id twice and keeps one row', async () => {
     const raw = failed('evt_dup');
     expect((await hook(raw, signed(raw))).body).toMatchObject({ duplicate: false });
@@ -105,5 +112,13 @@ describe('POST /hooks/stripe (T-0794)', () => {
     expect(stored).toHaveLength(1);
     expect(stored[0]!.processed_at).toBeNull();
     expect(stored[0]!.payload).toEqual({ unmapped: { code: 'INVALID_STATE', type: 'charge.refunded' } });
+  });
+
+  it('answers 5xx to a signed invoice.paid the adapter cannot read (no subscription) and stores nothing, so Stripe retries', async () => {
+    const raw = stripeEvent('evt_nosub', 'invoice.paid', /* Stripe's own wire JSON */ JSON.parse('{"id":"in_nosub","object":"invoice","amount_paid":1999,"currency":"usd"}') as Record<string, unknown>);
+    const res = await hook(raw, signed(raw));
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(await rows('evt_nosub')).toHaveLength(0);
+    expect(await rejected('evt_nosub')).toHaveLength(0);
   });
 });
