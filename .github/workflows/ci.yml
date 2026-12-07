@@ -1,11 +1,11 @@
 # CI (T-0002, Tab 3 §9): lint, typecheck, unit + contract tests, trace, Spectral + oasdiff,
-# Semgrep, tfsec and pnpm audit, and (T-0091) roles plus every migration applied twice on a real Postgres 16. Every job
-# runs on each PR; nothing here needs a secret. Every container image carries a version tag or a digest, never :latest
+# Semgrep, tfsec and pnpm audit, and (T-0091) roles plus every migration applied twice on a real Postgres 16. Which jobs
+# run depends on the paths a PR touches (T-1202, below); nothing here needs a secret. Every container image carries a version tag or a digest, never :latest
 # (tools/release/ci-workflow.test.mjs).
 # Pull requests only (T-0029): a merge to main re-ran the same jobs on the tree its PR had just
 # passed, which doubled the Actions minutes. Run it on main by hand from the Actions tab when needed.
 # Path-scoped (T-1202): the `changes` job lists what a PR touches (tools/release/ci-changes.mjs) and each job runs only when
-# its inputs changed; a docs-only PR runs lint and trace alone. A change to this file or the classifier, or any non-PR run, runs everything.
+# its inputs changed; a docs-only PR runs lint, trace and Semgrep alone (Semgrep runs on every PR: p/secrets reads handoff/ too). A change to this file or the classifier, or any non-PR run, runs everything.
 # A skipped job reports `skipped`, which the merge gate (T-0098) counts as passing only when `changes` itself succeeded.
 name: ci
 on:
@@ -39,10 +39,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          persist-credentials: false
       # bash with pipefail, and every output checked before any is written: a classifier that crashes or prints too little
       # fails this job (dependents then skip, and the merge gate requires `changes` itself to succeed, T-0098), and the gates
-      # read `!= 'false'`, so a missing output runs the job. --no-renames: a moved file lists its old path too. A PR that
-      # changes ci.yml or the classifier runs everything without running its own classifier.
+      # read `!= 'false'`, so a missing output runs the job. --no-renames: a moved file lists its old path too. Paths travel
+      # unquoted (core.quotePath=false) and NUL-separated (-z), so a non-ASCII, spaced or newline name is matched as written.
+      # A PR that changes ci.yml or the classifier runs everything without running its own classifier.
       - name: Classify the changed paths
         id: classify
         shell: bash
@@ -53,12 +55,11 @@ jobs:
           keys="everything docs_only code postgres openapi infra"
           all() { for k in $keys; do if [ "$k" = docs_only ]; then echo "$k=false"; else echo "$k=true"; fi; done; }
           if [ "$EVENT" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
-            files="$(git diff --no-renames --name-only HEAD^1 HEAD)"
-            printf '%s\n' "$files"
-            if grep -Eqx '\.github/workflows/ci\.yml|tools/release/ci-changes\.mjs' <<<"$files"; then
+            git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD
+            if ! git diff --quiet --no-renames HEAD^1 HEAD -- .github/workflows/ci.yml tools/release/ci-changes.mjs; then
               out="$(all)"
             else
-              out="$(printf '%s\n' "$files" | node tools/release/ci-changes.mjs)"
+              out="$(git -c core.quotePath=false diff --no-renames --name-only -z HEAD^1 HEAD | node tools/release/ci-changes.mjs -z)"
             fi
           else
             out="$(all)"
@@ -126,8 +127,7 @@ jobs:
 
   semgrep:
     name: Semgrep
-    needs: changes
-    if: needs.changes.outputs.code != 'false'
+    # Not path-scoped (owner decision, #540 review): p/secrets scans the whole tree, docs and handoff/ included.
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:

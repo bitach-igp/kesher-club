@@ -4,7 +4,8 @@
 // The rules mirror the local stand-in runner used while Actions minutes ran out. Fail safe: an empty or unreadable list,
 // `--all` or any change to ci.yml or this script turns every job on. Any other non-docs path (root config such as
 // tsconfig*, turbo.json, eslint.config.js, .nvmrc) runs the full checks, semgrep and audit.
-// Usage: git diff --name-only A B | node tools/release/ci-changes.mjs   or   node tools/release/ci-changes.mjs --all
+// Usage: git -c core.quotePath=false diff --no-renames --name-only -z A B | node tools/release/ci-changes.mjs -z
+//    or: one path per line on stdin without -z, or node tools/release/ci-changes.mjs --all
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -26,8 +27,9 @@ const all = () => ({ everything: true, docs_only: false, code: true, postgres: t
 
 /** @param {string[]} files repository-relative paths, as `git diff --name-only` prints them */
 export function classify(files) {
-  const list = files.map((f) => f.trim()).filter(Boolean);
-  if (list.length === 0 || list.some((f) => SELF.includes(f))) return all();
+  const list = files.filter((f) => f.trim() !== '');
+  // A path git quoted (core.quotePath) would miss every rule: run everything rather than guess.
+  if (list.length === 0 || list.some((f) => SELF.includes(f) || f.startsWith('"'))) return all();
   const docsOnly = list.every((f) => DOCS.test(f));
   // A docs-only change runs no other job, even when a Markdown file sits under db/ or contracts/.
   const any = (re) => !docsOnly && list.some((f) => re.test(f));
@@ -45,6 +47,7 @@ export function classify(files) {
 export const format = (result) => OUTPUTS.map((k) => `${k}=${result[k]}`).join('\n');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const result = process.argv.includes('--all') ? all() : classify(fs.readFileSync(0, 'utf8').split('\n'));
+  const sep = process.argv.includes('-z') ? '\0' : '\n';
+  const result = process.argv.includes('--all') ? all() : classify(fs.readFileSync(0, 'utf8').split(sep));
   process.stdout.write(`${format(result)}\n`);
 }

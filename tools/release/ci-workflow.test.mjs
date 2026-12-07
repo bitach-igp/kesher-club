@@ -346,7 +346,10 @@ test('ci.yml has a first job `changes` that reads only and uses no third-party a
   const step = classifyStep();
   assert.ok(step, 'a step runs tools/release/ci-changes.mjs');
   assert.match(step.run, /node tools\/release\/ci-changes\.mjs/);
-  assert.match(step.run, /git diff --no-renames --name-only/, 'a rename lists both its old and its new path');
+  assert.match(step.run, /git -c core\.quotePath=false diff --no-renames --name-only -z HEAD\^1 HEAD/, 'unquoted, NUL-separated, a rename lists both paths');
+  assert.match(step.run, /node tools\/release\/ci-changes\.mjs -z/, 'the classifier splits on NUL');
+  const checkout = stepsOf(changesJob).find((s) => /actions\/checkout/.test(s.name));
+  assert.match(checkout.text, /^ {10}persist-credentials: false$/m, 'the checkout leaves no token behind');
   assert.match(step.run, /\$GITHUB_OUTPUT/);
   assert.match(step.text, /id: classify/);
   assert.match(step.text, /^ {8}shell: bash$/m, 'shell: bash runs with pipefail');
@@ -355,18 +358,32 @@ test('ci.yml has a first job `changes` that reads only and uses no third-party a
 });
 
 test('each job gates on the output that names its inputs, and a missing output runs it', () => {
-  const expected = { postgres: 'postgres', openapi: 'openapi', terraform: 'infra', tfsec: 'infra', semgrep: 'code', audit: 'code' };
+  const expected = { postgres: 'postgres', openapi: 'openapi', terraform: 'infra', tfsec: 'infra', audit: 'code' };
   for (const [id, out] of Object.entries(expected)) {
     assert.ok(ciJobs[id], `ci.yml job ${id}`);
     assert.equal(needsOf(ciJobs[id]), 'changes', `${id} needs changes`);
     assert.equal(ifOf(ciJobs[id]), `needs.changes.outputs.${out} != 'false'`, `${id} if:`);
   }
   for (const [id, jobLines] of Object.entries(ciJobs)) {
-    if (id === 'changes') continue;
+    if (id === 'changes' || id === 'semgrep') continue;
     assert.equal(needsOf(jobLines), 'changes', `${id} needs changes`);
     assert.ok(id === 'checks' || id in expected, `${id} has a gate in this test`);
   }
   assert.doesNotMatch(ciText, /== 'true'/, 'no gate fails open on an empty output');
+});
+
+test('semgrep runs on every PR, docs-only included: no needs and no if (owner decision in the #540 review)', () => {
+  const semgrep = ciJobs['semgrep'];
+  assert.ok(semgrep, 'ci.yml job semgrep');
+  assert.equal(needsOf(semgrep), undefined, 'semgrep does not wait for, or skip with, `changes`');
+  assert.equal(ifOf(semgrep), undefined, 'semgrep has no gate');
+  assert.match(stepsOf(semgrep).map((s) => s.run).join('\n'), /--config p\/secrets/, 'the secrets rules scan handoff/ and docs/ too');
+});
+
+test('the ci.yml header no longer says every job runs on each PR', () => {
+  const header = ciText.slice(0, ciText.indexOf('\nname: ci'));
+  assert.doesNotMatch(header, /Every job\s*(#\s*)?runs on each PR/);
+  assert.match(header, /T-1202/);
 });
 
 test('checks always runs lint and trace and skips the rest only for a docs-only change', () => {
@@ -402,6 +419,10 @@ test('ci-changes classifies paths the way the jobs need', () => {
   assert.deepEqual(SELF, ['.github/workflows/ci.yml', 'tools/release/ci-changes.mjs']);
   for (const f of SELF) assert.deepEqual(on(['specs/a.md', f]), everything, `a change to ${f} runs everything`);
   assert.deepEqual(on(['docs/moved.md', 'apps/api/src/old.ts']), ['code', 'postgres'], 'a rename seen with --no-renames keeps its old path');
+  assert.deepEqual(on(['db/migrations/ledger/0042_café.sql']), ['code', 'postgres'], 'a non-ASCII path, unquoted');
+  assert.deepEqual(on(['db/migrations/ledger/0042 two words.sql']), ['code', 'postgres'], 'a path with a space');
+  assert.deepEqual(on(['"db/migrations/ledger/0042_caf\\303\\251.sql"']), everything, 'a quoted path that slipped through runs everything');
+  assert.deepEqual(on(['specs/a.md', '"specs/\\303\\251.md"']), everything, 'even next to docs');
   assert.deepEqual(on([]), everything, 'an empty list fails safe');
   assert.deepEqual(on(['', '  ']), everything, 'blank lines only fail safe');
   assert.equal(format(classify(['contracts/openapi.yaml'])), 'everything=false\ndocs_only=false\ncode=true\npostgres=false\nopenapi=true\ninfra=false');
@@ -415,6 +436,11 @@ test('ci-changes as a command: stdin to $GITHUB_OUTPUT lines, and --all', () => 
   assert.equal(docs.stdout, 'everything=false\ndocs_only=true\ncode=false\npostgres=false\nopenapi=false\ninfra=false\n');
   assert.equal(run(['--all']).stdout, 'everything=true\ndocs_only=false\ncode=true\npostgres=true\nopenapi=true\ninfra=true\n');
   assert.match(run([], '.github/workflows/ci.yml\n').stdout, /^everything=true$/m);
+  const nul = run(['-z'], 'apps/mobile/x\ndb/y.ts\0docs/a.md\0');
+  assert.equal(nul.status, 0);
+  assert.match(nul.stdout, /^postgres=false$/m, '-z keeps a path with a newline whole: no line of it is read as db/');
+  assert.match(nul.stdout, /^code=true$/m);
+  assert.match(run(['-z'], 'docs/a.md\0specs/b.md\0').stdout, /^docs_only=true$/m);
 });
 
 /** A throwaway repo whose `main` holds the classifier (or a replacement), a PR branch made by `pr(dir, git)`, and the merge. */
@@ -457,6 +483,18 @@ test('the changes step sees a code file renamed into docs/ as code', () => {
     assert.match(outputs, /^docs_only=false$/m);
     assert.match(outputs, /^postgres=true$/m, 'the old apps/api path is in the list');
   });
+});
+
+test('the changes step classifies non-ASCII, spaced and newline paths as git wrote them', () => {
+  const cases = { 'db/migrations/ledger/0042_café.sql': 'postgres', 'db/migrations/ledger/0042 two words.sql': 'postgres', 'contracts/new\nline.yaml': 'openapi' };
+  for (const [file, out] of Object.entries(cases)) {
+    withMergedPr({ pr: (write) => write(file, 'x') }, (step) => {
+      const { status, outputs } = step();
+      assert.equal(status, 0, JSON.stringify(file));
+      assert.match(outputs, new RegExp(`^${out}=true$`, 'm'), JSON.stringify(file));
+      assert.match(outputs, /^docs_only=false$/m);
+    });
+  }
 });
 
 test('a classifier that crashes or writes too little fails the step and writes no output', () => {
