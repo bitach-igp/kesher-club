@@ -56,7 +56,7 @@ export interface PendingSsoState {
  * - `takeState` is atomic and single-use: of two concurrent takes of one state, exactly one gets the record.
  * - `putState` never evicts a live state to admit a new one (T-1133): an unauthenticated start must not push out a login in flight. At an
  *   organisation's cap of live states (and at any total cap the store keeps) it answers `false` and stores nothing; the adapter then refuses
- *   the start before any WorkOS call. A live state is taken (by its callback) or expires (its TTL); only then does its slot come back.
+ *   the start with `START_CAPACITY` before any WorkOS call. A live state is taken (by its callback) or expires (its TTL); only then does its slot come back.
  * - deactivations are never evicted or expired by the store: forgetting one re-admits a removed person.
  */
 export interface WorkOsStateStore {
@@ -73,11 +73,12 @@ export interface WorkOsStateStore {
 
 /**
  * Bounds of the in-process store (T-1133): live SSO states per organisation, so one institution's flood of unauthenticated starts cannot touch
- * another's logins, and a total backstop. Both refuse a new start at the bound; neither evicts a live state. The adapter refuses an unknown
+ * another's logins, and a total backstop. The per-organisation cap is well above what one client IP can hold: the edge rule lets one IP make
+ * 20 starts per 5 minutes, so at most about 40 within the 10-minute state TTL; filling 1 000 slots takes 25 or more addresses (T-1133). Both refuse a new start at the bound; neither evicts a live state. The adapter refuses an unknown
  * organisation before the store, so the total is also bounded by the configured organisations times the per-organisation cap.
  */
-export const MAX_PENDING_SSO_STATES_PER_ORG = 200;
-export const MAX_PENDING_SSO_STATES = 20_000;
+export const MAX_PENDING_SSO_STATES_PER_ORG = 1_000;
+export const MAX_PENDING_SSO_STATES = 50_000;
 export const MAX_SEEN_EVENTS = 10_000;
 
 export interface InMemoryWorkOsStateStoreOptions {
@@ -256,8 +257,8 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
     if (input.maxAge !== undefined && (!Number.isInteger(input.maxAge) || input.maxAge < 0)) throw new RangeError('maxAge must be a non-negative integer');
     const org = this.org(orgId);
     // T-1133: the slot is taken BEFORE the WorkOS call, so a start refused at the organisation's cap costs no API call and evicts no login in
-    // flight. The refusal is the outage answer (`PROVIDER_UNAVAILABLE`), the same for every caller; a failed probe gives the slot back.
-    if (!(await this.store.putState(input.state, { orgId, issuedAt: this.clock.now().getTime() }, this.stateTtl))) throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'Too many sign-ins in flight for this organisation');
+    // flight. The refusal is its own code (`START_CAPACITY`), which the start answers like an outage; a failed probe gives the slot back.
+    if (!(await this.store.putState(input.state, { orgId, issuedAt: this.clock.now().getTime() }, this.stateTtl))) throw new OrgIdPError('START_CAPACITY', 'Too many sign-ins in flight for this organisation');
     try {
       // WorkOS reports an unreachable or misconfigured connection at the authorize step; probe it so the
       // console can show "unavailable" instead of bouncing the admin through the IdP.

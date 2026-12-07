@@ -136,6 +136,13 @@ resource "aws_wafv2_ip_set" "webhook_providers" {
   tags               = var.tags
 }
 
+# T-1133: the paths the SSO rate rules count (RE2, matched after URL decoding). Starts: the public sign-in start and the link start. Other: the
+# callback and the exchange.
+locals {
+  sso_start_path_regex = "^/v1/institutions/[^/]+/sso(/link)?/start/?$"
+  sso_other_path_regex = "^/v1/sso/(callback|exchange)/?$"
+}
+
 resource "aws_wafv2_web_acl" "this" {
   name  = var.name
   scope = "REGIONAL"
@@ -164,12 +171,14 @@ resource "aws_wafv2_web_acl" "this" {
     }
   }
 
-  # T-1133: the edge rate rule on the public SSO paths (the sign-in and link starts, the callback, the exchange), tighter than the global limit:
-  # each start costs a WorkOS call and holds one of the institution's in-flight login slots. Per client IP; null turns it off.
+  # T-1133: edge rate rules on the public SSO paths, per client IP, tighter than the global limit; `sso_rate_limits = null` turns both off.
+  # The starts have their own, tightest budget: each costs a WorkOS call and holds one of the institution's in-flight login slots for the
+  # state TTL (10 minutes), so one IP can hold at most 2 x 20 = 40 of an institution's 1 000 slots (MAX_PENDING_SSO_STATES_PER_ORG). The
+  # callback and the exchange keep a separate budget, so a flood of starts never uses up the budget of a person finishing a sign-in.
   dynamic "rule" {
-    for_each = var.sso_rate_limit_per_5_minutes == null ? [] : [var.sso_rate_limit_per_5_minutes]
+    for_each = var.sso_rate_limits == null ? [] : [var.sso_rate_limits.start_per_5_minutes]
     content {
-      name     = "sso-rate-limit"
+      name     = "sso-start-rate-limit"
       priority = 2
       action {
         block {}
@@ -180,7 +189,41 @@ resource "aws_wafv2_web_acl" "this" {
           aggregate_key_type = "IP"
           scope_down_statement {
             regex_match_statement {
-              regex_string = var.sso_path_regex
+              regex_string = local.sso_start_path_regex
+              field_to_match {
+                uri_path {}
+              }
+              text_transformation {
+                priority = 0
+                type     = "URL_DECODE"
+              }
+            }
+          }
+        }
+      }
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        metric_name                = "sso-start-rate-limit"
+        sampled_requests_enabled   = true
+      }
+    }
+  }
+
+  dynamic "rule" {
+    for_each = var.sso_rate_limits == null ? [] : [var.sso_rate_limits.other_per_5_minutes]
+    content {
+      name     = "sso-rate-limit"
+      priority = 3
+      action {
+        block {}
+      }
+      statement {
+        rate_based_statement {
+          limit              = rule.value
+          aggregate_key_type = "IP"
+          scope_down_statement {
+            regex_match_statement {
+              regex_string = local.sso_other_path_regex
               field_to_match {
                 uri_path {}
               }

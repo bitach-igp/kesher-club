@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { orgIdPContract } from '@zuz/ports/contracts';
 import { fakeWorkOs } from './fake-workos.ts';
-import { InMemoryWorkOsStateStore, MAX_DIRECTORY_PAGES, MAX_PENDING_SSO_STATES_PER_ORG, normaliseEvent, REAL_CLOCK_TOLERANCE_MS, WorkOsOrgIdPAdapter, type WorkOsStateStore } from './workos.ts';
+import { InMemoryWorkOsStateStore, MAX_DIRECTORY_PAGES, MAX_PENDING_SSO_STATES, MAX_PENDING_SSO_STATES_PER_ORG, normaliseEvent, REAL_CLOCK_TOLERANCE_MS, WorkOsOrgIdPAdapter, type WorkOsStateStore } from './workos.ts';
 
 const timingSafeEqualCalls = vi.hoisted(() => ({ n: 0 }));
 vi.mock('node:crypto', async (orig) => {
@@ -507,6 +507,15 @@ describe('adapter state behind an injectable store (T-1116 5)', () => {
     expect(await store.takeState('real-2')).toEqual({ orgId: 'victim', issuedAt: 3_000 });
   });
 
+  it('T-1133: the per-organisation cap is well above what one IP can hold past the edge rule (20 starts per 5 minutes, 10-minute TTL)', () => {
+    const perIpPer5Min = 20; // modules/alb sso_rate_limits.start_per_5_minutes, checked in infra-contract.test.ts
+    const ttlMs = 10 * 60_000;
+    const heldByOneIp = perIpPer5Min * Math.ceil(ttlMs / (5 * 60_000));
+    expect(heldByOneIp).toBe(40);
+    expect(MAX_PENDING_SSO_STATES_PER_ORG / heldByOneIp).toBeGreaterThanOrEqual(25); // 25 or more addresses to block one institution
+    expect(MAX_PENDING_SSO_STATES).toBeGreaterThanOrEqual(MAX_PENDING_SSO_STATES_PER_ORG * 50);
+  });
+
   it('T-1133: the total cap also refuses, never evicts; a replaced key keeps its slot; a key cannot move into a full organisation', async () => {
     const store = new InMemoryWorkOsStateStore({ maxPendingPerOrg: 3, maxPending: 4 });
     for (const [k, o] of [['a1', 'a'], ['a2', 'a'], ['b1', 'b'], ['c1', 'c']] as const) expect(await store.putState(k, { orgId: o, issuedAt: 1 }, 1_000)).toBe(true);
@@ -554,7 +563,7 @@ describe('adapter state behind an injectable store (T-1116 5)', () => {
       try {
         await adapter.startSso('org_yeshiva_a', { state: `flood-${i}`, redirectUri });
       } catch (e) {
-        expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' }); // the outage answer, never another error
+        expect(e).toMatchObject({ code: 'START_CAPACITY' }); // its own code, never another error
         refused++;
       }
     }
@@ -573,7 +582,7 @@ describe('adapter state behind an injectable store (T-1116 5)', () => {
     await expect(adapter.startSso('org_outage', { state: 'o1', redirectUri })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
     expect(store.pendingFor('org_outage')).toBe(0);
     await adapter.startSso('org_yeshiva_a', { state: 'y1', redirectUri });
-    await expect(adapter.startSso('org_yeshiva_a', { state: 'y2', redirectUri })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    await expect(adapter.startSso('org_yeshiva_a', { state: 'y2', redirectUri })).rejects.toMatchObject({ code: 'START_CAPACITY' });
     await expect(adapter.handleCallback({ code: 'ok:a:a@b', state: 'y1' })).resolves.toMatchObject({ subject: 'a' });
   });
 
@@ -582,7 +591,7 @@ describe('adapter state behind an injectable store (T-1116 5)', () => {
     const refusing: WorkOsStateStore = { ...bind(inner), putState: async () => false };
     const { fake, clock } = setup();
     const adapter = new WorkOsOrgIdPAdapter({ clientId: 'client_test', apiKey: API_KEY, orgs: ORGS, webhookSecret: WEBHOOK_SECRET, fetch: fake.fetch, clock, store: refusing });
-    await expect(adapter.startSso('org_yeshiva_a', { state: 'r1', redirectUri })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    await expect(adapter.startSso('org_yeshiva_a', { state: 'r1', redirectUri })).rejects.toMatchObject({ code: 'START_CAPACITY' });
   });
 });
 

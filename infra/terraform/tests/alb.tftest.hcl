@@ -163,8 +163,9 @@ run "public_alb_ignores_allowed_security_groups" {
   }
 }
 
-# T-1133: the SSO paths carry their own per-IP rate rule (on by default), right after the global one; null turns it off.
-run "sso_rate_rule_by_default" {
+# T-1133: the SSO starts and the SSO callback/exchange carry their own per-IP rate rules (on by default), right after the global one; the
+# starts' budget is the tighter one; null turns both off.
+run "sso_rate_rules_by_default" {
   command = plan
 
   module {
@@ -172,8 +173,8 @@ run "sso_rate_rule_by_default" {
   }
 
   assert {
-    condition     = length([for r in aws_wafv2_web_acl.this.rule : r if r.name == "sso-rate-limit"]) == 1
-    error_message = "T-1133: the SSO rate rule is in the web ACL by default"
+    condition     = length([for r in aws_wafv2_web_acl.this.rule : r if contains(["sso-start-rate-limit", "sso-rate-limit"], r.name)]) == 2
+    error_message = "T-1133: both SSO rate rules are in the web ACL by default"
   }
 
   assert {
@@ -181,33 +182,34 @@ run "sso_rate_rule_by_default" {
       for r in aws_wafv2_web_acl.this.rule : (
         r.priority == 2
         && length(r.action[0].block) == 1
-        && r.statement[0].rate_based_statement[0].limit == 100
+        && r.statement[0].rate_based_statement[0].limit == 20
         && r.statement[0].rate_based_statement[0].aggregate_key_type == "IP"
-        && r.statement[0].rate_based_statement[0].scope_down_statement[0].regex_match_statement[0].regex_string == "^/v1/(institutions/[^/]+/sso(/link)?/start|sso/(callback|exchange))/?$"
-      ) if r.name == "sso-rate-limit"
+        && r.statement[0].rate_based_statement[0].scope_down_statement[0].regex_match_statement[0].regex_string == "^/v1/institutions/[^/]+/sso(/link)?/start/?$"
+      ) if r.name == "sso-start-rate-limit"
     ])
-    error_message = "T-1133: the SSO rule blocks past 100 requests per IP in 5 minutes on the SSO paths, at priority 2"
-  }
-}
-
-run "sso_rate_rule_off" {
-  command = plan
-
-  module {
-    source = "./modules/alb"
-  }
-
-  variables {
-    sso_rate_limit_per_5_minutes = null
+    error_message = "T-1133: the start rule blocks past 20 requests per IP in 5 minutes on the SSO start paths only, at priority 2"
   }
 
   assert {
-    condition     = length([for r in aws_wafv2_web_acl.this.rule : r if r.name == "sso-rate-limit"]) == 0
-    error_message = "T-1133: null turns the SSO rate rule off"
+    condition = alltrue([
+      for r in aws_wafv2_web_acl.this.rule : (
+        r.priority == 3
+        && length(r.action[0].block) == 1
+        && r.statement[0].rate_based_statement[0].limit == 100
+        && r.statement[0].rate_based_statement[0].aggregate_key_type == "IP"
+        && r.statement[0].rate_based_statement[0].scope_down_statement[0].regex_match_statement[0].regex_string == "^/v1/sso/(callback|exchange)/?$"
+      ) if r.name == "sso-rate-limit"
+    ])
+    error_message = "T-1133: the callback and exchange keep their own budget of 100 per IP in 5 minutes, at priority 3"
+  }
+
+  assert {
+    condition     = output.waf_rule_names == sort([for r in aws_wafv2_web_acl.this.rule : r.name]) && contains(output.waf_rule_names, "sso-start-rate-limit")
+    error_message = "T-1133: the module reports its rule names"
   }
 }
 
-run "sso_rate_rule_below_waf_minimum" {
+run "sso_rate_rules_off" {
   command = plan
 
   module {
@@ -215,8 +217,25 @@ run "sso_rate_rule_below_waf_minimum" {
   }
 
   variables {
-    sso_rate_limit_per_5_minutes = 5
+    sso_rate_limits = null
   }
 
-  expect_failures = [var.sso_rate_limit_per_5_minutes]
+  assert {
+    condition     = length([for r in aws_wafv2_web_acl.this.rule : r if startswith(r.name, "sso-")]) == 0
+    error_message = "T-1133: null turns both SSO rate rules off"
+  }
+}
+
+run "sso_start_rate_below_waf_minimum" {
+  command = plan
+
+  module {
+    source = "./modules/alb"
+  }
+
+  variables {
+    sso_rate_limits = { start_per_5_minutes = 5 }
+  }
+
+  expect_failures = [var.sso_rate_limits]
 }

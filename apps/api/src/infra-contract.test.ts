@@ -267,8 +267,8 @@ describe('the WAF lets one route past the body-size rule and no other (T-0068)',
     expect(vars).toMatch(/default\s*=\s*\[\s*"AWSManagedRulesCommonRuleSet"/);
     expect(alb).toMatch(/managed_rule_group_statement\s*\{/);
     expect(alb).not.toMatch(/excluded_rule/);
-    // The one scope-down is the SSO rate rule's (T-1133): a managed group is never narrowed.
-    expect([...alb.matchAll(/scope_down_statement\s*\{/g)]).toHaveLength(1);
+    // The only scope-downs are the two SSO rate rules' (T-1133): a managed group is never narrowed.
+    expect([...alb.matchAll(/scope_down_statement\s*\{/g)]).toHaveLength(2);
     const managed = alb.slice(alb.indexOf('for_each = { for i, g in var.managed_rule_groups'), alb.indexOf('body-size-outside-exempt-host'));
     expect(managed).not.toMatch(/scope_down_statement/);
     expect([...alb.matchAll(/rule_action_override\s*"?\s*\{/g)]).toHaveLength(1);
@@ -330,28 +330,50 @@ describe('the WAF lets one route past the body-size rule and no other (T-0068)',
   }
 });
 
-// T-1133: the edge rate rule on the public SSO paths. Without a terraform binary this is the proof; alb.tftest.hcl asserts the plan.
+// T-1133: the edge rate rules on the public SSO paths. Without a terraform binary this is the proof; alb.tftest.hcl and markets.tftest.hcl
+// assert the plan.
 describe('the WAF rate-limits the SSO paths per IP (T-1133)', () => {
   const alb = read('infra/terraform/modules/alb/main.tf');
   const vars = read('infra/terraform/modules/alb/variables.tf');
-  const rule = alb.slice(alb.lastIndexOf('dynamic "rule"', alb.indexOf('name     = "sso-rate-limit"')), alb.indexOf('\n  dynamic "rule"', alb.indexOf('name     = "sso-rate-limit"')));
-  const regex = new RegExp(JSON.parse(/variable "sso_path_regex"[\s\S]*?default\s*=\s*("(?:[^"\\]|\\.)*")/.exec(vars)![1]!) as string);
+  const rule = (name: string) => {
+    const at = alb.indexOf(`name     = "${name}"`);
+    expect(at, name).toBeGreaterThan(-1);
+    return alb.slice(alb.lastIndexOf('dynamic "rule"', at), alb.indexOf('\n  dynamic "rule"', at));
+  };
+  const local = (name: string) => new RegExp(JSON.parse(new RegExp(`${name}\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(alb)![1]!) as string);
+  const start = local('sso_start_path_regex');
+  const other = local('sso_other_path_regex');
 
-  it('is a per-IP rate rule that blocks, scoped to the SSO paths, right after the global limit, on by default', () => {
-    expect(rule).toMatch(/for_each\s*=\s*var\.sso_rate_limit_per_5_minutes == null \? \[\] : \[var\.sso_rate_limit_per_5_minutes\]/);
-    expect(rule).toMatch(/priority\s*=\s*2\n/);
-    expect(rule).toMatch(/action\s*\{\s*block\s*\{\}/);
-    expect(rule).toMatch(/rate_based_statement\s*\{\s*limit\s*=\s*rule\.value\s*aggregate_key_type\s*=\s*"IP"\s*scope_down_statement\s*\{\s*regex_match_statement\s*\{\s*regex_string\s*=\s*var\.sso_path_regex\s*field_to_match\s*\{\s*uri_path\s*\{\}/);
-    expect(/variable "sso_rate_limit_per_5_minutes"[\s\S]*?default\s*=\s*(\d+)/.exec(vars)?.[1]).toBe('100');
+  it('two per-IP rate rules that block, right after the global limit: the starts on their own budget of 20, the callback and exchange on 100', () => {
+    for (const [name, limit, regex, priority] of [['sso-start-rate-limit', 'start_per_5_minutes', 'sso_start_path_regex', 2], ['sso-rate-limit', 'other_per_5_minutes', 'sso_other_path_regex', 3]] as const) {
+      const r = rule(name);
+      expect(r, name).toMatch(new RegExp(`for_each\\s*=\\s*var\\.sso_rate_limits == null \\? \\[\\] : \\[var\\.sso_rate_limits\\.${limit}\\]`));
+      expect(r, name).toMatch(new RegExp(`priority\\s*=\\s*${priority}\\n`));
+      expect(r, name).toMatch(/action\s*\{\s*block\s*\{\}/);
+      expect(r, name).toMatch(new RegExp(`rate_based_statement\\s*\\{\\s*limit\\s*=\\s*rule\\.value\\s*aggregate_key_type\\s*=\\s*"IP"\\s*scope_down_statement\\s*\\{\\s*regex_match_statement\\s*\\{\\s*regex_string\\s*=\\s*local\\.${regex}\\s*field_to_match\\s*\\{\\s*uri_path\\s*\\{\\}`));
+    }
+    const v = vars.slice(vars.indexOf('variable "sso_rate_limits"'), vars.indexOf('variable "log_kms_key_arn"'));
+    expect(v).toMatch(/start_per_5_minutes\s*=\s*optional\(number,\s*20\)/);
+    expect(v).toMatch(/other_per_5_minutes\s*=\s*optional\(number,\s*100\)/);
+    expect(v).toMatch(/default\s*=\s*\{\}/);
   });
 
-  it('the path regex covers every public SSO operation in routes.ts and nothing else under /v1', () => {
+  it('the start regex covers exactly the start operations and the other regex the callback and exchange, from routes.ts', () => {
     const routes = read('apps/api/src/routes.ts');
     const sso = [...routes.matchAll(/path: '([^']*sso[^']*)'/g)].map((m) => `/v1${m[1]!.replace(/\{[^}]+\}/g, '0198f0a1-0000-7000-8000-000000000000')}`);
     expect(sso.length).toBeGreaterThanOrEqual(4);
-    for (const p of sso) expect(regex.test(p), p).toBe(true);
-    for (const p of ['/v1/institutions/x/rosters', '/v1/institutions/x/sso', '/v1/sso', '/v1/sso/other', '/v1/auth/otp/start', '/v2/sso/callback', '/v1/institutions/x/y/sso/start']) expect(regex.test(p), p).toBe(false);
+    for (const p of sso) expect([start.test(p), other.test(p)], p).toEqual(p.endsWith('/start') ? [true, false] : [false, true]);
+    for (const p of ['/v1/institutions/x/rosters', '/v1/institutions/x/sso', '/v1/sso', '/v1/sso/other', '/v1/auth/otp/start', '/v2/sso/callback', '/v1/institutions/x/y/sso/start']) expect(start.test(p) || other.test(p), p).toBe(false);
   });
+
+  for (const file of ['infra/terraform/envs/staging/main.tf', 'infra/terraform/envs/prod/main.tf']) {
+    it(`${file}: the rules stay on the public ALB and are off on the internal ALB (every request there is from a console task)`, () => {
+      const hcl = read(file);
+      const internal = hcl.slice(hcl.indexOf('module "internal_alb" {'), hcl.indexOf('\n}\n', hcl.indexOf('module "internal_alb" {')));
+      expect(internal).toMatch(/\n\s*sso_rate_limits\s*=\s*null\n/);
+      expect(hcl.match(/sso_rate_limits\s*=/g)).toHaveLength(1);
+    });
+  }
 });
 
 // T-0069: the console reaches the IL API through an internal ALB, not the NAT gateway and the public ALB, and the API's client-address rule

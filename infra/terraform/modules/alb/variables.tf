@@ -78,21 +78,22 @@ variable "rate_limit_per_5_minutes" {
   default = 2000
 }
 
-variable "sso_rate_limit_per_5_minutes" {
-  description = "T-1133: requests per client IP per 5 minutes to the SSO paths (sso_path_regex) before the WAF blocks; null turns the rule off."
-  type        = number
-  default     = 100
-  nullable    = true
+variable "sso_rate_limits" {
+  description = <<-EOT
+    T-1133: requests per client IP per 5 minutes before the WAF blocks: `start_per_5_minutes` on the SSO starts, `other_per_5_minutes` on
+    the callback and the exchange. null turns both rules off: an ALB whose clients share one address (the internal ALB, whose every request
+    comes from a console task) must not carry them.
+  EOT
+  type = object({
+    start_per_5_minutes = optional(number, 20)
+    other_per_5_minutes = optional(number, 100)
+  })
+  default  = {}
+  nullable = true
   validation {
-    condition     = var.sso_rate_limit_per_5_minutes == null || try(var.sso_rate_limit_per_5_minutes >= 10 && var.sso_rate_limit_per_5_minutes <= 2000, false)
-    error_message = "sso_rate_limit_per_5_minutes must be null or between 10 (the WAF minimum) and 2000 (the global limit's default)."
+    condition     = var.sso_rate_limits == null || try(alltrue([for v in [var.sso_rate_limits.start_per_5_minutes, var.sso_rate_limits.other_per_5_minutes] : v >= 10 && v <= 2000]), false)
+    error_message = "Each SSO rate limit must be between 10 (the WAF minimum) and 2000 (the global limit's default)."
   }
-}
-
-variable "sso_path_regex" {
-  description = "T-1133: the URI paths the SSO rate rule counts (RE2, matched after URL decoding): every public staff SSO operation."
-  type        = string
-  default     = "^/v1/(institutions/[^/]+/sso(/link)?/start|sso/(callback|exchange))/?$"
 }
 
 variable "log_kms_key_arn" {

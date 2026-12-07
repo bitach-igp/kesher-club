@@ -1673,6 +1673,8 @@ describe('T-1133 a flood of unauthenticated sign-in starts cannot evict a login 
     const real = await svc.startSignIn(NER, { deviceId: 'web-victim', challenge: p.challenge }, NOW);
     const first = await svc.startSignIn(OHR, { deviceId: 'web-first', challenge: pair().challenge }, NOW); // the flooded institution's own first login
     const probes = calls.connections;
+    const reasonsOf = () => lines.map((l) => JSON.parse(l) as { reason?: string; 'staff.sso_refused'?: number }).filter((m) => m['staff.sso_refused'] === 1).map((m) => m.reason);
+    const before = reasonsOf().length;
     const answers = new Map<string, number>();
     for (let i = 0; i < 2000; i++) {
       try {
@@ -1685,6 +1687,8 @@ describe('T-1133 a flood of unauthenticated sign-in starts cannot evict a login 
     }
     expect(Object.fromEntries(answers)).toEqual({ ok: CAP - 1, PROVIDER_UNAVAILABLE: 2000 - (CAP - 1) });
     expect(calls.connections - probes).toBe(CAP - 1); // a refused start costs no WorkOS call
+    // T-1133: each capacity refusal is counted under its own closed reason, never as an IdP outage.
+    expect(reasonsOf().slice(before)).toEqual(Array(2000 - (CAP - 1)).fill('sso_start_capacity'));
     expect(store.pendingFor(NER)).toBe(1);
     const res = await svc.callback({ code: `idp-t1133-victim|${wos.ner}`, state: real.body.state }, real.setCookie.split(';')[0], NOW);
     const code = /#code=([^&]+)/.exec(res.location)?.[1];
