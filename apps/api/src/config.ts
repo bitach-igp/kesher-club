@@ -513,6 +513,13 @@ const shared = {
     .regex(/^([1-9]|1\d|20)$/, 'must be a whole number from 1 to 20')
     .transform(Number)
     .optional(),
+  /** Calls a minute per source address across the passkey ceremony routes (T-1229): a whole number from 5 to 10000. Tuning, not a feature: always on, and the bounds keep a typo from turning it off. */
+  AUTH_CEREMONY_RATE_PER_MINUTE: z.coerce
+    .number({ message: 'must be a whole number from 5 to 10000' })
+    .int('must be a whole number from 5 to 10000')
+    .min(5, 'must be a whole number from 5 to 10000')
+    .max(10000, 'must be a whole number from 5 to 10000')
+    .default(30),
   MARKET: z.enum(['US', 'IL']),
   /** Directory sync for institution staff (T-1118): the per-institution WorkOS record as secret JSON (see `parseOrgSsoDirectories`). Unset: no institution has a directory. */
   ORG_SSO_DIRECTORIES: secret()
@@ -528,6 +535,12 @@ const shared = {
   /** Field-level PII keys (T-0024): one seals, the other blind-indexes. Never the same key. */
   PII_DATA_KEY: key32(),
   PII_INDEX_KEY: key32(),
+  /**
+   * The key-encryption key for sealed qualification evidence copies (T-1216, owner decision O5): 32 bytes, base64, never the same as a PII key.
+   * Optional here because whether it is required depends on `phase1.qualificationEvidence`, which lives in the flag store: `assertDocumentKek`
+   * refuses the boot when that flag is on and this is missing (no fallback to a PII key). It arrives from Secrets Manager like every key.
+   */
+  DOCUMENT_KEK: key32().optional(),
 };
 
 /**
@@ -542,6 +555,7 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
     PROVIDER_MODE_DEFAULT: string;
     PII_DATA_KEY: Secret;
     PII_INDEX_KEY: Secret;
+    DOCUMENT_KEK?: Secret | undefined;
   } & Record<string, unknown>;
   if (c.PROVIDER_MODE_DEFAULT !== 'sim' && c.PROVIDER_MODE_DEFAULT !== 'sandbox') {
     ctx.addIssue({ code: 'custom', path: ['PROVIDER_MODE_DEFAULT'], message: 'only sim or sandbox; live waits for the production guard (T-0043)' });
@@ -595,7 +609,24 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
   if (c.PII_DATA_KEY.reveal() === c.PII_INDEX_KEY.reveal()) {
     ctx.addIssue({ code: 'custom', path: ['PII_INDEX_KEY'], message: 'must differ from PII_DATA_KEY' });
   }
+  if (c.DOCUMENT_KEK !== undefined) {
+    const kek = c.DOCUMENT_KEK.reveal();
+    if (kek === c.PII_DATA_KEY.reveal() || kek === c.PII_INDEX_KEY.reveal()) {
+      ctx.addIssue({ code: 'custom', path: ['DOCUMENT_KEK'], message: 'must differ from PII_DATA_KEY and PII_INDEX_KEY' });
+    }
+  }
 };
+
+/** The flag that needs DOCUMENT_KEK (T-1216). */
+export const QUALIFICATION_EVIDENCE_FLAG = 'phase1.qualificationEvidence';
+
+/**
+ * Boot rule (T-1216): while `phase1.qualificationEvidence` is on for this environment, DOCUMENT_KEK must be set. There is no fallback: sealing
+ * evidence under a PII key, or under nothing, would be worse than not starting. Names the key, never a value.
+ */
+export function assertDocumentKek(config: { DOCUMENT_KEK?: Secret | undefined }, evidenceFlagOn: boolean): void {
+  if (evidenceFlagOn && config.DOCUMENT_KEK === undefined) throw new Error(`Refusing to start: ${QUALIFICATION_EVIDENCE_FLAG} is on but DOCUMENT_KEK is not set`);
+}
 
 export const apiConfigSchema = defineConfig({
   ...shared,
@@ -665,6 +696,7 @@ export const PORT_FLAGS: Readonly<Record<string, readonly string[]>> = {
   concierge: ['concierge.partner'],
   pass: ['wallet.pass'],
   'il-payinit': ['il.payinit'],
+  'document-store': ['phase1.qualificationEvidence'],
   'org-idp': ['auth.orgSso'],
   'federated-idp': ['auth.social.enabled'],
 };
@@ -693,10 +725,12 @@ export function assertNoLiveFlagOnSimulator(violations: readonly SimulatorFlagVi
 /**
  * T-1176: `auth` has no flag, so the flag check above never sees it, and its simulator accepts one fixed code for every phone
  * number. In production the `auth` port must not be a simulator. Names the market; never quotes a value.
+ * T-1213: the hybrid (simulated OTP leg, WebAuthn passkey leg) is bound with mode `sim` and is refused the same way: the port's mode
+ * is what is read, never a leg's.
  */
 export function assertAuthNotSimulated(modeOf: (port: string) => string | undefined, market: string): void {
   if (modeOf('auth') !== 'sim') return;
-  throw new Error(`Production refuses to start: port auth (${market}) is a simulator, which accepts one fixed one-time code for every phone number; bind a real auth adapter first`);
+  throw new Error(`Production refuses to start: port auth (${market}) is a simulator (or its OTP leg is simulated), which accepts one fixed one-time code for every phone number; bind a real auth adapter first`);
 }
 
 /** What the adapter and the app each get, built together from the one record. */

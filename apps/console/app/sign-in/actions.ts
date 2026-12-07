@@ -2,13 +2,19 @@
 // Sign-in server actions (T-0608): the console's server relays the API's passkey ceremony, so the token
 // pair goes straight from the API into httpOnly cookies and never reaches page script. The device id is
 // the console's install id, kept in its own cookie.
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { consoleApi, statusOf } from '../../src/api.ts';
+import { browserIp, consoleApi, statusOf } from '../../src/api.ts';
 import { getConfig } from '../../src/config.ts';
 import { cookieOptions, cookieWrites, DEVICE_COOKIE, DEVICE_COOKIE_SECONDS } from '../../src/session.ts';
 
 const api = () => consoleApi(getConfig().CONSOLE_API_URL);
+
+/** The browser's address for the API's per-address ceremony limit (T-1229, T-1231); nothing when the header is missing or malformed. Never returned, logged or stored. */
+const callerOpts = async (): Promise<{ clientIp?: string }> => {
+  const clientIp = browserIp((await headers()).get('x-forwarded-for'));
+  return clientIp ? { clientIp } : {};
+};
 
 /** The discoverable-credential options for this console's device; mints the device id on first use. */
 export async function beginSignIn(): Promise<{ ok: true; options: unknown } | { ok: false; error: 'unavailable' }> {
@@ -19,7 +25,7 @@ export async function beginSignIn(): Promise<{ ok: true; options: unknown } | { 
     jar.set(DEVICE_COOKIE, device, cookieOptions(getConfig().CONSOLE_ENVIRONMENT, DEVICE_COOKIE_SECONDS));
   }
   try {
-    return { ok: true, options: (await api().authenticate(device)).options };
+    return { ok: true, options: (await api().authenticate(device, undefined, await callerOpts())).options };
   } catch (e) {
     if (statusOf(e) === undefined) throw e;
     return { ok: false, error: 'unavailable' };
@@ -33,7 +39,7 @@ export async function finishSignIn(response: unknown): Promise<{ ok: true } | { 
   if (!device) return { ok: false, error: 'rejected' };
   let tokens;
   try {
-    tokens = (await api().authenticate(device, response)).tokens;
+    tokens = (await api().authenticate(device, response, await callerOpts())).tokens;
   } catch (e) {
     const status = statusOf(e);
     if (status === undefined) throw e;

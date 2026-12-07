@@ -16,12 +16,15 @@
 // - A link younger than 24 hours is not removed for ABSENCE (SCIM sync lags); a positive inactive is never graced. The port
 //   exposes the raw directory state (`rawState`), so a suspect state is told apart from a positive inactive.
 // - Audit payloads carry ids and the closed `drift_missing` flag only: no email, no subject.
+// - An abandoned removal (T-1117, RUN-10) comes back only through `redrive`: a Zuz staff call, audited, that runs the shared `finish` once
+//   with the sessions bounded by the removal time. The abandoned marker is write-once (the delete trigger refuses it); the finished marker
+//   `finish` writes supersedes it, and `abandoned()` lists only removals with the one and not the other.
 import type { AuditService } from '@zuz/api/audit/service';
 import type { FeatureFlags } from '@zuz/api/billing/capabilities';
 import type { Database } from '@zuz/api/db';
-import { putMarker } from '@zuz/api/ops/workflow-marker';
+import { getMarker, putMarker } from '@zuz/api/ops/workflow-marker';
 import { ORG_SSO_FLAG, removalKey, type StaffDeprovisioner } from '@zuz/api/institutions/staff-deprovision';
-import { guarded, type Metrics } from '@zuz/domain';
+import { DomainError, guarded, type Metrics } from '@zuz/domain';
 import { OrgIdPError, type OrgIdPPort } from '@zuz/ports';
 
 export const DRIFT_CYCLE_MS = 10 * 60_000;
@@ -35,6 +38,20 @@ const MAX_ATTEMPTS = 20;
 export const DRIFT_REFUSAL_REASONS = ['malformed_entry', 'unrecognised_state', 'unreliable_list', 'guard_half', 'removal_failed', 'finish_failed'] as const;
 const SYSTEM = { actorId: '00000000-0000-7000-8000-000000000000', actorRole: 'system' };
 const SOURCE = 'drift';
+/** Zuz console roles that may re-drive an abandoned removal (RUN-10). */
+export const REDRIVE_ROLES = ['admin'] as const;
+/** A re-drive claim older than this with no release belongs to a re-drive that died: the next caller may release it and claim the next seq. */
+const REDRIVE_STALE_S = 15 * 60;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The SQL twin of `removalKey`, over an audit row `a`. */
+const KEY_SQL = `(a.payload->>'institutionId') || ':' || encode(sha256(convert_to(a.payload->>'eventId', 'UTF8')), 'hex')`;
+
+export interface AbandonedRemoval {
+  institutionId: string;
+  eventId: string;
+  partyId: string;
+  removedAt: string;
+}
 
 export interface DriftResult {
   skipped?: 'flag_off' | 'no_binding';
@@ -249,6 +266,78 @@ export class DirectoryDrift {
         await this.attempt(row, out);
       }
     }
+  }
+
+  /** Drift removals abandoned and not finished since (the RUN-10 worklist), oldest first; optionally for one institution. */
+  async abandoned(institutionId?: string): Promise<AbandonedRemoval[]> {
+    const r = await this.d.db.query<{ subject: string; at: string | Date; payload: { institutionId: string; eventId: string } }>(
+      `select a.subject, a.at, a.payload from audit.entry a
+        where a.action = 'institution.staff.deprovision' and a.payload->>'source' = $1 and ($2::text is null or a.payload->>'institutionId' = $2)
+          and exists (select 1 from ops.workflow_marker m where m.subject_id = a.subject::uuid and m.kind = 'deprovision_abandoned:' || ${KEY_SQL})
+          and not exists (select 1 from ops.workflow_marker m where m.subject_id = a.subject::uuid and m.kind = 'deprovision_finished:' || ${KEY_SQL})
+        order by a.seq limit 200`,
+      [SOURCE, institutionId ?? null],
+    );
+    return r.rows.map((x) => ({ institutionId: x.payload.institutionId, eventId: x.payload.eventId, partyId: x.subject, removedAt: new Date(x.at).toISOString() }));
+  }
+
+  /**
+   * RUN-10: Zuz staff re-drive ONE abandoned drift removal (institution id and the removal's event key, `drift:{linkId}`). Runs the shared
+   * `finish` once, revoking the sessions opened before the removal and any session carrying an institution role (none if the party is
+   * active staff again), and writes `institution.staff.drift_finish_redriven` (or `..._redrive_failed` and rethrows). A finished removal
+   * answers `unchanged` and writes nothing; one the sweep is still retrying is refused, and so is a second re-drive while one runs (a
+   * write-once claim marker, first writer wins). Never edits a ledger row, never deletes a marker, needs no flag (it only takes access away).
+   */
+  async redrive(req: { institutionId: string; eventId: string; actor: { actorId: string; actorRole: string }; reason: string }): Promise<{ outcome: 'redriven' | 'unchanged'; revoked: number }> {
+    const { institutionId, eventId, actor } = req;
+    if (!(REDRIVE_ROLES as readonly string[]).includes(actor.actorRole) || !UUID.test(actor.actorId) || actor.actorId === SYSTEM.actorId) throw new DomainError('FORBIDDEN', 'Only Zuz staff may re-drive a removal');
+    const reason = typeof req.reason === 'string' ? req.reason.trim() : '';
+    if (!UUID.test(institutionId) || typeof eventId !== 'string' || eventId.length === 0 || eventId.length > 300 || reason.length === 0 || reason.length > 500) throw new DomainError('VALIDATION_FAILED', 'institutionId, eventId and a reason are required');
+    const deprovision = this.d.deprovision;
+    if (!deprovision) throw new DomainError('FEATURE_OFF', 'No org-idp binding');
+    const row = (await this.d.db.query<{ subject: string; at: string | Date; payload: { adminNone?: boolean } }>(
+      "select subject, at, payload from audit.entry where action = 'institution.staff.deprovision' and payload->>'source' = $1 and payload->>'institutionId' = $2 and payload->>'eventId' = $3 order by seq limit 1",
+      [SOURCE, institutionId, eventId],
+    )).rows[0];
+    if (!row) throw new DomainError('NOT_FOUND', 'No drift removal with this institution and event key');
+    const key = removalKey(institutionId, eventId);
+    if ((await getMarker(this.d.db, `deprovision_finished:${key}`, row.subject)) !== undefined) return { outcome: 'unchanged', revoked: 0 };
+    if ((await getMarker(this.d.db, `deprovision_abandoned:${key}`, row.subject)) === undefined) throw new DomainError('IDEMPOTENCY_CONFLICT', 'The removal is not abandoned: the drift sweep is still retrying it');
+    const finished = async () => (await getMarker(this.d.db, `deprovision_finished:${key}`, row.subject)) !== undefined;
+    const held = await this.claimRedrive(key, row.subject, actor.actorId);
+    if (held === undefined || (await finished())) {
+      if (await finished()) return { outcome: 'unchanged', revoked: 0 };
+      throw new DomainError('IDEMPOTENCY_CONFLICT', 'Another re-drive of this removal is running');
+    }
+    const removedAt = new Date(row.at);
+    const entry = { actorId: actor.actorId, actorRole: actor.actorRole, subject: row.subject, reason };
+    let revoked: number;
+    try {
+      revoked = await deprovision.finish({ institutionId, partyId: row.subject, eventId, adminNone: row.payload.adminNone === true }, { issuedBefore: removedAt });
+    } catch (e) {
+      await putMarker(this.d.db, { kind: `deprovision_redrive_released:${key}`, subjectId: row.subject, seq: held, value: 'failed' });
+      await this.d.audit.record({ ...entry, action: 'institution.staff.drift_finish_redrive_failed', payload: { institutionId, eventId, removedAt: removedAt.toISOString() } }, this.d.clock());
+      throw e;
+    }
+    await this.d.audit.record({ ...entry, action: 'institution.staff.drift_finish_redriven', payload: { institutionId, eventId, removedAt: removedAt.toISOString(), revoked } }, this.d.clock());
+    return { outcome: 'redriven', revoked };
+  }
+
+  /**
+   * One re-drive at a time per removal: claim seq n of `deprovision_redrive:{key}`, where n counts the releases so far (a failed re-drive
+   * releases its seq, so the next one can claim n + 1). Two callers at once compute the same n and only one insert wins. A claim older than
+   * 15 minutes (database clock) with no release is a re-drive that died: it is released as `stale` first. Undefined when the claim is held.
+   */
+  private async claimRedrive(key: string, partyId: string, actorId: string): Promise<number | undefined> {
+    const release = `deprovision_redrive_released:${key}`;
+    const claim = `deprovision_redrive:${key}`;
+    let n = (await this.d.db.query<{ n: number }>('select count(*)::int as n from ops.workflow_marker where kind = $1 and subject_id = $2', [release, partyId])).rows[0]!.n;
+    const stale = await this.d.db.query('select 1 from ops.workflow_marker where kind = $1 and subject_id = $2 and seq = $3 and created_at < now() - make_interval(secs => $4::int)', [claim, partyId, n, REDRIVE_STALE_S]);
+    if (stale.rowCount > 0) {
+      await putMarker(this.d.db, { kind: release, subjectId: partyId, seq: n, value: 'stale' });
+      n += 1;
+    }
+    return (await putMarker(this.d.db, { kind: claim, subjectId: partyId, seq: n, value: actorId })) ? n : undefined;
   }
 
   private async unfinished(after: number, upto: number | undefined, limit: number) {
