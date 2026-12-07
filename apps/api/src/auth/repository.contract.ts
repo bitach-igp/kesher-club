@@ -134,6 +134,67 @@ export function identityRepositoryContract(name: string, make: () => Promise<Ide
       expect(await repo.findPasskey(key(2).credentialId)).toBeUndefined();
     });
 
+    // T-1230: the counter write is a compare-and-set, so a cloned authenticator's second assertion loses.
+    describe('updatePasskeyCounter compare-and-set (T-1230)', () => {
+      const seedKey = async (repo: IdentityRepository, counter: number) => {
+        const partyId = randomUUID();
+        const k = { credentialId: `cred-${partyId}`, partyId, publicKey: 'pk', counter, deviceId: 'dev', deviceName: 'x', createdAt: at(0) };
+        await repo.addPasskey(k);
+        return k;
+      };
+
+      it('accepts a rising counter and stores it with lastUsedAt', async () => {
+        const repo = await make();
+        const k = await seedKey(repo, 5);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 6, at(1))).toBe(true);
+        expect(await repo.findPasskey(k.credentialId)).toEqual({ ...k, counter: 6, lastUsedAt: at(1) });
+      });
+
+      it('refuses an equal or backwards counter and changes nothing', async () => {
+        const repo = await make();
+        const k = await seedKey(repo, 5);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 6, at(1))).toBe(true);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 6, at(2))).toBe(false);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 5, at(3))).toBe(false);
+        expect(await repo.findPasskey(k.credentialId)).toEqual({ ...k, counter: 6, lastUsedAt: at(1) });
+      });
+
+      it('lets a synced passkey report 0 again and again, and refuses a drop from non-zero to 0', async () => {
+        const repo = await make();
+        const synced = await seedKey(repo, 0);
+        expect(await repo.updatePasskeyCounter(synced.credentialId, 0, at(1))).toBe(true);
+        expect(await repo.updatePasskeyCounter(synced.credentialId, 0, at(2))).toBe(true);
+        expect(await repo.findPasskey(synced.credentialId)).toEqual({ ...synced, counter: 0, lastUsedAt: at(2) });
+        const k = await seedKey(repo, 3);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 0, at(1))).toBe(false);
+        expect(await repo.findPasskey(k.credentialId)).toEqual(k);
+      });
+
+      it('returns false for an unknown credential', async () => {
+        const repo = await make();
+        expect(await repo.updatePasskeyCounter(`never-${randomUUID()}`, 1, at(1))).toBe(false);
+      });
+
+      it('lets exactly one of two concurrent updates to the same counter win', async () => {
+        const repo = await make();
+        const k = await seedKey(repo, 5);
+        const results = await Promise.all([repo.updatePasskeyCounter(k.credentialId, 6, at(1)), repo.updatePasskeyCounter(k.credentialId, 6, at(2))]);
+        expect(results.filter(Boolean)).toHaveLength(1);
+        expect((await repo.findPasskey(k.credentialId))?.counter).toBe(6);
+      });
+
+      it('never ends below the highest concurrent counter', async () => {
+        for (let i = 0; i < 5; i++) {
+          const repo = await make();
+          const k = await seedKey(repo, 5);
+          const [six, seven] = await Promise.all([repo.updatePasskeyCounter(k.credentialId, 6, at(1)), repo.updatePasskeyCounter(k.credentialId, 7, at(2))]);
+          expect(seven).toBe(true);
+          expect(typeof six).toBe('boolean');
+          expect((await repo.findPasskey(k.credentialId))?.counter).toBe(7);
+        }
+      });
+    });
+
     it('reports a device as new only the first time, and keeps its push token when a later visit has none', async () => {
       const repo = await make();
       const partyId = randomUUID();

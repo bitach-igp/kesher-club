@@ -125,7 +125,8 @@ export interface IdentityRepository {
   addPasskey(p: StoredPasskey): Promise<void>;
   listPasskeys(partyId: string): Promise<readonly StoredPasskey[]>;
   findPasskey(credentialId: string): Promise<StoredPasskey | undefined>;
-  updatePasskeyCounter(credentialId: string, counter: number, usedAt: string): Promise<void>;
+  /** Compare-and-set: writes only when the counter rises (or stays 0 for synced passkeys). `true` when the row changed. */
+  updatePasskeyCounter(credentialId: string, counter: number, usedAt: string): Promise<boolean>;
   removePasskeys(partyId: string): Promise<void>;
 
   upsertDevice(d: Device): Promise<{ isNew: boolean }>;
@@ -233,7 +234,9 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   }
   async updatePasskeyCounter(credentialId: string, counter: number, usedAt: string) {
     const p = this.passkeys.get(credentialId);
-    if (p) this.passkeys.set(credentialId, { ...p, counter, lastUsedAt: usedAt });
+    if (!p || !(p.counter < counter || (p.counter === 0 && counter === 0))) return false;
+    this.passkeys.set(credentialId, { ...p, counter, lastUsedAt: usedAt });
+    return true;
   }
   async removePasskeys(partyId: string) {
     for (const [id, p] of this.passkeys) if (p.partyId === partyId) this.passkeys.delete(id);
