@@ -74,7 +74,7 @@
 | [T-0062](T-0062.md) | BIL | The app shows the terms at sign-up and re-accept, and links them from settings | — | 16 deploy |
 | [T-0073](T-0073.md) | SETUP | Re-record the committed screenshots after the navy and sky redesign | — | 16 deploy |
 | [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
-| [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
+| [T-0075](T-0075.md) | SETUP | Release and preview ECR repositories as one module: `zuz/*` for releases, `zuz-preview/*` for pull requests, each pushable only by the role it names (part 1 of 4 of T-0075, rescoped 2026-12-07; after T-0070) | — | 16 deploy |
 | [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
 | [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline · built (branch `claude/t-0077-id-org-probes`, merged #536) |
 | [T-0078](T-0078.md) | SETUP | Shared-account roles for the AWS prod pipeline: the prod CI role stops trusting GitHub, and a handoff role may only start the pipeline (split from T-0096; after T-0074, T-0094, T-0096) | — | 17 pipeline |
@@ -85,12 +85,15 @@
 | [T-0083](T-0083.md) | SETUP | Audit every IAM principal in the shared prod account for reach into the prod pipeline (split from T-0096; after T-0085) | — | 17 pipeline |
 | [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline · built (branch `claude/t-0084-prod-pipeline-iam`, merged #525) |
 | [T-0085](T-0085.md) | SETUP | Prod pipeline guard: an explicit deny on the pipeline's resources for every other principal in the shared prod account, prod's deploy role included (split from T-0096; after T-0081, T-0095) | — | 17 pipeline |
+| [T-0086](T-0086.md) | SETUP | A pull request cannot push a release image: wire the repositories into club-shared, a release-only OIDC role pushes `zuz/*`, the non-prod role pushes only `zuz-preview/*` (part 2 of 4 of T-0075; after T-0075, T-0074, T-0095) | — | 16 deploy |
+| [T-0087](T-0087.md) | SETUP | Release refuses a tag of another commit, and records each image's digest in a parameter only the release role can write (part 3 of 4 of T-0075; after T-0086, T-0095) | — | 16 deploy |
+| [T-0088](T-0088.md) | SETUP | Staging and prod deploy by digest read from the release record, never by tag (part 4 of 4 of T-0075; after T-0087, T-0095) | — | 16 deploy |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline · built (branch `claude/t-0092-pg-integration`) |
 | [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
 | [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline · built (branch `claude/t-0094-terraform-plan`) |
 | [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline |
-| [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
+| [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0086, T-0087, T-0088, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
 | [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline · built (branch `claude/t-0097-card-graph`) |
 | [T-0098](T-0098.md) | SETUP | Autopilot v2: review verdict posted as a status record, procedural REST merge gate, three lanes, per-card logs, a bot identity (after T-0091..T-0097, T-0078, T-0079) | — | 17 pipeline |
 | [T-0099](T-0099.md) | SETUP | Port the ledger, billing and addons probes of the desktop handoff results into the real-Postgres suite (split from T-0092; after T-0092) | — | 17 pipeline · built (branch `claude/t-0099-db-probes`, merged #535) |
@@ -290,7 +293,7 @@
 | [T-0907](T-0907.md) | ADM | Admin API: customer search + Customer 360 | — | 5 |
 | [T-0908](T-0908.md) | ADM | Complaints table, admin complaint + alert endpoints | REQ-CMP-002 | 5 |
 | [T-0909](T-0909.md) | CMP | Monitoring rules v1: velocity, structuring, fan-in/out | REQ-CMP-001 | 6 |
-| [T-0910](T-0910.md) | ADM | Runbooks RUN-01 to RUN-08, alert index, on-call rota (CLUB-39) | — | 9 |
+| [T-0910](T-0910.md) | ADM | Runbooks RUN-01 to RUN-08, alert index, on-call rota (CLUB-39) | — | 9 · DONE (on main: e0540808b, T-0054 #258, T-0055 #259, #448, #543; drill follow-up T-1208) |
 | [T-0911](T-0911.md) | ADM | Status endpoint and incident banner wired to the kill switches (CLUB-39) | — | 9 |
 | [T-0912](T-0912.md) | CMP | Bank-review package (CLUB-40) | — | 9 |
 | [T-0913](T-0913.md) | ADM | The console reaches each market's API | — | 9 |
@@ -474,6 +477,8 @@ Scoped 2026-11-25 from the founder's phase 1 rollout notes; see `docs/ops/phase-
 | [T-1114](T-1114.md) | SETUP | Needs owner decision: what ships in phase 1 and what must be true before the first member sends a dollar | — | needs owner decision · RESCOPED by ADR-019 |
 | [T-1115](T-1115.md) | SETUP | Put the phase 1 questions to Crowded and record the answers | — | needs owner action · RESCOPED by ADR-019 · four per-diem questions added 2026-12-02 |
 | [T-1116](T-1116.md) | AUTH | WorkOS adapter fixes before `auth.orgSso` is on: signature timestamp unit, removal without an email, a directory read that fails closed, raw directory state (security, independent reviewer) | REQ-AUTH-008 | done by #426 · dark; the shared SSO state store stays a gate on `auth.orgSso` (T-1133 and T-1118) |
+| [T-1117](T-1117.md) | AUTH | Alarms and RUN-10 for the WorkOS removal path (`unknown_org`, `scim_unauthorized`, `guard_half`, `drift_finish_abandoned`) and a re-drive for an abandoned removal | REQ-AUTH-008 | built (branch `claude/t-1117-staff-removal-alarms`, PR pending) · dark/before `auth.orgSso` is turned on |
+| [T-1118](T-1118.md) | AUTH | Needs owner or ops decision, then code: production wiring of `orgIdp.orgs` and `staffAlertEmail` in both `main.ts`, with uniqueness and two-source agreement checks (security, independent reviewer) | REQ-AUTH-008 | built on the owner's decisions, PR pending · dark/before `auth.orgSso` is turned on (infra secret container still owed) |
 | [T-1117](T-1117.md) | AUTH | Alarms and RUN-10 for the WorkOS removal path (`unknown_org`, `scim_unauthorized`, `guard_half`, `drift_finish_abandoned`) and a re-drive for an abandoned removal | REQ-AUTH-008 | later · dark/before `auth.orgSso` is turned on |
 | [T-1118](T-1118.md) | AUTH | Needs owner or ops decision, then code: production wiring of `orgIdp.orgs` and `staffAlertEmail` in both `main.ts`, with uniqueness and two-source agreement checks (security, independent reviewer) | REQ-AUTH-008 | built on the owner's decisions, merged #447 · dark/before `auth.orgSso` is turned on (infra secret container still owed) |
 | [T-1119](T-1119.md) | AUTH | Partial index on the audit table for the drift sweep's resume scan; a migration card with a desktop apply request (scope only) | REQ-AUTH-008 | later · dark/before `auth.orgSso` is turned on |
@@ -499,6 +504,8 @@ T-0789 (link table), T-0790 (webhook), T-0791 (drift sweep), T-1120 (SSO contrac
 
 1. T-1116, the WorkOS adapter fixes (the signature timestamp unit above all: until it is verified, a real delivery may be refused as stale).
    Includes its item 5: the WorkOS adapter's SSO state and deactivation memory are per process; SSO cannot run on more than one API process until that moves (T-0792 review).
+2. T-1117, the alarms, RUN-10 and the re-drive for an abandoned removal: built (PR pending). The lag over 15 minutes is a ticket, not a page.
+3. T-1118, production wiring: built (PR pending). The webhook and the sweep act once `ORG_SSO_DIRECTORIES` is set; the Terraform container for it is still owed.
 2. T-1117, the alarms, RUN-10 and the re-drive for an abandoned removal.
 3. T-1118, production wiring: built (merged #447). The webhook and the sweep act once `ORG_SSO_DIRECTORIES` is set; the Terraform container for it is still owed.
 4. T-1119, the sweep index (not blocking, but it bounds the resume scan).
@@ -604,6 +611,17 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1199](T-1199.md) | AUTH | `apply` (approve, change to staff, accept outside a transaction) re-checks removal before the role stays written; first-accept `settle` removal test (from the #532 review) | REQ-AUTH-008, REQ-INS-020 | later · built, merged #538 (security) |
 | [T-1200](T-1200.md) | FX | Tighten two T-1193 tests: after-fill same-key call counts conversion ids; contract pins quote lifetime to `quoteTtlMs` (from the #533 review) | REQ-FX-006 | later · BUILT (merged #539) |
 | [T-1201](T-1201.md) | OPS | tfsec in CI scans the Terraform modules and envs, not only `versions.tf` (after T-0093; from the #522/#525 CI runs) | — | later · SCOPED, build-ready after T-0093 (#526) |
+| [T-1204](T-1204.md) | ID | Race audit of T-1101, T-1103, T-1110, T-1137: two-connection probes of idempotency and ordering, findings table, a card per finding (after T-1101, T-1103, T-1110, T-1137; from the 12-06/07 reviews) | — | later · SCOPED, build-ready |
+| [T-1205](T-1205.md) | LED | Revoke PUBLIC EXECUTE on functions by default (`alter default privileges`), explicit grant list, db/it allowlist emptied, desktop apply (after T-0092) | REQ-LED-002 | later · SCOPED, build-ready (ledger/grants, reviewer-money) |
+| [T-1206](T-1206.md) | FX | A conversion voided after an unclear vendor answer opens an `fx_conversion_unclear` ops case (after T-1196) | REQ-FX-006, REQ-FX-007 | later · SCOPED, build-ready after T-1196 (money path) |
+| [T-1207](T-1207.md) | OPS | CI tidy-ups: migrate Dockerfile Atlas comment, drop workflow-level `security-events: write`, OIDC-subject comments stale since T-0074 (after T-0074) | — | later · SCOPED, build-ready after T-0074 (#541) |
+| [T-1208](T-1208.md) | ADM | Runbook dry-run drill against staging; every `Last tested` gets a date and a drill record (after T-0910) | — | later · SCOPED, drill needs-human |
+| [T-1220](T-1220.md) | WAL | `perDiemHome`: an institution's per-diem home is its own Crowded master (R6), read from its US banking link, never guessed | REQ-WAL-002 | later · READY 2026-12-07 (reads only; split out of T-1162) |
+| [T-1221](T-1221.md) | CRD | PerDiemCardService: a member reads, freezes and unfreezes their own per-diem card, with a security notice | REQ-CRD-004, REQ-CRD-005 | later · READY 2026-12-07 after T-1162 (simulator; live use waits on T-1147 issuing) |
+| [T-1222](T-1222.md) | CRD | Member routes for the per-diem card: list my per-diems, read my card, freeze and unfreeze (step-up to unfreeze) | REQ-CRD-004, REQ-CRD-005 | later · READY 2026-12-07 after T-1221, T-1162, T-1192 (shared: openapi, routes, app, sdk client) |
+| [T-1223](T-1223.md) | NOT | Per-diem transaction notices from the bank's listing: one money notice per posted row, never two | REQ-NOT-001, REQ-CRD-005 | later · READY 2026-12-07 after T-1162 (simulator; R4 listing half) |
+| [T-1224](T-1224.md) | NOT | The worker hosts the per-diem notice sweep: a `market` job every 5 minutes, resolved when it runs | REQ-NOT-001 | later · READY 2026-12-07 after T-1223, T-1192 (shared: worker jobs.ts) |
+| [T-1202](T-1202.md) | OPS | CI runs only the jobs a change can affect: a `changes` job classifies the PR paths (`tools/release/ci-changes.mjs`) and gates every other job (owner ask 2026-12-07, Actions minutes) | — | later · BUILT (PR pending, branch claude/t-1202-path-scoped-ci) |
 | [T-1220](T-1220.md) | WAL | `perDiemHome`: an institution's per-diem home is its own Crowded master (R6), read from its US banking link, never guessed | REQ-WAL-002 | later · built (branch `claude/t-1220-per-diem-home`, merged #565; reads only, no vendor call, no write) |
 | [T-1221](T-1221.md) | CRD | PerDiemCardService: a member reads, freezes and unfreezes their own per-diem card, with a security notice | REQ-CRD-004, REQ-CRD-005 | later · BUILT 2026-12-07, merged #571 (simulator; live use waits on T-1147 issuing) |
 | [T-1222](T-1222.md) | CRD | Member routes for the per-diem card: list my per-diems, read my card, freeze and unfreeze (step-up to unfreeze) | REQ-CRD-004, REQ-CRD-005 | later · BUILT 2026-12-07, merged #576 (shared: openapi, routes, app, sdk client) |
@@ -617,7 +635,7 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1211](T-1211.md) | AUTH | Real WebAuthn passkey adapter (`@simplewebauthn/server`, attestation none) with a software authenticator for tests (after T-1210) | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-006 | later · BUILT 2026-12-07, merged #575 (auth) |
 | [T-1212](T-1212.md) | AUTH | Config for the passkey leg: `PROVIDER_AUTH_PASSKEY`, `AUTH_RP_ID`, `AUTH_ORIGINS`; staging rpId `staging.zuzime.com`, prod `zuzime.com` | REQ-AUTH-001, REQ-AUTH-002 | later · BUILT (merged #563) (auth) |
 | [T-1213](T-1213.md) | AUTH | Compose and bind: simulated OTP leg plus WebAuthn passkey leg, reported `sim` so prod still refuses to boot; reviewer flow end to end (after T-1211, T-1212) | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-006 | later · BUILT 2026-12-07, merged #580 (auth) |
-| [T-1214](T-1214.md) | AUTH | Staging runs the WebAuthn leg on `staging.zuzime.com`: Terraform env vars, the `review` build's associated domain, mobile-release.md section 8 (after T-1213, T-1229, T-1231) | REQ-AUTH-001, REQ-AUTH-002 | later · SCOPED, build-ready after T-1213, T-1229 and T-1231 (auth, infra) |
+| [T-1214](T-1214.md) | AUTH | Staging runs the WebAuthn leg on `staging.zuzime.com`: Terraform env vars, the `review` build's associated domain, mobile-release.md section 8 (after T-1213, T-1229, T-1231) | REQ-AUTH-001, REQ-AUTH-002 | later · BUILT 2026-12-07 (auth, infra) |
 | [T-1215](T-1215.md) | ID | DocumentStore port: sealed evidence blobs, a stateful simulator and a contract suite (no vendor) | — | phase 1 · BUILT (merged #564) |
 | [T-1216](T-1216.md) | ID | Evidence copies: blob sealing, `identity.qualification_evidence` (migration, desktop handoff), store, list and audited-read service, flag `phase1.qualificationEvidence` (after T-1215) | REQ-ADM-001 | phase 1 · BUILT (PR pending, branch claude/t-1216-evidence-copies) |
 | [T-1217](T-1217.md) | ID | Evidence copies over HTTP: member upload, staff list and audited staff read, dark behind `phase1.qualificationEvidence` (after T-1216) | REQ-ADM-001 | phase 1 · BUILT (PR pending, branch claude/t-1217-evidence-http) |
