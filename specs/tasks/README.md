@@ -584,4 +584,5 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1180](T-1180.md) | ADMIN | Make `ADMIN_API_URL_US` optional so an IL-only phase 1 does not need a US API | — | later (PR open) |
 | [T-1181](T-1181.md) | OPS | Repo rename to zuzime and model routing for the autopilot (subagent definitions) | — | later (built, PR pending) |
 | [T-1197](T-1197.md) | ID | Add `camper` to the recipient category set (extends T-1101) | REQ-PAY-009 | later · SCOPED, build-ready |
+| [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
 | [T-1182](T-1182.md) | OPS | Create the zuz-autopilot GitHub App through the manifest flow (desktop handoff) | — | later (built, PR pending) |
