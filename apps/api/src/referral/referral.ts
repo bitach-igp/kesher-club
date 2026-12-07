@@ -177,13 +177,23 @@ export class ReferralService {
     return r.rows[0];
   }
 
-  /** Inserts the member's next generation, drawing again on a collision with another code (8 draws, then an error and no row). */
+  /**
+   * Inserts the member's next generation, drawing again only on a collision with another member's code (8 draws, then an error and no
+   * row). `on conflict (code)` names that one index: a conflict on (party_id, generation) means another transaction already issued this
+   * generation, so it is not redrawn but raised as 409 IDEMPOTENCY_CONFLICT (the transaction is aborted by the 23505 either way).
+   */
   private async issue(tx: SqlClient, partyId: string, after: number | undefined, now: Date): Promise<string> {
     for (let i = 0; i < ATTEMPTS; i++) {
-      const made = await tx.query<{ code: string }>(
-        'insert into identity.referral_code (party_id, code, created_at, generation, replaces_generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning code',
-        [partyId, newReferralCode(this.random), now, (after ?? 0) + 1, after ?? null],
-      );
+      let made: { rows: { code: string }[] };
+      try {
+        made = await tx.query<{ code: string }>(
+          'insert into identity.referral_code (party_id, code, created_at, generation, replaces_generation) values ($1, $2, $3, $4, $5) on conflict (code) do nothing returning code',
+          [partyId, newReferralCode(this.random), now, (after ?? 0) + 1, after ?? null],
+        );
+      } catch (e) {
+        if ((e as { code?: unknown }).code === '23505') throw new DomainError('IDEMPOTENCY_CONFLICT', 'A referral code was issued for this member at the same time');
+        throw e;
+      }
       if (made.rows[0]) return made.rows[0].code;
     }
     throw new Error('could not allocate a referral code');

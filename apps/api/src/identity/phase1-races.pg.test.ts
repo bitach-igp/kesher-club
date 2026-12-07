@@ -306,8 +306,7 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     });
   });
 
-  let p6f1: { draws: number; code: string } | undefined;
-  it('P6-F1 measured: two issues of one member generation with the lock bypassed; the loser redraws 8 times and throws a plain Error (pinned)', async () => {
+  it('P6-F1 two issues of one member generation with the lock bypassed: the loser draws once and gets 409 IDEMPOTENCY_CONFLICT, not 8 draws and a plain Error (T-1239)', async () => {
     const party = uuidv7();
     const draws = { a: 0, b: 0 };
     const svc = (k: 'a' | 'b') => new ReferralService({ db: app, identity: active, flags, random: (n) => ((draws[k] += 1), randomBytes(n)) });
@@ -324,13 +323,8 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     expect(a.status).toBe('fulfilled');
     expect(draws.a).toBe(1);
     expect(loser.status).toBe('rejected');
-    const reason = (loser as PromiseRejectedResult).reason as { code?: unknown; message?: unknown };
-    p6f1 = { draws: draws.b, code: String(reason.code) };
-    expect({ ...p6f1, message: reason.message }).toEqual({ draws: 8, code: 'undefined', message: 'could not allocate a referral code' }); // pinned: today's wrong result
+    expect({ draws: draws.b, code: ((loser as PromiseRejectedResult).reason as { code?: unknown }).code }).toEqual({ draws: 1, code: 'IDEMPOTENCY_CONFLICT' });
   }, 15_000);
-  it.fails('P6-F1 (FINDING, T-1239) the loser must draw once and surface the generation conflict (23505), not 8 draws and a plain Error', () => {
-    expect(p6f1).toEqual({ draws: 1, code: '23505' });
-  });
 
   it('P6 two first getOrCreate calls through the public path (lock held) end with one code', async () => {
     const party = uuidv7();
