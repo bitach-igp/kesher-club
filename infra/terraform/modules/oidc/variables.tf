@@ -104,3 +104,32 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+# ---- the plan role (T-0094) ------------------------------------------------------------------------------------------
+
+variable "plan_role_name" {
+  description = "The read-only plan role: assumable only by a pull_request job (subject fixed in the module); reads staging's state and assumes staging's zuz-plan. Must differ from both CI roles."
+  type        = string
+  default     = "zuz-github-plan"
+}
+
+variable "plan_assumable_role_arn" {
+  description = "Staging's zuz-plan role ARN (composed by envs/shared from the staging account id): the only role the plan role may assume."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/zuz-plan$", var.plan_assumable_role_arn)) && split(":", var.plan_assumable_role_arn)[4] != split(":", var.prod_deploy_role_arn)[4]
+    error_message = "plan_assumable_role_arn must be a zuz-plan role outside prod's account: a pull request plans staging only (T-0094)."
+  }
+}
+
+variable "plan_state_object_key" {
+  description = "The one Terraform state object the plan role may read: staging's."
+  type        = string
+  default     = "envs/staging.tfstate"
+
+  validation {
+    condition     = !can(regex("(?i)prod", var.plan_state_object_key)) && !can(regex("[*?]", var.plan_state_object_key))
+    error_message = "plan_state_object_key must be one exact key and never prod's state (T-0094)."
+  }
+}

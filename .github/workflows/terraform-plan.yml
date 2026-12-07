@@ -1,0 +1,263 @@
+# Terraform plan of staging on every infra pull request (T-0094), posted as ONE pull-request comment that later runs update in place.
+# Read-only by construction: the job assumes the plan role (vars.TF_PLAN_ROLE_ARN, `zuz-github-plan` in club-shared, trusted for the
+# OIDC subject `pull_request` only), which may read staging's state object and assume staging's `zuz-plan` (ReadOnlyAccess with
+# every data-reading action denied), and nothing else: no state write, no lock-table write, no deploy role. There is no saved plan
+# file and no apply step. The job has no GitHub environment: `environment:staging` is a subject the read-write CI role trusts.
+#
+# Threat model: a `pull_request` run executes the PR branch's own copy of this file, so whoever can push a branch can make this job do
+# anything the plan role allows. The plan role guards against mistakes, not against a hostile PR; its permissions are the main
+# control, and zuz-plan's deny list cannot be complete (infra/terraform/modules/oidc, envs/staging). The tests are tools/release/terraform-plan-workflow.test.mjs; the setup and
+# the owner's apply order are in docs/setup/release.md, "Terraform plan on pull requests".
+name: terraform-plan
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - ".github/workflows/terraform-plan.yml"
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+# A new push supersedes the plan of the previous one.
+concurrency:
+  group: terraform-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TERRAFORM_VERSION: "1.9.8"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "0"
+
+jobs:
+  plan:
+    name: terraform plan (staging)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Skips fork runs instead of failing them. Not a control (a pull request can edit this line): forks are kept out by the
+    # repository's fork pull request settings, under which a fork's run gets no OIDC token and no write token.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        shell: bash
+        working-directory: infra/terraform/envs/staging
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Without the plan role, the region or the tfvars there is nothing to plan with: say so (warning and comment) and end green.
+      # Inputs reach the scripts only through env, never through the script text.
+      - name: Check the repository variables
+        id: check
+        env:
+          ROLE: ${{ vars.TF_PLAN_ROLE_ARN }}
+          REGION: ${{ vars.AWS_REGION }}
+          TFVARS: ${{ vars.TERRAFORM_VARS_STAGING }}
+          CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tfplan"
+          mkdir -p "$dir"
+          missing=()
+          [ -n "$ROLE" ] || missing+=("TF_PLAN_ROLE_ARN")
+          [ -n "$REGION" ] || missing+=("AWS_REGION")
+          [ -n "$TFVARS" ] || missing+=("TERRAFORM_VARS_STAGING")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            names="$(printf '`%s`, ' "${missing[@]}")"
+            names="${names%, }"
+            echo "::warning::No Terraform plan was made: set the repository variable(s) ${missing[*]}; see docs/setup/release.md."
+            {
+              echo "<!-- zuz:terraform-plan:staging -->"
+              echo "### Terraform plan: staging"
+              echo
+              echo "**No plan was made.** Set the repository variable(s) ${names} (docs/setup/release.md, \"Terraform plan on pull requests\")."
+            } > "$dir/comment.md"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A mistake guard, not a control: the read-write CI role also trusts pull_request, and must never be the plan role.
+          if [ -n "$CI_ROLE" ] && [ "$ROLE" = "$CI_ROLE" ]; then
+            echo "::error::TF_PLAN_ROLE_ARN names the read-write CI role. Set it to the envs/shared output plan_role_arn (zuz-github-plan)."
+            exit 1
+          fi
+          if ! [[ "$ROLE" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$ ]]; then
+            echo "::error::TF_PLAN_ROLE_ARN is not an IAM role ARN."
+            exit 1
+          fi
+          if ! [[ "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+            echo "::error::AWS_REGION is not an AWS region name."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      # The plan role only. Terraform's backend and its dns provider use these credentials; its aws providers assume staging's
+      # zuz-plan from them (-var assume_role_name=zuz-plan below).
+      - name: Assume the plan role (OIDC)
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.TF_PLAN_ROLE_ARN }}
+          role-session-name: tf-plan-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Not secrets: staging's required variables. A repository variable, because a job without `environment: staging` cannot read
+      # that environment's variables. The pager endpoint is the repository secret STAGING_PAGER_ENDPOINT or, without it, a placeholder
+      # the comment calls out (the variable is sensitive, so its value never appears in the plan). A -var-file outranks *.auto.tfvars.
+      - name: Write the Terraform variables
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        env:
+          TFVARS: ${{ vars.TERRAFORM_VARS_STAGING }}
+          PAGER: ${{ secrets.STAGING_PAGER_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/tfplan"
+          printf '%s\n' "$TFVARS" > "$dir/plan.auto.tfvars"
+          cp "$dir/plan.auto.tfvars" plan.auto.tfvars
+          if [[ "$PAGER" == https://* ]]; then
+            jq -n --arg p "$PAGER" '{pager_endpoint: $p}' > "$dir/pager.tfvars.json"
+          else
+            jq -n '{pager_endpoint: "https://pager.invalid/terraform-plan-placeholder"}' > "$dir/pager.tfvars.json"
+            echo "- The repository secret \`STAGING_PAGER_ENDPOINT\` is not set: the plan used a placeholder pager endpoint, so a change to the pages subscription below may be that placeholder, not this pull request." >> "$dir/notes.md"
+          fi
+
+      # The tag staging runs, so the plan shows no image diff. Read as staging's zuz-plan (its deny on ssm:GetParameter* spares this
+      # one parameter), in the account the tfvars name.
+      - name: Read the image tag staging runs
+        id: tag
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        env:
+          ROLE: ${{ vars.TF_PLAN_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tfplan"
+          account="$(grep -oE '^[[:space:]]*account_id[[:space:]]*=[[:space:]]*"[0-9]{12}"' "$dir/plan.auto.tfvars" | grep -oE '[0-9]{12}' | head -n1 || true)"
+          if [ -z "$account" ]; then
+            echo "::error::TERRAFORM_VARS_STAGING sets no account_id (staging's account)."
+            exit 1
+          fi
+          partition="${ROLE#arn:}"
+          partition="${partition%%:*}"
+          aws configure set profile.plan.role_arn "arn:${partition}:iam::${account}:role/zuz-plan"
+          aws configure set profile.plan.credential_source Environment
+          rc=0
+          out="$(aws ssm get-parameter --profile plan --name /zuz/staging/deployed-image-tag --query Parameter.Value --output text 2>&1)" || rc=$?
+          if [ "$rc" -eq 0 ] && [[ "$out" =~ ^sha-[0-9a-f]{12}$ ]]; then
+            tag="$out"
+          elif [ "$rc" -eq 0 ] || grep -q ParameterNotFound <<<"$out"; then
+            tag="plan-placeholder"
+            echo "- Staging has no deployed image tag on record (\`/zuz/staging/deployed-image-tag\`): the plan used the placeholder \`${tag}\`, so every service shows an image change that is not this pull request." >> "$dir/notes.md"
+          else
+            echo "$out"
+            echo "::error::Could not read staging's deployed image tag as zuz-plan; check the plan roles (docs/setup/release.md)."
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform init
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        run: |
+          terraform init -input=false -backend-config=backend.hcl
+
+      # -lock=false: the plan role may not write the lock table. No -out: there is never a saved plan to apply.
+      # Exit codes (-detailed-exitcode): 0 no changes, 2 changes, anything else failed.
+      - name: Terraform plan
+        id: plan
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -uo pipefail
+          dir="$RUNNER_TEMP/tfplan"
+          terraform plan -no-color -input=false -lock=false -detailed-exitcode -var assume_role_name=zuz-plan -var "image_tag=${TAG}" -var-file="$RUNNER_TEMP/tfplan/pager.tfvars.json" > "$dir/plan.txt" 2>&1
+          rc=$?
+          echo "exitcode=${rc}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Terraform plan: staging (exit ${rc})"
+            echo '````'
+            head -c 900000 "$dir/plan.txt"
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Compose the plan comment
+        if: ${{ always() && steps.check.outputs.ready == 'true' }}
+        env:
+          EXITCODE: ${{ steps.plan.outputs.exitcode }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          COMMENT_PLAN_LIMIT: "60000"
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tfplan"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          case "${EXITCODE:-}" in
+            0) status="No changes." ;;
+            2) status="Changes planned." ;;
+            "") status="**The job failed before the plan ran.** See [the run](${run_url})." ;;
+            *) status="**The plan failed** (exit ${EXITCODE})." ;;
+          esac
+          touch "$dir/plan.txt"
+          size="$(wc -c < "$dir/plan.txt")"
+          {
+            echo "<!-- zuz:terraform-plan:staging -->"
+            echo "### Terraform plan: staging"
+            echo
+            echo "${status} Commit \`${HEAD_SHA}\`, image tag \`${TAG:-none}\`, planned as the read-only \`zuz-plan\` role without a lock. [Run](${run_url})."
+            if [ -s "$dir/notes.md" ]; then
+              echo
+              cat "$dir/notes.md"
+            fi
+            if [ "$size" -gt 0 ]; then
+              echo
+              echo '<details><summary>Plan output</summary>'
+              echo
+              echo '````'
+              head -c "$COMMENT_PLAN_LIMIT" "$dir/plan.txt"
+              echo
+              echo '````'
+              echo '</details>'
+              if [ "$size" -gt "$COMMENT_PLAN_LIMIT" ]; then
+                echo
+                echo "The plan was truncated (${size} bytes, the first ${COMMENT_PLAN_LIMIT} shown). The whole plan is in [the run's summary](${run_url})."
+              fi
+            fi
+          } > "$dir/comment.md"
+
+      # One comment per pull request: the bot's comment that starts with the hidden marker is edited, else one is created (REST).
+      - name: Post or update the plan comment
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          READY: ${{ steps.check.outputs.ready }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tfplan"
+          mkdir -p "$dir"
+          marker="<!-- zuz:terraform-plan:staging -->"
+          if [ ! -s "$dir/comment.md" ]; then
+            printf '%s\n### Terraform plan: staging\n\n**The job failed before a plan was made.** See [the run](%s/%s/actions/runs/%s).\n' \
+              "$marker" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$dir/comment.md"
+          fi
+          existing="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\") | select(.body | startswith(\"${marker}\")) | .id" | sed -n 1p)"
+          if [ -n "$existing" ]; then
+            jq -Rs '{body: .}' "$dir/comment.md" | gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" --input - > /dev/null
+          else
+            jq -Rs '{body: .}' "$dir/comment.md" | gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - > /dev/null
+          fi
+
+      - name: Fail when the plan failed
+        if: ${{ steps.check.outputs.ready == 'true' && steps.plan.outputs.exitcode != '0' && steps.plan.outputs.exitcode != '2' }}
+        run: |
+          echo "::error::terraform plan failed (exit ${EXITCODE:-none}); the comment and the run summary have its output."
+          exit 1
+        env:
+          EXITCODE: ${{ steps.plan.outputs.exitcode }}

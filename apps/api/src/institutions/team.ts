@@ -129,7 +129,10 @@ export class InstitutionTeam {
    * The same acceptance by invite id: the SSO link flow (T-0792) keeps the id, never the token, between its start and its callback.
    * With `tx` (T-1122) every row, audit row included, is written inside the caller's transaction, so a failure there leaves none of it.
    * The two steps that live outside SQL (the token role in the identity repository, the grant proposal on the shared approvals) cannot
-   * join it: they come back as `settle`, which the caller runs after the commit. Both are idempotent, so a repeat finishes them.
+   * join it: they come back as `settle`, which the caller runs after the commit. Before the commit nothing is written. After it, a failed
+   * `settle` leaves the staff row and acceptance in place with no role, and the invite can no longer be taken by anyone else: only a heal
+   * finishes the role. Both heals are idempotent: a repeated accept by the same party runs the settle steps again (the role from the staff
+   * row, then the grant), and the SSO exchange reconciles the role from the staff row (`healRole`).
    */
   async acceptById(inviteId: string, partyId: string, now: Date, tx?: Database): Promise<{ staff: TeamMember; grant?: ApprovalRequest; settle?: () => Promise<ApprovalRequest | undefined> }> {
     return this.acceptWhere('i.id = $1', inviteId, partyId, now, tx);
@@ -147,6 +150,11 @@ export class InstitutionTeam {
     if (!inv.party_id && new Date(inv.expires_at).getTime() <= now.getTime()) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This invite has expired; ask for a new one');
     const elsewhere = await db.query<{ institution_id: string }>('select institution_id from org.staff where party_id = $1 and active', [partyId]);
     if (elsewhere.rows[0] && elsewhere.rows[0].institution_id !== inv.institution_id) throw new DomainError('IDEMPOTENCY_CONFLICT', 'Already staff of another institution');
+    // A replay by the party this invite was accepted by heals a member; it never revives one who was removed since (their row is inactive).
+    if (inv.party_id) {
+      const removed = await db.query('select 1 from org.staff where party_id = $1 and institution_id = $2 and not active', [partyId, inv.institution_id]);
+      if (removed.rowCount) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This invite was already accepted');
+    }
     if (!inv.party_id) {
       const claimed = await db.query('insert into org.staff_invite_acceptance (invite_id, party_id, accepted_at) values ($1, $2, $3) on conflict do nothing', [inv.id, partyId, now]);
       // A concurrent acceptance committed between the read and the insert: it wins, and only its own party may carry on.
@@ -162,11 +170,12 @@ export class InstitutionTeam {
       return {
         staff,
         settle: async () => {
-          if (!current) await this.setOrgRole(partyId, 'staff');
+          await this.healOrRefuse(partyId);
           return inv.role === 'staff' ? undefined : grant();
         },
       };
     }
+    if (current) await this.healOrRefuse(partyId);
     if (inv.role === 'staff') return { staff };
     return { staff, grant: await grant() };
   }
@@ -207,7 +216,10 @@ export class InstitutionTeam {
     await this.setOrgRole(partyId, undefined);
   }
 
-  /** The second admin's approval; the proposer cannot approve their own grant. Applies the role once approved. */
+  /**
+   * The second admin's approval; the proposer cannot approve their own grant. Applies the role once approved. A member removed meanwhile is not granted
+   * (T-1199): the answer is 409 `IDEMPOTENCY_CONFLICT`, and the grant stays `approved` in `approvals` (the decision happened; nothing was granted).
+   */
   async approve(institutionId: string, admin: string, grantId: string, now: Date): Promise<{ grant: ApprovalRequest; staff?: TeamMember }> {
     const pre = isUuidShape(grantId) ? await this.d.approvals.get(grantId) : undefined;
     const p = pre?.payload as unknown as GrantPayload | undefined;
@@ -238,7 +250,9 @@ export class InstitutionTeam {
       [partyId, institutionId, role, now],
     );
     if (!r.rowCount) throw new DomainError('IDEMPOTENCY_CONFLICT', 'Already staff of another institution');
-    if (!tx) await this.setOrgRole(partyId, role); // inside a transaction the caller settles the role after the commit (`acceptById`)
+    // Outside a transaction the role is written and looked at again (T-1199): a removal that landed since the upsert is honoured, and no grant audit line is written.
+    // Inside a transaction the caller settles the role after the commit (`acceptById`), through the same heal.
+    if (!tx) await this.healOrRefuse(partyId, 'This member was removed');
     await this.d.audit.record({ actorId: actor.partyId, actorRole: actor.role, action: 'institution.staff.grant', subject: partyId, reason, after: { institutionId, role, active: true }, payload: { institutionId, role, ...(grantId ? { grantId } : {}) } }, now, tx);
     return (await this.member(institutionId, partyId, tx))!;
   }
@@ -248,6 +262,34 @@ export class InstitutionTeam {
     if (target.role !== 'admin') return;
     const r = await this.d.db.query<{ n: number }>(`select count(*)::int as n from org.staff where institution_id = $1 and active and role = 'admin' and party_id <> $2`, [institutionId, target.partyId]);
     if (!r.rows[0]?.n) throw new DomainError('IDEMPOTENCY_CONFLICT', 'The institution needs at least one admin');
+  }
+
+  /**
+   * Reconciles the token role from the active staff row (T-1128), and says whether the member is still active afterwards (false: nothing was granted): the SSO exchange calls it so a member whose post-commit `settle` failed
+   * is whole at the next sign-in. Writes only when the stored role differs, and never for a party with no active staff row.
+   */
+  async healRole(partyId: string): Promise<boolean> {
+    const r = await this.d.db.query<{ role: StaffRole }>('select role from org.staff where party_id = $1 and active', [partyId]);
+    if (!r.rows[0]) return false;
+    await this.ensureOrgRole(partyId, r.rows[0].role);
+    // A removal (deactivate, then clearOrgRole) can land between the read and the write above, and the write would then outlive it:
+    // look again, and take the role back out if the row is no longer active. The caller must not treat that member as healed.
+    if ((await this.d.db.query('select 1 from org.staff where party_id = $1 and active', [partyId])).rowCount) return true;
+    await this.clearOrgRole(partyId);
+    return false;
+  }
+
+  /** The heal of the accept and of `apply`: a removal that landed since the reads above is honoured (the role is taken back out) and the write is refused. */
+  private async healOrRefuse(partyId: string, message = 'This invite was already accepted'): Promise<void> {
+    if (!(await this.healRole(partyId))) throw new DomainError('IDEMPOTENCY_CONFLICT', message);
+  }
+
+  private async ensureOrgRole(partyId: string, role: StaffRole): Promise<void> {
+    const user = await this.d.identity.findUser(partyId);
+    if (!user) return;
+    const held = user.roles.filter((r) => r.startsWith('org_'));
+    if (held.length === 1 && held[0] === ORG_ROLE[role]) return;
+    await this.setOrgRole(partyId, role);
   }
 
   private async setOrgRole(partyId: string, role: StaffRole | undefined): Promise<void> {
