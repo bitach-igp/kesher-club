@@ -336,7 +336,7 @@
 | [T-0683](T-0683.md) | LED | A statement source for the partner reconciliation, read from the funding vendor | REQ-LED-004 | 16 deploy |
 | [T-0684](T-0684.md) | LED | The nightly job runs partner reconciliation and opens a case for each break before 06:00 IL | REQ-LED-004 | 16 deploy |
 | [T-0685](T-0685.md) | LED | A ledger correction is proposed through two-person approval and executes as a reversing journal | REQ-LED-001, REQ-ADM-002 | 16 deploy |
-| [T-0686](T-0686.md) | LED | READY 2026-12-07 (O8, case only): a card-network dispute event opens and updates a case; no money moves on the event | REQ-CRD-008 | 16 deploy |
+| [T-0686](T-0686.md) | LED | A card-network dispute event opens and updates a case; no money moves on the event (O8, case only) | REQ-CRD-008 | 16 deploy · BUILT (PR pending, branch claude/t-0686-card-disputes) |
 | [T-0687](T-0687.md) | NOT | The outbox is drained on a schedule, safely across two workers | REQ-NOT-002 | 16 deploy |
 | [T-0688](T-0688.md) | NOT | Institutions manage webhook endpoints and ops replays a delivery, behind `webhooks.outbound` | REQ-NOT-002 | 16 deploy |
 | [T-0689](T-0689.md) | MON | `provider.error` is emitted for every port and rejected webhooks are counted | — | 16 deploy |
