@@ -7,6 +7,13 @@ import { applyRate, RATE_SCALE } from './fx.ts';
 
 fxContract('simulator', () => new FxSimulator(), {
   expireQuotes: async (port) => (port as FxSimulator & { clock: AdvanceableClock }).clock.advance(30_001),
+  now: (port) => (port as FxSimulator).clock.now(),
+  outageAmountMinor: 999_999n,
+});
+
+fxContract('simulator (10 s lifetime)', () => new FxSimulator(fixedClock(), { provider: 'currencycloud', quoteTtlMs: 10_000 }), {
+  expireQuotes: async (port) => (port as FxSimulator & { clock: AdvanceableClock }).clock.advance(10_001),
+  now: (port) => (port as FxSimulator).clock.now(),
   outageAmountMinor: 999_999n,
 });
 
@@ -89,14 +96,26 @@ describe('FxSimulator conversion replay and expiry (TST-FX-006)', () => {
     await expect(sim.convert(q.quoteId, 'key-af-0001')).resolves.toEqual(replay);
   });
 
-  it('a same-key call during the fill awaits it; if that call fails both answer PROVIDER_UNAVAILABLE and a later replay runs again', async () => {
+  it('a same-key call during the fill awaits it; if the fill is stored and the call fails both answer PROVIDER_UNAVAILABLE and the conversion id advanced once', async () => {
     const sim = new FxSimulator(fixedClock());
     const q = await sim.quote({ from: usd(100n), to: 'ILS', markupBps: 0n });
-    sim.setOutage({ convert: true });
+    const q2 = await sim.quote({ from: usd(100n), to: 'ILS', markupBps: 0n });
+    sim.setOutage({ convert: 'after-fill' });
     const both = await Promise.allSettled([sim.convert(q.quoteId, 'key-if-0001'), sim.convert(q.quoteId, 'key-if-0001')]);
     for (const r of both) expect(r).toMatchObject({ status: 'rejected', reason: { code: 'PROVIDER_UNAVAILABLE' } });
     sim.setOutage({ convert: false });
-    await expect(sim.convert(q.quoteId, 'key-if-0001')).resolves.toMatchObject({ status: 'settled' });
+    await expect(sim.convert(q.quoteId, 'key-if-0001')).resolves.toMatchObject({ conversionId: 'fxc_000001', status: 'settled' });
+    await expect(sim.convert(q2.quoteId, 'key-if-0002')).resolves.toMatchObject({ conversionId: 'fxc_000002' });
+  });
+
+  it('a failed call leaves no promise behind: with convert outage both same-key calls fail and a later replay runs again', async () => {
+    const sim = new FxSimulator(fixedClock());
+    const q = await sim.quote({ from: usd(100n), to: 'ILS', markupBps: 0n });
+    sim.setOutage({ convert: true });
+    const both = await Promise.allSettled([sim.convert(q.quoteId, 'key-if-0003'), sim.convert(q.quoteId, 'key-if-0003')]);
+    for (const r of both) expect(r).toMatchObject({ status: 'rejected', reason: { code: 'PROVIDER_UNAVAILABLE' } });
+    sim.setOutage({ convert: false });
+    await expect(sim.convert(q.quoteId, 'key-if-0003')).resolves.toMatchObject({ status: 'settled' });
   });
 });
 
