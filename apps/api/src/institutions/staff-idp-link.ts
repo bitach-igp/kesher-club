@@ -78,14 +78,16 @@ export class StaffIdpLinks {
     throw new DomainError('IDEMPOTENCY_CONFLICT', 'This IdP subject or staff member is already linked');
   }
 
-  /** The party a live link points to, or undefined. */
+  /** The party a live link points to, or undefined. A subject that fails the shape rule never matches: the driver would fold a lone surrogate to U+FFFD and hit another person's link (T-1129). */
   async find(institutionId: string, subject: string): Promise<string | undefined> {
+    if (!isValidSubject(subject)) return undefined;
     const r = await this.d.db.query<{ party_id: string }>('select party_id from org.staff_idp_link where institution_id = $1 and idp_subject = $2 and unlinked_at is null', [institutionId, subject]);
     return r.rows[0]?.party_id;
   }
 
   /** Ends the live link; false when there was none. The row stays. */
   async unlink(institutionId: string, subject: string, actor: LinkActor, now: Date): Promise<boolean> {
+    if (!isValidSubject(subject)) return false;
     const r = await this.d.db.query<{ id: string; party_id: string }>('update org.staff_idp_link set unlinked_at = $3 where institution_id = $1 and idp_subject = $2 and unlinked_at is null returning id, party_id', [institutionId, subject, now]);
     const row = r.rows[0];
     if (!row) return false;

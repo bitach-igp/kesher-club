@@ -148,7 +148,16 @@ describe('the shared subject rule (T-1122)', () => {
     await expect(links.link(OHR, hi, AVI, SYSTEM, NOW)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     await expect(links.link(OHR, lo, AVI, SYSTEM, NOW)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     expect((await rows()).length).toBe(before);
-    expect(await links.find(OHR, hi)).toBeUndefined();
-    expect(await links.find(OHR, lo)).toBeUndefined();
+  });
+
+  it('find and unlink refuse a lone surrogate instead of matching the U+FFFD form the driver would send (T-1129)', async () => {
+    const real = 'idp-\uFFFD-x';
+    await links.link(NER, real, TAL, SYSTEM, NOW);
+    for (const bad of ['idp-\uD800-x', 'idp-\uDC00-x']) {
+      expect(await links.find(NER, bad), bad).toBeUndefined();
+      expect(await links.unlink(NER, bad, SYSTEM, LATER), bad).toBe(false);
+    }
+    expect(await links.find(NER, real)).toBe(TAL);
+    expect(await links.unlink(NER, real, SYSTEM, LATER)).toBe(true);
   });
 });
