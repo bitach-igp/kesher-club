@@ -1,7 +1,7 @@
 // The IdentityRepository contract (T-0119): one suite, run against every implementation, so the
 // in-memory repository the unit tests use and the Postgres one production uses cannot drift apart.
 // Times are full ISO strings with milliseconds, as the auth services write them.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { IdentityRepository, SessionFamily, UserAccount } from './repository.ts';
@@ -233,6 +233,44 @@ export function identityRepositoryContract(name: string, make: () => Promise<Ide
       await repo.setRestriction(partyId, at(60 * 24), 'otp_recovery');
       await repo.setRestriction(partyId, at(60 * 48), 'otp_recovery');
       expect(await repo.getRestriction(partyId)).toMatchObject({ partyId, until: at(60 * 48), reason: 'otp_recovery', createdAt: expect.any(String) });
+    });
+
+    // T-1229: the passkey ceremony rate bucket.
+    describe('hitAuthRate', () => {
+      const key = (): Uint8Array => randomBytes(32);
+
+      it('is atomic: 50 concurrent hits for one key and window return each of 1 to 50 exactly once', async () => {
+        const repo = await make();
+        const k = key();
+        const got = await Promise.all(Array.from({ length: 50 }, () => repo.hitAuthRate(k, at(0), at(-2))));
+        expect([...got].sort((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+      });
+
+      it('another window or another key starts at 1', async () => {
+        const repo = await make();
+        const [a, b] = [key(), key()];
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(2);
+        expect(await repo.hitAuthRate(a, at(1), at(-1))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(3);
+      });
+
+      it("a hit that opens a window deletes every key's rows older than staleBefore, and nothing newer", async () => {
+        const repo = await make();
+        const [a, b] = [key(), key()];
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(1), at(-1))).toBe(1);
+        // A hit that does not open a window sweeps nothing, whatever staleBefore says.
+        expect(await repo.hitAuthRate(a, at(0), at(5))).toBe(2);
+        expect(await repo.hitAuthRate(b, at(0), at(5))).toBe(2);
+        // Opening minute 2 with staleBefore = minute 1 drops minute 0 (both keys) and keeps minute 1.
+        expect(await repo.hitAuthRate(key(), at(2), at(1))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(1), at(-1))).toBe(2);
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(0), at(-2))).toBe(1);
+      });
     });
 
     it('links a member to an IdP subject, keeps one link per member and subject (T-0694)', async () => {

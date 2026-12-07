@@ -1355,7 +1355,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Sign in with a passkey (two-step; omit `response` to get options)
-         * @description REQ-AUTH-002. Public. Both steps send the same `deviceId`, which keys the challenge and the device's session family. Recovery (OTP) is a separate path and applies a 24 h hold (REQ-AUTH-003).
+         * @description REQ-AUTH-002. Public. Both steps send the same `deviceId`, which keys the challenge and the device's session family. Recovery (OTP) is a separate path and applies a 24 h hold (REQ-AUTH-003). A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
          */
         readonly post: operations["authenticatePasskey"];
         readonly delete?: never;
@@ -1375,7 +1375,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Enrol a passkey (two-step; omit `response` to get options)
-         * @description REQ-AUTH-001. Authenticated by the otp-session token from verifyOtp, or an access token when adding a device. Both steps send the same `deviceId`; the ceremony, the stored passkey and the device row are keyed by it, and refresh later names it.
+         * @description REQ-AUTH-001. Authenticated by the otp-session token from verifyOtp, or an access token when adding a device. Both steps send the same `deviceId`; the ceremony, the stored passkey and the device row are keyed by it, and refresh later names it. A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
          */
         readonly post: operations["registerPasskey"];
         readonly delete?: never;
@@ -1435,7 +1435,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Fresh passkey assertion that unlocks money actions for 5 minutes
-         * @description REQ-AUTH-006. Returns a step-up token to send as `X-Step-Up`.
+         * @description REQ-AUTH-006. Returns a step-up token to send as `X-Step-Up`. A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
          */
         readonly post: operations["stepUp"];
         readonly delete?: never;
