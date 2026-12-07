@@ -170,12 +170,12 @@ export class InstitutionTeam {
       return {
         staff,
         settle: async () => {
-          await this.ensureOrgRole(partyId, current?.role ?? 'staff');
+          await this.healOrRefuse(partyId);
           return inv.role === 'staff' ? undefined : grant();
         },
       };
     }
-    if (current) await this.ensureOrgRole(partyId, current.role);
+    if (current) await this.healOrRefuse(partyId);
     if (inv.role === 'staff') return { staff };
     return { staff, grant: await grant() };
   }
@@ -272,6 +272,11 @@ export class InstitutionTeam {
     if ((await this.d.db.query('select 1 from org.staff where party_id = $1 and active', [partyId])).rowCount) return true;
     await this.clearOrgRole(partyId);
     return false;
+  }
+
+  /** The accept path's heal: a removal that landed since the reads above is honoured (the role is taken back out) and the accept is refused. */
+  private async healOrRefuse(partyId: string): Promise<void> {
+    if (!(await this.healRole(partyId))) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This invite was already accepted');
   }
 
   private async ensureOrgRole(partyId: string, role: StaffRole): Promise<void> {

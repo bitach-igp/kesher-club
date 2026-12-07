@@ -1098,6 +1098,34 @@ describe('invite path: accept and link are one transaction, the subject is check
       expect((await app.services.identity.findUser(h.party))?.roles).not.toContain('org_staff');
     });
 
+    it('a removal that lands during a replayed accept (direct, or through its settle) is honoured: the accept is refused and no org role is left', async () => {
+      for (const viaTx of [false, true]) {
+        const h = await halfState('staff', `idp-t1128-acc-${viaTx}`);
+        const id = await inviteId(h.token);
+        const real = app.services.identity.setUserRoles.bind(app.services.identity);
+        let armed = true;
+        app.services.identity.setUserRoles = async (p, roles) => {
+          if (armed) {
+            armed = false;
+            await app.services.team.deactivate(OHR, h.party);
+            await app.services.team.clearOrgRole(h.party);
+          }
+          return real(p, roles);
+        };
+        try {
+          const run = async () => {
+            if (!viaTx) return app.services.team.acceptById(id, h.party, NOW);
+            const done = await db.transaction(async (raw) => app.services.team.acceptById(id, h.party, NOW, { query: raw.query, transaction: async (fn) => fn(raw) } as Database));
+            return done.settle!();
+          };
+          await expect(run()).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+        } finally {
+          app.services.identity.setUserRoles = real;
+        }
+        expect((await app.services.identity.findUser(h.party))?.roles.filter((x) => x.startsWith('org_'))).toEqual([]);
+      }
+    });
+
     it('a second link start still answers 409 for a linked account, before and after the sign-in heals the role', async () => {
       const h = await halfState('staff', 'idp-t1128-409');
       expect((await linkIn(h.name, OHR)).status).toBe(409);
