@@ -34,5 +34,6 @@ export const PORTS: readonly PortDescriptor[] = [
   { capability: 'pass', port: 'PassPort', direction: 'out', simulator: true, contract: 'pass.contract.ts', flags: ['wallet.pass'], vendors: ['apple-passkit', 'google-wallet'] },
   { capability: 'events', port: 'EventsPort', direction: 'out', simulator: true, contract: 'events.contract.ts', flags: ['webhooks.outbound'], vendors: ['svix', 'in-house'] },
   { capability: 'agent-gateway', port: 'AgentGateway', direction: 'in', simulator: false, contract: 'agent-gateway.contract.ts', flags: ['mcp.enabled', 'mcp.write.enabled', 'mcp.money.propose'], vendors: ['in-house'] },
+  { capability: 'document-store', port: 'DocumentStorePort', direction: 'out', simulator: true, contract: 'document-store.contract.ts', flags: [], vendors: [] },
   { capability: 'il-payinit', port: 'IlPayInitPort', direction: 'out', simulator: true, contract: 'il-payinit.contract.ts', flags: ['il.payinit'], vendors: ['licensed-pisp'] },
 ];

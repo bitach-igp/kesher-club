@@ -64,7 +64,7 @@
 | [T-0063](T-0063.md) | SETUP | A JIT process: SERVICE_ROLE=jit serves only the card authorisation route and the status | — | 16 deploy |
 | [T-0064](T-0064.md) | SETUP | club_jit can run the card authorisation: the grants it needs and a real-Postgres decision test | — | 16 deploy |
 | [T-0065](T-0065.md) | BIL | Legal documents: draft and publish through the two-person flow | — | 16 deploy |
-| [T-0066](T-0066.md) | BIL | A member who has not accepted the current terms is stopped at money routes (behind a flag) | — | 16 deploy |
+| [T-0066](T-0066.md) | BIL | A member who has not accepted the current terms is stopped at money routes (behind a flag) | — | 16 deploy · built (branch `claude/t-0066-consent-gate`, PR pending) |
 | [T-0067](T-0067.md) | BIL | legal.consent.ip is nullable: a consent no longer records an address it does not collect | — | 16 deploy |
 | [T-0068](T-0068.md) | SETUP | The console's large requests pass the WAF: a roster import is not blocked at 8 KB | — | 16 deploy |
 | [T-0069](T-0069.md) | SETUP | The console-to-API hop does not record the NAT gateway as the client address | — | 16 deploy |
@@ -614,10 +614,10 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1228](T-1228.md) | CRD | A funder freezes a funded member's per-diem card (REQ-CRD-005 as freeze only) | REQ-CRD-005, REQ-CRD-004 | later · BLOCKED (OWNER DECISION): who may lift a funder's freeze; staff freeze |
 | [T-1210](T-1210.md) | AUTH | Passkey wire shape: the AuthPort speaks WebAuthn JSON (options a superset, responses a union); contract split into OTP and passkey suites (from T-1175, R2) | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-006 | later · SCOPED, build-ready (auth) |
 | [T-1211](T-1211.md) | AUTH | Real WebAuthn passkey adapter (`@simplewebauthn/server`, attestation none) with a software authenticator for tests (after T-1210) | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-006 | later · SCOPED, build-ready after T-1210 (auth) |
-| [T-1212](T-1212.md) | AUTH | Config for the passkey leg: `PROVIDER_AUTH_PASSKEY`, `AUTH_RP_ID`, `AUTH_ORIGINS`; staging rpId `staging.zuzime.com`, prod `zuzime.com` | REQ-AUTH-001, REQ-AUTH-002 | later · SCOPED, build-ready (auth) |
+| [T-1212](T-1212.md) | AUTH | Config for the passkey leg: `PROVIDER_AUTH_PASSKEY`, `AUTH_RP_ID`, `AUTH_ORIGINS`; staging rpId `staging.zuzime.com`, prod `zuzime.com` | REQ-AUTH-001, REQ-AUTH-002 | later · BUILT (PR pending, branch claude/t-1212-passkey-config) (auth) |
 | [T-1213](T-1213.md) | AUTH | Compose and bind: simulated OTP leg plus WebAuthn passkey leg, reported `sim` so prod still refuses to boot; reviewer flow end to end (after T-1211, T-1212) | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-006 | later · SCOPED, build-ready after T-1211 and T-1212 (auth) |
 | [T-1214](T-1214.md) | AUTH | Staging runs the WebAuthn leg on `staging.zuzime.com`: Terraform env vars, the `review` build's associated domain, mobile-release.md section 8 (after T-1213) | REQ-AUTH-001, REQ-AUTH-002 | later · SCOPED, build-ready after T-1213 (auth, infra) |
-| [T-1215](T-1215.md) | ID | DocumentStore port: sealed evidence blobs, a stateful simulator and a contract suite (no vendor); AGENTS.md KYC-image rule reworded for O5 | — | phase 1 · SCOPED, build-ready (O5, T-1112) |
+| [T-1215](T-1215.md) | ID | DocumentStore port: sealed evidence blobs, a stateful simulator and a contract suite (no vendor) | — | phase 1 · BUILT (PR pending, branch claude/t-1215-document-store) |
 | [T-1216](T-1216.md) | ID | Evidence copies: blob sealing, `identity.qualification_evidence` (migration, desktop handoff), store, list and audited-read service, flag `phase1.qualificationEvidence` (after T-1215) | REQ-ADM-001 | phase 1 · SCOPED, build-ready after T-1215 |
 | [T-1217](T-1217.md) | ID | Evidence copies over HTTP: member upload, staff list and audited staff read, dark behind `phase1.qualificationEvidence` (after T-1216) | REQ-ADM-001 | phase 1 · SCOPED, build-ready after T-1216 |
 | [T-1218](T-1218.md) | ADM | T-1103's evidence reference becomes a stored copy: a verified decision names an uploaded document (migration, desktop handoff) (after T-1217) | REQ-ADM-001 | phase 1 · SCOPED, build-ready after T-1217 |

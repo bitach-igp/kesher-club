@@ -11,6 +11,7 @@ import { fxAdminHandlers } from './fx/admin.ts';
 import { PriceRules, priceRuleHandlers } from './addons/price-rules.ts';
 import { LegalService } from './legal/service.ts';
 import { legalHandlers } from './legal/routes.ts';
+import { CONSENT_GATED_OPERATIONS, withConsentGate } from './legal/gate.ts';
 import { LegalAdmin, legalAdminHandlers } from './legal/admin.ts';
 import { DisplayNameService, displayNameHandlers } from './me/display-name.ts';
 import { FundingDetailsService, fundingDetailsHandlers } from './me/funding-details.ts';
@@ -374,6 +375,7 @@ export function createApp(o: AppOptions): App {
   const flagStore = s.flags instanceof FlagService ? s.flags : new FlagService(o.db, s.approvals, s.audit, simulatorFlipGuard(o));
   const staffInstitution = async (partyId: string) => (await o.db.query<{ institution_id: string }>('select institution_id from org.staff where party_id = $1 and active', [partyId])).rows[0]?.institution_id;
   const staffOf: StaffOf = async (partyId) => (await o.db.query<{ institution_id: string; role: 'staff' | 'finance' | 'admin' }>('select institution_id, role from org.staff where party_id = $1 and active', [partyId])).rows.map((x) => ({ institutionId: x.institution_id, role: x.role }))[0];
+  const legalService = new LegalService(o.db);
   const handlers: HandlerTable = {
     ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp }),
     ...socialHandlers(s.social),
@@ -478,7 +480,7 @@ export function createApp(o: AppOptions): App {
     ...recipientProfileHandlers(s.recipientProfile),
     ...qualificationHandlers(s.qualification),
     ...referralHandlers(s.referral),
-    ...legalHandlers(new LegalService(o.db)),
+    ...legalHandlers(legalService),
     ...legalAdminHandlers(new LegalAdmin(o.db, s.approvals, s.audit)),
     ...oauthHandlers({ authorize: s.authorize, cfg: s.oauthConfig, jwks: () => s.tokens.jwks(), flags: s.flags }),
     ...consentHandlers({ consent: s.consent, stepUp: s.stepUp, flags: s.flags }),
@@ -518,6 +520,8 @@ export function createApp(o: AppOptions): App {
     crowdedWebhook: s.crowdedWebhook.handler(),
     ...adminHandlers({ flags: flagStore, approvals: s.approvals, audit: s.audit, registry: o.registry, market: o.market, customers: new CustomerReadModel({ db: o.db, identity: s.identity, ledger: s.ledger, audit: s.audit }), complaints: new ComplaintService(o.db, s.audit), alerts: new AlertService(o.db, s.audit) }),
   };
+  // T-0066: money routes refuse a member with an unaccepted required document, behind legal.consentRequired.
+  withConsentGate(handlers, CONSENT_GATED_OPERATIONS, { flags: s.flags, pending: (partyId, at) => legalService.pending(partyId, at) });
   for (const r of ROUTES) if (!handlers[r.operationId]) handlers[r.operationId] = notYet(r.operationId);
   const staff = staffBearerMiddleware(o.staffJwks && o.staffJwks.length ? new StaffTokenVerifier({ jwks: o.staffJwks, clock: s.clock }) : undefined);
   const member = bearerMiddleware(s.tokens);

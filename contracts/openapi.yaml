@@ -5211,7 +5211,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          enum: [UNAUTHENTICATED, STEP_UP_REQUIRED, RECOVERY_HOLD, FORBIDDEN, NOT_FOUND, VALIDATION_FAILED, INSUFFICIENT_FUNDS, LIMIT_EXCEEDED, QUOTE_EXPIRED, CARD_FROZEN, FEATURE_OFF, PROVIDER_UNAVAILABLE, IDEMPOTENCY_CONFLICT, RATE_LIMITED, AGENT_NOT_ALLOWED]
+          enum: [UNAUTHENTICATED, STEP_UP_REQUIRED, RECOVERY_HOLD, FORBIDDEN, NOT_FOUND, VALIDATION_FAILED, INSUFFICIENT_FUNDS, LIMIT_EXCEEDED, QUOTE_EXPIRED, CARD_FROZEN, FEATURE_OFF, PROVIDER_UNAVAILABLE, IDEMPOTENCY_CONFLICT, RATE_LIMITED, AGENT_NOT_ALLOWED, CONSENT_REQUIRED]
         detail: { type: string }
         traceId: { type: string }
         balance: { $ref: "#/components/schemas/Money", description: "INSUFFICIENT_FUNDS on an allowance run: what the institution holds" }
@@ -5219,6 +5219,17 @@ components:
         reserved: { $ref: "#/components/schemas/Money", description: "INSUFFICIENT_FUNDS on an allowance run: what runs already started still owe" }
         needed: { $ref: "#/components/schemas/Money", description: "INSUFFICIENT_FUNDS on an allowance run: what this run needs" }
         countries: { type: array, items: { type: string, enum: [US, IL] }, description: "VALIDATION_FAILED on a physical card order: the countries the card issuer mails to (REQ-CRD-010)" }
+        documents:
+          type: array
+          description: "CONSENT_REQUIRED: the legal documents the member must accept first (title and reason only, never the document text)"
+          items:
+            type: object
+            required: [docKey, version, title, reason]
+            properties:
+              docKey: { type: string }
+              version: { type: integer }
+              title: { type: object, required: [en, he], properties: { en: { type: string }, he: { type: string } } }
+              reason: { type: string, enum: [first, material_change] }
     OtpStartRequest:
       type: object
       required: [phone]
