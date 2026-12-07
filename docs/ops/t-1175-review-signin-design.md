@@ -66,3 +66,6 @@ Open the review build, choose Create account, enter any phone (or the named revi
 4. Approve adding a WebAuthn dependency (`@simplewebauthn/server`) and the contract/schema change to WebAuthn JSON (touches openapi.yaml, SDK regenerate).
 5. Accept that review can fail on devices without passkey support, with a demo video as fallback; or decline the submission until a Twilio-backed OTP and real passkeys are both live (no review path then, but also no fixed code).
 6. Confirm T-1175 stays blocked behind T-0059 and that no review bypass endpoint is ever acceptable.
+
+## Owner decision (2026-12-07)
+Accepted by the owner 2026-12-07 (R2): the store reviewer signs in on staging with a real WebAuthn passkey adapter plus the simulated OTP, no bypass, on a separate rpId `staging.zuzime.com`.
