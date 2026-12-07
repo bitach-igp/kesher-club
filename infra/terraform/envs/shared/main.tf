@@ -20,6 +20,9 @@ locals {
   member_ids       = [for a in aws_organizations_account.member : a.id]
   # T-0094: staging's read-only plan role (created by envs/staging), the only role the plan role may assume.
   staging_plan_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-plan"
+  # T-0076: staging's zuz-deploy-record (created by envs/staging, T-0089), composed so it need not exist yet: only the staging-deploy
+  # role may assume it.
+  staging_record_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-deploy-record"
 }
 
 # ---- Organization ------------------------------------------------------------------------------
@@ -295,9 +298,11 @@ data "aws_kms_alias" "state" {
   name = "alias/zuz-terraform-state"
 }
 
-# Two roles (T-0070): zuz-github-ci for main, pull requests and staging (assumes staging's deploy role only) and
-# zuz-github-ci-prod for the prod GitHub environment alone (assumes prod's deploy role and staging's, for the prod gate).
-# The non-prod role may change DNS records only under staging.<root_domain>: staging's `domain` must stay there
+# Four roles (T-0070, T-0094, T-0076): zuz-github-ci for main, pull requests and deploy-web.yml on staging (assumes staging's
+# zuz-deploy only; preview state only), zuz-github-staging-deploy for deploy.yml on environment:staging from main alone (assumes
+# staging's zuz-deploy and zuz-deploy-record, writes staging's state), zuz-github-ci-prod (trusts no GitHub subject; T-0078
+# re-trusts it to the prod pipeline) and zuz-github-plan (terraform-plan.yml on pull requests, read-only).
+# The non-prod and staging-deploy roles may change DNS records only under staging.<root_domain>: staging's `domain` must stay there
 # (docs/setup/release.md).
 module "oidc" {
   source               = "../../modules/oidc"
@@ -313,6 +318,15 @@ module "oidc" {
 
   # T-0094: the read-only plan role (pull_request only) assumes staging's zuz-plan and reads staging's state.
   plan_assumable_role_arn = local.staging_plan_role_arn
+
+  # T-0076: deploy.yml on environment:staging runs as its own role, the only one that may assume staging's zuz-deploy-record.
+  staging_record_role_arn            = local.staging_record_role_arn
+  staging_deploy_assumable_role_arns = [local.deploy_role_arns["staging"], local.staging_record_role_arn]
+  # TRANSITIONAL (T-0076). false: zuz-github-ci keeps its trust of deploy.yml on environment:staging and staging's state, because
+  # deploy.yml still runs its staging job as zuz-github-ci, so applying this root now breaks no staging deploy. T-0090 moves deploy.yml
+  # to zuz-github-staging-deploy and sets this to true in the same pull request; until then a pull-request job can still reach
+  # staging's state through zuz-github-ci, as before T-0076 (the record itself is guarded by T-0089's zuz-deploy-record).
+  staging_deploy_cutover = false
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------
