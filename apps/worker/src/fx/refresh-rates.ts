@@ -13,7 +13,7 @@ const ONE_UNIT_MINOR = 100n;
 
 export interface RefreshReport {
   ranAt: string;
-  published: { pair: RatePair; version: number; mid: string }[];
+  published: { pair: RatePair; version: number; mid: string; provider?: string }[];
   /** Pairs skipped because a manual rate is active. */
   manual: RatePair[];
   errors: { pair: RatePair; error: string }[];
@@ -45,8 +45,8 @@ export class RefreshRatesJob {
       try {
         const { from, to } = base(pair);
         const q = await this.port.quote({ from: money(ONE_UNIT_MINOR, from), to, markupBps: 0n });
-        const r: ClubRate | undefined = await this.rates.publishFromPort(pair, q.rateScaled, now);
-        if (r) report.published.push({ pair, version: r.version, mid: `${r.midScaled / 1_000_000n}.${(r.midScaled % 1_000_000n).toString().padStart(6, '0')}` });
+        const r: ClubRate | undefined = await this.rates.publishFromPort(pair, q.rateScaled, now, q.provider);
+        if (r) report.published.push({ pair, version: r.version, mid: `${r.midScaled / 1_000_000n}.${(r.midScaled % 1_000_000n).toString().padStart(6, '0')}`, ...(r.provider ? { provider: r.provider } : {}) });
         else report.manual.push(pair);
       } catch (e) {
         report.errors.push({ pair, error: (e as Error).message.slice(0, 200) });
