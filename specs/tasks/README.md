@@ -29,7 +29,7 @@
 | [T-0026](T-0026.md) | SETUP | One API, worker and JIT service per market | — | 9 |
 | [T-0027](T-0027.md) | SETUP | Rows record the market whose API created them | — | 9 |
 | [T-0028](T-0028.md) | SETUP | Each market's worker sweeps only its own market's rows | — | 9 |
-| [T-0029](T-0029.md) | SETUP | CI runs on pull requests only | — | 9 |
+| [T-0029](T-0029.md) | SETUP | CI runs on pull requests only (reversed by T-0093) | — | 9 |
 | [T-0030](T-0030.md) | SETUP | Images reach ECR: a release workflow builds api, worker and admin and pushes immutable tags | — | 10 |
 | [T-0031](T-0031.md) | SETUP | One local process runs API, jobs and simulator panel on one registry and clock | — | 10 |
 | [T-0032](T-0032.md) | SETUP | Demo seed: the personas the eighteen money flows need | — | 10 |
@@ -87,7 +87,7 @@
 | [T-0085](T-0085.md) | SETUP | Prod pipeline guard: an explicit deny on the pipeline's resources for every other principal in the shared prod account, prod's deploy role included (split from T-0096; after T-0081, T-0095) | — | 17 pipeline |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline · built (branch `claude/t-0092-pg-integration`) |
-| [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
+| [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline · built (branch `claude/t-0093-image-builds`) |
 | [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline |
 | [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline |
 | [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |

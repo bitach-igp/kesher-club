@@ -324,3 +324,125 @@ test('the *.pg.test.ts guard fails when vitest ran nothing, skipped a suite, or 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// T-0093 (reverses T-0029): CI runs on pull requests, the merge queue, pushes to main and by hand, and builds every service image
+// that release.yml builds on each pull request and merge-group run, without a registry login or an OIDC token.
+
+/** Top-level `on:` as { event -> its lines }. */
+function triggersOf(text) {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l === 'on:');
+  assert.notEqual(start, -1, 'workflow has an on: block');
+  const out = {};
+  let current;
+  for (const l of childLines(lines, start, 0)) {
+    const m = /^ {2}([a-z_]+):\s*(.*)$/.exec(l);
+    if (m) out[m[1]] = current = m[2].trim() === '' ? [] : [`    ${m[2].trim()}`];
+    else if (current && isContent(l)) current.push(l);
+  }
+  return out;
+}
+
+/** The `- { app: x, file: y }` rows of a job's `strategy.matrix.include`, sorted by app. */
+function matrixOf(jobLines) {
+  const rows = [];
+  for (const l of jobLines) {
+    const m = /^ {10}- \{ app: ([a-z0-9-]+), file: (\S+) \}\s*$/.exec(l);
+    if (m) rows.push({ app: m[1], file: m[2] });
+  }
+  return rows.sort((a, b) => a.app.localeCompare(b.app));
+}
+
+/** Top-level `concurrency:` as { group, cancel }. */
+function concurrencyOf(text) {
+  const lines = text.split('\n');
+  const i = lines.findIndex((l) => l === 'concurrency:');
+  assert.notEqual(i, -1, 'workflow has a top-level concurrency:');
+  const body = childLines(lines, i, 0);
+  return { group: scalar(body, 'group', 2) ?? '', cancel: scalar(body, 'cancel-in-progress', 2) ?? '' };
+}
+
+const releaseText = fs.readFileSync(path.join(workflowsDir, 'release.yml'), 'utf8');
+const images = ciJobs['images'];
+const imageSteps = images ? stepsOf(images) : [];
+
+test('ci.yml runs on pull_request, merge_group, pushes to main only, and workflow_dispatch; never pull_request_target', () => {
+  const on = triggersOf(ciText);
+  assert.deepEqual(Object.keys(on).sort(), ['merge_group', 'pull_request', 'push', 'workflow_dispatch']);
+  const push = on.push.join('\n');
+  assert.match(push, /^ {4}branches:\s*\[\s*main\s*\]\s*$/m, 'push is limited to branches: [main]');
+  assert.doesNotMatch(push, /tags:|paths/, 'no tag or path filter on push');
+  assert.doesNotMatch(ciText, /pull_request_target/);
+});
+
+test('each push to main gets its own concurrency group; only pull requests cancel in progress', () => {
+  const { group, cancel } = concurrencyOf(ciText);
+  assert.match(group, /github\.ref/, 'grouped by ref');
+  assert.match(group, /github\.event_name == 'push' && github\.sha/, 'a push adds its commit, so no merge to main is left without a result');
+  assert.equal(cancel, "${{ github.event_name == 'pull_request' }}", 'cancel-in-progress is true only for pull_request');
+});
+
+test('ci.yml has an images job building exactly the Dockerfiles release.yml builds', () => {
+  assert.ok(images, 'ci.yml has a job `images`');
+  const release = jobsOf(releaseText)['image'];
+  assert.ok(release, 'release.yml has a job `image`');
+  const want = matrixOf(release);
+  assert.deepEqual(want.map((r) => r.app), ['admin', 'api', 'console', 'migrate', 'worker'], 'release builds the five service images');
+  assert.deepEqual(matrixOf(images), want, 'same apps and Dockerfiles as release.yml');
+  for (const { file } of want) assert.ok(fs.existsSync(path.join(root, file)), `${file} exists`);
+  assert.match(images.join('\n'), /^ {6}fail-fast: false$/m, 'one broken image does not hide the others');
+});
+
+test('the images job builds with Buildx and the GitHub Actions cache, pushes nothing and logs in nowhere', () => {
+  const text = images.join('\n');
+  assert.ok(imageSteps.some((s) => /^docker\/setup-buildx-action@v\d+$/.test(s.name)), 'Buildx is set up');
+  const build = imageSteps.filter((s) => /^\s*uses: docker\/build-push-action@v\d+\s*$/m.test(s.text));
+  assert.equal(build.length, 1, 'one docker/build-push-action step');
+  const b = build[0].text;
+  assert.match(b, /^ {10}push: false\s*$/m, 'push: false');
+  assert.match(b, /^ {10}file: \$\{\{ matrix\.file \}\}\s*$/m);
+  assert.match(b, /^ {10}context: \.\s*$/m, 'the repository root is the context, as in release.yml');
+  assert.match(b, /type=gha,scope=ci-\$\{\{ matrix\.app \}\}/, 'a cache scope of its own per app');
+  assert.match(b, /cache-to: type=gha,scope=ci-\$\{\{ matrix\.app \}\}/);
+  assert.doesNotMatch(text, /login|configure-aws-credentials|secrets\.|id-token|registry/i, 'no registry login, credentials or token');
+  assert.doesNotMatch(ciText, /id-token/, 'no job or workflow asks for an OIDC token');
+});
+
+test('the images job runs on pull_request and merge_group only (release builds main, T-0095)', () => {
+  const cond = images.find((l) => /^ {4}if:/.test(l))?.replace(/^ {4}if:\s*/, '').trim();
+  assert.equal(cond, "github.event_name == 'pull_request' || github.event_name == 'merge_group'");
+});
+
+test('the oasdiff step resolves its base on merge_group from merge_group.base_sha, and on pull_request from the base branch', () => {
+  const steps = stepsOf(ciJobs['openapi']);
+  const step = steps.find((s) => /oasdiff/.test(s.run));
+  assert.ok(step, 'an oasdiff step');
+  const cond = step.text.split('\n').find((l) => /^ {8}if:/.test(l)) ?? '';
+  assert.match(cond, /github\.event_name == 'pull_request'/);
+  assert.match(cond, /github\.event_name == 'merge_group'/);
+  assert.match(step.text, /github\.event\.merge_group\.base_sha/);
+  assert.match(step.text, /github\.base_ref/);
+  assert.doesNotMatch(step.run, /\$\{\{/, 'event values reach the script through env, not interpolated into it');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-oasdiff-'));
+  try {
+    const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(dir, 'contracts'));
+    fs.writeFileSync(path.join(dir, 'contracts/openapi.yaml'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD').stdout.trim();
+    git('update-ref', 'refs/remotes/origin/main', base);
+    fs.writeFileSync(path.join(dir, 'contracts/openapi.yaml'), 'head\n');
+    git('commit', '-qam', 'head');
+    const resolve = step.run.split('\n').filter((l) => !/docker run|^\s*-v |tufin\/oasdiff/.test(l)).join('\n').replace(/\\$/gm, '');
+    for (const env of [{ EVENT: 'merge_group', BASE_SHA: base, BASE_REF: '' }, { EVENT: 'pull_request', BASE_SHA: '', BASE_REF: 'main' }]) {
+      fs.rmSync('/tmp/base-openapi.yaml', { force: true });
+      const r = runStep({ run: resolve }, dir, env);
+      assert.equal(r.status, 0, `${env.EVENT}: ${r.out}`);
+      assert.equal(fs.readFileSync('/tmp/base-openapi.yaml', 'utf8'), 'base\n', `${env.EVENT} resolves the base contract`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
