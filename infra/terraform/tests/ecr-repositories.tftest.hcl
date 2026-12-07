@@ -1,0 +1,435 @@
+# Checks for modules/ecr-repositories (T-0075): release repositories zuz/<app> and preview repositories zuz-preview/<app>, each
+# pushable only by the roles it names, with a pattern-based Deny that keeps every zuz-* role from changing a repository's policy,
+# lifecycle or mutability. Applied against a mock provider in plan mode, so nothing is created.
+
+mock_provider "aws" {
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+variables {
+  release_apps                   = ["api", "worker", "admin", "console", "migrate"]
+  preview_apps                   = ["api", "worker", "admin"]
+  kms_key_arn                    = "arn:aws:kms:xx-test-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  release_pull_account_ids       = ["222222222222", "333333333333"]
+  preview_pull_account_ids       = ["222222222222"]
+  release_pusher_role_arns       = ["arn:aws:iam::111111111111:role/zuz-github-release"]
+  preview_pusher_role_arns       = ["arn:aws:iam::111111111111:role/zuz-github-ci"]
+  denied_admin_principal_pattern = "arn:aws:iam::111111111111:role/zuz-*"
+}
+
+run "repositories_named_immutable_encrypted_scanned" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  assert {
+    condition     = toset([for r in aws_ecr_repository.release : r.name]) == toset(["zuz/api", "zuz/worker", "zuz/admin", "zuz/console", "zuz/migrate"])
+    error_message = "release repositories are exactly zuz/<app> for the five release apps"
+  }
+
+  assert {
+    condition     = toset([for r in aws_ecr_repository.preview : r.name]) == toset(["zuz-preview/api", "zuz-preview/worker", "zuz-preview/admin"])
+    error_message = "preview repositories are exactly zuz-preview/<app> for the three preview apps"
+  }
+
+  assert {
+    condition = alltrue([for r in concat(values(aws_ecr_repository.release), values(aws_ecr_repository.preview)) : (
+      r.image_tag_mutability == "IMMUTABLE" &&
+      r.force_delete == false &&
+      one(r.encryption_configuration).encryption_type == "KMS" &&
+      one(r.encryption_configuration).kms_key == var.kms_key_arn &&
+      one(r.image_scanning_configuration).scan_on_push == true
+    )])
+    error_message = "every repository is IMMUTABLE, force_delete = false, KMS-encrypted with kms_key_arn and scanned on push"
+  }
+
+  assert {
+    condition     = output.release_repository_names == tolist(["zuz/admin", "zuz/api", "zuz/console", "zuz/migrate", "zuz/worker"])
+    error_message = "release_repository_names lists the five release repositories"
+  }
+
+  assert {
+    condition     = toset(keys(output.release_repository_arns)) == toset(var.release_apps) && toset(keys(output.preview_repository_urls)) == toset(var.preview_apps)
+    error_message = "the ARN and URL outputs are keyed by app"
+  }
+}
+
+run "push_denied_to_all_but_the_sets_own_pushers" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  assert {
+    condition = alltrue([for set, pushers in {
+      release = var.release_pusher_role_arns
+      preview = var.preview_pusher_role_arns
+      } : (
+      length([for s in data.aws_iam_policy_document.repository[set].statement : s if s.effect == "Deny" && contains(s.actions, "ecr:PutImage")]) == 1 &&
+      alltrue([for s in data.aws_iam_policy_document.repository[set].statement : (
+        toset(s.actions) == toset(["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:BatchDeleteImage", "ecr:PutImageTagMutability"]) &&
+        one(s.principals).type == "*" && toset(one(s.principals).identifiers) == toset(["*"]) &&
+        length(s.condition) == 1 &&
+        one(s.condition).test == "ArnNotEquals" && one(s.condition).variable == "aws:PrincipalArn" &&
+        toset(one(s.condition).values) == toset(pushers)
+      ) if s.sid == "PushOnlyByNamedRoles"])
+    )])
+    error_message = "each set has one push Deny for principal *, unless aws:PrincipalArn is one of that set's own pushers"
+  }
+
+  assert {
+    condition = alltrue([for s in data.aws_iam_policy_document.repository["release"].statement : (
+      !contains(one(s.condition).values, "arn:aws:iam::111111111111:role/zuz-github-ci")
+    ) if s.sid == "PushOnlyByNamedRoles"])
+    error_message = "the preview pusher is not excepted from the release push Deny"
+  }
+
+  assert {
+    condition = alltrue([for s in data.aws_iam_policy_document.repository["preview"].statement : (
+      !contains(one(s.condition).values, "arn:aws:iam::111111111111:role/zuz-github-release")
+    ) if s.sid == "PushOnlyByNamedRoles"])
+    error_message = "the release pusher is not excepted from the preview push Deny"
+  }
+
+  assert {
+    condition = alltrue(concat(
+      [for r in aws_ecr_repository_policy.release : r.policy == data.aws_iam_policy_document.repository["release"].json],
+      [for r in aws_ecr_repository_policy.preview : r.policy == data.aws_iam_policy_document.repository["preview"].json],
+      [toset(keys(aws_ecr_repository_policy.release)) == toset(var.release_apps)],
+      [toset(keys(aws_ecr_repository_policy.preview)) == toset(var.preview_apps)],
+    ))
+    error_message = "every repository carries its own set's policy"
+  }
+}
+
+run "zuz_roles_may_not_change_policy_lifecycle_or_mutability" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  assert {
+    condition = alltrue([for set in ["release", "preview"] : (
+      length([for s in data.aws_iam_policy_document.repository[set].statement : s if s.sid == "NoPolicyChangeByZuzRoles"]) == 1 &&
+      alltrue([for s in data.aws_iam_policy_document.repository[set].statement : (
+        s.effect == "Deny" &&
+        toset(s.actions) == toset(["ecr:SetRepositoryPolicy", "ecr:DeleteRepositoryPolicy", "ecr:DeleteRepository", "ecr:PutLifecyclePolicy", "ecr:DeleteLifecyclePolicy", "ecr:PutImageTagMutability"]) &&
+        one(s.principals).type == "*" && toset(one(s.principals).identifiers) == toset(["*"]) &&
+        length(s.condition) == 1 &&
+        one(s.condition).test == "ArnLike" && one(s.condition).variable == "aws:PrincipalArn" &&
+        toset(one(s.condition).values) == toset([var.denied_admin_principal_pattern])
+      ) if s.sid == "NoPolicyChangeByZuzRoles"])
+    )])
+    error_message = "each set has one admin Deny, ArnLike aws:PrincipalArn on the pattern alone (no role ARN listed)"
+  }
+
+  assert {
+    condition     = local.denied_admin_regex == "^arn:aws:iam::111111111111:role/zuz-[^:]*$"
+    error_message = "the pattern becomes one anchored regex, * to [^:]*"
+  }
+}
+
+run "regex_escapes_the_literal_parts" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    denied_admin_principal_pattern = "arn:aws:iam::111111111111:role/zuz.ci+*"
+    release_pusher_role_arns       = ["arn:aws:iam::111111111111:role/zuz.ci+release"]
+    preview_pusher_role_arns       = ["arn:aws:iam::111111111111:role/zuz.ci+preview"]
+  }
+
+  assert {
+    condition     = local.denied_admin_regex == "^arn:aws:iam::111111111111:role/zuz\\.ci\\+[^:]*$"
+    error_message = "regex metacharacters in the pattern are escaped"
+  }
+
+  assert {
+    condition     = !can(regex(local.denied_admin_regex, "arn:aws:iam::111111111111:role/zuzXci+release"))
+    error_message = "an escaped . matches only a dot"
+  }
+}
+
+run "a_new_zuz_role_is_covered_without_an_input_change" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pusher_role_arns = ["arn:aws:iam::111111111111:role/zuz-something-new"]
+  }
+
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.repository["release"].statement : toset(one(s.condition).values) == toset([var.denied_admin_principal_pattern]) if s.sid == "NoPolicyChangeByZuzRoles"])
+    error_message = "the admin Deny still names only the pattern"
+  }
+}
+
+run "release_pusher_outside_the_pattern_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pusher_role_arns = ["arn:aws:iam::111111111111:role/other"]
+  }
+
+  expect_failures = [aws_ecr_repository.release]
+}
+
+run "preview_pusher_outside_the_pattern_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    preview_pusher_role_arns = ["arn:aws:iam::111111111111:role/other"]
+  }
+
+  expect_failures = [aws_ecr_repository.preview]
+}
+
+run "pusher_in_another_account_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pusher_role_arns = ["arn:aws:iam::999999999999:role/zuz-github-release"]
+  }
+
+  expect_failures = [aws_ecr_repository.release]
+}
+
+run "pattern_without_trailing_star_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    denied_admin_principal_pattern = "arn:aws:iam::111111111111:role/zuz-github-ci"
+  }
+
+  expect_failures = [var.denied_admin_principal_pattern]
+}
+
+run "pattern_matching_every_role_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    denied_admin_principal_pattern = "arn:aws:iam::111111111111:role/*"
+  }
+
+  expect_failures = [var.denied_admin_principal_pattern]
+}
+
+run "pattern_with_wildcard_account_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    denied_admin_principal_pattern = "arn:aws:iam::*:role/zuz-*"
+  }
+
+  expect_failures = [var.denied_admin_principal_pattern]
+}
+
+run "pull_release_staging_and_prod_preview_staging_only" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  assert {
+    condition = alltrue([for s in data.aws_iam_policy_document.repository["release"].statement : (
+      s.effect == "Allow" &&
+      toset(s.actions) == toset(["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]) &&
+      one(s.principals).type == "AWS" &&
+      toset(one(s.principals).identifiers) == toset(["arn:aws:iam::222222222222:root", "arn:aws:iam::333333333333:root"])
+    ) if s.sid == "Pull"]) && length([for s in data.aws_iam_policy_document.repository["release"].statement : s if s.sid == "Pull"]) == 1
+    error_message = "release repositories allow pull to the staging and prod roots"
+  }
+
+  assert {
+    condition = alltrue([for s in data.aws_iam_policy_document.repository["preview"].statement : (
+      s.effect == "Allow" &&
+      toset(s.actions) == toset(["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]) &&
+      one(s.principals).type == "AWS" &&
+      toset(one(s.principals).identifiers) == toset(["arn:aws:iam::222222222222:root"])
+    ) if s.sid == "Pull"]) && length([for s in data.aws_iam_policy_document.repository["preview"].statement : s if s.sid == "Pull"]) == 1
+    error_message = "preview repositories allow pull to the staging root only: prod can never pull a preview image"
+  }
+
+  assert {
+    condition = alltrue([for set in ["release", "preview"] : alltrue([
+      for s in data.aws_iam_policy_document.repository[set].statement : s.sid == "Pull" if s.effect == "Allow"
+    ])])
+    error_message = "pull is the only Allow"
+  }
+}
+
+run "lifecycle_on_previews_only" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  assert {
+    condition     = toset([for l in aws_ecr_lifecycle_policy.preview : l.repository]) == toset(["zuz-preview/api", "zuz-preview/worker", "zuz-preview/admin"])
+    error_message = "exactly the preview repositories have a lifecycle policy; no release repository has one"
+  }
+
+  assert {
+    condition = alltrue([for l in aws_ecr_lifecycle_policy.preview : jsondecode(l.policy) == {
+      rules = [
+        {
+          rulePriority = 1
+          description  = "Expire pull-request preview images 14 days after push"
+          selection    = { tagStatus = "tagged", tagPrefixList = ["pr-"], countType = "sinceImagePushed", countUnit = "days", countNumber = 14 }
+          action       = { type = "expire" }
+        },
+        {
+          rulePriority = 2
+          description  = "Expire untagged preview images after 1 day"
+          selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 1 }
+          action       = { type = "expire" }
+        },
+      ]
+    }])
+    error_message = "previews expire pr- images 14 days after push and untagged images after 1 day"
+  }
+}
+
+run "release_pusher_also_preview_pusher_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    preview_pusher_role_arns = ["arn:aws:iam::111111111111:role/zuz-github-ci", "arn:aws:iam::111111111111:role/zuz-github-release"]
+  }
+
+  expect_failures = [var.preview_pusher_role_arns]
+}
+
+run "empty_release_pushers_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pusher_role_arns = []
+  }
+
+  expect_failures = [var.release_pusher_role_arns]
+}
+
+run "empty_preview_pushers_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    preview_pusher_role_arns = []
+  }
+
+  expect_failures = [var.preview_pusher_role_arns]
+}
+
+run "pusher_not_a_role_arn_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pusher_role_arns = ["arn:aws:iam::111111111111:user/zuz-release"]
+  }
+
+  expect_failures = [var.release_pusher_role_arns]
+}
+
+run "preview_pusher_not_a_role_arn_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    preview_pusher_role_arns = ["zuz-github-ci"]
+  }
+
+  expect_failures = [var.preview_pusher_role_arns]
+}
+
+run "release_pull_account_not_12_digits_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pull_account_ids = ["22222222222"]
+  }
+
+  expect_failures = [var.release_pull_account_ids]
+}
+
+run "preview_pull_account_not_12_digits_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    preview_pull_account_ids = ["staging"]
+  }
+
+  expect_failures = [var.preview_pull_account_ids]
+}
