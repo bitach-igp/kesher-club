@@ -333,7 +333,7 @@
     "defaultProd": false,
     "owner": "Zvi",
     "gates": "The narrow send wizard (v1): while this and phase1.recipientContext are both on, recipient name, type, Israel connection, qualification basis and organization link are all required on every member send (POST /transfers, any amount) before money moves; agent intents and paid payment requests are not affected (not a money flag: it refuses a send that lacks them; it changes no amount, fee or limit)",
-    "turnOnTrigger": "T-1197 and T-1183 to T-1186 are merged; phase1.recipientContext is on; SEND_WIZARD_ORGANIZATIONS is configured with at least one organization; the owner has answered T-1106 (what the organization link means, the fallback for a person who fits no category) and T-1112 (the evidence basis list); the ledger migration for T-1183 is applied on real Postgres and its desktop handoff has passed"
+    "turnOnTrigger": "T-1197 and T-1183 to T-1186 are merged; phase1.recipientContext is on; SEND_WIZARD_ORGANIZATIONS is configured with at least one organization; the owner has answered T-1106 (what the organization link means, the fallback for a person who fits no category) and T-1112 (the evidence basis list); before the flag goes on, a query on production shows no p2p transfer still in `created` whose ops.transfer_recipient_context row has no israel_connection (such a transfer can never be completed under the wizard and would answer IDEMPOTENCY_CONFLICT); the ledger migration for T-1183 is applied on real Postgres and its desktop handoff has passed"
   },
   {
     "key": "ui.hebrew",
