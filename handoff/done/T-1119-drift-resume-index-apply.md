@@ -15,3 +15,13 @@ Steps (from repo root, PowerShell on Windows unless stated):
 12. docker rm -f kesher-pg
 Expected: step 4 runs roles.sql with no error (copied into the container, so no PowerShell pipe and no BOM, the T-0684 first-attempt failure). Step 5 prints `ok` for all nine schemas with audit migrating to version 0003 (Atlas accepts the atlas.sum written by `atlas migrate hash` in the cloud). Step 6 reports no migration files to execute for every schema. Step 7 returns one row: `CREATE INDEX entry_drift_resume_idx ON audit.entry USING btree (seq) WHERE ((action = 'institution.staff.deprovision'::text) AND ((payload ->> 'source'::text) = 'drift'::text))`. Step 8 prints `INSERT 0 33050`. Step 10's plan scans audit.entry through `entry_drift_resume_idx` (an Index Scan or a Bitmap Index Scan on it) and shows no `Seq Scan on entry`. Step 11 returns exactly `club_app | INSERT` and `club_app | SELECT`.
 Report back: the console output of steps 5, 6, 7, 8, 10 and 11.
+
+## Result
+Passed on the PC (Docker 29.10.1, postgres:16), 2026-12-07, runner at c19c9f08.
+- Step 4: roles.sql ran with no error.
+- Step 5: ok for all nine schemas (ledger, identity, org, billing, legal, addons, notify, audit, agent); audit applied.
+- Step 6: 'No migration files to execute' for every schema.
+- Step 7: one row: CREATE INDEX entry_drift_resume_idx ON audit.entry USING btree (seq) WHERE ((action = 'institution.staff.deprovision'::text) AND ((payload ->> 'source'::text) = 'drift'::text))
+- Step 8: INSERT 0 33050.
+- Step 10: plan uses 'Index Scan using entry_drift_resume_idx on entry a (cost=0.14..8.40 rows=15)'; no Seq Scan on entry (the Seq Scan is on workflow_marker only).
+- Step 11: club_app | INSERT and club_app | SELECT.
