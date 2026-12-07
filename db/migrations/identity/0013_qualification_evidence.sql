@@ -4,12 +4,13 @@
 -- DOCUMENT_KEK) and puts the ciphertext through the DocumentStore port under `document_id`. This table holds the pointer and what is needed to open
 -- the copy: `wrapped_key` (useless without the KEK) and `key_id` (which KEK wrapped it). `cipher_sha256` is the hash of the CIPHERTEXT only, never of
 -- the plaintext, which would be a linkable fingerprint of an ID image. No original file name is stored (least data, constitution art. 9).
+-- `party_id` references identity.user_account, the member (its primary key; identity.qualification has no foreign key either way).
 -- `revision` is the member's qualification revision at upload. The table is insert-only: club_app gets select and insert, no update, delete or
 -- truncate, until the retention policy says otherwise (T-1219 adds the deletion path with its own migration). A new table, so no NOT VALID.
 create table identity.qualification_evidence (
   id               uuid primary key,
   document_id      text not null unique check (document_id ~ '^doc_[a-z]{26}$'),
-  party_id         uuid not null,
+  party_id         uuid not null references identity.user_account (party_id),
   revision         integer not null check (revision >= 1),
   content_type     text not null check (content_type in ('application/pdf', 'image/jpeg', 'image/png')),
   size_bytes       integer not null check (size_bytes > 0 and size_bytes <= 1048576),

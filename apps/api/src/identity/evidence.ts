@@ -5,20 +5,22 @@
 // are T-1219 (BLOCKED). The service takes an already-checked staff principal.
 //
 // Order is put first, insert second: a failed insert leaves only an orphan ciphertext whose wrapped key was never stored, so it can never be
-// opened (noted for T-1219's sweep). The store key is `{key}:evidence`. `read` writes ONE audit entry (ids only: no bytes, no hash) and only then
+// opened (noted for T-1219's sweep); a retry of the same key moves to a new port key. The store key is `{key}:evidence`. `read` writes ONE audit entry (ids only: no bytes, no hash) and only then
 // opens and returns the bytes; if the audit write fails no bytes are returned. Nothing here logs.
 import { randomBytes } from 'node:crypto';
 import { DomainError, uuidv7 } from '@zuz/domain';
-import { DOCUMENT_CONTENT_TYPES, DOCUMENT_ID_PATTERN, DocumentStoreError, type DocumentContentType, type DocumentStorePort } from '@zuz/ports';
+import { DOCUMENT_CONTENT_TYPES, DOCUMENT_ID_PATTERN, DocumentStoreError, type DocumentContentType, type DocumentStorePort, type StoredDocument } from '@zuz/ports';
 import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
-import { SEAL_OVERHEAD, type BlobSealer } from '../crypto/blob.ts';
+import { SEAL_OVERHEAD, type BlobSealer, type SealedBlob } from '../crypto/blob.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { iso } from '../dates.ts';
 
 export const EVIDENCE_FLAG = 'phase1.qualificationEvidence';
 /** ASSUMED cap (T-1216): documents per qualification revision. */
 export const MAX_EVIDENCE_PER_REVISION = 5;
+/** How many port keys one upload tries before giving up (see the put loop). */
+const MAX_PUT_ATTEMPTS = 5;
 export const MAX_EVIDENCE_BYTES = 1_048_576;
 export const EVIDENCE_READ_ACTION = 'qualification.evidence.read';
 
@@ -125,6 +127,8 @@ export class QualificationEvidenceService {
       const prior = await tx.query<Row>(`select ${COLS} from identity.qualification_evidence where idempotency_key = $1`, [storeKey]);
       const seen = prior.rows[0];
       if (seen) {
+        // Match on member, content type and size only: different bytes of the same size under one key return the original row, because this
+        // table deliberately stores no hash of the plaintext (it would be a linkable fingerprint of an ID image).
         if (seen.party_id !== partyId || seen.content_type !== input.contentType || seen.size_bytes !== input.bytes.length) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This idempotency key was used for another document');
         return meta(seen);
       }
@@ -136,20 +140,36 @@ export class QualificationEvidenceService {
       const used = await tx.query<{ n: number }>('select count(*)::int as n from identity.qualification_evidence where party_id = $1 and revision = $2', [partyId, revision]);
       if (used.rows[0]!.n >= MAX_EVIDENCE_PER_REVISION) throw new DomainError('LIMIT_EXCEEDED', `At most ${MAX_EVIDENCE_PER_REVISION} documents for one review`);
 
-      const documentId = newDocumentId();
-      const sealed = this.d.sealer.sealBlob(input.bytes, { documentId });
-      let stored;
-      try {
-        stored = await this.d.documents.put({ documentId, bytes: sealed.ciphertext, contentType: input.contentType as DocumentContentType, keyId: sealed.keyId }, storeKey);
-      } catch (e) {
-        throw mapStoreError(e);
+      // The port refuses to re-use a key for another document and never deletes. If an earlier attempt put its ciphertext and then failed to
+      // insert its row (a crash between the two), that key is taken by an orphan whose wrapped key was never stored, so it can never be opened
+      // or matched against this upload. A retry therefore moves on to the next attempt key (`{key}:evidence:1`, ...) with a fresh document id;
+      // the orphans are for T-1219's sweep. The row's own `idempotency_key` stays `{key}:evidence`, so a later replay finds this row first.
+      let documentId = '';
+      let sealed: SealedBlob | undefined;
+      let stored: StoredDocument | undefined;
+      for (let attempt = 0; attempt < MAX_PUT_ATTEMPTS && stored === undefined; attempt++) {
+        documentId = newDocumentId();
+        sealed = this.d.sealer.sealBlob(input.bytes, { documentId });
+        try {
+          stored = await this.d.documents.put({ documentId, bytes: sealed.ciphertext, contentType: input.contentType as DocumentContentType, keyId: sealed.keyId }, attempt === 0 ? storeKey : `${storeKey}:${attempt}`);
+        } catch (e) {
+          if (e instanceof DocumentStoreError && e.code === 'CONFLICT' && attempt + 1 < MAX_PUT_ATTEMPTS) continue;
+          throw mapStoreError(e);
+        }
       }
+      if (stored === undefined || sealed === undefined) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This idempotency key was used for another document');
       const id = uuidv7(now);
-      await tx.query(
-        `insert into identity.qualification_evidence (id, document_id, party_id, revision, content_type, size_bytes, cipher_sha256, wrapped_key, key_id, uploaded_at, idempotency_key)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [id, documentId, partyId, revision, input.contentType, input.bytes.length, Buffer.from(stored.sha256, 'hex'), sealed.wrappedKey, sealed.keyId, now, storeKey],
-      );
+      try {
+        await tx.query(
+          `insert into identity.qualification_evidence (id, document_id, party_id, revision, content_type, size_bytes, cipher_sha256, wrapped_key, key_id, uploaded_at, idempotency_key)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [id, documentId, partyId, revision, input.contentType, input.bytes.length, Buffer.from(stored.sha256, 'hex'), sealed.wrappedKey, sealed.keyId, now, storeKey],
+        );
+      } catch (e) {
+        // Two members racing on one key: the loser's insert meets the unique index (the replay read above could not see the winner yet).
+        if ((e as { code?: unknown }).code === '23505') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This idempotency key was used for another document');
+        throw e;
+      }
       return { documentId, contentType: input.contentType as DocumentContentType, size: input.bytes.length, revision, uploadedAt: now.toISOString() };
     });
   }

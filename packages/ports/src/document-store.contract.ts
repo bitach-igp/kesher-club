@@ -18,8 +18,8 @@ const input = (documentId: string, over: Partial<PutDocumentInput> = {}): PutDoc
 });
 
 /**
- * `advanceClock` moves the implementation's clock forward, for an implementation that has one (the simulator's injected `now`); a real
- * adapter has none, and the replay case then simply waits a moment of real time.
+ * `advanceClock` moves the implementation's clock forward. The replay case needs it: without the hook the case is SKIPPED (visible in the
+ * run), never passed on a clock that cannot have moved.
  */
 export function documentStoreContract(name: string, make: () => DocumentStorePort, advanceClock?: () => void): void {
   describe(`DocumentStorePort contract: ${name}`, () => {
@@ -59,11 +59,10 @@ export function documentStoreContract(name: string, make: () => DocumentStorePor
       expect(Array.from((await port.get(id('c'))).bytes)).toEqual(Array.from(input(id('c')).bytes));
     });
 
-    it('a replay later returns the original storedAt: nothing is overwritten (T-1216)', async () => {
+    (advanceClock ? it : it.skip)('a replay later returns the original storedAt: nothing is overwritten (T-1216)', async () => {
       const port = make();
       const first = await port.put(input(id('l')), 'put-key-0012');
-      if (advanceClock) advanceClock();
-      else await new Promise((r) => setTimeout(r, 20));
+      advanceClock?.();
       const replay = await port.put(input(id('l')), 'put-key-0012');
       expect(replay.storedAt).toBe(first.storedAt);
       expect(replay).toEqual(first);

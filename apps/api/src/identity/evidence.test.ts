@@ -11,6 +11,7 @@ import { StaticFlags } from '../billing/capabilities.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { EVIDENCE_FLAG, MAX_EVIDENCE_PER_REVISION, newDocumentId } from './evidence.ts';
 import { SEAL_OVERHEAD } from '../crypto/blob.ts';
+import { documentStoreContract } from '../../../../packages/ports/src/document-store.contract.ts';
 
 let db: TestDatabase;
 let app: App;
@@ -34,6 +35,7 @@ const auditRows = (subject?: string) => rows(`select * from audit.entry where ac
 /** A member whose qualification record is in `status`, at `revision`. */
 async function member(status: 'pending' | 'needs_more' | 'verified' | 'rejected' | null, revision = 1): Promise<string> {
   const id = uuidv7(T0);
+  await db.query(`insert into identity.user_account (party_id, phone_index, phone_sealed, status, created_at) values ($1, $2, $3, 'active', $4)`, [id, randomBytes(32), randomBytes(16), T0]);
   if (status === null) return id;
   await db.query(
     `insert into identity.qualification (party_id, status, basis, evidence_ref, reason_code, reviewer_party_id, requested_at, decided_at, updated_at)
@@ -80,6 +82,19 @@ beforeAll(async () => {
 afterAll(async () => db.close());
 beforeEach(() => sim.clear());
 afterEach(() => vi.restoreAllMocks());
+
+// The DocumentStore contract, run here with a clock the replay case can really advance (the ports package's own run has a fixed clock).
+let contractClock = T0;
+documentStoreContract(
+  'simulator, mutable clock',
+  () => {
+    contractClock = T0;
+    return new DocumentStoreSimulator({ now: () => contractClock });
+  },
+  () => {
+    contractClock = new Date(contractClock.getTime() + 3_600_000);
+  },
+);
 
 describe('T-1216: store', () => {
   it('seals, puts under a fresh doc id and inserts one row, for pending and needs_more', async () => {
@@ -226,6 +241,44 @@ describe('T-1216: store', () => {
     await expect(svc().store(p, { contentType: 'application/pdf', bytes: pdf() }, key(), at(1))).rejects.toThrow('insert failed');
     expect(await evRows(p)).toHaveLength(0);
     expect(sim.size()).toBe(1); // the orphan: ciphertext only, nothing that can open it
+  });
+});
+
+describe('T-1216: retry and races', () => {
+  it('a retry after put-succeeded/insert-failed stores the document under the next port key, and a replay then finds the row', async () => {
+    const p = await member('pending');
+    const k = key();
+    const plain = pdf();
+    vi.spyOn(db, 'transaction').mockImplementationOnce(async (fn) =>
+      db.transaction(async (tx) => fn({ query: ((text: string, params?: readonly unknown[]) => (text.includes('insert into identity.qualification_evidence') ? Promise.reject(new Error('crash')) : tx.query(text, params))) as typeof tx.query })),
+    );
+    await expect(svc().store(p, { contentType: 'application/pdf', bytes: plain }, k, at(1))).rejects.toThrow('crash');
+    expect(sim.size()).toBe(1);
+    expect(await evRows(p)).toHaveLength(0);
+    const m = await svc().store(p, { contentType: 'application/pdf', bytes: plain }, k, at(2));
+    expect(sim.size()).toBe(2); // the orphan stays for T-1219
+    const r = await evRows(p);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ document_id: m.documentId, idempotency_key: `${k}:evidence` });
+    expect((await svc().read(staff, p, m.documentId, at(3))).bytes.equals(plain)).toBe(true);
+    expect(await svc().store(p, { contentType: 'application/pdf', bytes: plain }, k, at(4))).toEqual(m);
+    expect(sim.size()).toBe(2);
+  });
+
+  it('a unique violation on the idempotency key (two members racing) is IDEMPOTENCY_CONFLICT, not a raw error', async () => {
+    const p = await member('pending');
+    vi.spyOn(db, 'transaction').mockImplementationOnce(async (fn) =>
+      db.transaction(async (tx) => fn({ query: ((text: string, params?: readonly unknown[]) => (text.includes('insert into identity.qualification_evidence') ? Promise.reject(Object.assign(new Error('duplicate key value'), { code: '23505' })) : tx.query(text, params))) as typeof tx.query })),
+    );
+    await expect(svc().store(p, { contentType: 'application/pdf', bytes: pdf() }, key(), at(1))).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await evRows(p)).toHaveLength(0);
+  });
+
+  it('a party that is not a member cannot get a row (foreign key)', async () => {
+    const ghost = uuidv7(T0);
+    await db.query(`insert into identity.qualification (party_id, status, requested_at, updated_at) values ($1, 'pending', $2, $2)`, [ghost, T0]);
+    await db.query(`insert into identity.qualification_history (id, party_id, revision, status, recorded_at) values ($1, $2, 1, 'pending', $3)`, [uuidv7(T0), ghost, T0]);
+    await expect(svc().store(ghost, { contentType: 'application/pdf', bytes: pdf() }, key(), at(1))).rejects.toThrow(/foreign key|violates/i);
   });
 });
 
