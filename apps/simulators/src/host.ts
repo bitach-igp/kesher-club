@@ -7,6 +7,7 @@ import {
   BillingSimulator,
   CardIssuingSimulator,
   ConciergeSimulator,
+  DocumentStoreSimulator,
   EsimSimulator,
   EventsSimulator,
   FederatedIdPSimulator,
@@ -27,6 +28,7 @@ import {
   WalletProvisioningSimulator,
   fixedClock,
   type AdvanceableClock,
+  type DocumentStoreErrorCode,
   type Market,
   type PortDescriptor,
 } from '@zuz/ports';
@@ -61,6 +63,7 @@ export interface Simulators {
   fx: FxSimulator;
   payout: PayoutSimulator;
   esim: EsimSimulator;
+  'document-store': DocumentStoreSimulator;
   insurance: InsuranceSimulator;
   concierge: ConciergeSimulator;
   notify: NotifySimulator;
@@ -94,6 +97,7 @@ export class SimulatorHost {
       fx: new FxSimulator(c),
       payout: new PayoutSimulator(c),
       esim: new EsimSimulator(() => c.now()),
+      'document-store': new DocumentStoreSimulator({ now: () => c.now() }),
       insurance: new InsuranceSimulator(c),
       concierge: new ConciergeSimulator(c),
       notify: new NotifySimulator(),
@@ -155,6 +159,11 @@ export class SimulatorHost {
       },
       esim: {
         setUsage: { describe: 'Push usage (MB) on an ICCID to trigger low-data alerts', args: ['iccid', 'usedMb'], run: (iccid, used) => s.esim.setUsage(iccid, Number(used)) },
+      },
+      'document-store': {
+        fail: { describe: 'Make the next get or put fail (method: get | put, code: NOT_FOUND | CONFLICT | INVALID | TOO_LARGE | PROVIDER_UNAVAILABLE)', args: ['method', 'code'], run: (method, code) => s['document-store'].fail(method === 'get' ? 'get' : 'put', (code || 'PROVIDER_UNAVAILABLE') as DocumentStoreErrorCode) },
+        size: { describe: 'How many documents are stored', args: [], run: () => s['document-store'].size() },
+        clear: { describe: 'Empty the store', args: [], run: () => s['document-store'].clear() },
       },
       concierge: {
         resolve: { describe: 'Partner replies and resolves a case', args: ['caseId', 'reply'], run: (id, reply) => s.concierge.resolve(id, reply) },
@@ -228,6 +237,7 @@ const FIXTURES: Partial<Record<keyof Simulators, Fixture[]>> = {
   ],
   payout: [{ trigger: 'payee name FAIL / OUTAGE / WRONG NAME', effect: 'failed webhook / PROVIDER_UNAVAILABLE / NAME_MISMATCH' }],
   esim: [{ trigger: 'sku IL-FAIL', effect: 'PROVIDER_UNAVAILABLE' }],
+  'document-store': [{ trigger: 'documentId doc_unavailableunavailableunav', effect: 'PROVIDER_UNAVAILABLE on put and get' }],
   insurance: [{ trigger: 'product outage', effect: 'PROVIDER_UNAVAILABLE' }],
   concierge: [{ trigger: 'summary starting OUTAGE', effect: 'PROVIDER_UNAVAILABLE' }],
   notify: [
