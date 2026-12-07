@@ -468,6 +468,61 @@ describe('the per-diem move workflow (T-1163)', () => {
       expect(await bal(w.recipientAccount)).toBe(2_500n);
     });
 
+    it('a rejection is recorded with the claim: a replay after a crash before `fail` does not ask the bank again', async () => {
+      const w = await world({ funds: 100n });
+      class Crashy extends TransferService {
+        crash = true;
+        override async apply(id: string, event: TransferEvent, now: Date, extra = {}) {
+          if (event === 'fail' && this.crash) {
+            this.crash = false;
+            throw new Error('process died');
+          }
+          return super.apply(id, event, now, extra);
+        }
+      }
+      w.deps.transfers = new Crashy(db);
+      await expect(outcome(w)).rejects.toThrow('process died');
+      expect(sim.moves).toHaveLength(1);
+      expect((await code(outcome(w))).code).toBe('INSUFFICIENT_FUNDS');
+      expect(sim.moves).toHaveLength(1);
+      expect((await transfersOf(w.wf)).map((x) => [legName(x.idempotency_key), x.state, x.failure_code])).toEqual([['out', 'failed', 'INSUFFICIENT_FUNDS']]);
+    });
+
+    it('an `out` that is still created (nothing sent) is not running: the kill-switch applies', async () => {
+      const w = await world({ flags: { 'p2p.enabled': false } });
+      await w.deps.transfers.create({ idempotencyKey: legKey(w.wf, 'out'), kind: 'p2p', fromPartyId: w.senderParty, amount: w.input.amount, note: `pdm1:${w.sender}:${w.recipient}:h=0000000000000000` }, NOW);
+      expect((await code(outcome(w))).code).toBe('FEATURE_OFF');
+      expect(sim.moves).toHaveLength(0);
+    });
+
+    it('a home that changed since the first leg is never paid from: the stuck case, no call', async () => {
+      const w = await world();
+      await outSettledInDown(w);
+      const calls = sim.moves.length;
+      w.deps.homeOf = async () => 'h:elsewhere';
+      expect((await code(outcome(w))).code).toBe('FEATURE_OFF');
+      expect(sim.moves).toHaveLength(calls);
+      const cs = await casesOf(w.wf);
+      expect(cs).toHaveLength(1);
+      expect(cs[0]!.payload).toMatchObject({ why: 'home_changed' });
+      expect(sim.homeBalance(w.home).minor).toBe(2_500n);
+      const note = (await db.query<{ note: string }>(`select note from ops.transfer where idempotency_key = $1`, [legKey(w.wf, 'out')])).rows[0]!.note;
+      expect(note).not.toContain('h:');
+    });
+
+    it('a member row that is gone, or has no party, on resume opens the case instead of only failing', async () => {
+      const w = await world();
+      await outSettledInDown(w);
+      await db.query('update org.member set member_party_id = null where id = $1', [w.recipient]);
+      expect((await code(outcome(w))).code).toBe('FEATURE_OFF');
+      expect((await casesOf(w.wf))[0]!.payload).toMatchObject({ why: 'cannot_resume' });
+      const v = await world();
+      await outSettledInDown(v);
+      await db.query('delete from org.member where id = $1', [v.sender]);
+      expect((await code(outcome(v))).code).toBe('FEATURE_OFF');
+      expect(await casesOf(v.wf)).toHaveLength(1);
+    });
+
     it('after staff release a held compensation the replay still answers stuck with no call; once staff settle it, failed', async () => {
       const w = await world();
       sim.before = (key) => {

@@ -31,6 +31,10 @@
 // `pg_advisory_xact_lock` on the leg key (the T-1162 pattern; the transfer rows are not locked, because TransferService uses its own connection), so
 // two processes never both call `move` with no stored ref. The ref is stored for `sent` too, so a crash between the port answer and the settle is
 // recovered by `moveStatus`. PGlite runs one transaction at a time, so the lock is proven only on real Postgres (desktop apply).
+// Under the claim the leg's row is re-read first (not `submitted`: nobody is called), and a bank rejection is recorded in the same transaction
+// (`perdiem_rejection` ref), so a waiter or a replay after a crash before `fail` never asks the bank again. `out` still `created` means nothing was
+// sent: it is a new move and every guard applies. The note also carries a digest of the home (`:h=`, no vendor id); a resume that would pay from
+// another home, or whose member row is gone or has no party, opens the stuck case (`home_changed`, `cannot_resume`) and pays nothing.
 // No name, mobile, email, vendor ref or account id is in a memo, error, case payload or log line.
 import { createHash } from 'node:crypto';
 import { DomainError, type Money } from '@zuz/domain';
@@ -105,6 +109,10 @@ interface Side {
 
 const UNVERIFIED = 'REJECTED_UNVERIFIED';
 const NOTE_PREFIX = 'pdm1:';
+const HOME_TAG = ':h=';
+export const REJECTION_REF = 'perdiem_rejection';
+/** A digest of the home ref: the note holds no vendor id. */
+const homeTag = (home: string | undefined): string => createHash('sha256').update(home ?? 'none').digest('hex').slice(0, 16);
 
 export async function runPerDiemMove(deps: PerDiemMoveDeps, input: PerDiemMoveInput, now: Date): Promise<PerDiemMoveOutcome> {
   const { workflowId, amount } = input;
@@ -114,29 +122,46 @@ export async function runPerDiemMove(deps: PerDiemMoveDeps, input: PerDiemMoveIn
   if (typeof amount?.minor !== 'bigint' || amount.currency !== 'USD' || amount.minor <= 0n || amount.minor > MAX_CENTS) throw new DomainError('VALIDATION_FAILED', 'The amount must be a positive USD amount');
   if (input.senderEnrolmentId === input.recipientEnrolmentId) throw new DomainError('VALIDATION_FAILED', 'A per-diem cannot send to itself');
 
-  const running = (await deps.transfers.byKey(legKey(workflowId, 'out'))) !== undefined;
+  const existing = await deps.transfers.byKey(legKey(workflowId, 'out'));
+  // Money may have moved once `out` left `created`; until then it is a new move and every admission guard applies (the kill-switch included).
+  const running = existing !== undefined && existing.state !== 'created';
   const port = isMemberAccountPort(deps.port) ? deps.port : undefined;
+  const base = `${NOTE_PREFIX}${input.senderEnrolmentId}:${input.recipientEnrolmentId}`;
   let sender: Side;
   let recipient: Side;
+  let run: Runner;
+  let storedHome: string | undefined;
   if (!running) {
     if (!(await deps.flags.isOn(MOVE_FLAG)) || !(await deps.flags.isOn(PER_DIEM_FLAG)) || !port) throw new DomainError('FEATURE_OFF', 'Per-diem moves are not enabled yet');
     sender = await resolve(deps, input.senderEnrolmentId, true);
     recipient = await resolve(deps, input.recipientEnrolmentId, true);
     if (sender.homeRef !== recipient.homeRef) throw new DomainError('VALIDATION_FAILED', 'Both per-diems must be in the same home');
     if (sender.accountRef === recipient.accountRef) throw new DomainError('VALIDATION_FAILED', 'A per-diem cannot send to itself');
+    run = new Runner(deps, port, workflowId, amount, `${base}${HOME_TAG}${homeTag(sender.homeRef)}`, now);
   } else {
     // A running workflow resumes from what is stored: no flag, status, account or home guard (a missing ref is found only if a call needs it).
-    sender = await resolve(deps, input.senderEnrolmentId, false);
-    recipient = await resolve(deps, input.recipientEnrolmentId, false);
+    const m = /^(pdm1:[^:]+:[^:]+):h=([0-9a-f]{16})$/.exec(existing.note ?? '');
+    if (!m || m[1] !== base) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This workflow id was used with different input');
+    storedHome = m[2];
+    run = new Runner(deps, port, workflowId, amount, existing.note ?? '', now);
+    try {
+      sender = await resolve(deps, input.senderEnrolmentId, false);
+      recipient = await resolve(deps, input.recipientEnrolmentId, false);
+    } catch (e) {
+      // A deleted member row or a null party: a person reads it; nothing is paid from here.
+      if (e instanceof DomainError && e.code === 'NOT_FOUND') throw await run.cannotResume('out');
+      throw e;
+    }
   }
 
-  const run = new Runner(deps, port, workflowId, amount, `${NOTE_PREFIX}${input.senderEnrolmentId}:${input.recipientEnrolmentId}`, now);
+  const home = sender.homeRef;
   const refs = (leg: MoveLeg, pick: () => [string | undefined, string | undefined]) => async (): Promise<{ fromRef: string; toRef: string }> => {
+    // Never pay from a home other than the one the first leg was made against.
+    if (storedHome !== undefined && homeTag(home) !== storedHome) throw await run.cannotResume(leg, 'home_changed');
     const [fromRef, toRef] = pick();
     if (!fromRef || !toRef) throw await run.cannotResume(leg);
     return { fromRef, toRef };
   };
-  const home = sender.homeRef;
 
   // Leg 1: the sender's per-diem to the home account. Bank first: nothing else starts until it is sent.
   const out = await run.leg('out', { fromPartyId: sender.partyId, refs: refs('out', () => [sender.accountRef, home]) }, (reason) => run.explainFirstRejection(reason, sender.accountRef));
@@ -166,6 +191,14 @@ async function resolve(deps: PerDiemMoveDeps, enrolmentId: string, strict: boole
   const homeRef = await deps.homeOf(m.institution_id);
   if (strict && !homeRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this institution yet');
   return { partyId: m.member_party_id, accountRef, homeRef };
+}
+
+/** A leg whose row already says where it ended (or that a person owns): no bank call. `undefined`: it still needs the bank. */
+function classify(t: Transfer): LegResult | undefined {
+  if (t.state === 'settled') return { state: 'settled', transfer: t };
+  if (t.state === 'failed') return { state: 'rejected', transfer: t, reason: t.failureCode ?? UNVERIFIED };
+  if (t.state !== 'created' && t.state !== 'submitted') return { state: 'held', transfer: t };
+  return undefined;
 }
 
 interface LegSpec {
@@ -202,9 +235,9 @@ class Runner {
   }
 
   /** A resume that needs a ref which is gone: a person reads it; the caller is told only that moves are off. */
-  async cannotResume(leg: MoveLeg): Promise<DomainError> {
+  async cannotResume(leg: MoveLeg, why = 'cannot_resume'): Promise<DomainError> {
     const found = await Promise.all((['out', 'in', 'undo'] as const).map((l) => this.d.transfers.byKey(legKey(this.workflowId, l))));
-    await this.openStuckCase('cannot_resume', leg, found.flatMap((t) => (t ? [t.id] : [])));
+    await this.openStuckCase(why, leg, found.flatMap((t) => (t ? [t.id] : [])));
     return new DomainError('FEATURE_OFF', 'Per-diem moves are not available right now');
   }
 
@@ -216,11 +249,11 @@ class Runner {
     if (t.kind !== 'p2p' || t.note !== this.note || t.amount.minor !== this.amount.minor || t.amount.currency !== this.amount.currency || t.fromPartyId !== spec.fromPartyId || t.toPartyId !== spec.toPartyId) {
       throw new DomainError('IDEMPOTENCY_CONFLICT', 'This workflow id was used with different input');
     }
-    if (t.state === 'settled') return { state: 'settled', transfer: t };
-    if (t.state === 'failed') return { state: 'rejected', transfer: t, reason: t.failureCode ?? UNVERIFIED };
-    if (t.state !== 'created' && t.state !== 'submitted') return { state: 'held', transfer: t };
+    const done = classify(t);
+    if (done) return done;
     if (t.state === 'created') t = await this.advance(t, 'submit');
-    if (t.state !== 'submitted') return { state: 'held', transfer: t };
+    const after = classify(t);
+    if (after) return after;
 
     let status: 'sent' | 'pending' | 'rejected';
     let reason: MoveRejection | undefined;
@@ -231,17 +264,32 @@ class Runner {
       const memo = legMemo(this.workflowId, leg);
       const answer = await db.transaction(async (tx) => {
         await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`per-diem-move:${key}`]);
+        // Re-read under the claim: a run that waited for the lock finds the first run's work and calls nobody.
+        const cur = (await tx.query<{ state: string }>('select state from ops.transfer where id = $1', [t.id])).rows[0];
+        if (!cur || cur.state !== 'submitted') return { done: true as const };
         const paymentRef = await refOf(tx, PAYMENT_REF, t.id, provider);
         if (paymentRef) {
           const v = await port.moveStatus(paymentRef);
-          return { status: v.status, reason: v.reason };
+          return { done: false as const, status: v.status, reason: v.reason };
         }
+        const rejected = await refOf(tx, REJECTION_REF, t.id, provider);
+        if (rejected) return { done: false as const, status: 'rejected' as const, reason: rejected.slice(rejected.lastIndexOf(':') + 1) as MoveRejection };
         if (!refs) throw new MemberAccountError('UNKNOWN_ACCOUNT', 'The payment ref is gone');
         const r = await port.move({ fromRef: refs.fromRef, toRef: refs.toRef, amount: this.amount, memo }, key);
-        if (r.status === 'rejected') return { status: 'rejected' as const, reason: r.reason };
+        if (r.status === 'rejected') {
+          // Recorded in the same transaction, so a waiter (or a replay after a crash before `fail`) never asks the bank again.
+          await linkRef(tx, { entityType: REJECTION_REF, entityId: t.id, provider, externalId: `${t.id}:${r.reason}` });
+          return { done: false as const, status: 'rejected' as const, reason: r.reason };
+        }
         await linkRef(tx, { entityType: PAYMENT_REF, entityId: t.id, provider, externalId: r.paymentRef });
-        return { status: r.status, reason: undefined };
+        return { done: false as const, status: r.status, reason: undefined };
       });
+      if (answer.done) {
+        const fresh = await transfers.get(t.id);
+        const r = fresh ? classify(fresh) : undefined;
+        if (r) return r;
+        throw new DomainError('IDEMPOTENCY_CONFLICT', 'This move is in a state that cannot continue');
+      }
       status = answer.status;
       reason = answer.reason;
     } catch (e) {
