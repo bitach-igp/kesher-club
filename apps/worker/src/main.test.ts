@@ -324,6 +324,14 @@ describe('simulators in production (T-0043)', () => {
     expect(String(err)).toMatch(/port billing is a simulator but flag billing\.stripe is on/);
   });
 
+  it('refuses to boot in prod with the WebAuthn passkey leg bound and the OTP leg still the simulator (T-1213)', async () => {
+    await lite.exec(`delete from ops.flag_state where key = 'billing.stripe'`);
+    await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
+    const passkey = { PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: 'zuzime.com', AUTH_ORIGINS: 'https://zuzime.com' };
+    const err = await main({ ...env, ...passkey, APP_ENV: 'prod' }, { log: () => undefined }).catch((e: unknown) => e);
+    expect(String(err)).toMatch(/Production refuses to start: port auth \(\w+\) is a simulator \(or its OTP leg is simulated\)/);
+  }, 60_000);
+
   it('refuses to boot in prod on the auth simulator with the billing flags at their registry defaults (T-1176)', async () => {
     await lite.exec(`delete from ops.flag_state where key = 'billing.stripe'`);
     await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go

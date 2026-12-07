@@ -693,10 +693,12 @@ export function assertNoLiveFlagOnSimulator(violations: readonly SimulatorFlagVi
 /**
  * T-1176: `auth` has no flag, so the flag check above never sees it, and its simulator accepts one fixed code for every phone
  * number. In production the `auth` port must not be a simulator. Names the market; never quotes a value.
+ * T-1213: the hybrid (simulated OTP leg, WebAuthn passkey leg) is bound with mode `sim` and is refused the same way: the port's mode
+ * is what is read, never a leg's.
  */
 export function assertAuthNotSimulated(modeOf: (port: string) => string | undefined, market: string): void {
   if (modeOf('auth') !== 'sim') return;
-  throw new Error(`Production refuses to start: port auth (${market}) is a simulator, which accepts one fixed one-time code for every phone number; bind a real auth adapter first`);
+  throw new Error(`Production refuses to start: port auth (${market}) is a simulator (or its OTP leg is simulated), which accepts one fixed one-time code for every phone number; bind a real auth adapter first`);
 }
 
 /** What the adapter and the app each get, built together from the one record. */
