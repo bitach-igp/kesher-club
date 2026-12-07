@@ -319,6 +319,10 @@ const shared = {
   /** The binding mode recorded for the port: `sandbox` (default, whatever the base URL) or `live`, only when set explicitly. Not part of the all-or-nothing set. */
   CROWDED_BINDING: z.enum(['sandbox', 'live']).default('sandbox'),
   CROWDED_API_TOKEN: secret().optional(),
+  /** T-1192: which provider backs the per-diem and card ports. `sim` by default; `crowded` needs CROWDED_BASE_URL, CROWDED_API_TOKEN and CROWDED_MEMBER_HMAC_KEY. */
+  PROVIDER_MEMBER_ACCOUNT: z.enum(['sim', 'crowded']).default('sim'),
+  /** At least 32 characters, no default: it keys the hashes the per-diem and card adapters store. */
+  CROWDED_MEMBER_HMAC_KEY: secret().refine((k) => k.reveal().length >= 32, 'must be at least 32 characters').optional(),
   /** The endpoint secret and, during a rotation, the previous one, comma-separated. */
   CROWDED_WEBHOOK_SECRETS: secretPair().optional(),
   /** Which vendor backs each marketplace and identity port (T-0042): `sim` by default; a named adapter needs its whole credential set. */
@@ -449,6 +453,13 @@ const shared = {
   PII_INDEX_KEY: key32(),
 };
 
+/**
+ * T-1192: `PROVIDER_MEMBER_ACCOUNT=crowded` binds the per-diem and card adapters over the existing CROWDED_BASE_URL and CROWDED_API_TOKEN, plus a
+ * key of its own that keys the adapters' stored hashes. Not part of PROVIDER_PORTS: a Crowded URL and token set for banking alone must not
+ * suddenly demand it.
+ */
+const MEMBER_ACCOUNT_KEYS = ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY'] as const;
+
 const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
   const c = cfg as {
     PROVIDER_MODE_DEFAULT: string;
@@ -465,6 +476,11 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
       if (c[port.env] !== adapter && !(keys as readonly string[]).some((k) => c[k] !== undefined)) continue;
       for (const k of keys) if (c[k] === undefined) ctx.addIssue({ code: 'custom', path: [k], message: `required when any ${adapter} key is set or ${port.env}=${adapter}` });
     }
+  }
+  if (c['PROVIDER_MEMBER_ACCOUNT'] === 'crowded') {
+    // The Crowded set rule above already names a URL or token left out once any Crowded key is set; do not name it twice.
+    const bankingNamed = (PROVIDER_PORTS['institution-banking'].adapters.crowded as readonly string[]).some((k) => c[k] !== undefined);
+    for (const k of MEMBER_ACCOUNT_KEYS) if (c[k] === undefined && !(bankingNamed && k !== 'CROWDED_MEMBER_HMAC_KEY')) ctx.addIssue({ code: 'custom', path: [k], message: 'required when PROVIDER_MEMBER_ACCOUNT=crowded' });
   }
   // auth.social.enabled is both or neither (REQ-AUTH-004). The issue sits on a key that IS present, because loadConfig reports an absent
   // key by name only and drops its message.
@@ -508,6 +524,7 @@ const missingProviderKeys = (env: Record<string, string | undefined>): string[] 
       if (env[port.env] === adapter || (keys as readonly string[]).some(set)) missing.push(...(keys as readonly string[]).filter((k) => !set(k)));
     }
   }
+  if (env['PROVIDER_MEMBER_ACCOUNT'] === 'crowded') missing.push(...MEMBER_ACCOUNT_KEYS.filter((k) => !set(k) && !missing.includes(k)));
   return missing;
 };
 
