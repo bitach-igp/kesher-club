@@ -238,6 +238,13 @@
     "turnOnTrigger": "nonprofit is a full Crowded customer; counsel has answered T-0759"
   },
   {
+    "key": "wallet.perDiem",
+    "defaultProd": false,
+    "owner": "Zvi",
+    "gates": "Member per-diem accounts inside an institution's home chapter (ADR-019)",
+    "turnOnTrigger": "Crowded confirms the per-diem API in writing; the partner bank i3 approves the structure (T-1114); counsel has answered T-0759"
+  },
+  {
     "key": "wallet.pass",
     "defaultProd": false,
     "owner": "Kathleen",
@@ -341,6 +348,13 @@
     "owner": "Zvi",
     "gates": "The narrow send wizard (v1): while this and phase1.recipientContext are both on, recipient name, type, Israel connection, qualification basis and organization link are all required on every member send (POST /transfers, any amount) before money moves; agent intents and paid payment requests are not affected (not a money flag: it refuses a send that lacks them; it changes no amount, fee or limit)",
     "turnOnTrigger": "T-1197 and T-1183 to T-1186 are merged; phase1.recipientContext is on; SEND_WIZARD_ORGANIZATIONS is configured with at least one organization; the owner has answered T-1106 (what the organization link means, the fallback for a person who fits no category) and T-1112 (the evidence basis list); before the flag goes on, a query on production shows no p2p transfer still in `created` whose ops.transfer_recipient_context row has no israel_connection (such a transfer can never be completed under the wizard and would answer IDEMPOTENCY_CONFLICT); the ledger migration for T-1183 is applied on real Postgres and its desktop handoff has passed"
+  },
+  {
+    "key": "legal.consentRequired",
+    "defaultProd": false,
+    "owner": "Kathleen",
+    "gates": "Money-moving routes refuse a member with an unaccepted required legal document (CONSENT_REQUIRED)",
+    "turnOnTrigger": "After T-0062 (consent screen) ships and the demo seed accepts the documents"
   },
   {
     "key": "ui.hebrew",
