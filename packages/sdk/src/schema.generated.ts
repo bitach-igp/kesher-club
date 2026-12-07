@@ -5557,12 +5557,23 @@ export interface components {
             /** @description INSUFFICIENT_FUNDS on an allowance run: what the institution holds */
             readonly balance?: components["schemas"]["Money"];
             /** @enum {string} */
-            readonly code: "UNAUTHENTICATED" | "STEP_UP_REQUIRED" | "RECOVERY_HOLD" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "INSUFFICIENT_FUNDS" | "LIMIT_EXCEEDED" | "QUOTE_EXPIRED" | "CARD_FROZEN" | "FEATURE_OFF" | "PROVIDER_UNAVAILABLE" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "AGENT_NOT_ALLOWED";
+            readonly code: "UNAUTHENTICATED" | "STEP_UP_REQUIRED" | "RECOVERY_HOLD" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "INSUFFICIENT_FUNDS" | "LIMIT_EXCEEDED" | "QUOTE_EXPIRED" | "CARD_FROZEN" | "FEATURE_OFF" | "PROVIDER_UNAVAILABLE" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "AGENT_NOT_ALLOWED" | "CONSENT_REQUIRED";
             /** @description VALIDATION_FAILED on a physical card order: the countries the card issuer mails to (REQ-CRD-010) */
             readonly countries?: readonly ("US" | "IL")[];
             /** @description INSUFFICIENT_FUNDS on an allowance run: the approved credit limit */
             readonly creditLimit?: components["schemas"]["Money"];
             readonly detail?: string;
+            /** @description CONSENT_REQUIRED: the legal documents the member must accept first (title and reason only, never the document text) */
+            readonly documents?: readonly {
+                readonly docKey: string;
+                /** @enum {string} */
+                readonly reason: "first" | "material_change";
+                readonly title: {
+                    readonly en: string;
+                    readonly he: string;
+                };
+                readonly version: number;
+            }[];
             /** @description INSUFFICIENT_FUNDS on an allowance run: what this run needs */
             readonly needed?: components["schemas"]["Money"];
             /** @description INSUFFICIENT_FUNDS on an allowance run: what runs already started still owe */
