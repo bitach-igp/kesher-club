@@ -38,7 +38,7 @@ each directory in `SCHEMA_ORDER` (a hand-edited `atlas.sum` fails there). The At
 `ARG ATLAS_IMAGE` in `tools/migrate/Dockerfile` (also `ATLAS_IMAGE` in `migrate.mjs`, held equal by `migrate.test.mjs`),
 downloaded from Ariga's release site and checked against its SHA-256. A migration therefore no longer needs a desktop
 handoff to prove that it applies; one is still needed for behaviour the job does not exercise (the per-migration probes
-of the old handoff results, until T-0099 ports them). To move Atlas, change the Dockerfile's `ARG`,
+of the old handoff results that T-0077 has not yet ported; T-0099 ported the ledger, billing and addons ones). To move Atlas, change the Dockerfile's `ARG`,
 `ATLAS_IMAGE`, and `ATLAS_VERSION` plus `ATLAS_SHA256` in `ci.yml` together.
 
 ## Integration suite on a real Postgres (T-0092)
@@ -64,6 +64,25 @@ without them the suites use `SET ROLE` on the superuser connection, which makes 
 `TEST_PG_URL` the suites skip with a message, so `pnpm test` stays green on a laptop; CI sets `DB_IT_REQUIRED=1`, which turns
 that skip into a failure. The suites serialise through a database advisory lock, and each test works in rows of its own.
 A failing grant test is a new card (a migration fix), not an edit to the test.
+
+## Handoff probes as regression tests (T-0099)
+
+`db/it/probes.test.mjs` turns the `psql -c` probes of 18 `handoff/done` results (ledger, billing and addons migrations: T-0064, T-0065,
+T-0207, T-0306, T-0310, T-0313, T-0558, T-0659, T-0687, T-0768, T-0787, T-0928, T-0930, T-0932, T-1104, T-1105, T-1109, T-1135) into
+`node:test` cases, each titled with its source handoff. T-0077 reuses the runner for the identity and org results.
+
+- `db/it/probes/<handoff name>.sql`: statements only, one file per handoff. Comment directives drive the runner: `-- case: <title>`
+  (one transaction, rolled back, so cases share no rows), `-- role: club_app` (`SET LOCAL ROLE`; `superuser` is the default),
+  `-- expect: ok [N]`, `-- expect: error <SQLSTATE> [constraint=<name>] [message=<text>]`, `-- expect: rows [["a","b"]]` (text columns).
+  A failing statement runs in a savepoint, so a case goes on past a deliberate failure, as each handoff `-c` ran alone.
+- Probes that need two live sessions (a lock wait, a unique-index conflict, `SKIP LOCKED`, a REPEATABLE READ snapshot, a sweep racing a
+  claim) are written in the test file and wait on `pg_stat_activity` instead of the handoffs' sleeps. They commit rows with fresh
+  UUIDv7 ids and random phone and token bytes, and leave them.
+- Not ported: migration counts and "no pending", `atlas migrate hash`, lint, Docker, and the vitest runs the handoffs also did
+  (`jit.pg.test.ts`, `memberships.pg.test.ts` drive the app and run in the same CI job). The superseded first T-0768 result is not ported.
+- A probe whose handoff expectation no longer holds is not edited quietly: the case asserts today's outcome, a comment names the
+  migration that changed it, and the PR reports it (T-0768: `delete` on `ops.workflow_marker` is now refused by the trigger of
+  `ledger/0034`, not by a missing grant).
 
 ## Safety lint (T-0012)
 
