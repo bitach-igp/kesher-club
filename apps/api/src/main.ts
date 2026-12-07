@@ -13,7 +13,7 @@ import type { JWK } from 'jose';
 import { createApp } from './app.ts';
 import { PostgresIdentityRepository } from './auth/pg-repository.ts';
 import { importSigningKey } from './auth/tokens.ts';
-import { loadApiConfig, wireOrgSso, type ApiConfig } from './config.ts';
+import { assertDocumentKek, loadApiConfig, QUALIFICATION_EVIDENCE_FLAG, wireOrgSso, type ApiConfig } from './config.ts';
 import { createPiiCipher } from './crypto/pii.ts';
 import { createPgDatabase } from './pg.ts';
 import { createRegistry, crowdedWebhookSecrets, overridesFromConfig } from './registry.ts';
@@ -44,7 +44,12 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
     const sso = wireOrgSso(config, overridesFromConfig(config, db, (message) => logger('warning', { message })));
     const { registry, providers } = createRegistry(config.PROVIDER_MODE_DEFAULT, undefined, sso.overrides, stdoutMetrics);
     // T-0043: prod may leave a port on its simulator only while every flag it gates is off (registry default and store).
-    await assertProdSimulatorsSafe(config.APP_ENV, registry, config.MARKET, new FlagService(db, new ApprovalService(db), new AuditService(db)));
+    const bootFlags = new FlagService(db, new ApprovalService(db), new AuditService(db));
+    await assertProdSimulatorsSafe(config.APP_ENV, registry, config.MARKET, bootFlags);
+    // T-1216: sealed evidence copies need DOCUMENT_KEK; with the flag on and no key a deployed process refuses to start, with no fallback.
+    // Read only where there is no key and the environment is deployed: development and test never seal real evidence, and without a key
+    // the app's sealer refuses every use anyway.
+    if (config.DOCUMENT_KEK === undefined && (config.APP_ENV === 'preview' || config.APP_ENV === 'staging' || config.APP_ENV === 'prod')) assertDocumentKek(config, await bootFlags.isOn(QUALIFICATION_EVIDENCE_FLAG));
     const app = createApp({
       refuseFlagsOnSimulators: config.APP_ENV === 'prod',
       db,
@@ -54,6 +59,7 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
       issuer: config.TOKEN_ISSUER,
       identity: new PostgresIdentityRepository(db, pii),
       pii,
+      ...(config.DOCUMENT_KEK ? { documentKek: config.DOCUMENT_KEK } : {}),
       ...(sso.orgIdp ? { orgIdp: sso.orgIdp } : {}),
       staffJwks: config.STAFF_JWKS,
       // The receiver at /webhooks/crowded verifies with these; with none (the simulator) it refuses every delivery.

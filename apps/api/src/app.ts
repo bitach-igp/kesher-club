@@ -3,7 +3,7 @@
 // nothing here knows about sockets. Secrets arrive through the config loader (T-0004).
 import { validateOrgIdpConfig } from './institutions/org-idp-config.ts';
 import type { Database } from './db.ts';
-import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market } from '@zuz/ports';
+import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market, DocumentStorePort } from '@zuz/ports';
 import { isMemberCardPort } from '@zuz/ports';
 import { ok, requireIdempotencyKey, requirePrincipal, requireRole, route, type Handler, type HttpRequest } from './http.ts';
 import { authHandlers, bearerMiddleware } from './auth/handlers.ts';
@@ -132,6 +132,18 @@ import { ROUTES, type HandlerTable } from './routes.ts';
 import { randomBytes } from 'node:crypto';
 import { toWire, DomainError, Secret, stdoutMetrics, type Currency } from '@zuz/domain';
 import { createPiiCipher, type PiiCipher } from './crypto/pii.ts';
+import { createBlobSealer, type BlobSealer } from './crypto/blob.ts';
+import { QualificationEvidenceService } from './identity/evidence.ts';
+
+/** Stands in when DOCUMENT_KEK is not configured: every use fails, and nothing is sealed under a key that would not survive the process. */
+const unconfiguredSealer: BlobSealer = {
+  sealBlob: () => {
+    throw new Error('DOCUMENT_KEK is not configured');
+  },
+  openBlob: () => {
+    throw new Error('DOCUMENT_KEK is not configured');
+  },
+};
 
 export interface AppOptions {
   db: Database;
@@ -165,6 +177,14 @@ export interface AppOptions {
   authCeremonyRatePerMinute?: number;
   /** The evidence kinds the owner approved for qualification review (T-1103, T-1112). Unset: the shipped list, which is empty, so no decision can be recorded. Tests inject one. */
   qualificationBases?: readonly string[];
+  /**
+   * Sealed qualification evidence copies (T-1216). `documentStore` defaults to the registry's `document-store` port (the simulator today); tests inject one.
+   * `documentKek` is DOCUMENT_KEK (main.ts passes it). With neither it nor `blobSealer` the service refuses to seal or open anything, so a flag turned on
+   * without the key fails loudly instead of sealing under a throwaway key. `blobSealer` is a test seam.
+   */
+  documentStore?: DocumentStorePort;
+  documentKek?: Secret;
+  blobSealer?: BlobSealer;
   /** Per currency, the send amount (minor units) from which `recipientContext` is required while `phase1.recipientContext` is on (T-1105). Unset: always optional. */
   recipientContextThresholds?: Partial<Record<Currency, bigint>>;
   /** The provider's id of Zuz's US collection account, for a book transfer from a platform sub-account (T-0653). */
@@ -336,6 +356,13 @@ function buildServices(o: AppOptions) {
   const fundingDetails = new FundingDetailsService({ db: o.db, pii, identity, audit });
   const recipientProfile = new RecipientProfileService({ db: o.db, pii, flags });
   const qualification = new QualificationService({ db: o.db, pii, flags, audit, profiles: recipientProfile, ...(o.qualificationBases ? { bases: o.qualificationBases } : {}) });
+  const evidence = new QualificationEvidenceService({
+    db: o.db,
+    flags,
+    audit,
+    documents: o.documentStore ?? o.registry.resolve<DocumentStorePort>('document-store', o.market),
+    sealer: o.blobSealer ?? (o.documentKek ? createBlobSealer({ kek: o.documentKek }) : unconfiguredSealer),
+  });
   const recipients = new RecipientLookup({ identity, kyc, names: displayNames });
   const oauthConfig: OAuthConfig = { issuer: o.issuer, resource: o.oauth?.resource ?? `${o.issuer.replace(/\/$/, '')}/mcp`, consentUrl: o.oauth?.consentUrl ?? 'zuz://connect' };
   const cimd = new CimdRegistry(o.db, o.cimd?.resolve ?? (async (host) => (await lookup(host, { all: true })).map((a) => a.address)), o.cimd?.fetch ?? ((url, init) => fetch(url, init)), clock.now);
@@ -366,7 +393,7 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
-  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
