@@ -45,8 +45,22 @@ export class PostgresLedger {
     this.db = db;
   }
 
-  async post(input: JournalInput): Promise<PostedJournal> {
-    return this.write(input);
+  /**
+   * Posts one journal. The optional `guard` (T-1232) runs inside the posting transaction, after the idempotency replay check
+   * (a replayed key answers its first journal and the guard is not run) and before anything is written: a throw writes nothing
+   * and reaches the caller unchanged. It gets the posting transaction, so it may lock a row (an `ops.transfer` row `for update`)
+   * and read what was committed before that lock was granted. It takes no advisory lock, so a guarded post adds no club-wide
+   * lock. Lock order: a guard's row lock is taken before the balance-row upserts, which run in account-id order after it. A
+   * guard must not call a vendor: the transaction is only the check and the writes.
+   */
+  async post(input: JournalInput, guard?: (tx: SqlClient) => Promise<void>): Promise<PostedJournal> {
+    if (!guard) return this.write(input);
+    return this.write(input, async (tx) => {
+      // The key may have been posted while this request waited: that journal is the answer, the guard is not run.
+      if (await this.findByKey(tx, input.idempotencyKey)) return false;
+      await guard(tx);
+      return true;
+    });
   }
 
   /**
@@ -139,18 +153,22 @@ export class PostgresLedger {
    * Reverses exactly once by posting the negated postings (invariant 4). Idempotent by key. The reversal belongs to the original's transfer
    * (so it shows with it). It is dated when it is posted, not when the original was: statements, exports and history group by effective
    * time, and a correction must not rewrite a month already sent. A caller that needs another date names it (T-0552).
+   * `opts.guard` is the per-call guard of `post` (T-1232): same replay and rollback behaviour, and it must not call a vendor.
    */
-  async reverse(journalId: string, idempotencyKey: string, opts: { effectiveAt?: Date } = {}): Promise<PostedJournal> {
+  async reverse(journalId: string, idempotencyKey: string, opts: { effectiveAt?: Date; guard?: (tx: SqlClient) => Promise<void> } = {}): Promise<PostedJournal> {
     const target = await this.findById(journalId);
     if (!target) throw new DomainError('NOT_FOUND', 'Journal not found');
-    return this.post({
-      idempotencyKey,
-      kind: 'reversal',
-      reversesId: journalId,
-      ...(target.transferId ? { transferId: target.transferId } : {}),
-      ...(opts.effectiveAt ? { effectiveAt: opts.effectiveAt } : {}),
-      postings: target.postings.map((p) => ({ ...p, amountMinor: -p.amountMinor })),
-    });
+    return this.post(
+      {
+        idempotencyKey,
+        kind: 'reversal',
+        reversesId: journalId,
+        ...(target.transferId ? { transferId: target.transferId } : {}),
+        ...(opts.effectiveAt ? { effectiveAt: opts.effectiveAt } : {}),
+        postings: target.postings.map((p) => ({ ...p, amountMinor: -p.amountMinor })),
+      },
+      opts.guard,
+    );
   }
 
   async balance(accountId: string, currency: Currency): Promise<bigint> {

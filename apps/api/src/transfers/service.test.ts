@@ -2,7 +2,7 @@
 // never creates two transfers) at the service layer; the HTTP layer is TST-PAY-005.
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@zuz/domain';
+import { DomainError, money, uuidv7 } from '@zuz/domain';
 import { isPgError } from '../db.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { OutboxPublisher, type OutboxMessage } from './outbox.ts';
@@ -188,4 +188,61 @@ describe('TransferService', () => {
     expect(usHolds).toEqual([us]);
   });
 
+});
+
+describe('TransferService.apply guard (T-1232)', () => {
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((r) => { open = r; });
+    return { opened, open };
+  };
+  const ticks = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  const fresh = async () => transfers.create({ idempotencyKey: `guard-${uuidv7()}`, kind: 'load', toPartyId: uuidv7(), amount: money(5n, 'USD') }, now);
+  const counts = async (id: string) => {
+    const e = await db.query<{ n: string }>('select count(*)::text as n from ops.transfer_event where transfer_id = $1', [id]);
+    const o = await db.query<{ n: string }>(`select count(*)::text as n from ops.outbox where aggregate_id = $1`, [id]);
+    return { events: e.rows[0]!.n, outbox: o.rows[0]!.n };
+  };
+
+  it('a guard that throws rolls everything back and reaches the caller with its code and extra', async () => {
+    const t = await fresh();
+    const before = { row: await transfers.get(t.id), ...(await counts(t.id)) };
+    const err = await transfers.apply(t.id, 'submit', new Date(now.getTime() + 1000), { guard: async () => { throw new DomainError('IDEMPOTENCY_CONFLICT', 'nope', { x: 1 }); } }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', extra: { x: 1 } });
+    expect({ row: await transfers.get(t.id), ...(await counts(t.id)) }).toEqual(before);
+    expect(before.row!.state).toBe('created');
+  });
+
+  it('a guard that passes leaves the same result as no guard, and sees the state before the event', async () => {
+    const [a, b] = [await fresh(), await fresh()];
+    const at = new Date(now.getTime() + 2000);
+    const seen: string[] = [];
+    const guarded = await transfers.apply(a.id, 'submit', at, { guard: async (_tx, current) => { seen.push(current.state); } });
+    const plain = await transfers.apply(b.id, 'submit', at);
+    expect(seen).toEqual(['created']);
+    expect(guarded.state).toBe(plain.state);
+    expect(guarded.updatedAt).toBe(plain.updatedAt);
+    expect(await counts(a.id)).toEqual(await counts(b.id));
+    expect((await transfers.history(a.id)).map((h) => h.to)).toEqual(['created', 'submitted']);
+  });
+
+  it('a guard holding the row serialises a second apply on it, which then sees the first one\'s state', async () => {
+    const t = await fresh();
+    const g = gate();
+    let entered!: () => void;
+    const inGuard = new Promise<void>((r) => { entered = r; });
+    const first = transfers.apply(t.id, 'submit', new Date(now.getTime() + 3000), { guard: async () => { entered(); await g.opened; } });
+    await inGuard;
+    let secondDone = false;
+    // settle is legal only from submitted: it succeeds only if it ran after the first.
+    const second = transfers.apply(t.id, 'settle', new Date(now.getTime() + 4000)).then((r) => { secondDone = true; return r; });
+    await ticks();
+    expect(secondDone).toBe(false);
+    g.open();
+    await first;
+    expect((await second).state).toBe('settled');
+    const order = await db.query<{ to_state: string }>('select to_state from ops.transfer_event where transfer_id = $1 order by id', [t.id]);
+    expect(order.rows.map((r) => r.to_state)).toEqual(['created', 'submitted', 'settled']);
+  });
 });
