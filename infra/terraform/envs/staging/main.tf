@@ -3,12 +3,15 @@
 # from SSM Parameter Store.
 
 locals {
-  # T-0070: two CI roles in club-shared. Staging's deploy role trusts both (the prod gate reads staging's deploy record as the prod
-  # role); prod's trusts the prod role alone, which only a job on the prod GitHub environment can assume.
+  # T-0070: CI roles in club-shared. Staging's deploy role trusts the non-prod role (previews, deploy-web.yml), the prod role (the prod
+  # gate reads staging's deploy record as it) and, T-0076, the staging-deploy role (deploy.yml on environment:staging from main alone,
+  # which no pull-request job can assume); prod's trusts the prod role alone.
   env              = "staging"
   name             = "zuz-${local.env}"
   ci_role_arn      = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci"
   ci_prod_role_arn = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci-prod"
+  # T-0076: the staging-deploy role in club-shared (modules/oidc). T-0089 makes it the only principal of zuz-deploy-record.
+  staging_deploy_ci_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/zuz-github-staging-deploy"
   # T-0094: the read-only plan role in club-shared (envs/shared, modules/oidc), the only principal staging's zuz-plan trusts.
   plan_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/zuz-github-plan"
   tags = {
@@ -1098,7 +1101,7 @@ data "aws_iam_policy_document" "deploy_trust" {
     actions = ["sts:AssumeRole", "sts:TagSession"]
     principals {
       type        = "AWS"
-      identifiers = [local.ci_role_arn, local.ci_prod_role_arn]
+      identifiers = [local.ci_role_arn, local.ci_prod_role_arn, local.staging_deploy_ci_role_arn]
     }
   }
 }
