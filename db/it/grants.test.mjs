@@ -161,6 +161,14 @@ describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () =
       const ok = (await admin.query(`select has_function_privilege($1, 'org.balance_band(bigint)', 'EXECUTE') as ok`, [role])).rows[0].ok;
       assert.equal(ok, want, `${role} EXECUTE on org.balance_band(bigint)`);
     }
+    // The ACL itself: besides the owner (the migrating role), club_app is the only grantee, and nobody holds EXECUTE through PUBLIC.
+    const acl = (await admin.query(
+      `select case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end as grantee
+         from pg_proc p, aclexplode(p.proacl) a
+        where p.oid = 'org.balance_band(bigint)'::regprocedure and a.privilege_type = 'EXECUTE' and a.grantee <> p.proowner
+        order by 1`,
+    )).rows.map((x) => x.grantee);
+    assert.deepEqual(acl, ['club_app'], `EXECUTE on org.balance_band(bigint) is held by ${acl.join(', ')}`);
     const app = await connect('club_app');
     assert.equal((await app.query('select org.balance_band(42000) as band')).rows[0].band, 'ok');
   });
