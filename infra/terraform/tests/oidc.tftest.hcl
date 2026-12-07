@@ -123,6 +123,9 @@ variables {
 
   staging_record_role_arn            = "arn:aws:iam::222222222222:role/zuz-deploy-record"
   staging_deploy_assumable_role_arns = ["arn:aws:iam::222222222222:role/zuz-deploy", "arn:aws:iam::222222222222:role/zuz-deploy-record"]
+
+  # The runs below check the strict shape (after T-0090's cut-over); "before_the_cutover_*" checks the module's default, false.
+  staging_deploy_cutover = true
 }
 
 # ---- the prod role trusts no GitHub subject (T-0074) -----------------------------------------------------------------
@@ -1028,12 +1031,12 @@ run "no_other_role_trusts_the_staging_deploy_subject" {
   }
 
   assert {
-    condition = !anytrue([
+    condition = var.staging_deploy_cutover && !anytrue([
       for v in flatten([
         for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]
       ]) : strcontains(v, ":environment:staging:") && strcontains(v, "/deploy.yml@")
     ])
-    error_message = "the non-prod role still trusts deploy.yml on environment:staging"
+    error_message = "after the cut-over the non-prod role still trusts deploy.yml on environment:staging"
   }
 
   # Anchored-regex probe (StringLike semantics) of every subject value of the non-prod and plan roles against the staging-deploy subject.
@@ -1085,9 +1088,9 @@ run "the_staging_deploy_role_assumes_staging_s_deploy_roles_and_writes_staging_s
       "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:DescribeTable",
       "kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey",
       "route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:GetHostedZone",
-      "route53:GetChange", "route53:ListHostedZones", "route53:ListHostedZonesByName",
+      "route53:GetChange",
     ])
-    error_message = "the staging-deploy role assumes, keeps staging's state and changes staging's records, nothing else"
+    error_message = "the staging-deploy role assumes, keeps staging's state, changes staging's records and waits on its changes, nothing else"
   }
 
   assert {
@@ -1284,6 +1287,152 @@ run "the_staging_deploy_role_cannot_take_the_plan_role_name" {
   }
 
   expect_failures = [aws_iam_role.staging_deploy]
+}
+
+# TRANSITIONAL (T-0076 review). The module's default, staging_deploy_cutover = false (null takes the default: the variable is not
+# nullable): the non-prod role keeps exactly its pre-T-0076 trust of deploy.yml on environment:staging and its access to staging's
+# state, so applying envs/shared before T-0090 breaks no staging deploy. The staging-deploy role is already in its final shape, and
+# the record role stays out of every other role.
+run "before_the_cutover_the_non_prod_role_keeps_the_staging_deploy" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_cutover = null
+  }
+
+  assert {
+    condition     = var.staging_deploy_cutover == false
+    error_message = "the cut-over is off by default (T-0090 turns it on)"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub" && c.test == "StringEquals"]
+      ])) == toset([
+      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
+    ])
+    error_message = "before the cut-over the non-prod role's exact subjects are T-0074's, deploy.yml on staging included"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.ci.statement : s.resources if s.sid == "TerraformStateObjects"
+      ])) == toset(["arn:aws:s3:::tfstate/envs/staging.tfstate", "arn:aws:s3:::tfstate/preview/*"]) && toset(one([
+      for s in data.aws_iam_policy_document.ci.statement : one([for c in s.condition : c.values if c.variable == "dynamodb:LeadingKeys"]) if s.sid == "TerraformStateLock"
+      ])) == toset(["tfstate/envs/staging.tfstate*", "tfstate/preview/**"]) && toset(one([
+      for s in data.aws_iam_policy_document.ci.statement : one([for c in s.condition : c.values if c.variable == "s3:prefix"]) if s.sid == "TerraformStateBucket"
+    ])) == toset(["envs/staging.tfstate*", "preview/**", "env:/*"])
+    error_message = "before the cut-over the non-prod role keeps staging's state object, lock items and listing"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust_staging_deploy.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]
+      ])) == toset([
+      "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+    ]) && toset(one([for s in data.aws_iam_policy_document.staging_deploy.statement : s.resources if s.sid == "TerraformStateObjects"])) == toset(["arn:aws:s3:::tfstate/envs/staging.tfstate"])
+    error_message = "the staging-deploy role has its final trust and state before the cut-over too"
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.ci_prod.statement, data.aws_iam_policy_document.plan.statement) : [
+        for r in concat(tolist(s.resources), flatten([for c in s.condition : tolist(c.values)])) : strcontains(r, "zuz-deploy-record")
+      ]
+    ]))
+    error_message = "staging's zuz-deploy-record is in no other role's statement before the cut-over either"
+  }
+}
+
+run "the_non_prod_role_cannot_be_given_a_key_whose_prefix_reaches_staging_state" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    state_object_keys = ["preview/*", "envs/staging.tfstat"]
+  }
+
+  expect_failures = [var.state_object_keys]
+}
+
+run "the_non_prod_role_cannot_be_given_the_staging_key_stem" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    state_object_keys = ["preview/*", "envs/staging"]
+  }
+
+  expect_failures = [var.state_object_keys]
+}
+
+run "the_non_prod_role_cannot_be_given_the_envs_prefix" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    state_object_keys = ["preview/*", "envs/"]
+  }
+
+  expect_failures = [var.state_object_keys]
+}
+
+run "the_staging_deploy_role_cannot_be_given_another_state" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_state_object_keys = ["envs/shared.tfstate"]
+  }
+
+  expect_failures = [var.staging_deploy_state_object_keys]
+}
+
+run "the_staging_deploy_role_cannot_be_given_a_second_state" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_state_object_keys = ["envs/staging.tfstate", "preview/*"]
+  }
+
+  expect_failures = [var.staging_deploy_state_object_keys]
+}
+
+run "the_staging_deploy_role_cannot_assume_a_role_in_another_account" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    staging_deploy_assumable_role_arns = ["arn:aws:iam::555555555555:role/zuz-deploy", "arn:aws:iam::222222222222:role/zuz-deploy-record"]
+  }
+
+  expect_failures = [var.staging_deploy_assumable_role_arns]
 }
 
 # envs/staging's zuz-plan: trusts the plan role alone, ReadOnlyAccess, and an explicit deny on every data read. Only the plan role's

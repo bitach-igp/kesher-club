@@ -5,7 +5,8 @@
 #                          release.yml and deploy.yml (verify) on main, deploy-web.yml on environment:staging from main, preview.yml on
 #                          pull requests. Pushes images to the listed ECR repositories, manages records in the listed hosted zones,
 #                          reads/writes the previews' Terraform state (not staging's, T-0076) and assumes ONLY staging's zuz-deploy.
-#                          It no longer trusts deploy.yml on environment:staging (T-0076): see zuz-github-staging-deploy.
+#                          It no longer trusts deploy.yml on environment:staging (T-0076): see zuz-github-staging-deploy. Until
+#                          var.staging_deploy_cutover is true (T-0090) it keeps that one subject and staging's state, transitionally.
 #   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): an Allow to the account root, overridden by a Deny of all.
 #                          Its permissions are unchanged (prod's Terraform state, the listed hosted zones, the prod deploy role and staging's)
 #                          for T-0078, which re-trusts it to the AWS prod pipeline's deploy build alone. Prod is reached only through that
@@ -93,13 +94,17 @@ locals {
   # format(local.pull_request_subject_pattern_format, "<file>"): a pull_request job (no environment) running that file. StringLike only.
   pull_request_subject_pattern_format = "repo:${var.github_repository}:pull_request:ref:${local.pull_request_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.pull_request_ref}"
 
-  ci_exact_subjects = distinct([
+  # Before the cut-over (var.staging_deploy_cutover false, T-0076) the non-prod role also keeps its pre-T-0076 trust of deploy.yml on
+  # environment:staging and staging's state, so applying envs/shared before deploy.yml moves to the staging-deploy role (T-0090)
+  # breaks no staging deploy. The variables themselves refuse both at all times; only this transitional grant adds them.
+  ci_exact_subjects = distinct(concat([
     for s in var.ci_workflow_subjects : (
       s.context == "ref:${local.main_ref}"
       ? format(local.main_subject_format, s.workflow)
       : format(local.environment_subject_format, trimprefix(s.context, "environment:"), s.workflow)
     ) if s.context != "pull_request"
-  ])
+  ], var.staging_deploy_cutover ? [] : [local.staging_deploy_subject]))
+  ci_state_object_keys = var.staging_deploy_cutover ? var.state_object_keys : distinct(concat(var.state_object_keys, var.staging_deploy_state_object_keys))
   ci_pull_request_patterns = distinct([
     for s in var.ci_workflow_subjects : format(local.pull_request_subject_pattern_format, s.workflow) if s.context == "pull_request"
   ])
@@ -329,7 +334,7 @@ data "aws_iam_policy_document" "ci" {
     condition {
       test     = "ForAllValues:StringLike"
       variable = "s3:prefix"
-      values   = concat([for k in var.state_object_keys : "${k}*"], ["env:/*"])
+      values   = concat([for k in local.ci_state_object_keys : "${k}*"], ["env:/*"])
     }
   }
 
@@ -339,7 +344,7 @@ data "aws_iam_policy_document" "ci" {
   statement {
     sid       = "TerraformStateObjects"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = [for k in var.state_object_keys : "${var.state_bucket_arn}/${k}"]
+    resources = [for k in local.ci_state_object_keys : "${var.state_bucket_arn}/${k}"]
   }
 
   # Lock items are keyed "<bucket>/<key>" (and "<bucket>/<key>-md5"): the role may touch only its own states' items.
@@ -350,7 +355,7 @@ data "aws_iam_policy_document" "ci" {
     condition {
       test     = "ForAllValues:StringLike"
       variable = "dynamodb:LeadingKeys"
-      values   = [for k in var.state_object_keys : "${local.state_bucket_name}/${k}*"]
+      values   = [for k in local.ci_state_object_keys : "${local.state_bucket_name}/${k}*"]
     }
   }
 
@@ -620,10 +625,11 @@ resource "aws_iam_role" "staging_deploy" {
       )
       error_message = "the staging-deploy role trusts exactly deploy.yml on environment:staging, pinned to refs/heads/main, with no wildcard (T-0076)."
     }
-    # No other GitHub role trusts the staging deploy's subject: the non-prod role (its exact subjects and its pull-request patterns)
-    # and the plan role (the prod role trusts no GitHub subject at all).
+    # After the cut-over no other GitHub role trusts the staging deploy's subject: the non-prod role (its exact subjects and its
+    # pull-request patterns) and the plan role (the prod role trusts no GitHub subject at all). Before it, the non-prod role keeps that
+    # one subject on purpose (local.ci_exact_subjects); the plan role never has it.
     precondition {
-      condition     = !anytrue([for r in concat(local.ci_subject_regexes, [local.plan_subject_regex]) : can(regex(r, local.staging_deploy_subject))])
+      condition     = !anytrue([for r in concat(var.staging_deploy_cutover ? local.ci_subject_regexes : [], [local.plan_subject_regex]) : can(regex(r, local.staging_deploy_subject))])
       error_message = "no subject or pattern of the non-prod or plan role may match deploy.yml on environment:staging: only the staging-deploy role is trusted with it (T-0076)."
     }
     precondition {
@@ -697,12 +703,12 @@ data "aws_iam_policy_document" "staging_deploy" {
     }
   }
 
-  # Waiting for a record change to propagate (GetChange) and finding the zone; no record names are involved.
+  # Waiting for a record change to propagate (GetChange, the only action with change/* resources); no record names are involved.
   dynamic "statement" {
     for_each = length(var.hosted_zone_arns) > 0 ? [1] : []
     content {
       sid       = "Route53Read"
-      actions   = ["route53:GetChange", "route53:ListHostedZones", "route53:ListHostedZonesByName"]
+      actions   = ["route53:GetChange"]
       resources = ["arn:${data.aws_partition.current.partition}:route53:::change/*"]
     }
   }

@@ -322,6 +322,11 @@ module "oidc" {
   # T-0076: deploy.yml on environment:staging runs as its own role, the only one that may assume staging's zuz-deploy-record.
   staging_record_role_arn            = local.staging_record_role_arn
   staging_deploy_assumable_role_arns = [local.deploy_role_arns["staging"], local.staging_record_role_arn]
+  # TRANSITIONAL (T-0076). false: zuz-github-ci keeps its trust of deploy.yml on environment:staging and staging's state, because
+  # deploy.yml still runs its staging job as zuz-github-ci, so applying this root now breaks no staging deploy. T-0090 moves deploy.yml
+  # to zuz-github-staging-deploy and sets this to true in the same pull request; until then a pull-request job can still reach
+  # staging's state through zuz-github-ci, as before T-0076 (the record itself is guarded by T-0089's zuz-deploy-record).
+  staging_deploy_cutover = false
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------

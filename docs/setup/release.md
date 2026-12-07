@@ -123,15 +123,17 @@ not be writable from that path. `deploy.yml`'s staging job gets its own role, `z
 alone and pinned to `main` (the GitHub environments have no protection rules on this plan, so the ref pin is what stops a branch that
 edits `deploy.yml` and declares `environment: staging`). It is the only role that may assume staging's `zuz-deploy-record` (T-0089)
 and the only one that writes `envs/staging.tfstate`; `zuz-github-ci` loses both. Staging's `zuz-deploy` trusts `zuz-github-ci`,
-`zuz-github-ci-prod` and `zuz-github-staging-deploy`. **Do not apply `envs/shared` before T-0090 merges:** it removes
-`zuz-github-ci`'s trust of `deploy.yml` on staging and its staging state, so every staging deploy fails until `deploy.yml` runs as the
-new role. The roll-out waits for all five cards (T-0076, T-0089, T-0019, T-0039, T-0090) and is described in T-0090's docs.
+`zuz-github-ci-prod` and `zuz-github-staging-deploy`. **Cut-over:** `module "oidc"` in `envs/shared` sets
+`staging_deploy_cutover = false` until T-0090 moves `deploy.yml` to the new role. While it is false, `zuz-github-ci` keeps its trust of
+`deploy.yml` on staging and `envs/staging.tfstate`, so applying `envs/shared` early breaks no staging deploy, but the separation is not
+in force yet. T-0090 sets it to `true` in the same pull request that moves `deploy.yml`; that apply removes both from `zuz-github-ci`.
+The roll-out of all five cards (T-0076, T-0089, T-0019, T-0039, T-0090) is described in T-0090's docs.
 
 `envs/shared` creates two roles in club-shared through one OIDC provider:
 
 | Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
 |---|---|---|---|
-| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | since T-0074, named workflows only: see "OIDC subject" below (before it: `ref:refs/heads/main`, `pull_request`, `environment:staging`); since T-0076 not `deploy.yml` on `environment:staging` | staging's `zuz-deploy` only (never `zuz-deploy-record`) | `preview/*` (since T-0076; before it also `envs/staging.tfstate`) |
+| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | since T-0074, named workflows only: see "OIDC subject" below (before it: `ref:refs/heads/main`, `pull_request`, `environment:staging`); since T-0076 (once `staging_deploy_cutover` is true, T-0090) not `deploy.yml` on `environment:staging` | staging's `zuz-deploy` only (never `zuz-deploy-record`) | `preview/*` (also `envs/staging.tfstate` until `staging_deploy_cutover` is true, T-0090) |
 | `zuz-github-staging-deploy` (`AWS_STAGING_DEPLOY_ROLE_ARN`, T-0076) | exactly one: `deploy.yml` on `environment:staging` from `main` (`StringEquals`, pinned to `ref:refs/heads/main` and `deploy.yml@refs/heads/main`) | staging's `zuz-deploy` and `zuz-deploy-record` (T-0089; the only role that may write the deploy record) | `envs/staging.tfstate` |
 | `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | none since T-0074 (before it: `environment:prod`) | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
 

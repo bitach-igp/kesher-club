@@ -101,11 +101,16 @@ variable "state_object_keys" {
     error_message = "state_object_keys must not name prod's state: the prod role owns it (T-0070)."
   }
 
-  # Each key is an S3 resource pattern (`*` any run, `?` one character): refused if it would reach staging's state object.
+  # Each key is used as `<key>` (the object resource) and as `<key>*` (the lock table's LeadingKeys and the bucket's s3:prefix), with
+  # IAM's `*` any run and `?` one character: refused if the `<key>*` form reaches staging's state object or its -md5 digest item, so
+  # envs/staging.tfstat, envs/staging and envs/ are refused as well as the key itself.
   validation {
-    condition = !anytrue([
-      for k in var.state_object_keys : can(regex("^${replace(replace(replace(k, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", "envs/staging.tfstate"))
-    ])
+    condition = !anytrue(flatten([
+      for k in var.state_object_keys : [
+        for t in ["envs/staging.tfstate", "envs/staging.tfstate-md5"] :
+        can(regex("^${replace(replace(replace(k, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}.*$", t))
+      ]
+    ]))
     error_message = "state_object_keys must not reach envs/staging.tfstate: only the staging deploy (zuz-github-staging-deploy) writes the state the staging apply runs from (T-0076)."
   }
 }
@@ -193,9 +198,10 @@ variable "staging_deploy_assumable_role_arns" {
   validation {
     condition = contains(var.staging_deploy_assumable_role_arns, var.staging_record_role_arn) && !contains(var.staging_deploy_assumable_role_arns, var.prod_deploy_role_arn) && alltrue([
       for a in var.staging_deploy_assumable_role_arns :
-      can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/zuz-deploy(-record)?$", a)) && split(":", a)[4] != split(":", var.prod_deploy_role_arn)[4]
+      can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/zuz-deploy(-record)?$", a)) && split(":", a)[4] != split(":", var.prod_deploy_role_arn)[4] &&
+      split(":", a)[4] == split(":", var.staging_record_role_arn)[4]
     ])
-    error_message = "staging_deploy_assumable_role_arns lists staging's zuz-deploy and zuz-deploy-record only (staging_record_role_arn included), never a role in prod's account (T-0076)."
+    error_message = "staging_deploy_assumable_role_arns lists staging's zuz-deploy and zuz-deploy-record only (staging_record_role_arn included), all in staging_record_role_arn's account, never a role in prod's account (T-0076)."
   }
 }
 
@@ -205,9 +211,19 @@ variable "staging_deploy_state_object_keys" {
   default     = ["envs/staging.tfstate"]
 
   validation {
-    condition = length(var.staging_deploy_state_object_keys) > 0 && !anytrue([
-      for k in var.staging_deploy_state_object_keys : can(regex("(?i)prod", k)) || can(regex("[*?]", k)) || startswith(k, "preview/")
-    ])
-    error_message = "staging_deploy_state_object_keys names exact keys of staging's state: no wildcard, no preview state, never prod's (T-0076)."
+    condition     = var.staging_deploy_state_object_keys == tolist(["envs/staging.tfstate"])
+    error_message = "staging_deploy_state_object_keys is exactly [\"envs/staging.tfstate\"]: the staging-deploy role reaches staging's state and nothing else (T-0076)."
   }
+}
+
+variable "staging_deploy_cutover" {
+  description = <<-EOT
+    Transitional (T-0076, flipped to true by T-0090). false: the non-prod role keeps its pre-T-0076 trust of deploy.yml on
+    environment:staging and its read-write access to envs/staging.tfstate, so applying envs/shared before deploy.yml runs as
+    zuz-github-staging-deploy breaks no staging deploy. true: the strict shape, in which only zuz-github-staging-deploy is trusted
+    with that subject and only it reaches staging's state. The staging-deploy role exists in both.
+  EOT
+  type        = bool
+  default     = false
+  nullable    = false
 }

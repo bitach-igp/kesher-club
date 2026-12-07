@@ -294,6 +294,20 @@ test('T-0070, T-0076: prod\'s deploy role trusts the prod CI role alone; staging
   assert.doesNotMatch(prodTrust, /Federated|githubusercontent|condition/);
 });
 
+test('T-0076: deploy.yml is started by workflow_dispatch alone: no workflow_call, no pull_request_target', () => {
+  // zuz-github-staging-deploy trusts deploy.yml on environment:staging from main. A workflow_call trigger would let another workflow
+  // run this file's jobs under that subject (job_workflow_ref names the called file); pull_request_target runs it with a pull
+  // request's event and the base branch's ref. Neither may appear, in the trigger block or anywhere else outside comments.
+  const text = wf('deploy.yml');
+  const code = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.doesNotMatch(code, /\bworkflow_call\b/);
+  assert.doesNotMatch(code, /\bpull_request_target\b/);
+  const on = /^on:[ \t]*\n((?:[ \t]+.*\n|[ \t]*\n)*)/m.exec(code);
+  assert.ok(on, 'deploy.yml has a block-style `on:` section');
+  const triggers = [...on[1].matchAll(/^ {2}([A-Za-z_]+):/gm)].map((m) => m[1]);
+  assert.deepEqual(triggers, ['workflow_dispatch']);
+});
+
 test('a failed deploy says how to roll back only when the services were applied', () => {
   const roll = deploy.steps[stepIndex(deploy, /Say how to roll back/)];
   assert.match(roll.props['if'], /failure\(\) && steps\.apply_all\.outcome != 'skipped'/);
