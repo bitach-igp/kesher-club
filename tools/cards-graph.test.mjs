@@ -584,7 +584,7 @@ test('status: the strongest category wins across sources, in a fixed order', () 
   assert.deepEqual(classify(c), classify(c), 'deterministic');
 });
 
-test('status: T-0910 style, a card that says it was delivered with a merged PR is done, listed as delivered', () => {
+test('status: T-0910 style, a card that says it was delivered with a merged planning PR is done, listed as delivered', () => {
   const c = parseCard(card('T-0910', { extra: ['Out of scope: the alert definitions. Delivered with the Sprint 9 planning PR.'], files: 'docs/runbooks/README.md' }));
   const r = analyse([c, parseCard(card('T-0911', { req: '— (after T-0910)' }))], { log: 'docs(plan): Sprint 9 cards, runbooks [T-0910]\n' });
   assert.deepEqual(r.ready.map((x) => x.id), ['T-0911']);
@@ -628,12 +628,101 @@ test('the CLI: blocked and held list one line per card with the phrase; ready an
   }
 });
 
-test('smoke: on the real cards, the cards named in the follow-up are not ready and T-1119 is', () => {
-  const cards = loadCards(REAL_TASKS);
-  const r = analyse(cards, { log: '', max: 100 });
-  const ready = new Set(r.ready.map((c) => c.id));
-  for (const id of ['T-0723', 'T-0706', 'T-0707', 'T-0714', 'T-1162', 'T-0739', 'T-0693']) assert.ok(!ready.has(id), `${id} is not ready`);
-  assert.ok(!ready.has('T-0910'), 'T-0910 is delivered');
-  assert.ok(ready.has('T-1119') || r.blocked.some((b) => b.id === 'T-1119'), 'T-1119 is judged by its dependencies only');
-  assert.equal(cards.find((c) => c.id === 'T-1119').classification.status, 'ready');
+const BODY = {
+  // Real card bodies (shortened): no STATUS line, the hold sits in prose.
+  'T-0066': { title: 'A member who has not accepted the current terms is stopped at money routes (behind a flag)', extra: ['Test first: T-0061 lets a member see and accept the documents. **Decision for the owner before coding:** `LegalService.pending` reports every document as `first`, so an unconditional gate would stop every member.', 'Out of scope: the consent screen (T-0062). Stop and ask on conflict with the spec.'], status: null },
+  'T-0076': { title: 'The staging deploy record the prod gate reads cannot be written by a pull request job', extra: ['Out of scope: the break-glass role. Scoping card, not built: stop and ask on conflict with the spec.'], status: null },
+};
+
+test('status: a hold phrase in the card body keeps the card out of ready (T-0066, T-0076)', () => {
+  for (const [id, b] of Object.entries(BODY)) {
+    const c = parseCard(card(id, { title: b.title, extra: b.extra, status: b.status }));
+    const k = classify(c);
+    assert.notEqual(k.status, 'ready', id);
+    assert.ok(k.evidence.every((e) => e.source === 'body'), id);
+  }
+  assert.equal(classify(parseCard(card('T-0066', { title: 'x', extra: BODY['T-0066'].extra, status: null }))).evidence[0].phrase, 'Decision for the owner');
+  const phrases = [
+    ['Scoping card, not built.', 'scoping'],
+    ['Decision for the owner before coding.', 'needs-owner'],
+    ['Stop and ask before you build this.', 'needs-owner'],
+    ['NOT build-ready until the counsel answers.', 'scoping'],
+    ['WAITING ON Crowded for the field list.', 'blocked'],
+  ];
+  for (const [line, want] of phrases) assert.equal(classify(parseCard(card('T-0001', { extra: [line] }))).status, want, line);
+  // The boilerplate every card ends with is not a hold.
+  assert.equal(classify(parseCard(card('T-0001', { extra: ['Out of scope: x. Stop and ask on conflict with the spec.'] }))).status, 'ready');
+  // A built or decided STATUS line outranks body prose written before the build.
+  for (const status of ['built (PR pending); the first slice', 'DONE 2026-11-22', 'decided (owner, 2026-12-02): option A', 'BUILT (branch `claude/x`)']) {
+    assert.equal(classify(parseCard(card('T-0001', { status, extra: ['Decision for the owner before coding.'] }))).status, 'ready', status);
+  }
+});
+
+test('status: T-0066 and T-0076 are held, T-1119 is ready, in one fixture', () => {
+  const cards = { ...Object.fromEntries(Object.entries(BODY).map(([id, b]) => [id, card(id, { title: b.title, extra: b.extra, status: b.status, files: `${id}.ts` })])), 'T-1119': card('T-1119', { title: REAL['T-1119'].title, status: REAL['T-1119'].status, files: 'db/x.sql' }) };
+  const dir = fixture(cards);
+  try {
+    const r = analyse(loadCards(dir), { log: '' });
+    assert.deepEqual(r.ready.map((c) => c.id), ['T-1119']);
+    assert.deepEqual(r.held.map((h) => h.id), ['T-0066', 'T-0076']);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('done by prose (decided, done, delivered) never overrides a README hold or an unmet after', () => {
+  const rows = (id, cell) => `| [${id}](${id}.md) | X | t | REQ | ${cell} |`;
+  const cards = {
+    'T-0001': card('T-0001'),
+    'T-0002': card('T-0002', { status: 'decided (owner, 2026-12-02): option A' }),
+    'T-0003': card('T-0003', { status: 'decided (owner, 2026-12-02): option A' }),
+    'T-0004': card('T-0004', { req: '— (after T-0001)', status: 'decided (owner, 2026-12-02): option A' }),
+    'T-0005': card('T-0005', { extra: ['Delivered with the Sprint 9 planning PR.'] }),
+    'T-0006': card('T-0006', { req: '— (after T-0099)', extra: ['Delivered with the Sprint 9 planning PR.'] }),
+    'T-0007': card('T-0007', { req: '— (after T-0002)' }),
+    'T-0008': card('T-0008', { req: '— (after T-0003)' }),
+    'T-0009': card('T-0009', { req: '— (after T-0004)' }),
+    'T-0010': card('T-0010', { status: 'done 2026-11-22 (built)' }),
+  };
+  const dir = fixture(cards, [rows('T-0003', 'later · option 2: blocked on counsel, held'), rows('T-0005', 'later · WAITING on Crowded'), rows('T-0010', 'later · RESCOPED by ADR-019')]);
+  try {
+    const r = analyse(loadCards(dir), { log: '' });
+    assert.deepEqual(r.delivered.map((c) => c.id), [], 'T-0005 is on hold in the README, T-0006 has an unmet after');
+    // T-0002 is decided (done): T-0007 is ready. T-0003 is held by the README, so it is not done and T-0008 waits.
+    // T-0004 is decided but after T-0001 (not done), so it is not done and T-0009 waits.
+    assert.deepEqual(r.ready.map((c) => c.id), ['T-0001', 'T-0007']);
+    const why = Object.fromEntries([...r.blocked, ...r.held].map((b) => [b.id, b.reason]));
+    assert.match(why['T-0003'], /blocked/);
+    assert.match(why['T-0008'], /after T-0003/);
+    assert.match(why['T-0009'], /after T-0004/);
+    assert.match(why['T-0010'], /superseded/);
+    // Once T-0001 merges, T-0004 and then T-0009 follow.
+    const later = analyse(loadCards(dir), { log: 'feat(x): y [T-0001] (#5)\n' });
+    assert.deepEqual(later.ready.map((c) => c.id), ['T-0007', 'T-0009']);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a Delivered with line that is not a planning or spec PR does not mark the card done', () => {
+  for (const line of ['Delivered with the build PR of T-0911.', 'Delivered with PR #12, the code change.', 'Delivered with the Sprint 9 planning work, merged later.']) {
+    const c = parseCard(card('T-0001', { extra: [line] }));
+    assert.equal(c.delivered, false, line);
+    assert.deepEqual(analyse([c], { log: '' }).ready.map((x) => x.id), ['T-0001'], line);
+  }
+  assert.equal(parseCard(card('T-0001', { extra: ['Delivered with the Sprint 9 planning PR.'] })).delivered, true);
+  assert.equal(parseCard(card('T-0001', { extra: ['Delivered with the spec PR (#430).'] })).delivered, true);
+});
+
+test('the --json shape: blocked excludes held cards; held and delivered are new', () => {
+  const dir = fixture({ 'T-0001': card('T-0001', { status: 'BLOCKED on D2' }), 'T-0002': card('T-0002', { status: 'RESCOPED 2026-12-02 by ADR-019' }), 'T-0003': card('T-0003', { req: '— (after T-0001)' }), 'T-0004': card('T-0004', { extra: ['Delivered with the spec PR.'] }) });
+  try {
+    const out = JSON.parse(spawnSync(process.execPath, [GRAPH, 'ready', '--json', '--tasks', dir, '--git-log', '/dev/null'], { encoding: 'utf8' }).stdout);
+    assert.deepEqual(Object.keys(out), ['ready', 'lanes', 'blocked', 'held', 'delivered', 'inferredDone']);
+    assert.deepEqual(out.blocked.map((b) => b.id), ['T-0001', 'T-0003']);
+    assert.deepEqual(out.held.map((h) => [h.id, h.status, h.phrase, h.source]), [['T-0002', 'superseded', 'RESCOPED', 'STATUS']]);
+    assert.deepEqual(out.delivered, ['T-0004']);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

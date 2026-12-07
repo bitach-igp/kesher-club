@@ -50,6 +50,15 @@ const TITLE_RULES = [
   ['scoping', /^DESIGN\b/],
   ['deferred', /^DEFERRED\b/],
 ];
+// The card body is scanned too, conservatively: only phrases that mean "do not build yet". The closing line every
+// card carries, "Stop and ask on conflict with the spec", is not a hold.
+const BODY_RULES = [
+  ['blocked', /\bWAITING ON\b/],
+  ['needs-owner', /\bDecision for the owner\b/i],
+  ['needs-owner', /\bstop and ask\b(?! on conflict with the spec)/i],
+  ['scoping', /\bScoping card, not built\b/i],
+  ['scoping', /\bNOT build-ready\b/],
+];
 const INDEX_RULES = [
   ['superseded', /\b(?:SUPERSEDED|RESCOPED|RETIRED)\b/i],
   ['superseded', /\bfolded into\b/i],
@@ -63,9 +72,14 @@ const INDEX_RULES = [
   ['deferred', /\bDEFERRED\b/i],
   ['deferred', /\bheld\b/i],
 ];
-const DONE_STATUS = /^(DONE|RETIRED|DECIDED)\b/i;
+const DONE_STATUS = /^(DONE|RETIRED|DECIDED)\b/;
+// Prose that says nothing is left to build ("decided (owner, ...)", "done 2026-11-22"): done only when no README hold
+// contradicts it and every `after` card is done.
+const SOFT_DONE_STATUS = /^(decided|done)\b/i;
+// A first STATUS line that says the card was decided or built outranks hold prose in its body, written before the build.
+const SETTLED_STATUS = /^(DONE|DECIDED|RETIRED|BUILT|PR open|PR pending)\b/i;
 // A card whose own text says it shipped inside a planning or spec PR (T-0910): its deliverables are on main.
-const DELIVERED_LINE = /\bDelivered with\b[^.]*\bPR\b/;
+const DELIVERED_LINE = /\bDelivered with the (?:\S+ ){0,3}(?:planning|plan|spec|specs|scoping) PR\b/i;
 // A card whose work is already on a branch or in a PR: its files are taken, and it is not ready again.
 const BUILT_STATUS = /^(built|PR open|PR pending)\b/i;
 
@@ -149,6 +163,7 @@ export function parseCard(text, warn = () => {}) {
     files,
     status,
     laterStatus,
+    body: lines.slice(1).filter((l) => !/^STATUS\b/.test(l)).join('\n'),
     delivered: lines.some((l) => !/^STATUS\b/.test(l) && DELIVERED_LINE.test(l)),
     index: '',
   };
@@ -185,6 +200,7 @@ export function classify(card) {
   const evidence = [
     ...firstMatches(card.status ?? '', STATUS_RULES, 'STATUS'),
     ...firstMatches(card.title ?? '', TITLE_RULES, 'title'),
+    ...(SETTLED_STATUS.test(card.status ?? '') ? [] : firstMatches(card.body ?? '', BODY_RULES, 'body')),
     ...firstMatches(card.index ?? '', INDEX_RULES, 'README'),
   ];
   const status = CATEGORIES.find((c) => evidence.some((e) => e.category === c)) ?? 'ready';
@@ -352,13 +368,12 @@ export function analyse(cards, { log = '', inFlight = [], assumeDone = [], max =
   const merged = doneFromLog(log);
   // Closure starts only from cards that were really built: merged, STATUS DONE, or assumed. A RETIRED or
   // DECIDED card was never built, so its `after` proves nothing about the cards before it.
-  const seeds = new Set(cards.filter((c) => merged.has(c.id) || /^DONE\b/i.test(c.status)).map((c) => c.id));
+  const seeds = new Set(cards.filter((c) => merged.has(c.id) || /^DONE\b/.test(c.status)).map((c) => c.id));
   for (const id of assumeDone) {
     if (known.has(id)) seeds.add(id);
     else warn(`--assume-done ${id}: no such card`);
   }
-  const delivered = cards.filter((c) => c.delivered && !merged.has(c.id) && !DONE_STATUS.test(c.status));
-  const explicit = new Set([...seeds, ...delivered.map((c) => c.id), ...cards.filter((c) => DONE_STATUS.test(c.status)).map((c) => c.id)]);
+  const explicit = new Set([...seeds, ...cards.filter((c) => DONE_STATUS.test(c.status)).map((c) => c.id)]);
 
   // A cycle fully inside done cards is history; one that touches an open card is an error.
   for (const group of cycles(cards)) {
@@ -380,6 +395,22 @@ export function analyse(cards, { log = '', inFlight = [], assumeDone = [], max =
     }
   }
   inferredDone.sort();
+
+  // Prose-only done (decided, done, delivered with a planning PR): accepted when the README row holds nothing and every
+  // `after` card is done; repeated, because one such card can unblock the next.
+  const delivered = [];
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const c of cards) {
+      const viaStatus = SOFT_DONE_STATUS.test(c.status) && !DONE_STATUS.test(c.status);
+      if (done.has(c.id) || !(viaStatus || c.delivered)) continue;
+      if (classify({ index: c.index }).status !== 'ready' || !c.after.every((a) => done.has(a))) continue;
+      done.add(c.id);
+      if (!viaStatus) delivered.push(c);
+      changed = true;
+    }
+  }
+  delivered.sort((a, b) => a.id.localeCompare(b.id));
 
   const flying = new Set();
   for (const id of inFlight) {
@@ -434,7 +465,7 @@ function why(card, result) {
     : result.ready.some((c) => c.id === card.id)
       ? result.lanes.some((c) => c.id === card.id) ? 'ready, in the lanes' : 'ready'
       : (result.blocked.find((b) => b.id === card.id) ?? result.held.find((h) => h.id === card.id))?.reason ?? 'done';
-  const out = [`${card.id}: ${k.status}`, `title: ${clip(card.title)}`];
+  const out = [`${card.id}: ${k.status}${where.startsWith('delivered') ? ' (prose classification; the card itself is delivered)' : ''}`, `title: ${clip(card.title)}`];
   out.push(`STATUS: ${card.status === '' ? '(no STATUS line)' : clip(card.status)}${card.laterStatus > 0 ? ` (first STATUS line wins; ${card.laterStatus} later STATUS line${card.laterStatus === 1 ? '' : 's'} ignored)` : ''}`);
   out.push(`README: ${card.index === '' ? '(no index row)' : clip(card.index)}`);
   out.push('evidence:');
