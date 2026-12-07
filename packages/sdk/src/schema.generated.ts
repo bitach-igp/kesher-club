@@ -1155,9 +1155,49 @@ export interface paths {
         readonly put?: never;
         /**
          * Decide a member's pending qualification
-         * @description T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404). `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters, untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404).
+         * @description T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404). `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters, untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404). T-1218: with phase1.qualificationEvidence on, a `verified` decision needs `evidenceDocumentId` (a document of THAT member uploaded at the CURRENT pending revision, T-1216; else VALIDATION_FAILED with `field: evidenceDocumentId`, nothing written) and `evidenceRef` becomes optional; `rejected` and `needs_more` never carry a document id. With it off, `evidenceRef` stays required and a body with `evidenceDocumentId` answers VALIDATION_FAILED. The audit entry carries the document id, never content.
          */
         readonly post: operations["decideAdminQualification"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/admin/qualifications/{id}/evidence": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The evidence copies a member uploaded (metadata only)
+         * @description T-1217 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id; an unknown member answers NOT_FOUND (404). Newest first. Metadata only: nothing here opens a document and a list writes no audit entry. Order of checks: token and role, phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the member.
+         */
+        readonly get: operations["listAdminQualificationEvidence"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/admin/qualifications/{id}/evidence/{documentId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Read one evidence copy (audited)
+         * @description T-1217 (A02, REQ-ADM-001, TST-ADM-001). Staff token with the `compliance` role only. One audit entry (ids only) is written BEFORE the bytes are opened; if that write fails the answer is 500 and no bytes leave. The document travels in a base64 envelope (the server always JSON-encodes) and the answer carries `cache-control: no-store`. It is the member's own untrusted file: show it only through a safe viewer, never render it inline or follow anything in it. An unknown member, an unknown document or another member's document answers NOT_FOUND (404). Order of checks: token and role, phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the record.
+         */
+        readonly get: operations["getAdminQualificationEvidence"];
+        readonly put?: never;
+        readonly post?: never;
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -1315,7 +1355,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Sign in with a passkey (two-step; omit `response` to get options)
-         * @description REQ-AUTH-002. Public. Both steps send the same `deviceId`, which keys the challenge and the device's session family. Recovery (OTP) is a separate path and applies a 24 h hold (REQ-AUTH-003).
+         * @description REQ-AUTH-002. Public. Both steps send the same `deviceId`, which keys the challenge and the device's session family. Recovery (OTP) is a separate path and applies a 24 h hold (REQ-AUTH-003). A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
          */
         readonly post: operations["authenticatePasskey"];
         readonly delete?: never;
@@ -1335,7 +1375,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Enrol a passkey (two-step; omit `response` to get options)
-         * @description REQ-AUTH-001. Authenticated by the otp-session token from verifyOtp, or an access token when adding a device. Both steps send the same `deviceId`; the ceremony, the stored passkey and the device row are keyed by it, and refresh later names it.
+         * @description REQ-AUTH-001. Authenticated by the otp-session token from verifyOtp, or an access token when adding a device. Both steps send the same `deviceId`; the ceremony, the stored passkey and the device row are keyed by it, and refresh later names it. A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
          */
         readonly post: operations["registerPasskey"];
         readonly delete?: never;
@@ -1395,7 +1435,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Fresh passkey assertion that unlocks money actions for 5 minutes
-         * @description REQ-AUTH-006. Returns a step-up token to send as `X-Step-Up`.
+         * @description REQ-AUTH-006. Returns a step-up token to send as `X-Step-Up`. A per-minute limit per source address is shared by the three ceremony routes (`AUTH_CEREMONY_RATE_PER_MINUTE`, 30 by default); past it 429 RATE_LIMITED with `retryAfterSeconds`.
          */
         readonly post: operations["stepUp"];
         readonly delete?: never;
@@ -1575,7 +1615,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Order a physical card to a US or Israeli address
-         * @description REQ-CRD-009. Needs T2 identity verification and the card.physical flag. The address goes to the processor and is not stored; tracking comes back on the card. One physical card at a time. Idempotent by key.
+         * @description REQ-CRD-009, REQ-CRD-010. Needs T2 identity verification and the card.physical flag. A country the card issuer does not ship to answers 422 VALIDATION_FAILED with `countries` (the ones it does) before the issuer is called and before anything is written. The address goes to the processor and is not stored; tracking comes back on the card. One physical card at a time. Idempotent by key.
          */
         readonly post: operations["orderPhysicalCard"];
         readonly delete?: never;
@@ -3036,6 +3076,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/me/qualification/evidence": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Add a sealed copy of a qualification document
+         * @description T-1217 (REQ-ADM-001, owner decision O5). Bearer only. Adds one PDF, JPEG or PNG (at most 1 MiB of bytes) to the caller's own open qualification review (`pending` or `needs_more`; otherwise IDEMPOTENCY_CONFLICT, 409), at most 5 per review (LIMIT_EXCEEDED, 422). The bytes travel as standard padded base64 in the JSON body (`field: base64` on a bad one) and are checked against `contentType` by their leading bytes. The copy is sealed at rest and readable only by compliance staff, each read audited; there is NO member read-back and the answer never echoes the bytes. The same Idempotency-Key from the same member with the same content type and size replays the first upload's metadata (201) and stores nothing new, even if the bytes differ (no hash of the document is kept); a different content type or size under that key is IDEMPOTENCY_CONFLICT (409). A client must mint a new key for each new document. The document is the member's own untrusted file: never render or execute it. Behind phase1.qualificationEvidence: off answers FEATURE_OFF (404) before the body is read. A store outage answers PROVIDER_UNAVAILABLE (503).
+         */
+        readonly post: operations["uploadMyQualificationEvidence"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/me/qualification/request": {
         readonly parameters: {
             readonly query?: never;
@@ -3526,6 +3586,86 @@ export interface paths {
          * @description REQ-INS-004 (T-0527). A finance member of the payout's institution, with a reason. Requires a step-up token younger than 5 minutes. Idempotent.
          */
         readonly post: operations["rejectPayout"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/per-diem": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * List my per-diem accounts
+         * @description REQ-CRD-004. The caller's own enrolments that hold a per-diem account, behind wallet.perDiem (FEATURE_OFF while it is off). No balance and no vendor id; hasCard says whether a card has been issued.
+         */
+        readonly get: operations["listMyPerDiems"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/per-diem/{id}/card": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Status of my per-diem card
+         * @description REQ-CRD-004. The status only, never card data. Another member's enrolment, an unknown id and an enrolment with no card all answer NOT_FOUND. Behind wallet.perDiem.
+         */
+        readonly get: operations["getPerDiemCard"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/per-diem/{id}/card/status": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Freeze or unfreeze my per-diem card
+         * @description REQ-CRD-005. Freezing is immediate and needs no step-up; unfreezing (status active) requires a step-up token younger than 5 minutes (REQ-AUTH-006). Closing, lost and stolen are not offered here. Behind wallet.perDiem. Idempotent.
+         */
+        readonly post: operations["setPerDiemCardStatus"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/per-diem/{id}/report": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * One month of a per-diem account as the bank reports it
+         * @description REQ-WAL-008, REQ-WAL-009. One UTC month (month=YYYY-MM, not after the current month) of the enrolment's per-diem account, newest first, with the bank's own balance and the month's totals. The enrolment's member sees every row with its memo (the bank's text, untrusted data); its funder sees the same without memo. Anyone else, an unknown id and an enrolment with no per-diem account all answer NOT_FOUND. At most 500 rows; truncated is set on a longer month and the totals still cover every row. A missing or malformed month is VALIDATION_FAILED. Read only. Behind wallet.perDiem (FEATURE_OFF while it is off). PROVIDER_UNAVAILABLE while the bank cannot be read.
+         */
+        readonly get: operations["getPerDiemReport"];
+        readonly put?: never;
+        readonly post?: never;
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -5306,7 +5446,7 @@ export interface components {
             readonly summary: string;
         };
         /** @enum {string} */
-        readonly OpsCaseKind: "suspense" | "deposit_not_on_statement" | "payout_account_mismatch" | "balance_break" | "system_total_break" | "unbalanced_journal" | "kyb_application" | "subaccount_owner_failed";
+        readonly OpsCaseKind: "suspense" | "deposit_not_on_statement" | "payout_account_mismatch" | "balance_break" | "system_total_break" | "unbalanced_journal" | "kyb_application" | "subaccount_owner_failed" | "card_dispute";
         readonly OtpStart: {
             readonly attemptsAllowed: number;
             /** Format: date-time */
@@ -5445,6 +5585,38 @@ export interface components {
             /** @enum {string} */
             readonly reason: "first" | "material_change";
         };
+        readonly PerDiemCard: {
+            /** @enum {string} */
+            readonly status: "active" | "frozen" | "closed" | "lost" | "stolen";
+        };
+        readonly PerDiemReport: {
+            readonly account: {
+                readonly available: components["schemas"]["Money"];
+                readonly balance: components["schemas"]["Money"];
+                /** @enum {string} */
+                readonly status: "open" | "frozen" | "closed";
+            };
+            readonly month: string;
+            readonly rows: readonly {
+                readonly amount: components["schemas"]["Money"];
+                /** @enum {string} */
+                readonly kind: "credit" | "debit";
+                /** @description The bank's text; untrusted data. Absent for a funder. */
+                readonly memo?: string;
+                /** Format: date-time */
+                readonly postedAt: string;
+            }[];
+            readonly totals: {
+                readonly count: number;
+                readonly in: components["schemas"]["Money"];
+                readonly out: components["schemas"]["Money"];
+            };
+            /**
+             * @description Set when the month has more than 500 rows; the totals still cover all of them.
+             * @enum {boolean}
+             */
+            readonly truncated?: true;
+        };
         readonly PhoneOptOut: {
             /** Format: uuid */
             readonly id: string;
@@ -5557,10 +5729,23 @@ export interface components {
             /** @description INSUFFICIENT_FUNDS on an allowance run: what the institution holds */
             readonly balance?: components["schemas"]["Money"];
             /** @enum {string} */
-            readonly code: "UNAUTHENTICATED" | "STEP_UP_REQUIRED" | "RECOVERY_HOLD" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "INSUFFICIENT_FUNDS" | "LIMIT_EXCEEDED" | "QUOTE_EXPIRED" | "CARD_FROZEN" | "FEATURE_OFF" | "PROVIDER_UNAVAILABLE" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "AGENT_NOT_ALLOWED";
+            readonly code: "UNAUTHENTICATED" | "STEP_UP_REQUIRED" | "RECOVERY_HOLD" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "INSUFFICIENT_FUNDS" | "LIMIT_EXCEEDED" | "QUOTE_EXPIRED" | "CARD_FROZEN" | "FEATURE_OFF" | "PROVIDER_UNAVAILABLE" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "AGENT_NOT_ALLOWED" | "CONSENT_REQUIRED";
+            /** @description VALIDATION_FAILED on a physical card order: the countries the card issuer mails to (REQ-CRD-010) */
+            readonly countries?: readonly ("US" | "IL")[];
             /** @description INSUFFICIENT_FUNDS on an allowance run: the approved credit limit */
             readonly creditLimit?: components["schemas"]["Money"];
             readonly detail?: string;
+            /** @description CONSENT_REQUIRED: the legal documents the member must accept first (title and reason only, never the document text) */
+            readonly documents?: readonly {
+                readonly docKey: string;
+                /** @enum {string} */
+                readonly reason: "first" | "material_change";
+                readonly title: {
+                    readonly en: string;
+                    readonly he: string;
+                };
+                readonly version: number;
+            }[];
             /** @description INSUFFICIENT_FUNDS on an allowance run: what this run needs */
             readonly needed?: components["schemas"]["Money"];
             /** @description INSUFFICIENT_FUNDS on an allowance run: what runs already started still owe */
@@ -5599,6 +5784,17 @@ export interface components {
             readonly revision: number;
             /** @enum {string} */
             readonly status: "verified" | "rejected" | "needs_more";
+        };
+        readonly QualificationEvidence: {
+            /** @enum {string} */
+            readonly contentType: "application/pdf" | "image/jpeg" | "image/png";
+            readonly documentId: string;
+            /** @description The review revision the copy belongs to */
+            readonly revision: number;
+            /** @description Bytes of the document before sealing */
+            readonly size: number;
+            /** Format: date-time */
+            readonly uploadedAt: string;
         };
         /**
          * @description Why a request was rejected or needs more. A closed list; the reviewer's own words are never shown to the member.
@@ -7954,6 +8150,8 @@ export interface operations {
                 readonly "application/json": {
                     /** @description One of the evidence kinds the owner approved (T-1112) */
                     readonly basis?: string;
+                    /** @description The id of an evidence document the member uploaded (T-1216); required for verified when phase1.qualificationEvidence is on, refused when it is off */
+                    readonly evidenceDocumentId?: string;
                     /** @description An opaque pointer, never document contents or a number: also refused when it holds a run of 7 digits or more than 6 digits in all */
                     readonly evidenceRef?: string;
                     /** @description At most 500 characters (code points) after trimming; the reviewer's own untrusted text, required for rejected and needs_more */
@@ -7974,6 +8172,71 @@ export interface operations {
                     readonly "application/json": components["schemas"]["QualificationDecision"];
                 };
             };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listAdminQualificationEvidence: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The member's copies */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly components["schemas"]["QualificationEvidence"][];
+                    };
+                };
+            };
+            readonly 401: components["responses"]["Problem"];
+            readonly 403: components["responses"]["Problem"];
+            readonly 404: components["responses"]["Problem"];
+            readonly 500: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getAdminQualificationEvidence: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly documentId: string;
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The document in a base64 envelope */
+            readonly 200: {
+                headers: {
+                    readonly "Cache-Control"?: "no-store";
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly base64: string;
+                        /** @enum {string} */
+                        readonly contentType: "application/pdf" | "image/jpeg" | "image/png";
+                        readonly documentId: string;
+                        /** @description Bytes of the document */
+                        readonly size: number;
+                    };
+                };
+            };
+            readonly 401: components["responses"]["Problem"];
+            readonly 403: components["responses"]["Problem"];
+            readonly 404: components["responses"]["Problem"];
+            readonly 500: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };
@@ -10862,6 +11125,44 @@ export interface operations {
             readonly default: components["responses"]["Problem"];
         };
     };
+    readonly uploadMyQualificationEvidence: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @description Standard base64 with padding of at most 1048576 bytes */
+                    readonly base64: string;
+                    /** @enum {string} */
+                    readonly contentType: "application/pdf" | "image/jpeg" | "image/png";
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The copy as stored (metadata only) */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["QualificationEvidence"];
+                };
+            };
+            readonly 401: components["responses"]["Problem"];
+            readonly 404: components["responses"]["Problem"];
+            readonly 409: components["responses"]["Problem"];
+            readonly 422: components["responses"]["Problem"];
+            readonly 503: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
     readonly requestMyQualification: {
         readonly parameters: {
             readonly query?: never;
@@ -11617,6 +11918,119 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["InstitutionPayout"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listMyPerDiems: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description My per-diems */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly {
+                            /** Format: uuid */
+                            readonly enrolmentId: string;
+                            readonly hasCard: boolean;
+                            /** Format: uuid */
+                            readonly institutionId: string;
+                            readonly institutionName: string;
+                        }[];
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getPerDiemCard: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Card status */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PerDiemCard"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly setPerDiemCardStatus: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Required for active only. */
+                readonly "X-Step-Up"?: string;
+            };
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @enum {string} */
+                    readonly status: "frozen" | "active";
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The card after the change */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PerDiemCard"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getPerDiemReport: {
+        readonly parameters: {
+            readonly query: {
+                readonly month: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The month */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PerDiemReport"];
                 };
             };
             readonly default: components["responses"]["Problem"];

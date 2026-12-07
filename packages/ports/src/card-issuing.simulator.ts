@@ -3,7 +3,7 @@
 // that builds a signed request for a card, so the API's JIT handler can be driven in tests.
 import { toWire, fromWire } from '@zuz/domain';
 import { addMs, type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
-import { CardIssuingError, type Card, type CardControls, type CardIssuingPort, type CardStatus, type CardType, type JitAuthorizationRequest, type JitDecision } from './card-issuing.ts';
+import { CardIssuingError, type ShipToCountry, type Card, type CardControls, type CardIssuingPort, type CardStatus, type CardType, type JitAuthorizationRequest, type JitDecision } from './card-issuing.ts';
 
 export class CardIssuingSimulator implements CardIssuingPort {
   private readonly cardholders = new Set<string>();
@@ -14,8 +14,11 @@ export class CardIssuingSimulator implements CardIssuingPort {
   private readonly authIds = new Sequence('auth');
 
   readonly clock: Clock;
-  constructor(clock: Clock = fixedClock()) {
+  /** Declared only when the option is given, so a test can model a US-only issuer (REQ-CRD-010). */
+  readonly shipToCountries?: readonly ShipToCountry[];
+  constructor(clock: Clock = fixedClock(), opts: { shipToCountries?: readonly ShipToCountry[] } = {}) {
     this.clock = clock;
+    if (opts.shipToCountries) this.shipToCountries = opts.shipToCountries;
   }
 
   async createCardholder(input: { partyId: string; kycSessionId: string }, key: string): Promise<{ cardholderId: string }> {
@@ -30,6 +33,7 @@ export class CardIssuingSimulator implements CardIssuingPort {
   async issueCard(input: { cardholderId: string; type: CardType; controls: CardControls; shipTo?: { country: 'US' | 'IL' } }, key: string): Promise<Card> {
     if (!this.cardholders.has(input.cardholderId)) throw new CardIssuingError('UNKNOWN_CARDHOLDER', input.cardholderId);
     if (input.type === 'physical' && !input.shipTo) throw new CardIssuingError('VALIDATION_FAILED', 'Physical cards need a shipping country');
+    if (input.type === 'physical' && this.shipToCountries && input.shipTo && !this.shipToCountries.includes(input.shipTo.country)) throw new CardIssuingError('VALIDATION_FAILED', `Cannot ship to ${input.shipTo.country}`);
     return (await this.idem.run(key, async () => {
       const cardId = this.ids.next();
       const card: Card = {
@@ -107,6 +111,12 @@ export class CardIssuingSimulator implements CardIssuingPort {
   /** Control-panel hook (T-0410): the processor clears authorisation `authId` for `amount`, as a signed webhook body. */
   clear(authId: string, amount: { minor: bigint; currency: 'USD' | 'ILS' }, eventId = `clr_${authId}`): { headers: Record<string, string>; rawBody: string } {
     return { headers: { 'x-sim-signature': 'sim' }, rawBody: JSON.stringify({ eventId, type: 'authorization.cleared', authId, amount: toWire(amount) }) };
+  }
+
+  /** Control-panel hook (T-0686): the processor's dispute `kind` for authorisation `authId`, as a signed webhook body. */
+  dispute(kind: 'opened' | 'won' | 'lost', input: { disputeId: string; authId: string; amount: { minor: bigint; currency: 'USD' | 'ILS' }; eventId?: string }): { headers: Record<string, string>; rawBody: string } {
+    const eventId = input.eventId ?? `dsp_${input.disputeId}_${kind}`;
+    return { headers: { 'x-sim-signature': 'sim' }, rawBody: JSON.stringify({ eventId, type: `dispute.${kind}`, disputeId: input.disputeId, authId: input.authId, amount: toWire(input.amount) }) };
   }
 
   private must(id: string): Card {

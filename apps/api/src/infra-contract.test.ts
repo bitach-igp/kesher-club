@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { apiConfigSchema, loadApiConfig, loadWorkerConfig, PROVIDER_PORTS, workerConfigSchema } from './config.ts';
+import { apiConfigSchema, AUTH_PASSKEY_PORT, loadApiConfig, loadWorkerConfig, PROVIDER_PORTS, workerConfigSchema } from './config.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (p: string): string => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -195,6 +195,55 @@ describe('marketplace and identity providers are opt-in in Terraform (T-0042)', 
   }
 });
 
+// T-1214: staging runs the WebAuthn passkey leg; prod passes none of its keys and so keeps refusing to boot on the simulated auth port.
+describe('staging passes the passkey keys the config reads, and prod passes none (T-1214)', () => {
+  const staging = read('infra/terraform/envs/staging/main.tf');
+  const prodHcl = read('infra/terraform/envs/prod/main.tf');
+  const moduleBody = (hcl: string, name: string) => hcl.slice(hcl.indexOf(`module "${name}" {`), hcl.indexOf('\nmodule "', hcl.indexOf(`module "${name}" {`) + 10));
+  const PASSKEY_KEYS = ['AUTH_ORIGINS', 'AUTH_RP_ID', 'PROVIDER_AUTH_PASSKEY'];
+
+  it('sets exactly the three keys, and both the API and the worker config read each of them', () => {
+    expect(keys(block(staging, 'auth_passkey_env')).sort()).toEqual(PASSKEY_KEYS);
+    for (const schema of [apiConfigSchema, workerConfigSchema]) {
+      for (const k of PASSKEY_KEYS) expect(Object.keys((schema as unknown as { shape: Shape }).shape), k).toContain(k);
+    }
+    expect(AUTH_PASSKEY_PORT.env).toBe('PROVIDER_AUTH_PASSKEY');
+    expect([...AUTH_PASSKEY_PORT.adapters.webauthn].sort()).toEqual(['AUTH_ORIGINS', 'AUTH_RP_ID']);
+  });
+
+  it('chooses webauthn, takes the rpId from the domain and builds the origins from it and the Android hash list', () => {
+    const body = block(staging, 'auth_passkey_env');
+    expect(body).toMatch(/PROVIDER_AUTH_PASSKEY\s*=\s*"webauthn"/);
+    expect(body).toMatch(/AUTH_RP_ID\s*=\s*var\.domain\s*$/m);
+    expect(body).toMatch(/AUTH_ORIGINS\s*=\s*join\(",", concat\(\["https:\/\/\$\{var\.domain\}"\], \[for h in var\.auth_android_apk_key_hashes : "android:apk-key-hash:\$\{h\}"\]\)\)/);
+    const variables = read('infra/terraform/envs/staging/variables.tf');
+    expect(variables).toMatch(/variable "auth_android_apk_key_hashes" \{[\s\S]*?type\s*=\s*list\(string\)[\s\S]*?default\s*=\s*\[\]/);
+    expect(variables).toContain('can(regex("^[A-Za-z0-9_-]{43}$", h))');
+  });
+
+  it('passes values the config accepts for staging: the https origin alone, and with an Android hash', () => {
+    const raw = { ...VALID, APP_ENV: 'staging', PROVIDER_MODE_DEFAULT: 'sandbox', PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: 'staging.zuzime.com' } as Record<string, string>;
+    const hash = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO-_';
+    for (const origins of ['https://staging.zuzime.com', `https://staging.zuzime.com,android:apk-key-hash:${hash}`]) {
+      for (const load of [loadApiConfig, loadWorkerConfig]) expect(() => load({ ...raw, AUTH_ORIGINS: origins }), origins).not.toThrow();
+    }
+    // Any other domain fails the config's own rule at boot, which is the intended loud failure.
+    expect(() => loadApiConfig({ ...raw, AUTH_RP_ID: 'staging.zuz.example', AUTH_ORIGINS: 'https://staging.zuz.example' })).toThrow(/AUTH_RP_ID/);
+  });
+
+  it('gives the api and worker services the keys and never jit', () => {
+    for (const name of ['api', 'worker']) expect(moduleBody(staging, name), name).toMatch(/environment\s*=\s*merge\([^\n]*local\.auth_passkey_env, local\.staff_alert_env/);
+    const jit = moduleBody(staging, 'jit');
+    expect(jit).not.toMatch(/auth_passkey_env|PROVIDER_AUTH_PASSKEY|AUTH_RP_ID|AUTH_ORIGINS/);
+    expect(block(staging, 'common_env')).not.toMatch(/PROVIDER_AUTH_PASSKEY|AUTH_RP_ID|AUTH_ORIGINS/);
+  });
+
+  it('leaves prod unchanged: no passkey key anywhere in its root', () => {
+    expect(prodHcl).not.toMatch(/PROVIDER_AUTH_PASSKEY|AUTH_RP_ID|AUTH_ORIGINS|auth_passkey_env|auth_android_apk_key_hashes/);
+    expect(read('infra/terraform/envs/prod/variables.tf')).not.toMatch(/auth_android_apk_key_hashes/);
+  });
+});
+
 describe('the service roles Terraform passes are ones the processes know (T-0063)', () => {
   for (const file of ['infra/terraform/envs/staging/main.tf', 'infra/terraform/envs/prod/main.tf']) {
     it(`${file}: api and jit services get a role the API config accepts, the worker gets worker`, () => {
@@ -283,7 +332,11 @@ describe('the WAF lets one route past the body-size rule and no other (T-0068)',
   it('keeps the managed rule group, and the rule is relaxed by an override of that one rule, never by removing the group', () => {
     expect(vars).toMatch(/default\s*=\s*\[\s*"AWSManagedRulesCommonRuleSet"/);
     expect(alb).toMatch(/managed_rule_group_statement\s*\{/);
-    expect(alb).not.toMatch(/excluded_rule|scope_down_statement/);
+    expect(alb).not.toMatch(/excluded_rule/);
+    // The only scope-downs are the two SSO rate rules' (T-1133): a managed group is never narrowed.
+    expect([...alb.matchAll(/scope_down_statement\s*\{/g)]).toHaveLength(2);
+    const managed = alb.slice(alb.indexOf('for_each = { for i, g in var.managed_rule_groups'), alb.indexOf('body-size-outside-exempt-host'));
+    expect(managed).not.toMatch(/scope_down_statement/);
     expect([...alb.matchAll(/rule_action_override\s*"?\s*\{/g)]).toHaveLength(1);
     expect([...alb.matchAll(/\bname\s*=\s*"SizeRestrictions_BODY"/g)]).toHaveLength(1);
     const override = alb.slice(alb.indexOf('dynamic "rule_action_override"'), alb.indexOf('dynamic "rule_action_override"') + 400);
@@ -339,6 +392,52 @@ describe('the WAF lets one route past the body-size rule and no other (T-0068)',
       // The path is the one the console posts to: the OpenAPI operation importRoster.
       expect(read('contracts/openapi.yaml')).toMatch(/\/institutions\/\{id\}\/rosters:\s+post:\s+operationId: importRoster/);
       expect(read('apps/console/src/api.ts')).toMatch(/c\.post\('\/institutions\/\{id\}\/rosters'/);
+    });
+  }
+});
+
+// T-1133: the edge rate rules on the public SSO paths. Without a terraform binary this is the proof; alb.tftest.hcl and markets.tftest.hcl
+// assert the plan.
+describe('the WAF rate-limits the SSO paths per IP (T-1133)', () => {
+  const alb = read('infra/terraform/modules/alb/main.tf');
+  const vars = read('infra/terraform/modules/alb/variables.tf');
+  const rule = (name: string) => {
+    const at = alb.indexOf(`name     = "${name}"`);
+    expect(at, name).toBeGreaterThan(-1);
+    return alb.slice(alb.lastIndexOf('dynamic "rule"', at), alb.indexOf('\n  dynamic "rule"', at));
+  };
+  const local = (name: string) => new RegExp(JSON.parse(new RegExp(`${name}\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(alb)![1]!) as string);
+  const start = local('sso_start_path_regex');
+  const other = local('sso_other_path_regex');
+
+  it('two per-IP rate rules that block, right after the global limit: the starts on their own budget of 20, the callback and exchange on 100', () => {
+    for (const [name, limit, regex, priority] of [['sso-start-rate-limit', 'start_per_5_minutes', 'sso_start_path_regex', 2], ['sso-rate-limit', 'other_per_5_minutes', 'sso_other_path_regex', 3]] as const) {
+      const r = rule(name);
+      expect(r, name).toMatch(new RegExp(`for_each\\s*=\\s*var\\.sso_rate_limits == null \\? \\[\\] : \\[var\\.sso_rate_limits\\.${limit}\\]`));
+      expect(r, name).toMatch(new RegExp(`priority\\s*=\\s*${priority}\\n`));
+      expect(r, name).toMatch(/action\s*\{\s*block\s*\{\}/);
+      expect(r, name).toMatch(new RegExp(`rate_based_statement\\s*\\{\\s*limit\\s*=\\s*rule\\.value\\s*aggregate_key_type\\s*=\\s*"IP"\\s*scope_down_statement\\s*\\{\\s*regex_match_statement\\s*\\{\\s*regex_string\\s*=\\s*local\\.${regex}\\s*field_to_match\\s*\\{\\s*uri_path\\s*\\{\\}`));
+    }
+    const v = vars.slice(vars.indexOf('variable "sso_rate_limits"'), vars.indexOf('variable "log_kms_key_arn"'));
+    expect(v).toMatch(/start_per_5_minutes\s*=\s*optional\(number,\s*20\)/);
+    expect(v).toMatch(/other_per_5_minutes\s*=\s*optional\(number,\s*100\)/);
+    expect(v).toMatch(/default\s*=\s*\{\}/);
+  });
+
+  it('the start regex covers exactly the start operations and the other regex the callback and exchange, from routes.ts', () => {
+    const routes = read('apps/api/src/routes.ts');
+    const sso = [...routes.matchAll(/path: '([^']*sso[^']*)'/g)].map((m) => `/v1${m[1]!.replace(/\{[^}]+\}/g, '0198f0a1-0000-7000-8000-000000000000')}`);
+    expect(sso.length).toBeGreaterThanOrEqual(4);
+    for (const p of sso) expect([start.test(p), other.test(p)], p).toEqual(p.endsWith('/start') ? [true, false] : [false, true]);
+    for (const p of ['/v1/institutions/x/rosters', '/v1/institutions/x/sso', '/v1/sso', '/v1/sso/other', '/v1/auth/otp/start', '/v2/sso/callback', '/v1/institutions/x/y/sso/start']) expect(start.test(p) || other.test(p), p).toBe(false);
+  });
+
+  for (const file of ['infra/terraform/envs/staging/main.tf', 'infra/terraform/envs/prod/main.tf']) {
+    it(`${file}: the rules stay on the public ALB and are off on the internal ALB (every request there is from a console task)`, () => {
+      const hcl = read(file);
+      const internal = hcl.slice(hcl.indexOf('module "internal_alb" {'), hcl.indexOf('\n}\n', hcl.indexOf('module "internal_alb" {')));
+      expect(internal).toMatch(/\n\s*sso_rate_limits\s*=\s*null\n/);
+      expect(hcl.match(/sso_rate_limits\s*=/g)).toHaveLength(1);
     });
   }
 });

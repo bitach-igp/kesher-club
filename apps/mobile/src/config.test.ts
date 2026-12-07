@@ -3,8 +3,9 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError } from '@zuz/domain';
+import appConfig, { STAGING_WEBCREDENTIALS } from '../app.config.ts';
 import { parseMobileConfig, PROD_API_URL, STAGING_API_URL } from './config.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -232,5 +233,46 @@ describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', 
   it('holds no secret', () => {
     const text = read('../app.json');
     expect(text).not.toMatch(/token|secret|password|api[_-]?key/i);
+  });
+});
+
+describe('app.config.ts adds the staging passkey domain to a staging build only (T-1214)', () => {
+  const base = json<{ expo: Record<string, unknown> & { ios?: { associatedDomains?: string[] } } }>('../app.json').expo;
+  const evaluated = (appEnv: string | undefined) => {
+    vi.stubEnv('EXPO_PUBLIC_APP_ENV', appEnv);
+    return appConfig({ config: structuredClone(base) });
+  };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('for EXPO_PUBLIC_APP_ENV=staging the associated domains are exactly the two launch-domain entries and the staging webcredentials one', () => {
+    expect(evaluated('staging').ios?.associatedDomains).toEqual(['webcredentials:zuzime.com', 'applinks:zuzime.com', 'webcredentials:staging.zuzime.com']);
+  });
+
+  it('for prod, preview and development it is exactly the two launch-domain entries: the production binary never claims the staging rpId', () => {
+    for (const appEnv of ['prod', 'preview', 'development']) {
+      expect(evaluated(appEnv).ios?.associatedDomains, appEnv).toEqual(['webcredentials:zuzime.com', 'applinks:zuzime.com']);
+    }
+    for (const appEnv of ['', 'Staging', 'staging ', 'test']) expect(evaluated(appEnv).ios?.associatedDomains, JSON.stringify(appEnv)).toEqual(['webcredentials:zuzime.com', 'applinks:zuzime.com']);
+  });
+
+  it('changes nothing else: the rest of app.json passes through, and app.json itself is not edited', () => {
+    for (const appEnv of ['staging', 'prod']) {
+      const { ios, ...rest } = evaluated(appEnv);
+      const { ios: baseIos, ...baseRest } = base;
+      expect(rest, appEnv).toEqual(baseRest);
+      expect({ ...ios, associatedDomains: undefined }, appEnv).toEqual({ ...baseIos, associatedDomains: undefined });
+    }
+    expect(base.ios?.associatedDomains).toEqual(['webcredentials:zuzime.com', 'applinks:zuzime.com']);
+  });
+
+  it('a build with no EXPO_PUBLIC_APP_ENV at all is treated as not staging', () => {
+    expect(evaluated(undefined).ios?.associatedDomains).toEqual(['webcredentials:zuzime.com', 'applinks:zuzime.com']);
+  });
+
+  it('is the host the API requires as the staging rpId, and the review profile (the only staging one) is what reaches it', () => {
+    const rpId = /AUTH_RP_IDS = \{ staging: '([^']+)'/.exec(read('../../api/src/config.ts'))?.[1];
+    expect(STAGING_WEBCREDENTIALS).toBe(`webcredentials:${rpId}`);
+    const eas = json<Eas>('../eas.json');
+    expect(Object.entries(eas.build).filter(([, p]) => p.env?.EXPO_PUBLIC_APP_ENV === 'staging').map(([name]) => name)).toEqual(['review']);
   });
 });

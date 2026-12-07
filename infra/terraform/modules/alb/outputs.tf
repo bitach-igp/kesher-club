@@ -35,3 +35,8 @@ output "vpc_cidr_ingress" {
   description = "Whether the ALB admits the whole VPC CIDR (internal ALB with no allowed security group)."
   value       = length(aws_vpc_security_group_ingress_rule.https_internal) > 0
 }
+
+output "waf_rule_names" {
+  description = "The web ACL's rule names, sorted (T-1133: the env tests check which ALBs carry the SSO rate rules)."
+  value       = sort([for r in aws_wafv2_web_acl.this.rule : r.name])
+}

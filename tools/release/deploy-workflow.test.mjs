@@ -283,9 +283,15 @@ test('T-0070: prod\'s deploy role trusts the prod CI role alone; staging trusts 
   const shared = tf('envs/shared/main.tf');
   assert.match(shared, /assumable_role_arns\s+= \[local\.deploy_role_arns\["staging"\]\]/);
   assert.match(shared, /prod_deploy_role_arn\s+= local\.deploy_role_arns\["prod"\]/);
+  // T-0074: the prod CI role trusts no GitHub OIDC subject at all, whatever the repository's subject template: one Allow for the
+  // account root alone (so IAM accepts the document), overridden by a Deny of every principal.
   const mod = tf('modules/oidc/main.tf');
-  assert.match(mod, /prod_subject = "repo:\$\{var\.github_repository\}:environment:prod"/);
-  assert.match(mod, /variable = "token\.actions\.githubusercontent\.com:sub"\n\s+values {3}= \[local\.prod_subject\]/);
+  const prodTrust = /data "aws_iam_policy_document" "trust_prod" \{([\s\S]*?)\n\}/.exec(mod)?.[1] ?? '';
+  assert.equal((prodTrust.match(/effect\s+= "Allow"/g) ?? []).length, 1);
+  assert.match(prodTrust, /effect\s+= "Deny"/);
+  assert.match(prodTrust, /identifiers = \[local\.account_root_arn\]/);
+  assert.match(mod, /account_root_arn = "arn:\$\{data\.aws_partition\.current\.partition\}:iam::\$\{data\.aws_caller_identity\.current\.account_id\}:root"/);
+  assert.doesNotMatch(prodTrust, /Federated|githubusercontent|condition/);
 });
 
 test('a failed deploy says how to roll back only when the services were applied', () => {

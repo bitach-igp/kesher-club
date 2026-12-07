@@ -4,7 +4,7 @@
 // shipment or the PIN: the address goes to the processor once, tracking and the activation stamp are
 // read back from it, and the PIN is set inside the processor's SDK so it never reaches this API.
 import { DomainError, uuidv7 } from '@zuz/domain';
-import { CardIssuingError, type Card, type CardIssuingPort } from '@zuz/ports';
+import { CardIssuingError, DEFAULT_SHIP_TO_COUNTRIES, type Card, type CardIssuingPort } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import type { KycService } from '../kyc/service.ts';
@@ -96,12 +96,15 @@ export class PhysicalCardService {
   }
 
   /**
-   * Orders one physical card for the member: flag on, T2 approved, a valid US or IL address, and no
+   * Orders one physical card for the member: flag on, T2 approved, a valid address in a country the issuer ships to (US or IL unless it declares fewer), and no
    * physical card already on its way or in use. Idempotent by key: the same key returns the card the
    * first call ordered. The card arrives inactive; activation makes it active.
    */
   async order(partyId: string, shipTo: ShipTo, idempotencyKey: string, now: Date): Promise<PhysicalCardView> {
     if (!(await this.flags.isOn(PHYSICAL_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Physical cards are not available yet');
+    // REQ-CRD-010: the issuer decides where it mails; refuse before it is called and before anything is written.
+    const countries = this.port.shipToCountries ?? DEFAULT_SHIP_TO_COUNTRIES;
+    if (!countries.includes(shipTo.country)) throw new DomainError('VALIDATION_FAILED', `shipTo.country must be ${countries.join(' or ')}`, { countries: [...countries] });
     const wf = physicalWorkflowId(partyId, idempotencyKey);
     const same = await this.db.query<Row>(`select * from cards.card where workflow_id = $1`, [wf]);
     if (same.rows[0]) return this.view(same.rows[0].id, partyId);

@@ -101,6 +101,19 @@ describe('the billing flags default off (T-0736)', () => {
     await expect(assertProdSimulatorsSafe('prod', registry, 'IL', { ...atDefaults, isOn: async (key) => key === 'billing.stripe' || (defaults.get(key) ?? false) })).rejects.toThrow(/port billing is a simulator but flag billing\.stripe is on/);
   });
 
+  // T-1213: the hybrid auth port (WebAuthn passkey leg, simulated OTP leg) is still a simulator to this guard, in both markets, and only in prod.
+  it('production refuses to boot on the auth port while its OTP leg is the simulator, even with the WebAuthn passkey leg bound', async () => {
+    const defaults = new Map(loadRegistry().map((r) => [r.key, r.defaultProd]));
+    const atDefaults = { isOn: async (key: string) => defaults.get(key) ?? false, keys: () => [...defaults.keys()] };
+    const { registry: hybrid, providers } = createRegistry('sim', undefined, { appEnv: 'prod', authPasskey: { provider: 'webauthn', rpId: 'zuzime.com', origins: ['https://zuzime.com'] } });
+    expect(providers['auth-passkey']).toBe('webauthn');
+    for (const market of ['IL', 'US'] as const) {
+      expect(hybrid.bindingFor('auth', market)?.mode).toBe('sim');
+      await expect(assertProdSimulatorsSafe('prod', hybrid, market, atDefaults)).rejects.toThrow(new RegExp(`^Production refuses to start: port auth \\(${market}\\) is a simulator \\(or its OTP leg is simulated\\)`));
+    }
+    for (const appEnv of ['staging', 'development', 'test']) await expect(assertProdSimulatorsSafe(appEnv, hybrid, 'IL', atDefaults)).resolves.toBeUndefined();
+  });
+
   it('turning a billing flag on while billing is on the simulator is refused in production, and the flag stays off', async () => {
     const guarded = new FlagService(db, new ApprovalService(db), audit, (key) => {
       const hit = simulatorFlagViolations((port) => registry.bindingFor(port, 'IL')?.mode, (flag) => flag === key)[0];
