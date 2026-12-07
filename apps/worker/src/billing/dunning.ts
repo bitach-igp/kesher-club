@@ -3,13 +3,16 @@
 // smart retry (3, 5, 7 days); the third failure pauses collection and the membership; a paid
 // invoice resumes it; the tenth paid invoice ends the academic-year term at period end.
 import { DomainError, uuidv7 } from '@zuz/domain';
-import type { BillingEvent, BillingPort, Market, NotifyPort } from '@zuz/ports';
+import type { BillingEvent, BillingPort, Channel, Market, NotifyPort } from '@zuz/ports';
 import type { Database } from '@zuz/api/db';
 import type { Membership, MembershipService } from '@zuz/api/billing/memberships';
 import { refOf } from '@zuz/api/ops/external-ref';
 
 export const DUNNING_SCHEDULE_DAYS: readonly number[] = [3, 5, 7];
 export const MAX_ATTEMPTS = 3;
+
+/** Where a party can be reached right now (its latest device's push token, as the other workers resolve it), or nowhere. */
+export type RecipientLookup = (partyId: string) => Promise<{ channel: Channel; to: string } | undefined>;
 
 export interface DunningResult {
   membershipId: string;
@@ -30,6 +33,7 @@ export class DunningService {
   private readonly memberships: MembershipService;
   private readonly billing: BillingPort;
   private readonly notify: NotifyPort;
+  private readonly recipient: RecipientLookup;
   /** The worker's market: its dedupe markers in ops.inbound_event carry it like every other row (T-0027). */
   private readonly market: Market;
   constructor(
@@ -37,12 +41,14 @@ export class DunningService {
     memberships: MembershipService,
     billing: BillingPort,
     notify: NotifyPort,
+    recipient: RecipientLookup,
     market: Market = 'IL',
   ) {
     this.db = db;
     this.memberships = memberships;
     this.billing = billing;
     this.notify = notify;
+    this.recipient = recipient;
     this.market = market;
   }
 
@@ -51,7 +57,8 @@ export class DunningService {
     const m = await this.memberships.bySubscriptionRef(subscriptionId);
     if (!m) throw new DomainError('NOT_FOUND', 'No membership for this subscription');
     if (await this.seen(event.eventId)) return this.result(m, await this.paidCount(m.id));
-    await this.db.query(`insert into ops.inbound_event (provider, event_id, signature_ok, payload, market) values ('stripe', $1, true, $2, $3) on conflict do nothing`, [`dunning:${event.eventId}`, JSON.stringify({ type: event.type }), this.market]);
+    // The dedupe marker is a processed record by construction (processed_at = now): it never reads as a pending webhook.
+    await this.db.query(`insert into ops.inbound_event (provider, event_id, signature_ok, payload, market, processed_at) values ('stripe', $1, true, $2, $3, $4) on conflict do nothing`, [`dunning:${event.eventId}`, JSON.stringify({ type: event.type }), this.market, now]);
 
     if (event.type === 'invoice.payment_failed') return this.onFailed(m, now);
     if (event.type === 'invoice.paid') return this.onPaid(m, event.eventId, now);
@@ -129,8 +136,10 @@ export class DunningService {
   }
 
   private async email(m: Membership, template: string, data: Record<string, string>): Promise<void> {
-    // The funder's email is resolved by the notify service from the party id; here we address by party ref.
-    await this.notify.send({ channel: 'email', to: `party:${m.funderPartyId}@members.zuz.example`, template, locale: 'en', data: { membershipId: m.id, ...data }, category: 'money' }, `${template}:${m.id}:${uuidv7()}`);
+    // The funder is reached through the party lookup; no contact, no notice.
+    const to = await this.recipient(m.funderPartyId);
+    if (!to) return;
+    await this.notify.send({ channel: to.channel, to: to.to, template, locale: 'en', data: { membershipId: m.id, ...data }, category: 'money' }, `${template}:${m.id}:${uuidv7()}`);
   }
 
   private result(m: Membership, paidInvoices: number, attempt = m.dunningAttempts): DunningResult {
