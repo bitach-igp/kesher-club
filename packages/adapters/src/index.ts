@@ -15,3 +15,4 @@ export * from './concierge/index.ts';
 export * from './workos/index.ts';
 export * from './crowded/index.ts';
 export { FederatedIdPRouter } from './federated-idp.oidc.ts';
+export * from './webauthn/index.ts';
