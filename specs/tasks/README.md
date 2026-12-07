@@ -290,7 +290,7 @@
 | [T-0907](T-0907.md) | ADM | Admin API: customer search + Customer 360 | — | 5 |
 | [T-0908](T-0908.md) | ADM | Complaints table, admin complaint + alert endpoints | REQ-CMP-002 | 5 |
 | [T-0909](T-0909.md) | CMP | Monitoring rules v1: velocity, structuring, fan-in/out | REQ-CMP-001 | 6 |
-| [T-0910](T-0910.md) | ADM | Runbooks RUN-01 to RUN-08, alert index, on-call rota (CLUB-39) | — | 9 |
+| [T-0910](T-0910.md) | ADM | Runbooks RUN-01 to RUN-08, alert index, on-call rota (CLUB-39) | — | 9 · DONE (on main: e0540808b, T-0054 #258, T-0055 #259, #448, #543; drill follow-up T-1208) |
 | [T-0911](T-0911.md) | ADM | Status endpoint and incident banner wired to the kill switches (CLUB-39) | — | 9 |
 | [T-0912](T-0912.md) | CMP | Bank-review package (CLUB-40) | — | 9 |
 | [T-0913](T-0913.md) | ADM | The console reaches each market's API | — | 9 |
@@ -603,3 +603,8 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1199](T-1199.md) | AUTH | `apply` (approve, change to staff, accept outside a transaction) re-checks removal before the role stays written; first-accept `settle` removal test (from the #532 review) | REQ-AUTH-008, REQ-INS-020 | later · built, PR pending, branch claude/t-1199-apply-recheck (security) |
 | [T-1200](T-1200.md) | FX | Tighten two T-1193 tests: after-fill same-key call counts conversion ids; contract pins quote lifetime to `quoteTtlMs` (from the #533 review) | REQ-FX-006 | later · BUILT (PR pending, branch claude/t-1200-fx-tests) |
 | [T-1201](T-1201.md) | OPS | tfsec in CI scans the Terraform modules and envs, not only `versions.tf` (after T-0093; from the #522/#525 CI runs) | — | later · SCOPED, build-ready after T-0093 (#526) |
+| [T-1204](T-1204.md) | ID | Race audit of T-1101, T-1103, T-1110, T-1137: two-connection probes of idempotency and ordering, findings table, a card per finding (after T-1101, T-1103, T-1110, T-1137; from the 12-06/07 reviews) | — | later · SCOPED, build-ready |
+| [T-1205](T-1205.md) | LED | Revoke PUBLIC EXECUTE on functions by default (`alter default privileges`), explicit grant list, db/it allowlist emptied, desktop apply (after T-0092) | REQ-LED-002 | later · SCOPED, build-ready (ledger/grants, reviewer-money) |
+| [T-1206](T-1206.md) | FX | A conversion voided after an unclear vendor answer opens an `fx_conversion_unclear` ops case (after T-1196) | REQ-FX-006, REQ-FX-007 | later · SCOPED, build-ready after T-1196 (money path) |
+| [T-1207](T-1207.md) | OPS | CI tidy-ups: migrate Dockerfile Atlas comment, drop workflow-level `security-events: write`, OIDC-subject comments stale since T-0074 (after T-0074) | — | later · SCOPED, build-ready after T-0074 (#541) |
+| [T-1208](T-1208.md) | ADM | Runbook dry-run drill against staging; every `Last tested` gets a date and a drill record (after T-0910) | — | later · SCOPED, drill needs-human |
