@@ -14,7 +14,7 @@
 // "a retry after the quote is gone fails it, and nothing stays submitted for ever": once the vendor was asked to fill
 // a conversion (an ops.fx_hedge_attempt row exists) the member quote's 30 s never voids it; only a definite vendor
 // answer on its highest attempt closes it (a fill settles it, a refusal fails it), and voidStale leaves it alone
-// (T-1235 replays it). A conversion no vendor was asked about is still voided once its quote is gone, by a retry or
+// (T-1235: the sweep replays it, a bounded cursor, and returns the reserve of a failed one stranded within 24 h). A conversion no vendor was asked about is still voided once its quote is gone, by a retry or
 // by voidStale. Close, attempt record, reserve return and settle journal all decide under the ops.transfer row lock
 // (T-1232's guards), so no key ever has both a settle journal and a returned reserve.
 import { add, applyBps, DomainError, fromWire, money, sub, toWire, uuidv7, type Currency, type Money } from '@zuz/domain';
@@ -34,6 +34,10 @@ export const FX_JOURNAL_KIND = 'fx';
 export const QUOTE_TTL_MS = 30_000;
 /** A submitted conversion this long after it was submitted has outlived its quote by a wide margin: void it. */
 export const STALE_CONVERSION_MS = QUOTE_TTL_MS + 5 * 60_000;
+/** Most hedged conversions one sweep run replays, so no run makes more vendor calls than this (T-1235). */
+export const HEDGED_REPLAYS_PER_RUN = 20;
+/** A failed conversion whose reserve is still out is repaired by the sweep for this long; after it, reconciliation owns it (T-1235). */
+export const REPAIR_WINDOW_MS = 24 * 3_600_000;
 
 /** The OpenAPI `FxQuote`. */
 export interface FxQuoteView {
@@ -147,6 +151,8 @@ const notClosable = (transferId: string, what: string): DomainError => new Domai
 
 export class FxService {
   private readonly d: Deps;
+  /** The last hedged transfer id the sweep replayed; this instance's own, restarting from the start with the process (T-1235). */
+  private hedgedCursor: string | undefined;
   constructor(d: Deps) {
     this.d = d;
   }
@@ -389,14 +395,15 @@ export class FxService {
   /**
    * The sweep (T-0520, amended by T-1233): fails every conversion still submitted STALE_CONVERSION_MS after it was submitted that the vendor
    * was never asked to fill (no ops.fx_hedge_attempt row: no convert was ever sent). A hedged conversion is left alone, so no number of
-   * unanswered hedged ones holds back a void (T-1235 replays them); the one exception is a hedged conversion whose settle journal already posted
+   * unanswered hedged ones holds back a void (T-1235 then replays them, below); the one exception is a hedged conversion whose settle journal already posted
    * (a crash before the transfer settled), which the sweep finishes as before. It makes no vendor call. A close is refused when an attempt was recorded
    * after the select. A conversion whose settle journal already posted is settled instead. Idempotent: a failed conversion is not submitted any more.
    */
-  async voidStale(now: Date, olderThanMs = STALE_CONVERSION_MS, limit = 100): Promise<Transfer[]> {
+  async voidStale(now: Date, olderThanMs = STALE_CONVERSION_MS, limit = 100, hedgedPerRun = HEDGED_REPLAYS_PER_RUN): Promise<Transfer[]> {
+    const cutoff = new Date(now.getTime() - olderThanMs);
     const r = await this.d.db.query<{ id: string }>(
       `select t.id from ops.transfer t where t.kind = 'fx' and t.state = 'submitted' and t.updated_at <= $1 and (not exists (select 1 from ops.fx_hedge_attempt a where a.transfer_id = t.id) or exists (select 1 from ledger.journal j where j.idempotency_key = t.idempotency_key || ':settle')) order by t.updated_at limit $2`,
-      [new Date(now.getTime() - olderThanMs), limit],
+      [cutoff, limit],
     );
     const out: Transfer[] = [];
     for (const row of r.rows) {
@@ -405,7 +412,75 @@ export class FxService {
       const closed = await this.close(t, 'QUOTE_EXPIRED', 'stale conversion: its quote expired', now, 0);
       if (closed) out.push(closed);
     }
+    // Hedged replay (T-1235): a bounded page after the cursor, so every hedged row is replayed within ceil(n / hedgedPerRun) runs whatever
+    // its vendor answers, and a run makes at most `hedgedPerRun` vendor calls. The cursor is this instance's: a restart costs one lap of fairness.
+    const page = await this.d.db.query<{ id: string }>(
+      `select t.id from ops.transfer t where t.kind = 'fx' and t.state = 'submitted' and t.updated_at <= $1 and exists (select 1 from ops.fx_hedge_attempt a where a.transfer_id = t.id) and ($2::uuid is null or t.id > $2::uuid) order by t.id limit $3`,
+      [cutoff, this.hedgedCursor ?? null, hedgedPerRun],
+    );
+    for (const row of page.rows) {
+      this.hedgedCursor = row.id;
+      try {
+        const t = await this.d.transfers.get(row.id);
+        if (t?.state !== 'submitted') continue;
+        const done = await this.resolve(t, now);
+        if (done) out.push(done);
+      } catch {
+        // One conversion's failure (a vendor or database error) never stops the others; it is replayed again on its next lap.
+      }
+    }
+    if (page.rows.length < hedgedPerRun) this.hedgedCursor = undefined;
+    // Repair (T-1235): a failed conversion whose reserve was never returned (a crash between `fail` and `unreserve`) within the last 24 h.
+    const stranded = await this.d.db.query<{ id: string }>(
+      `select t.id from ops.transfer t where t.kind = 'fx' and t.state = 'failed' and t.updated_at > $1
+          and exists (select 1 from ledger.journal j where j.idempotency_key = t.idempotency_key || ':reserve')
+          and not exists (select 1 from ledger.journal j where j.idempotency_key = t.idempotency_key || ':unreserve')
+          and not exists (select 1 from ledger.journal j where j.idempotency_key = t.idempotency_key || ':settle')
+        order by t.updated_at limit $2`,
+      [new Date(now.getTime() - REPAIR_WINDOW_MS), limit],
+    );
+    for (const row of stranded.rows) {
+      try {
+        const t = await this.d.transfers.get(row.id);
+        if (t?.state === 'failed') await this.unreserve(t); // guarded: refused unless failed with no settle journal
+      } catch {
+        // Refused or failed: the next run looks again.
+      }
+    }
     return out;
+  }
+
+  /**
+   * Replays the highest attempt of a hedged conversion on its own provider and key (T-1235): a fill settles it, a definite refusal of that attempt
+   * closes it (guarded, reserve returned), an outage or anything unclassified leaves it. Returns the transfer when it reached an end.
+   */
+  private async resolve(t: Transfer, now: Date): Promise<Transfer | undefined> {
+    const key = t.idempotencyKey;
+    const posted = await this.journalIdOf(settleKey(key));
+    if (posted) return this.d.transfers.apply(t.id, 'settle', now, { journalId: posted });
+    const attempt = (await this.attempts(t.id)).at(-1);
+    if (!attempt) return undefined;
+    if (!t.fromPartyId) return undefined;
+    const spent = await this.spentQuoteId(t.fromPartyId, key);
+    const held = spent ? await this.quoteById(spent) : undefined;
+    if (!held) return undefined; // no member quote carries it: nothing to price a settlement from
+    let conversion: FxConversion;
+    try {
+      conversion = await this.d.port.convert(attempt.vendorQuoteId, attempt.attempt === 1 ? key : hedgeKey(key));
+    } catch (e) {
+      if (e instanceof FxError && e.code !== 'PROVIDER_UNAVAILABLE' && e.code !== 'UNKNOWN_QUOTE') {
+        return this.close(t, e.code, `vendor rejected: ${e.message}`.slice(0, 200), now, attempt.attempt);
+      }
+      return undefined;
+    }
+    try {
+      const journal = await this.post(t.fromPartyId, held.quote, held, conversion.conversionId, conversion.rateScaled, conversion.total, t.id, key, now, attempt);
+      return await this.d.transfers.apply(t.id, 'settle', now, { journalId: journal.id });
+    } catch (e) {
+      const cur = await this.d.transfers.get(t.id);
+      if (cur?.state === 'settled') return cur; // another request settled it first
+      throw e;
+    }
   }
 
   /**
