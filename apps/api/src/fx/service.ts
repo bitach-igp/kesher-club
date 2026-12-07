@@ -189,9 +189,11 @@ export class FxService {
       try {
         t = await this.d.transfers.apply(t.id, 'submit', now);
       } catch (e) {
-        // Another retry of this key submitted it first: carry on with the transfer as it is.
+        // Another retry of this key got there first. Carry on only if it is still submitted; a settled or failed conversion answers as its replay does.
         const cur = await this.d.transfers.get(t.id);
-        if (!cur || cur.state === 'created') throw e;
+        if (cur?.state === 'settled') return this.settledView(cur);
+        if (cur?.state === 'failed') throw failedConversion(cur);
+        if (cur?.state !== 'submitted') throw e;
         t = cur;
       }
     }

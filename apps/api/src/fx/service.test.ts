@@ -693,6 +693,78 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
     expect(await metaOf('h-high')).toMatchObject({ fx_hedge_attempt: 2 });
   });
 
+  describe('a racing submit (another retry of the key got there first)', () => {
+    /** The transfer exists as `created`; the first `submit` this service makes loses the race: `winner` runs as the other request, then submit throws. */
+    const race = async (key: string, winner: (id: string) => Promise<void>) => {
+      const e = env();
+      const q = await e.svc.quote(trader, usd10, `${key}-q`, t0);
+      const transfers = app.services.transfers;
+      const t = await transfers.create({ idempotencyKey: key, kind: 'fx', fromPartyId: trader, toPartyId: trader, amount: money(1_000n, 'USD') }, t0);
+      const real = transfers.apply.bind(transfers);
+      transfers.apply = async (id, event, at2, extra) => {
+        if (event === 'submit') {
+          transfers.apply = real;
+          await real(id, 'submit', at2);
+          await winner(id);
+          throw new Error('lost the race');
+        }
+        return real(id, event, at2, extra);
+      };
+      try {
+        return { e, q, t, result: await e.svc.convert(trader, { quoteId: q.quoteId }, key, at(1_000)).then((v) => v, (err: unknown) => err) };
+      } finally {
+        transfers.apply = real;
+      }
+    };
+    const untouched = (e: ReturnType<typeof env>) => {
+      expect(e.log.a).toEqual([]);
+      expect(e.log.b).toEqual([]);
+    };
+
+    it('the other request voided it: the loser answers as a failed replay, asks no vendor, and journals nothing', async () => {
+      const { e, result } = await race('h-race-failed', async (id) => {
+        await app.services.transfers.apply(id, 'fail', at(500), { failureCode: 'UNSUPPORTED_PAIR', reason: 'vendor refused' });
+      });
+      expect(result).toMatchObject({ code: 'VALIDATION_FAILED' });
+      untouched(e);
+      expect(await journalCount('h-race-failed')).toBe(0);
+      expect(await attempts('h-race-failed')).toEqual([]);
+      expect(await state('h-race-failed')).toBe('failed');
+    });
+
+    it('the other request settled it: the loser answers the settled view and calls no vendor', async () => {
+      const s = app.services;
+      const { e, q, result } = await race('h-race-settled', async (id) => {
+        const wallet = await s.accounts.memberAccount(trader, 'wallet', 'USD');
+        const pending = await s.accounts.memberAccount(trader, 'pending', 'USD');
+        const j = await s.ledger.post({
+          idempotencyKey: settleKey('h-race-settled'),
+          kind: 'fx',
+          transferId: id,
+          effectiveAt: at(500),
+          postings: [
+            { accountId: wallet, currency: 'USD', amountMinor: 1_000n },
+            { accountId: pending, currency: 'USD', amountMinor: -1_000n },
+          ],
+          metadata: { conversionId: 'fxc_other', quoteId: 'cq-other', from: { minor: '1000', currency: 'USD' }, total: { minor: '3672', currency: 'ILS' } },
+        });
+        await s.transfers.apply(id, 'settle', at(500), { journalId: j.id });
+      });
+      expect(result).toMatchObject({ conversionId: 'fxc_other', status: 'settled' });
+      expect(q.quoteId).toBeDefined();
+      untouched(e);
+      expect(await journalCount('h-race-settled')).toBe(1);
+    });
+
+    it('the other request only submitted it: the loser carries on and settles once', async () => {
+      const { e, result } = await race('h-race-submitted', async () => {});
+      expect(result).toMatchObject({ status: 'settled' });
+      expect(e.log.a.filter((c) => c.op === 'convert')).toHaveLength(1);
+      expect(await journalCount('h-race-submitted')).toBe(1);
+      expect(await state('h-race-submitted')).toBe('settled');
+    });
+  });
+
   it('every provider down and no valid club rate: the member quote is still refused PROVIDER_UNAVAILABLE (REQ-FX-004)', async () => {
     const e = env();
     e.a.setOutage({ quote: true });
