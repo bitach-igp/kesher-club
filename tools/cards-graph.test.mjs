@@ -114,9 +114,12 @@ test('doneFromLog skips spec and scoping merges, but not code merges that merely
     'feat(wallet): slicer output is validated [T-0702]',
     'docs(setup): record first-admin and legal-draft decisions [T-0072] (#449)',
     'feat(auth): real code [T-0001] (#1)',
+    'feat(x): scope-down tokens [T-9999]',
+    'feat(x): slice/dice the rows [T-9998]',
+    'feat(x): scope: tokens [T-9997]',
   ].join('\n');
   // "scope " and "slice " are matched as whole words at the start of the description; "scoped" and "slicer" are code.
-  assert.deepEqual([...doneFromLog(log)].sort(), ['T-0001', 'T-0072', 'T-0701', 'T-0702']);
+  assert.deepEqual([...doneFromLog(log)].sort(), ['T-0001', 'T-0072', 'T-0701', 'T-0702', 'T-9997', 'T-9998', 'T-9999']);
 });
 
 test('taggedSubjects counts subjects with a trailing tag run, spec merges included', () => {

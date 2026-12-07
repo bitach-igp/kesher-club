@@ -114,7 +114,7 @@ const TAG_RUN = /((?:\s*\[T-\d{4}\])+)(?:\s*\(#\d+\))?\s*$/;
 // A merge that only writes, scopes or slices cards builds nothing: its tags must not mark the cards done.
 const SPEC_TYPE = /^spec(?:\([^)]*\))?!?:/i;
 const SPEC_DOCS = /^docs\((?:specs?|tasks|cards|plan)\)!?:/i;
-const SPEC_DESCRIPTION = /^(?:scope|slice|record the deferred scope)\b/i;
+const SPEC_DESCRIPTION = /^(?:scope|slice|record the deferred scope)\s/i;
 
 /** The cards named by the run of [T-NNNN] tags that ends a merge subject, or null. A range [T-0091..T-0098] is no tag. */
 function trailingTags(subject) {
