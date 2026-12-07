@@ -82,11 +82,14 @@ export function parseCard(text, warn = () => {}) {
     files = splitTop(filesLine.slice('Files:'.length))
       .map((e) => e.replace(/\([^)]*\)/g, '').replace(/`/g, '').trim().replace(/[.;]$/, ''))
       .filter((e) => e !== '')
-      .map((e) => {
-        if (!/\s/.test(e)) return e;
-        const flat = e.replace(/\s+/g, ' ');
-        warn(`${head[1]}: Files entry "${flat}" has whitespace; kept as written, check the card`);
-        return flat;
+      .flatMap((e) => {
+        if (!/\s/.test(e)) return [e];
+        // Prose in a Files entry: keep the path-like tokens (a "/" or a file extension), warn about the rest.
+        const tokens = e.split(/[\s,;:]+/).map((t) => t.replace(/[.;:,]+$/, '')).filter((t) => t !== '' && t.toLowerCase() !== 'and');
+        const paths = tokens.filter((t) => t.includes('/') || /\.[A-Za-z0-9]+$/.test(t));
+        const rest = tokens.filter((t) => !paths.includes(t));
+        warn(`${head[1]}: Files entry "${e.replace(/\s+/g, ' ')}" has whitespace; kept ${paths.length ? paths.join(', ') : 'nothing'}${rest.length ? `, ignored ${rest.join(' ')}` : ''}`);
+        return paths;
       });
   }
   return {
@@ -140,11 +143,15 @@ function normal(p) {
   return q.endsWith('/') ? `${q}**` : q;
 }
 
+/** Could some file match both the glob and the path (read as a file or as a directory)? Segment by segment. */
 function globVsPath(glob, path) {
-  if (globToRegExp(glob).test(path)) return true;
-  const prefix = glob.slice(0, glob.search(/[*?]/));
-  // The path read as a directory: some file under it may match the glob.
-  return prefix !== '' && (prefix.startsWith(`${path}/`) || `${path}/`.startsWith(prefix));
+  const gs = glob.split('/');
+  const ps = path.split('/');
+  for (let i = 0; ; i += 1) {
+    if (i < gs.length && gs[i] === '**') return true;
+    if (i >= gs.length || i >= ps.length) return true; // one side ended on a matching directory
+    if (!globToRegExp(gs[i]).test(ps[i])) return false;
+  }
 }
 
 export function filesOverlap(a, b) {
@@ -224,11 +231,14 @@ function cycles(cards) {
 export function analyse(cards, { log = '', inFlight = [], assumeDone = [], max = 3, warn = () => {} } = {}) {
   const known = new Set(cards.map((c) => c.id));
   const merged = doneFromLog(log);
-  const explicit = new Set(cards.filter((c) => merged.has(c.id) || DONE_STATUS.test(c.status)).map((c) => c.id));
+  // Closure starts only from cards that were really built: merged, STATUS DONE, or assumed. A RETIRED or
+  // DECIDED card was never built, so its `after` proves nothing about the cards before it.
+  const seeds = new Set(cards.filter((c) => merged.has(c.id) || /^DONE\b/.test(c.status)).map((c) => c.id));
   for (const id of assumeDone) {
-    if (known.has(id)) explicit.add(id);
+    if (known.has(id)) seeds.add(id);
     else warn(`--assume-done ${id}: no such card`);
   }
+  const explicit = new Set([...seeds, ...cards.filter((c) => DONE_STATUS.test(c.status)).map((c) => c.id)]);
 
   // A cycle fully inside done cards is history; one that touches an open card is an error.
   for (const group of cycles(cards)) {
@@ -239,7 +249,7 @@ export function analyse(cards, { log = '', inFlight = [], assumeDone = [], max =
   const byId = new Map(cards.map((c) => [c.id, c]));
   const done = new Set(explicit);
   const inferredDone = [];
-  const queue = [...explicit];
+  const queue = [...seeds];
   while (queue.length > 0) {
     for (const a of byId.get(queue.pop())?.after ?? []) {
       if (known.has(a) && !done.has(a)) {

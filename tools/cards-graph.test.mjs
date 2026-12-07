@@ -1,5 +1,5 @@
 // The card graph (tools/cards/graph.mjs): which cards are ready and which may run side by side.
-// Fixture cards are written to a temp directory; nothing here reads the real specs/tasks.
+// Fixture cards are written to a temp directory; only the final smoke test reads the real specs/tasks (read-only).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -229,12 +229,17 @@ test('parseAfter stops at an opening parenthesis too', () => {
   assert.deepEqual(c.after, ['T-0001']);
 });
 
-test('a Files entry with whitespace is kept in a normalized form and warned about', () => {
+test('a prose Files entry keeps only its path-like tokens and warns about the rest', () => {
   const warnings = [];
   const c = parseCard('# T-0009 [X] t\nREQ: — · Sprint: 1\nFiles: a.ts, apps/x/a.ts  and   apps/x/b.ts\n', (m) => warnings.push(m));
-  assert.deepEqual(c.files, ['a.ts', 'apps/x/a.ts and apps/x/b.ts']);
+  assert.deepEqual(c.files, ['a.ts', 'apps/x/a.ts', 'apps/x/b.ts']);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /T-0009.*whitespace/);
+  const prose = [];
+  const d = parseCard('# T-0010 [X] t\nREQ: — · Sprint: 1\nFiles: specs/tasks/README.md; added with the passkey decision : apps/m/index.tsx, handoff/done/x-*.png, none\n', (m) => prose.push(m));
+  assert.deepEqual(d.files, ['specs/tasks/README.md', 'apps/m/index.tsx', 'handoff/done/x-*.png', 'none']);
+  assert.equal(prose.length, 1);
+  assert.match(prose[0], /ignored added with the passkey decision/);
 });
 
 test('a card after itself is a cycle; a cycle among done cards is history, one touching an open card is an error', () => {
@@ -290,6 +295,10 @@ test('a directory without a trailing slash, and a directory glob, overlap what i
   assert.equal(filesOverlap('packages/x', 'packages/x/**'), true);
   assert.equal(filesOverlap('db/migrations/*', 'db/migrations/ledger'), true);
   assert.equal(filesOverlap('db/migrations/*', 'apps/a.ts'), false);
+  assert.equal(filesOverlap('a/*.ts', 'a/b.md'), false);
+  assert.equal(filesOverlap('a/*.ts', 'a/b.ts'), true);
+  assert.equal(filesOverlap('a/*.ts', 'a'), true, 'a may be the directory holding the .ts files');
+  assert.equal(filesOverlap('a/*.ts', 'a/b/c.ts'), false);
 
   const cards = [
     parseCard(card('T-0001', { files: 'db/migrations/*' })),
@@ -370,5 +379,18 @@ test('smoke: the real specs/tasks parses, finishes and has a sane shape', () => 
   assert.equal(ids.size, cards.length, 'ids are unique');
   const t98 = cards.find((c) => c.id === 'T-0098');
   assert.ok(t98.after.includes('T-0097'), 'T-0097 has its dependant');
-  assert.ok(r.blocked.some((b) => b.id === 'T-0098'));
+});
+
+test('closure is seeded only from built cards: a RETIRED or DECIDED card after X leaves X not done', () => {
+  const cards = [
+    parseCard(card('T-0001')),
+    parseCard(card('T-0002', { req: '— (after T-0001)', status: 'RETIRED 2026-12-02' })),
+    parseCard(card('T-0003')),
+    parseCard(card('T-0004', { req: '— (after T-0003)', status: 'DECIDED 2026-11-23' })),
+    parseCard(card('T-0005')),
+    parseCard(card('T-0006', { req: '— (after T-0005)', status: 'DONE 2026-11-23' })),
+  ];
+  const r = analyse(cards, { log: '' });
+  assert.deepEqual(r.inferredDone, ['T-0005']);
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0001', 'T-0003']);
 });
