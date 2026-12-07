@@ -35,7 +35,7 @@ jobs:
     # Fork PRs cannot mint an OIDC token for this repository's role, and until infra/terraform/envs/shared
     # is applied and its outputs are stored as repository variables there is nothing to deploy to.
     if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     outputs:
       url: ${{ steps.url.outputs.url }}
     steps:
@@ -152,7 +152,7 @@ jobs:
   contract:
     name: Schemathesis against the preview
     needs: deploy
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -182,7 +182,7 @@ jobs:
     name: ZAP baseline against the preview
     # After the contract suite, so a broken API fails there first with a clearer message.
     needs: [deploy, contract]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - name: Run the baseline scan
         # -I: warnings do not fail the scan; the next step judges by risk instead. The target is the public
@@ -211,7 +211,7 @@ jobs:
   destroy:
     name: destroy
     if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
