@@ -27,7 +27,20 @@ describe('transfer_fx_sweep_idx (TST-FX-001)', () => {
     expect(r.rows[0]?.indisvalid).toBe(true);
   });
 
-  it("is named by the plan of today's voidStale query when sequential scans are off", async () => {
+  it("is named by the plan of voidStale's query exactly as on main after T-1233 (the hedged-row clause included)", async () => {
+    await db.query('set enable_seqscan = off');
+    try {
+      const r = await db.query<Record<string, string>>(
+        `explain select t.id from ops.transfer t where t.kind = 'fx' and t.state = 'submitted' and t.updated_at <= now() - interval '330 seconds' and (not exists (select 1 from ops.fx_hedge_attempt a where a.transfer_id = t.id) or exists (select 1 from ledger.journal j where j.idempotency_key = t.idempotency_key || ':settle')) order by t.updated_at limit 100`,
+      );
+      const plan = r.rows.map((row) => Object.values(row).join(' ')).join('\n');
+      expect(plan).toContain('transfer_fx_sweep_idx');
+    } finally {
+      await db.query('reset enable_seqscan');
+    }
+  });
+
+  it("is named by the plan of the pre-T-1233 voidStale query when sequential scans are off", async () => {
     await db.query('set enable_seqscan = off');
     try {
       const r = await db.query<Record<string, string>>(
