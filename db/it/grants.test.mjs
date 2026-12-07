@@ -2,7 +2,7 @@
 // role, and nothing is granted to PUBLIC. Needs TEST_PG_URL (see harness.mjs); skipped without it.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { SKIP_REASON, connect, closeAll, lockSuite } from './harness.mjs';
+import { SKIP_REASON, connect, closeAll, lockSuite, makeAccount, insertJournal, uuidv7 } from './harness.mjs';
 
 describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () => {
   let admin;
@@ -81,7 +81,7 @@ describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () =
   });
 
   test('nothing in any schema is granted to PUBLIC (relations, sequences, schemas, types, the database)', async () => {
-    // Functions have their own test below: PostgreSQL gives PUBLIC EXECUTE on every new function, so they need an allowlist.
+    // Functions have their own tests below (T-1205): PostgreSQL gives PUBLIC EXECUTE on every new function unless revoked.
     const q = async (sql) => (await admin.query(sql)).rows.map((r) => r.what);
     const system = "('pg_catalog', 'information_schema', 'pg_toast')";
     const found = [
@@ -94,30 +94,121 @@ describe('ledger grants and PUBLIC (real Postgres)', { skip: SKIP_REASON }, () =
     assert.deepEqual(found, [], `granted to PUBLIC: ${found.join(', ')}`);
   });
 
-  // Functions: PUBLIC holds EXECUTE on any function whose ACL was never revoked (the default), and `grant execute ... to club_app`
-  // writes `=X` into proacl explicitly. Every such function must be on this allowlist, and a SECURITY DEFINER one fails always.
-  // A follow-up card should add `alter default privileges ... revoke execute on functions from public` (db/roles.sql), after which
-  // the allowlist can be emptied; changing roles.sql or a migration is out of scope for T-0092.
-  const PUBLIC_EXECUTE_ALLOWLIST = new Set([
-    'org.balance_band', // immutable SQL, reads no tables, not SECURITY DEFINER
-  ]);
+  // Functions (T-1205): PostgreSQL gives PUBLIC EXECUTE on every new function, so ledger/NNNN_revoke_public_execute.sql revokes it from the
+  // existing ones and alters the default privileges for club_migrator (also db/roles.sql) and for the migrating role (CI's superuser).
+  // The allowlist is therefore empty, and trigger functions are no longer exempt.
+  const PUBLIC_EXECUTE_ALLOWLIST = new Set([]);
+  const SYSTEM = "('pg_catalog', 'information_schema', 'pg_toast')";
 
-  test('no function is executable by PUBLIC unless allowlisted, and a SECURITY DEFINER one never is', async () => {
+  test('no function, trigger functions included, is executable by PUBLIC, and a SECURITY DEFINER one never is', async () => {
     const r = await admin.query(
-      `select n.nspname || '.' || p.proname as name, p.prosecdef, p.prorettype = 'trigger'::regtype as is_trigger
+      `select n.nspname || '.' || p.proname as name, p.prosecdef
          from pg_proc p
          join pg_namespace n on n.oid = p.pronamespace
-        where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and n.nspname not like 'pg_temp%'
+        where n.nspname not in ${SYSTEM} and n.nspname not like 'pg_temp%'
           and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
           and has_function_privilege('public', p.oid, 'EXECUTE')
         order by 1`,
     );
     const definer = r.rows.filter((f) => f.prosecdef).map((f) => f.name);
     assert.deepEqual(definer, [], `SECURITY DEFINER functions executable by PUBLIC: ${definer.join(', ')}`);
-    // A trigger function cannot be called from SQL ("trigger functions can only be called as triggers"), so PUBLIC's default
-    // EXECUTE on one grants nothing; it is not an allowlist matter. Every other function must be listed.
-    const unlisted = r.rows.filter((f) => !f.is_trigger && !PUBLIC_EXECUTE_ALLOWLIST.has(f.name)).map((f) => f.name);
-    assert.deepEqual(unlisted, [], `functions executable by PUBLIC and not on the allowlist: ${unlisted.join(', ')}`);
-    for (const name of PUBLIC_EXECUTE_ALLOWLIST) assert.ok(r.rows.some((f) => f.name === name), `${name} is allowlisted but not PUBLIC-executable any more: remove it from the allowlist`);
+    const unlisted = r.rows.filter((f) => !PUBLIC_EXECUTE_ALLOWLIST.has(f.name)).map((f) => f.name);
+    assert.deepEqual(unlisted, [], `functions executable by PUBLIC: ${unlisted.join(', ')}`);
+    // Not vacuous: the five functions of the migrations exist.
+    const names = (await admin.query(`select n.nspname || '.' || p.proname as name from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('ledger', 'ops', 'org')`)).rows.map((x) => x.name);
+    for (const f of ['ledger.assert_balanced', 'ops.workflow_marker_delete_guard', 'ops.request_link_guard', 'org.balance_band', 'org.staff_idp_link_unlink_once']) {
+      assert.ok(names.includes(f), `${f} exists`);
+    }
+  });
+
+  /** The role that ran the migrations (club_migrator in production, the applying superuser in CI): the owner of ledger.assert_balanced. */
+  async function migratingRole() {
+    return (await admin.query(`select proowner::regrole::text as r from pg_proc where oid = 'ledger.assert_balanced()'::regprocedure`)).rows[0].r;
+  }
+
+  test('pg_default_acl revokes PUBLIC EXECUTE on functions for club_migrator and for the migrating role', async () => {
+    const owner = await migratingRole();
+    for (const role of new Set(['club_migrator', owner])) {
+      const rows = (await admin.query(
+        `select a.grantee, a.privilege_type
+           from pg_default_acl d, aclexplode(d.defaclacl) a
+          where d.defaclobjtype = 'f' and d.defaclnamespace = 0 and d.defaclrole = $1::regrole`,
+        [role],
+      )).rows;
+      const entries = (await admin.query(`select count(*)::int as n from pg_default_acl where defaclobjtype = 'f' and defaclnamespace = 0 and defaclrole = $1::regrole`, [role])).rows[0].n;
+      assert.equal(entries, 1, `${role} has a global function entry in pg_default_acl`);
+      assert.deepEqual(rows.filter((x) => Number(x.grantee) === 0), [], `${role}'s function defaults grant nothing to PUBLIC: ${JSON.stringify(rows)}`);
+    }
+  });
+
+  test('a function the migrating role creates now is not executable by PUBLIC (rolled back)', async () => {
+    const owner = await migratingRole();
+    const c = await connect();
+    await c.query('begin');
+    try {
+      await c.query(`set local role ${owner}`);
+      await c.query(`create function ops.t1205_probe() returns integer language sql immutable as 'select 1'`);
+      const ok = (await c.query(`select has_function_privilege('public', 'ops.t1205_probe()', 'EXECUTE') as ok`)).rows[0].ok;
+      assert.equal(ok, false, 'PUBLIC cannot EXECUTE a new function');
+    } finally {
+      await c.query('rollback');
+    }
+  });
+
+  test('the grant list: org.balance_band(bigint) to club_app only', async () => {
+    const expected = { club_app: true, club_jit: false, club_readonly: false, public: false };
+    for (const [role, want] of Object.entries(expected)) {
+      const ok = (await admin.query(`select has_function_privilege($1, 'org.balance_band(bigint)', 'EXECUTE') as ok`, [role])).rows[0].ok;
+      assert.equal(ok, want, `${role} EXECUTE on org.balance_band(bigint)`);
+    }
+    const app = await connect('club_app');
+    assert.equal((await app.query('select org.balance_band(42000) as band')).rows[0].band, 'ok');
+  });
+
+  test('a role with USAGE on schema org but no grant is denied by the function itself (rolled back)', async () => {
+    // club_jit has no USAGE on org, so its 42501 would be the schema's; a scratch role with USAGE isolates the function's ACL.
+    const c = await connect();
+    await c.query('begin');
+    try {
+      await c.query('create role t1205_probe nologin');
+      await c.query('grant usage on schema org to t1205_probe');
+      await c.query('set local role t1205_probe');
+      await assert.rejects(c.query('select org.balance_band(42000)'), (e) => {
+        assert.equal(e.code, '42501', `${e.code} ${e.message}`);
+        assert.match(e.message, /permission denied for function balance_band/);
+        assert.doesNotMatch(e.message, /schema/);
+        return true;
+      });
+    } finally {
+      await c.query('rollback');
+    }
+  });
+
+  test('trigger functions still fire with EXECUTE revoked: an unbalanced journal is refused as club_app', async () => {
+    const app = await connect('club_app');
+    await app.query('begin');
+    const account = await makeAccount(app);
+    await insertJournal(app, { key: `t1205-unbalanced-${uuidv7()}`, postings: [[account, 100n]] });
+    await assert.rejects(app.query('commit'), (e) => {
+      assert.notEqual(e.code, '42501', `the trigger ran, not a privilege check: ${e.message}`);
+      assert.match(e.message, /UNBALANCED journal/);
+      return true;
+    });
+  });
+
+  test('trigger functions still fire with EXECUTE revoked: a write-once workflow marker delete is refused as club_app', async () => {
+    const app = await connect('club_app');
+    await app.query('begin');
+    try {
+      const subject = uuidv7();
+      await app.query(`insert into ops.workflow_marker (kind, subject_id, value) values ('t1205_write_once', $1, 'x')`, [subject]);
+      await assert.rejects(app.query(`delete from ops.workflow_marker where kind = 't1205_write_once' and subject_id = $1`, [subject]), (e) => {
+        assert.notEqual(e.code, '42501', `the guard ran, not a privilege check: ${e.message}`);
+        assert.match(e.message, /only a failed-owner marker may be deleted/);
+        return true;
+      });
+    } finally {
+      await app.query('rollback');
+    }
   });
 });

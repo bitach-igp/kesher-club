@@ -1,4 +1,4 @@
-h1:iM1L2jOsfDCIc3bbtnRJsEOT1rx2XUO2HUCp+8WGasM=
+h1:Ay5ym1QzL91EY/hpWanNS3Hext7QvuK+zbzRtbvqLBM=
 0001_init.sql h1:ZrrdW7mXkbbIJynu5sFLd2v9tyEB7eNKAr5IFKdeREU=
 0002_ops_cases.sql h1:bRigLmpekJbcbckrtq4u+CpvpxE74ykwBAn5BYDGWXA=
 0003_transfers.sql h1:bJpjeMI+oWyJCk+436SDn0P19BEr8y5kUFEbdFsYWiU=
@@ -41,3 +41,4 @@ h1:iM1L2jOsfDCIc3bbtnRJsEOT1rx2XUO2HUCp+8WGasM=
 0040_fx_rate_provider.sql h1:Lgv+nOAYSzYgJ643Lm/ij4lJ1aHYmGHHa5N21ekyuUw=
 0041_fx_hedge_attempt.sql h1:XHqCSestUFOtsqdjFwZIG8Yk40GlSJeUvuO9Xo0/C4Y=
 0042_transfer_fx_sweep_index.sql h1:a/osHUJjXZmklg954JgB8uFoF3aXJoZIYIqaZMbm2n0=
+0043_revoke_public_execute.sql h1:Y1t0w9RmKtzoCzG2tSphkDgHObNcM/LUxnpwsRlGpqw=
