@@ -558,7 +558,9 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
     expect(await unreserved('h-down')).toBe(0);
     const logged = [e.log.a.length, e.log.b.length];
     expect((await e.svc.voidStale(at(STALE_CONVERSION_MS + 60_000))).map((t) => t.idempotencyKey)).not.toContain('h-down');
-    expect([e.log.a.length, e.log.b.length]).toEqual(logged);
+    // T-1235: the sweep replays the hedged row once on its own provider (A is down: it answers nothing) and never asks B.
+    expect([e.log.a.length, e.log.b.length]).toEqual([logged[0]! + 1, logged[1]]);
+    expect(await state('h-down')).toBe('submitted');
     expect(await unreserved('h-down')).toBe(0);
     // A answers again: the retry replays attempt 1 on A and gets the fill made at t0.
     e.hooks.beforeConvert = undefined;
@@ -1342,7 +1344,7 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
       expect(await journalCount('h33-sg')).toBe(0);
     });
 
-    it('the sweep skips hedged rows on its own database: with limit 2, three hedged conversions older than an unhedged one hold no slot; it voids the unhedged one and makes no vendor call', async () => {
+    it('the sweep takes no void slot for hedged rows on its own database: with limit 2, three hedged conversions older than an unhedged one hold none; it voids the unhedged one and replays each hedged one once (T-1235)', async () => {
       const f = await freshFx();
       try {
         const keys = ['sw-h1', 'sw-h2', 'sw-h3'];
@@ -1351,7 +1353,6 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
           const q = await f.svc.quote(f.member, usd10, `${k}-q`, f.t0);
           await expect(f.svc.convert(f.member, { quoteId: q.quoteId }, k, f.t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
         }
-        f.port.convertDown = false;
         f.port.quoteDown = true;
         const qu = await f.svc.quote(f.member, usd10, 'sw-u-q', f.t0);
         await expect(f.svc.convert(f.member, { quoteId: qu.quoteId }, 'sw-u', new Date(f.t0.getTime() + 1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
@@ -1359,13 +1360,202 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
         const callsBefore = f.port.calls;
         const swept = await f.svc.voidStale(new Date(f.t0.getTime() + STALE_CONVERSION_MS + 5_000), STALE_CONVERSION_MS, 2);
         expect(swept.map((t) => t.idempotencyKey)).toEqual(['sw-u']);
-        expect(f.port.calls).toBe(callsBefore);
+        expect(f.port.calls).toBe(callsBefore + 3); // the provider is still down: one replay each, none for the void
         for (const k of keys) expect((await f.services.transfers.byKey(k))!.state).toBe('submitted');
         const n = async (suffix: string) => (await f.db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = any($1::text[])`, [keys.map((k) => `${k}${suffix}`)])).rows[0]!.n;
         expect([await n(':reserve'), await n(':unreserve')]).toEqual([3, 0]);
       } finally {
         await f.db.close();
       }
+    }, 30_000);
+
+    describe('T-1235: the sweep replays hedged conversions and returns stranded reserves (TST-FX-001, TST-FX-006)', () => {
+      type Fresh = Awaited<ReturnType<typeof freshFx>>;
+      const HOUR = 3_600_000;
+      /** Scripts the port per conversion key (the vendor's answer) and logs the keys converted; a key with no script goes to the simulator. */
+      const script = (f: Fresh) => {
+        const orig = f.port.convert;
+        const modes = new Map<string, 'down' | 'lose' | 'expired' | 'refuse'>();
+        const converted: string[] = [];
+        f.port.convert = async (quoteId: string, key: string) => {
+          converted.push(key);
+          const m = modes.get(key);
+          if (m === 'down') throw new FxError('PROVIDER_UNAVAILABLE', 'scripted outage');
+          if (m === 'expired') throw new FxError('QUOTE_EXPIRED', 'scripted expiry');
+          if (m === 'refuse') throw new FxError('VALIDATION_FAILED', 'scripted refusal');
+          const r = await orig(quoteId, key);
+          if (m === 'lose') throw new FxError('PROVIDER_UNAVAILABLE', 'the answer was lost after the fill');
+          return r;
+        };
+        return { modes, converted };
+      };
+      const stale = (f: Fresh, extraMs = 5_000) => new Date(f.t0.getTime() + STALE_CONVERSION_MS + extraMs);
+      /** A conversion the vendor was asked to fill (attempt 1 recorded) whose answer never came back. */
+      const attempt = async (f: Fresh, key: string, outcome: 'down' | 'lose', sc: ReturnType<typeof script>) => {
+        sc.modes.set(key, outcome);
+        const q = await f.svc.quote(f.member, usd10, `${key}-q`, f.t0);
+        await expect(f.svc.convert(f.member, { quoteId: q.quoteId }, key, f.t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+        return q;
+      };
+      const ilsAvailable = async (f: Fresh) => (await f.services.accounts.purses(f.member)).find((p) => p.currency === 'ILS')?.available.minor ?? 0n;
+      const jcount = async (f: Fresh, key: string) => (await f.db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [key])).rows[0]!.n;
+      const stateOf = async (f: Fresh, key: string) => (await f.services.transfers.byKey(key))!.state;
+      const usdAvailable = async (f: Fresh) => (await f.services.accounts.purses(f.member)).find((p) => p.currency === 'USD')!.available.minor;
+      const pendingUsd = async (f: Fresh) => BigInt((await f.db.query<{ b: string }>(`select coalesce(sum(p.amount_minor), 0)::text as b from ledger.posting p join ledger.account a on a.id = p.account_id where a.owner_party_id = $1 and a.type = 'pending' and a.currency = 'USD'`, [f.member])).rows[0]!.b);
+      /** The crash between `fail` and `unreserve`: the vendor refuses, the conversion fails, and the reserve return dies once. */
+      const strand = async (f: Fresh, sc: ReturnType<typeof script>, key: string) => {
+        const svc = internals(f.svc);
+        const real = svc.unreserve.bind(f.svc);
+        let boom = true;
+        svc.unreserve = async (t) => {
+          if (boom) {
+            boom = false;
+            throw new Error('db down between fail and unreserve');
+          }
+          return real(t);
+        };
+        sc.modes.set(key, 'refuse');
+        const q = await f.svc.quote(f.member, usd10, `${key}-q`, f.t0);
+        await expect(f.svc.convert(f.member, { quoteId: q.quoteId }, key, f.t0)).rejects.toThrow('db down between fail and unreserve');
+        expect(await stateOf(f, key)).toBe('failed');
+        expect(await jcount(f, reserveKey(key))).toBe(1);
+        expect(await jcount(f, `${key}:unreserve`)).toBe(0);
+      };
+
+      it('hedged, three outcomes: a fill settles, a QUOTE_EXPIRED closes and returns the reserve, an outage stays submitted and is replayed again', async () => {
+        const f = await freshFx();
+        try {
+          const sc = script(f);
+          const before = await usdAvailable(f);
+          const ilsBefore = await ilsAvailable(f);
+          const fillQuote = await attempt(f, 'sw5-fill', 'lose', sc);
+          await attempt(f, 'sw5-exp', 'down', sc);
+          await attempt(f, 'sw5-down', 'down', sc);
+          expect(await usdAvailable(f)).toBe(before - 3_000n);
+          sc.modes.delete('sw5-fill');
+          sc.modes.set('sw5-exp', 'expired');
+          sc.converted.length = 0;
+          const swept = await f.svc.voidStale(stale(f));
+          expect(swept.map((t) => [t.idempotencyKey, t.state]).sort()).toEqual([
+            ['sw5-exp', 'failed'],
+            ['sw5-fill', 'settled'],
+          ]);
+          expect(swept.filter((t) => t.state === 'failed').map((t) => t.idempotencyKey)).toEqual(['sw5-exp']);
+          expect(sc.converted.slice().sort()).toEqual(['sw5-down', 'sw5-exp', 'sw5-fill']);
+          expect(await jcount(f, settleKey('sw5-fill'))).toBe(1);
+          expect(await jcount(f, 'sw5-fill:unreserve')).toBe(0);
+          expect(await stateOf(f, 'sw5-exp')).toBe('failed');
+          expect(await jcount(f, 'sw5-exp:unreserve')).toBe(1);
+          expect(await jcount(f, settleKey('sw5-exp'))).toBe(0);
+          expect(await stateOf(f, 'sw5-down')).toBe('submitted');
+          expect([await jcount(f, reserveKey('sw5-down')), await jcount(f, 'sw5-down:unreserve'), await jcount(f, settleKey('sw5-down'))]).toEqual([1, 0, 0]);
+          // The expired one's reserve is back, the fill spent its own, the outage is still held.
+          expect(await usdAvailable(f)).toBe(before - 2_000n);
+          expect(await pendingUsd(f)).toBe(-1_000n);
+          // The fill credits the member the quoted total (the member's price), not the vendor's.
+          expect(await ilsAvailable(f)).toBe(ilsBefore + BigInt(fillQuote.total.minor));
+          // A second run replays only the outage again; nothing else moves.
+          sc.converted.length = 0;
+          expect(await f.svc.voidStale(stale(f, 10_000))).toEqual([]);
+          expect(sc.converted).toEqual(['sw5-down']);
+          expect(await stateOf(f, 'sw5-down')).toBe('submitted');
+          expect(await jcount(f, settleKey('sw5-fill'))).toBe(1);
+          expect(await jcount(f, 'sw5-exp:unreserve')).toBe(1);
+        } finally {
+          await f.db.close();
+        }
+      }, 30_000);
+
+      it('not starvable: limit 2 and hedgedPerRun 2, five unanswered hedged conversions older than an unhedged one: run 1 voids the unhedged one, runs 1-3 replay all five once, no run makes more than 2 vendor calls', async () => {
+        const f = await freshFx();
+        try {
+          const sc = script(f);
+          const keys = ['sw5-s1', 'sw5-s2', 'sw5-s3', 'sw5-s4', 'sw5-s5'];
+          for (const k of keys) await attempt(f, k, 'down', sc);
+          const qu = await f.svc.quote(f.member, usd10, 'sw5-su-q', f.t0);
+          f.port.quoteDown = true;
+          await expect(f.svc.convert(f.member, { quoteId: qu.quoteId }, 'sw5-su', new Date(f.t0.getTime() + 1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+          f.port.quoteDown = false;
+          sc.converted.length = 0;
+          const runs: string[][] = [];
+          const voided: string[][] = [];
+          for (let i = 0; i < 3; i++) {
+            const before = f.port.calls;
+            const swept = await f.svc.voidStale(stale(f, 5_000 + i * 1_000), STALE_CONVERSION_MS, 2, 2);
+            voided.push(swept.map((t) => t.idempotencyKey));
+            runs.push(sc.converted.splice(0));
+            expect(f.port.calls - before).toBeLessThanOrEqual(2);
+          }
+          expect(voided).toEqual([['sw5-su'], [], []]);
+          expect(runs.every((r) => r.length <= 2)).toBe(true);
+          expect(runs.flat().sort()).toEqual(keys);
+          for (const k of keys) expect(await stateOf(f, k)).toBe('submitted');
+          expect(await stateOf(f, 'sw5-su')).toBe('failed');
+        } finally {
+          await f.db.close();
+        }
+      }, 30_000);
+
+      it('repair: a failed conversion stranded between fail and unreserve gets its reserve back once inside 24 h; a second run does nothing', async () => {
+        const f = await freshFx();
+        try {
+          const sc = script(f);
+          const before = await usdAvailable(f);
+          await strand(f, sc, 'sw5-r1');
+          expect(await usdAvailable(f)).toBe(before - 1_000n);
+          const calls = f.port.calls;
+          await f.svc.voidStale(new Date(f.t0.getTime() + HOUR));
+          expect(await jcount(f, 'sw5-r1:unreserve')).toBe(1);
+          expect(await usdAvailable(f)).toBe(before);
+          expect(await pendingUsd(f)).toBe(0n);
+          expect(f.port.calls).toBe(calls);
+          await f.svc.voidStale(new Date(f.t0.getTime() + 2 * HOUR));
+          expect(await jcount(f, 'sw5-r1:unreserve')).toBe(1);
+          expect(await usdAvailable(f)).toBe(before);
+        } finally {
+          await f.db.close();
+        }
+      }, 30_000);
+
+      it('repair: one failed longer ago than 24 h is left alone (reconciliation owns it)', async () => {
+        const f = await freshFx();
+        try {
+          const sc = script(f);
+          const before = await usdAvailable(f);
+          await strand(f, sc, 'sw5-r2');
+          await f.svc.voidStale(new Date(f.t0.getTime() + 25 * HOUR));
+          expect(await jcount(f, 'sw5-r2:unreserve')).toBe(0);
+          expect(await usdAvailable(f)).toBe(before - 1_000n);
+        } finally {
+          await f.db.close();
+        }
+      }, 30_000);
+
+      it('repair: a failed conversion with a settle journal is never touched (no reversal)', async () => {
+        const f = await freshFx();
+        try {
+          const sc = script(f);
+          await attempt(f, 'sw5-r3', 'down', sc);
+          const t = (await f.services.transfers.byKey('sw5-r3'))!;
+          await f.services.ledger.post({
+            idempotencyKey: settleKey('sw5-r3'),
+            kind: 'fx',
+            transferId: t.id,
+            effectiveAt: f.t0,
+            postings: [
+              { accountId: await f.services.accounts.memberAccount(f.member, 'wallet', 'USD'), currency: 'USD', amountMinor: 1n },
+              { accountId: await f.services.accounts.systemAccount('partner_settlement', 'USD'), currency: 'USD', amountMinor: -1n },
+            ],
+            metadata: {},
+          });
+          await f.services.transfers.apply(t.id, 'fail', f.t0, { failureCode: 'QUOTE_EXPIRED', reason: 'test' });
+          await f.svc.voidStale(new Date(f.t0.getTime() + HOUR));
+          expect(await jcount(f, 'sw5-r3:unreserve')).toBe(0);
+          expect(await stateOf(f, 'sw5-r3')).toBe('failed');
+        } finally {
+          await f.db.close();
+        }
+      }, 30_000);
     });
   });
 
