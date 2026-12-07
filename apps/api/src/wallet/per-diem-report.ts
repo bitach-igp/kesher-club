@@ -48,6 +48,7 @@ export interface PerDiemReport {
   truncated?: true;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 export class PerDiemReportService {
@@ -70,6 +71,7 @@ export class PerDiemReportService {
     const from = new Date(Date.UTC(year, index, 1));
     const to = new Date(Date.UTC(year, index + 1, 1));
 
+    if (typeof enrolmentId !== 'string' || !UUID.test(enrolmentId)) throw notFound();
     const e = (await db.query<{ member_party_id: string | null; funder_party_id: string | null; status: string }>('select member_party_id, funder_party_id, status from org.member where id = $1', [enrolmentId])).rows[0];
     const isMember = !!e && e.member_party_id === partyId;
     const isFunder = !!e && !isMember && e.funder_party_id === partyId;
@@ -80,12 +82,13 @@ export class PerDiemReportService {
     try {
       return await this.read(port, accountRef, month, from, to, isMember);
     } catch (err) {
-      throw mapPortError(err);
+      throw err instanceof DomainError ? err : mapPortError(err);
     }
   }
 
   private async read(port: MemberAccountPort, accountRef: string, month: string, from: Date, to: Date, withMemo: boolean): Promise<PerDiemReport> {
     const view = await port.account(accountRef);
+    if (!isUsd(view.balance) || !isUsd(view.available)) throw unusable();
     const lo = from.getTime();
     const hi = to.getTime();
     let inMinor = 0n;
@@ -95,6 +98,7 @@ export class PerDiemReportService {
     for await (const t of port.transactions({ accountRef, from: from.toISOString(), to: to.toISOString() })) {
       const at = Date.parse(t.postedAt);
       if (Number.isNaN(at) || at < lo || at >= hi) continue; // never trust the vendor with the month's edges
+      if (!isUsd(t.amount)) throw unusable(); // totals are USD: a row of any other currency is never summed into them
       if (t.kind === 'credit') inMinor += t.amount.minor;
       else outMinor += t.amount.minor;
       count += 1;
@@ -113,11 +117,13 @@ export class PerDiemReportService {
   }
 }
 
+const isUsd = (m: Money | undefined): boolean => !!m && (m.currency as string) === 'USD' && typeof m.minor === 'bigint';
+const unusable = (): DomainError => new DomainError('PROVIDER_UNAVAILABLE', 'Per-diem accounts are unavailable right now. Please try again later.');
 const notFound = (): DomainError => new DomainError('NOT_FOUND', 'Per-diem account not found');
 
 /** The mapping recorded in `member-account.ts` (T-1159); fixed text, never the vendor's words. */
 function mapPortError(e: unknown): unknown {
   if (!(e instanceof MemberAccountError)) return e;
   if (e.code === 'UNKNOWN_ACCOUNT') return notFound();
-  return new DomainError('PROVIDER_UNAVAILABLE', 'Per-diem accounts are unavailable right now. Please try again later.');
+  return unusable();
 }

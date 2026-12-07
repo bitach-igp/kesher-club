@@ -250,4 +250,44 @@ describe('PerDiemReportService (T-1226)', () => {
     const e = await code(s2.monthly(w.member, w.enrolmentId, '2026-11'));
     expect([e.code, e.message]).toEqual(['NOT_FOUND', 'Per-diem account not found']);
   });
+
+  it('staff of another institution (a party with no link to the enrolment) is refused with NOT_FOUND and no vendor call', async () => {
+    const w = await world();
+    await fill(w);
+    const other = await world(); // another institution, its own enrolment
+    const staff = uuidv7(NOW);
+    await db.query(`insert into org.staff (party_id, institution_id, role) values ($2, (select institution_id from org.member where id = $1), 'admin')`, [other.enrolmentId, staff]);
+    const e = await code(w.service.monthly(staff, w.enrolmentId, '2026-11'));
+    expect([e.code, e.message]).toEqual(['NOT_FOUND', 'Per-diem account not found']);
+    expect(w.sim.calls).toBe(0);
+  });
+
+  it('an enrolment id that is not a uuid is the same NOT_FOUND, not a database error', async () => {
+    const w = await world();
+    for (const bad of ['', 'abc', "x'; drop table org.member;--", '123e4567-e89b-12d3-a456-42661417400']) {
+      const e = await code(w.service.monthly(w.member, bad, '2026-11'));
+      expect([bad, e.code, e.message]).toEqual([bad, 'NOT_FOUND', 'Per-diem account not found']);
+    }
+    expect(w.sim.calls).toBe(0);
+  });
+
+  it('a row or a balance that is not USD fails closed as PROVIDER_UNAVAILABLE, never summed as dollars', async () => {
+    const w = await world();
+    const at = new Date('2026-11-05T00:00:00Z').toISOString();
+    const row = (currency: string): MemberAccountTransaction => ({ transactionRef: 'tx_x', kind: 'credit', amount: { minor: 100n, currency } as never, postedAt: at, memo: 'm' });
+    const view = (cur: string): MemberAccountView => ({ status: 'open', balance: { minor: 1n, currency: cur } as never, hold: usd(0), available: { minor: 1n, currency: cur } as never });
+    const stub = (rows: MemberAccountTransaction[], v: MemberAccountView) => {
+      const sim = new SpySim();
+      sim.account = async () => v;
+      sim.transactions = async function* () {
+        yield* rows;
+      };
+      return new PerDiemReportService({ db, flags: new StaticFlags(undefined, { 'wallet.perDiem': true }), port: sim, provider: PROVIDER, now: () => NOW });
+    };
+    const mixed = stub([row('USD'), row('ILS')], view('USD'));
+    expect((await code(mixed.monthly(w.member, w.enrolmentId, '2026-11'))).code).toBe('PROVIDER_UNAVAILABLE');
+    const badBalance = stub([row('USD')], view('ILS'));
+    expect((await code(badBalance.monthly(w.member, w.enrolmentId, '2026-11'))).code).toBe('PROVIDER_UNAVAILABLE');
+    expect((await stub([row('USD')], view('USD')).monthly(w.member, w.enrolmentId, '2026-11')).totals.count).toBe(1);
+  });
 });
