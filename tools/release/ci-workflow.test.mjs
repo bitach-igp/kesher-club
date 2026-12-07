@@ -5,6 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCHEMA_ORDER } from '../../db/migrate.mjs';
@@ -242,4 +244,83 @@ test('every ci.yml job declares contents: read and nothing more, so none inherit
   assert.ok(pg, 'ci.yml has a job `postgres`');
   assert.deepEqual(permissionsOf(pg), { contents: 'read' }, 'the postgres job');
   for (const [id, jobLines] of Object.entries(ciJobs)) assert.deepEqual(permissionsOf(jobLines), { contents: 'read' }, `ci.yml job ${id}`);
+});
+
+// T-0092: the real-Postgres suites run in the `postgres` job, and a run that executed nothing (or skipped everything) fails it.
+const stepNamed = (re) => pgSteps.find((s) => re.test(s.name));
+
+test('the postgres job sets throwaway passwords on the service roles and exports one login URL per role', () => {
+  const step = stepNamed(/service roles/i);
+  assert.ok(step, 'a "Service roles" step');
+  assert.match(step.run, /psql "\$TEST_PG_URL" -v ON_ERROR_STOP=1/);
+  for (const role of ['club_app', 'club_jit', 'club_readonly']) assert.match(step.run, new RegExp(`alter role ${role} password '[\\w-]+'`), role);
+  assert.match(step.run, /grant connect on database club to club_app, club_jit, club_readonly/, 'roles.sql leaves CONNECT to the deployer');
+  assert.doesNotMatch(step.text, /secrets\./, 'a CI-only literal, never a secret');
+  const urls = { club_app: pgEnv.TEST_PG_URL_APP, club_jit: pgEnv.TEST_PG_URL_JIT, club_readonly: pgEnv.TEST_PG_URL_READONLY };
+  for (const [role, url] of Object.entries(urls)) assert.match(url ?? '', new RegExp(`^postgres://${role}:[\\w-]+@(localhost|127\\.0\\.0\\.1):5432/club\\?sslmode=disable$`), `${role} URL`);
+  assert.equal(pgEnv.TEST_PG_JIT_URL, pgEnv.TEST_PG_URL_JIT, 'jit.pg.test.ts reads TEST_PG_JIT_URL');
+  const password = (u) => /:\/\/[^:]+:([^@]+)@/.exec(u)[1];
+  for (const u of Object.values(urls)) assert.match(step.run, new RegExp(`password '${password(u)}'`), 'the URL password is the one the step sets');
+});
+
+test('after the second migrate the job installs, runs `pnpm db:it` with DB_IT_REQUIRED, then the *.pg.test.ts suites with TEST_PG_URL set', () => {
+  const second = pgSteps.map((s, i) => ({ s, i })).filter(({ s }) => /node db\/migrate\.mjs --url /.test(s.run))[1].i;
+  const roles = pgSteps.indexOf(stepNamed(/service roles/i));
+  const install = pgSteps.findIndex((s, i) => i > second && /^pnpm install --frozen-lockfile$/.test(s.run.trim()));
+  const dbIt = pgSteps.findIndex((s) => /\bpnpm db:it\b/.test(s.run));
+  const vitest = pgSteps.findIndex((s) => /vitest run \.pg\.test\.ts/.test(s.run));
+  assert.ok(roles > second && install > roles, 'roles, then install, after the second apply');
+  assert.ok(dbIt > install && vitest > dbIt, 'install, db:it, then vitest');
+  assert.match(pgSteps[dbIt].text, /DB_IT_REQUIRED:\s*'?1'?/, 'a missing TEST_PG_URL fails db/it instead of skipping it');
+  assert.match(pgSteps[dbIt].run, /set -o pipefail/);
+  assert.match(pgSteps[dbIt].run, /\| tee db-it\.log/);
+  assert.match(pgSteps[vitest].run, /--reporter=json/);
+  assert.match(pgSteps[vitest].run, /pnpm --filter @zuz\/api exec vitest run/);
+  assert.equal(pgSteps[vitest].text.includes('TEST_PG_URL:'), false, 'TEST_PG_URL comes from the job env, not a per-step copy');
+  assert.match(pgEnv.TEST_PG_URL, /^postgres:\/\//);
+  assert.ok(pgSteps.some((s) => /^pnpm\/action-setup@v4$/.test(s.name)), 'pnpm is set up before the install');
+});
+
+/** Runs a step's script in `dir` the way GitHub runs `bash -e`, with the given environment; returns { status, out }. */
+function runStep(step, dir, env = {}) {
+  const r = spawnSync('bash', ['-e', '-c', step.run], { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8' });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+test('the db/it guard fails on a log with no passing test, a skip, a failure or fewer than three real-Postgres suites', () => {
+  const guard = stepNamed(/db\/it ran and skipped nothing/);
+  assert.ok(guard, 'a guard step after the db/it run');
+  const suites = ['grants', 'constraints', 'races'].map((n) => `# Subtest: ${n} (real Postgres)`).join('\n');
+  const log = (summary, extra = suites) => `${extra}\n1..3\n# tests 36\n# suites 4\n# pass ${summary.pass}\n# fail ${summary.fail ?? 0}\n# cancelled 0\n# skipped ${summary.skipped ?? 0}\n# todo 0\n`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-guard-'));
+  try {
+    const verdict = (text) => { fs.writeFileSync(path.join(dir, 'db-it.log'), text); return runStep(guard, dir).status; };
+    assert.equal(verdict(log({ pass: 36 })), 0, 'a full run passes');
+    assert.notEqual(verdict(log({ pass: 0 })), 0, 'zero passing tests');
+    assert.notEqual(verdict(log({ pass: 30, skipped: 6 })), 0, 'skipped tests');
+    assert.notEqual(verdict(log({ pass: 30, fail: 1 })), 0, 'a failure');
+    assert.notEqual(verdict(log({ pass: 3 }, '# Subtest: only the parser tests')), 0, 'the real-Postgres suites did not run');
+    assert.notEqual(verdict(''), 0, 'an empty log');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the *.pg.test.ts guard fails when vitest ran nothing, skipped a suite, or missed a file', () => {
+  const guard = stepNamed(/\*\.pg\.test\.ts suites ran and none was skipped/);
+  assert.ok(guard, 'a guard step after the vitest run');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-guard-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'apps/api/src/a'), { recursive: true });
+    for (const f of ['a/one.pg.test.ts', 'two.pg.test.ts', 'pg.test.ts']) fs.writeFileSync(path.join(dir, 'apps/api/src', f), '');
+    const report = (over = {}, files = ['/x/one.pg.test.ts', '/x/two.pg.test.ts']) => ({ numTotalTests: 6, numPassedTests: 6, numPendingTests: 0, numTodoTests: 0, numFailedTests: 0, testResults: files.map((name) => ({ name })), ...over });
+    const verdict = (r) => { fs.writeFileSync(path.join(dir, 'vitest-pg.json'), JSON.stringify(r)); return runStep(guard, dir, { GITHUB_WORKSPACE: dir }).status; };
+    assert.equal(verdict(report()), 0, 'every *.pg.test.ts ran and passed (src/pg.test.ts is not one of them)');
+    assert.notEqual(verdict(report({ numTotalTests: 0, numPassedTests: 0 }, [])), 0, 'no test ran');
+    assert.notEqual(verdict(report({ numPassedTests: 4, numPendingTests: 2 })), 0, 'a suite was skipped');
+    assert.notEqual(verdict(report({ numPassedTests: 5, numFailedTests: 1 })), 0, 'a failure');
+    assert.notEqual(verdict(report({}, ['/x/one.pg.test.ts'])), 0, 'a file did not run');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
