@@ -6,6 +6,8 @@ import { applyRate, FxError, type FxPort } from './fx.ts';
 export interface FxContractOptions {
   /** Moves the port's clock past the quote lock (simulator) or waits (sandbox). */
   expireQuotes: (port: FxPort) => Promise<void>;
+  /** The port's current instant (a vendor quote has no createdAt); lets the expiry case pin `quoteTtlMs`. */
+  now?: (port: FxPort) => Date;
   outageAmountMinor?: bigint;
 }
 
@@ -66,7 +68,11 @@ export function fxContract(name: string, make: () => FxPort, opts: FxContractOpt
 
     it('expiry is per quote: a quote taken after the lifetime passed is live again (TST-FX-006)', async () => {
       const port = make();
+      const startedAt = opts.now?.(port);
       const old = await port.quote({ from: money(5_000n, 'USD'), to: 'ILS', markupBps: 0n });
+      if (port.quoteTtlMs !== undefined && startedAt !== undefined) {
+        expect(Date.parse(old.expiresAt) - startedAt.getTime()).toBe(port.quoteTtlMs);
+      }
       await opts.expireQuotes(port);
       const fresh = await port.quote({ from: money(5_000n, 'USD'), to: 'ILS', markupBps: 0n });
       await expect(port.convert(old.quoteId, 'conv-e1')).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
