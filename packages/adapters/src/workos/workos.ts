@@ -160,6 +160,7 @@ const DSYNC_OP: Record<WorkOsDsyncEvent['event'], ScimOp> = { 'dsync.user.create
 const PORT_OPS: ReadonlySet<string> = new Set<ScimOp>(['create', 'update', 'deactivate']);
 const DEFAULT_STATE_TTL_MS = 10 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const DEADLINE_MESSAGE = 'WorkOS directory read exceeded its total deadline';
 const DEFAULT_DIRECTORY_DEADLINE_MS = 60_000;
 /** How far an injected clock may sit from the wall clock when `requireRealClock` is set (the webhook tolerance). */
 export const REAL_CLOCK_TOLERANCE_MS = 5 * 60_000;
@@ -347,13 +348,14 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
   private async bounded<T>(run: (signal: AbortSignal) => Promise<T>, deadline?: number): Promise<T> {
     // A `deadline` (epoch ms) caps this request at what is left of a multi-request read; none left fails the read before the call.
     const budget = deadline === undefined ? this.timeoutMs : Math.min(this.timeoutMs, deadline - Date.now());
-    if (budget <= 0) throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS directory read exceeded its total deadline');
+    if (budget <= 0) throw new OrgIdPError('PROVIDER_UNAVAILABLE', DEADLINE_MESSAGE);
+    const capped = deadline !== undefined && deadline - Date.now() < this.timeoutMs;
     const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         ac.abort();
-        reject(new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS timed out'));
+        reject(new OrgIdPError('PROVIDER_UNAVAILABLE', capped ? DEADLINE_MESSAGE : 'WorkOS timed out'));
       }, budget);
     });
     try {
@@ -367,7 +369,8 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
     if (!res.ok) throw new OrgIdPError('PROVIDER_UNAVAILABLE', `WorkOS returned ${res.status}`);
     try {
       return await this.bounded(() => res.json(), deadline);
-    } catch {
+    } catch (e) {
+      if (e instanceof OrgIdPError) throw e; // a timeout or the total deadline keeps its own message
       throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'WorkOS returned a non-JSON body');
     }
   }

@@ -352,9 +352,9 @@ describe('listDirectory fails closed (T-1116, TST-AUTH-008 3 and 4)', () => {
   });
 
   it('T-1134: a slow but never-failing chain of pages is cut off by the total deadline, not read to the page bound; nothing is returned', async () => {
-    // Each page answers inside the per-request budget (15 ms) but takes 12 ms: 100 pages would run ~1.2 s; the 60 ms total deadline stops it early.
-    const slow = reading(async (n) => { await new Promise((r) => setTimeout(r, 12)); return ok([user(n)], `c${n}`); }, { requestTimeoutMs: 15, directoryDeadlineMs: 60 });
-    await expect(slow.adapter.listDirectory(ORG)).rejects.toMatchObject(unavailable);
+    // Each page takes 12 ms against a 1000 ms per-request budget, so only the 60 ms TOTAL deadline can trip; 100 pages would run ~1.2 s.
+    const slow = reading(async (n) => { await new Promise((r) => setTimeout(r, 12)); return ok([user(n)], `c${n}`); }, { requestTimeoutMs: 1000, directoryDeadlineMs: 60 });
+    await expect(slow.adapter.listDirectory(ORG)).rejects.toMatchObject({ ...unavailable, message: expect.stringContaining('total deadline') });
     expect(slow.calls.length).toBeGreaterThan(1);
     expect(slow.calls.length).toBeLessThan(MAX_DIRECTORY_PAGES);
     // the deadline is not consumed by a later call: a fresh read gets a fresh budget
