@@ -274,18 +274,38 @@ test('T-0070: only a job on the GitHub environment gets prod\'s CI role; verify 
   assert.match(check.props['run'], /CI_ROLE_PROD" = "\$CI_ROLE"/);
 });
 
-test('T-0070: prod\'s deploy role trusts the prod CI role alone; staging trusts the non-prod role and the prod role', () => {
+test('T-0070, T-0076: prod\'s deploy role trusts the prod CI role alone; staging trusts the non-prod, prod and staging-deploy roles', () => {
   const trust = (hcl) => /data "aws_iam_policy_document" "deploy_trust" \{[\s\S]*?identifiers = (\[[^\]]*\])/.exec(hcl)?.[1];
   assert.equal(trust(tf('envs/prod/main.tf')), '[local.ci_prod_role_arn]');
-  assert.equal(trust(tf('envs/staging/main.tf')), '[local.ci_role_arn, local.ci_prod_role_arn]');
+  assert.equal(trust(tf('envs/staging/main.tf')), '[local.ci_role_arn, local.ci_prod_role_arn, local.staging_deploy_ci_role_arn]');
   assert.doesNotMatch(tf('envs/prod/main.tf'), /ci_role_arn\b/);
   assert.match(tf('envs/prod/main.tf'), /ci_prod_role_arn = "arn:aws:iam::\$\{var\.shared_account_id\}:role\/zuz-github-ci-prod"/);
   const shared = tf('envs/shared/main.tf');
   assert.match(shared, /assumable_role_arns\s+= \[local\.deploy_role_arns\["staging"\]\]/);
   assert.match(shared, /prod_deploy_role_arn\s+= local\.deploy_role_arns\["prod"\]/);
+  // T-0074: the prod CI role trusts no GitHub OIDC subject at all, whatever the repository's subject template: one Allow for the
+  // account root alone (so IAM accepts the document), overridden by a Deny of every principal.
   const mod = tf('modules/oidc/main.tf');
-  assert.match(mod, /prod_subject = "repo:\$\{var\.github_repository\}:environment:prod"/);
-  assert.match(mod, /variable = "token\.actions\.githubusercontent\.com:sub"\n\s+values {3}= \[local\.prod_subject\]/);
+  const prodTrust = /data "aws_iam_policy_document" "trust_prod" \{([\s\S]*?)\n\}/.exec(mod)?.[1] ?? '';
+  assert.equal((prodTrust.match(/effect\s+= "Allow"/g) ?? []).length, 1);
+  assert.match(prodTrust, /effect\s+= "Deny"/);
+  assert.match(prodTrust, /identifiers = \[local\.account_root_arn\]/);
+  assert.match(mod, /account_root_arn = "arn:\$\{data\.aws_partition\.current\.partition\}:iam::\$\{data\.aws_caller_identity\.current\.account_id\}:root"/);
+  assert.doesNotMatch(prodTrust, /Federated|githubusercontent|condition/);
+});
+
+test('T-0076: deploy.yml is started by workflow_dispatch alone: no workflow_call, no pull_request_target', () => {
+  // zuz-github-staging-deploy trusts deploy.yml on environment:staging from main. A workflow_call trigger would let another workflow
+  // run this file's jobs under that subject (job_workflow_ref names the called file); pull_request_target runs it with a pull
+  // request's event and the base branch's ref. Neither may appear, in the trigger block or anywhere else outside comments.
+  const text = wf('deploy.yml');
+  const code = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.doesNotMatch(code, /\bworkflow_call\b/);
+  assert.doesNotMatch(code, /\bpull_request_target\b/);
+  const on = /^on:[ \t]*\n((?:[ \t]+.*\n|[ \t]*\n)*)/m.exec(code);
+  assert.ok(on, 'deploy.yml has a block-style `on:` section');
+  const triggers = [...on[1].matchAll(/^ {2}([A-Za-z_]+):/gm)].map((m) => m[1]);
+  assert.deepEqual(triggers, ['workflow_dispatch']);
 });
 
 test('a failed deploy says how to roll back only when the services were applied', () => {

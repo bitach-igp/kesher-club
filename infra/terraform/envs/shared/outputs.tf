@@ -9,7 +9,7 @@ output "deploy_role_arns" {
 }
 
 output "ci_role_arn" {
-  description = "The non-prod CI role (main, pull requests, staging). Set this as the AWS_CI_ROLE_ARN repository variable in GitHub."
+  description = "The non-prod CI role (main, pull requests, deploy-web.yml on staging). Set this as the AWS_CI_ROLE_ARN repository variable in GitHub."
   value       = module.oidc.role_arn
 }
 
@@ -21,6 +21,11 @@ output "ci_prod_role_arn" {
 output "plan_role_arn" {
   description = "The read-only plan role (T-0094), assumable only by a pull_request job. Set this as the TF_PLAN_ROLE_ARN repository variable."
   value       = module.oidc.plan_role_arn
+}
+
+output "staging_deploy_role_arn" {
+  description = "The staging-deploy role (T-0076), assumable only by deploy.yml on environment:staging from main. Set this as the AWS_STAGING_DEPLOY_ROLE_ARN repository variable (deploy.yml uses it from T-0090)."
+  value       = module.oidc.staging_deploy_role_arn
 }
 
 output "ecr_repository_urls" {

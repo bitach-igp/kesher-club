@@ -79,6 +79,8 @@ locals {
     TOKEN_ISSUER          = local.token_issuer
     JWT_SIGNING_KID       = "zuz-${local.env}-1"
     PORT                  = "3000"
+    # The release tag the api and jit containers run, answered by GET /v1/status as x-zuz-version (T-0095).
+    IMAGE_TAG = var.image_tag
     # Which vendor backs each marketplace and identity port (T-0042). `sim` until an operator opts in with a tfvars value;
     # a named adapter also maps its credential set from Secrets Manager below.
     PROVIDER_ESIM          = var.provider_esim
@@ -550,6 +552,9 @@ module "internal_alb" {
   log_kms_key_arn          = module.kms_logs.key_arn
   deletion_protection      = var.deletion_protection
   rate_limit_per_5_minutes = 100000
+  # T-1133: every request here comes from a console task's address, so a per-IP SSO limit would be shared by all staff: off. The SSO rules
+  # sit on the public ALB, which the browser reaches directly.
+  sso_rate_limits = null
 
   # The trust boundary (T-0069): the API believes the client address the sender forwards, so only the console's tasks may connect, not the VPC
   # (Client VPN users are source-NATed into it and could forge x-forwarded-for).

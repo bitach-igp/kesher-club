@@ -94,6 +94,7 @@ import { TransactionService, transactionHandlers } from './wallet/transactions.t
 import { EntitlementService } from './billing/entitlements.ts';
 import { MembershipService, type Membership } from './billing/memberships.ts';
 import { capabilitiesHandler, type FeatureFlags } from './billing/capabilities.ts';
+import { BILLING_WEBHOOK_PROVIDER, billingWebhookVerifier, leaveForBillingJob } from './billing/billing-events.ts';
 import { statusHandler } from './status/handler.ts';
 import { TransferService } from './transfers/service.ts';
 import { AutoReloadService } from './wallet/auto-reload.ts';
@@ -173,6 +174,8 @@ export interface AppOptions {
   usCollectionCounterpartyRef?: string;
   /** The one web origin that may read the public request-link preview from a browser (T-1109, CORS). Unset: no CORS header. */
   requestLinkWebOrigin?: string;
+  /** The release tag of the image this process runs (T-0095, IMAGE_TAG): `GET /status` answers it in `x-zuz-version`. Unset: no header. */
+  imageTag?: string;
   /** Distinct senders one phone may be texted for in a rolling 7 days (T-1135). Unset: INVITES_PER_PHONE (3). main.ts passes the validated INVITES_PER_PHONE config. */
   invitesPerPhone?: number;
   /** Calls a minute per source address across registerPasskey, authenticatePasskey and stepUp (T-1229). Unset: 30. main.ts passes the validated AUTH_CEREMONY_RATE_PER_MINUTE config. */
@@ -305,7 +308,7 @@ function buildServices(o: AppOptions) {
   let deprovision: StaffDeprovisioner | undefined;
   if (o.registry.bindingFor('org-idp', o.market)) {
     deprovision = new StaffDeprovisioner({
-      db: o.db, audit, links: new StaffIdpLinks({ db: o.db, audit }), team, tokens, flags, notify: notifyPort, metrics: stdoutMetrics, now: clock.now,
+      db: o.db, audit, links: new StaffIdpLinks({ db: o.db, audit }), team, tokens, sessions: identity, flags, notify: notifyPort, metrics: stdoutMetrics, now: clock.now,
       port: () => o.registry.resolve<OrgIdPPort>('org-idp', o.market), mode: () => o.registry.bindingFor('org-idp', o.market)?.mode,
       directories: directoryResolver(o.orgIdp?.orgs), institutions: directoryInstitutions(o.orgIdp?.orgs), alertTo: o.orgIdp?.staffAlertEmail,
     });
@@ -398,6 +401,10 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
+  // Stripe billing webhooks (T-0794): on a real billing binding only; the verifier answers 404 while billing.stripe is off. Stored, never
+  // applied here: the worker's billing-events job (T-0795) feeds DunningService from the stored rows.
+  const billingMode = o.registry.bindingFor('billing', o.market)?.mode;
+  if (billingMode && billingMode !== 'sim') webhooks.bind(BILLING_WEBHOOK_PROVIDER, { verifier: billingWebhookVerifier(billingPort, flags), process: leaveForBillingJob });
   return { clock, identity, tokens, otp, passkeys, authEvents, authEventDelivery, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
@@ -430,7 +437,7 @@ export function createApp(o: AppOptions): App {
     ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp, ceremonyRate: s.ceremonyRate }),
     ...socialHandlers(s.social),
     getCapabilities: capabilitiesHandler({ flags: s.flags, memberships: s.memberships, entitlements: s.entitlements }),
-    getStatus: statusHandler({ flags: s.flags, registry: o.registry, market: o.market }),
+    getStatus: statusHandler({ flags: s.flags, registry: o.registry, market: o.market, imageTag: o.imageTag }),
     ...kycHandlers(s.kyc),
     ...cardHandlers(s.cards, s.jit, s.provisioning, s.stepUp, s.physical),
     ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),

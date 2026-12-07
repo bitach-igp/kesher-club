@@ -152,7 +152,10 @@ jobs:
   contract:
     name: Schemathesis against the preview
     needs: deploy
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    # T-1203: no id-token here, so this job cannot mint an AWS OIDC token on a self-hosted runner; it only reads the repository.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -182,7 +185,10 @@ jobs:
     name: ZAP baseline against the preview
     # After the contract suite, so a broken API fails there first with a clearer message.
     needs: [deploy, contract]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    # T-1203: no id-token here, so this job cannot mint an AWS OIDC token on a self-hosted runner; it only reads the repository.
+    permissions:
+      contents: read
     steps:
       - name: Run the baseline scan
         # -I: warnings do not fail the scan; the next step judges by risk instead. The target is the public

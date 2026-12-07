@@ -3,12 +3,15 @@
 # from SSM Parameter Store.
 
 locals {
-  # T-0070: two CI roles in club-shared. Staging's deploy role trusts both (the prod gate reads staging's deploy record as the prod
-  # role); prod's trusts the prod role alone, which only a job on the prod GitHub environment can assume.
+  # T-0070: CI roles in club-shared. Staging's deploy role trusts the non-prod role (previews, deploy-web.yml), the prod role (the prod
+  # gate reads staging's deploy record as it) and, T-0076, the staging-deploy role (deploy.yml on environment:staging from main alone,
+  # which no pull-request job can assume); prod's trusts the prod role alone.
   env              = "staging"
   name             = "zuz-${local.env}"
   ci_role_arn      = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci"
   ci_prod_role_arn = "arn:aws:iam::${var.shared_account_id}:role/zuz-github-ci-prod"
+  # T-0076: the staging-deploy role in club-shared (modules/oidc). T-0089 makes it the only principal of zuz-deploy-record.
+  staging_deploy_ci_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/zuz-github-staging-deploy"
   # T-0094: the read-only plan role in club-shared (envs/shared, modules/oidc), the only principal staging's zuz-plan trusts.
   plan_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/zuz-github-plan"
   tags = {
@@ -84,6 +87,8 @@ locals {
     TOKEN_ISSUER          = local.token_issuer
     JWT_SIGNING_KID       = "zuz-${local.env}-1"
     PORT                  = "3000"
+    # The release tag the api and jit containers run, answered by GET /v1/status as x-zuz-version (T-0095).
+    IMAGE_TAG = var.image_tag
     # Which vendor backs each marketplace and identity port (T-0042). `sim` until an operator opts in with a tfvars value;
     # a named adapter also maps its credential set from Secrets Manager below.
     PROVIDER_ESIM          = var.provider_esim
@@ -565,6 +570,9 @@ module "internal_alb" {
   log_kms_key_arn          = module.kms_logs.key_arn
   deletion_protection      = var.deletion_protection
   rate_limit_per_5_minutes = 100000
+  # T-1133: every request here comes from a console task's address, so a per-IP SSO limit would be shared by all staff: off. The SSO rules
+  # sit on the public ALB, which the browser reaches directly.
+  sso_rate_limits = null
 
   # The trust boundary (T-0069): the API believes the client address the sender forwards, so only the console's tasks may connect, not the VPC
   # (Client VPN users are source-NATed into it and could forge x-forwarded-for).
@@ -1093,7 +1101,7 @@ data "aws_iam_policy_document" "deploy_trust" {
     actions = ["sts:AssumeRole", "sts:TagSession"]
     principals {
       type        = "AWS"
-      identifiers = [local.ci_role_arn, local.ci_prod_role_arn]
+      identifiers = [local.ci_role_arn, local.ci_prod_role_arn, local.staging_deploy_ci_role_arn]
     }
   }
 }
