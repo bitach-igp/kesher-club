@@ -292,8 +292,11 @@ describe('passkey ceremony rate limit (T-1229)', () => {
     });
 
     it('the 429 body, every log line and the table are free of the address; the table holds only the HMAC', async () => {
-      // The server stamps requests with the real clock: do not straddle a minute boundary.
-      if (new Date().getUTCSeconds() >= 54) await new Promise((r) => setTimeout(r, 7000));
+      // The server stamps requests with the real clock: do not straddle a minute boundary. Under a loaded full run the seven
+      // requests can take several seconds, so from second 40 on wait for the next minute (at most 20.5 s; the timeout below
+      // covers it, the 5 s default did not cover the old 7 s wait).
+      const s = new Date();
+      if (s.getUTCSeconds() >= 40) await new Promise((r) => setTimeout(r, 60_500 - (s.getUTCSeconds() * 1000 + s.getUTCMilliseconds())));
       const statuses: number[] = [];
       let last: { detail: string } | undefined;
       for (let i = 0; i < 7; i++) {
@@ -316,6 +319,6 @@ describe('passkey ceremony rate limit (T-1229)', () => {
       expect(rows.some((r) => Buffer.from(r.address_index).equals(mine))).toBe(true);
       const columns = (await db.query<{ column_name: string }>(`select column_name from information_schema.columns where table_schema = 'identity' and table_name = 'auth_rate_bucket' order by 1`)).rows.map((r) => r.column_name);
       expect(columns).toEqual(['address_index', 'hits', 'window_start']);
-    });
+    }, 30_000);
   });
 });
