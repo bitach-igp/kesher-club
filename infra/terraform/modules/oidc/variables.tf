@@ -10,7 +10,7 @@ variable "role_name" {
 }
 
 variable "prod_role_name" {
-  description = "The prod CI role: its trust is the default-shape subject environment:prod, fixed in the module, which no job carries once the subject template is customised (T-0074); T-0078 re-trusts it to the AWS prod pipeline."
+  description = "The prod CI role: it trusts no GitHub OIDC subject and no other principal (one Deny, fixed in the module; T-0074), whatever the repository's subject template; T-0078 re-trusts it to the AWS prod pipeline's deploy build."
   type        = string
   default     = "zuz-github-ci-prod"
 }
@@ -19,7 +19,9 @@ variable "ci_workflow_subjects" {
   description = <<-EOT
     Who may assume the non-prod role (T-0074): each entry names a workflow file in .github/workflows and the context it runs in,
     `ref:refs/heads/main` (a job without an environment, on main), `environment:<name>` (a job on that GitHub environment, run from main)
-    or `pull_request` (a pull request job without an environment). The module renders each in the customised subject shape. Never prod.
+    or `pull_request` (a pull request job without an environment). The module renders each in the customised subject shape, which is
+    INFERRED for push, pull_request and workflow_dispatch jobs (GitHub documents only the environment example): docs/setup/release.md
+    verifies it against real tokens before any apply. Never prod.
   EOT
   type = list(object({
     workflow = string

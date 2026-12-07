@@ -1,12 +1,14 @@
-# Checks for modules/oidc (T-0070): prod is reachable only from a job on the prod GitHub environment. The prod role's trust
-# policy allows the subject repo:<repository>:environment:prod and no other; the non-prod role (main, pull requests, staging) has
-# no prod subject, no prod deploy role and no prod state object. Applied against a mock provider, so nothing is created.
+# Checks for modules/oidc (T-0070): the non-prod role (main, pull requests, staging) has no prod subject, no prod deploy role and no
+# prod state object. Applied against a mock provider, so nothing is created.
 # T-0094: the read-only plan role trusts exactly `pull_request`, reads only staging's state (no write, no lock write), may assume only
 # staging's zuz-plan and names nothing of prod; staging's zuz-plan denies every data-reading action (the envs/staging runs at the end).
 # T-0074: the repository's subject template is customised (repo, context, ref, job_workflow_ref), so every non-prod and plan subject
-# names its workflow file and ref; pull-request subjects are StringLike patterns whose only wildcard is the PR number. The prod role keeps
-# the default-shape `environment:prod`, which no customised token carries, so GitHub has no prod path; no non-prod or plan subject
-# matches a prod subject in either shape (IAM's StringLike evaluated here as an anchored regex).
+# names its workflow file and ref; pull-request subjects are StringLike patterns whose only wildcard is the PR number. The subject
+# strings below for push, pull_request and workflow_dispatch jobs are INFERRED from GitHub's one documented (environment) example, not
+# documented by GitHub; docs/setup/release.md has the owner compare them with real tokens before any apply. These tests prove the
+# module's logic over those strings, not that GitHub issues them. The prod role trusts NO GitHub OIDC subject in any shape (one Deny,
+# no Allow), so neither a template reset nor an apply before the template is set opens prod; no non-prod or plan subject matches a prod
+# subject in either shape (IAM's StringLike evaluated here as an anchored regex: `*` matches any run, `:` included).
 
 mock_provider "aws" {
   mock_data "aws_partition" {
@@ -117,41 +119,13 @@ variables {
   plan_assumable_role_arn = "arn:aws:iam::222222222222:role/zuz-plan"
 }
 
-run "prod_role_trusts_only_the_prod_environment_subject" {
-  command = apply
+# ---- the prod role trusts no GitHub subject (T-0074) -----------------------------------------------------------------
+# A small evaluator of the prod trust document: a web-identity token with subject `s` from the GitHub provider can assume the role
+# when some Allow statement names that provider (or any principal), allows AssumeRoleWithWebIdentity (or sts:* / *) and whose subject
+# conditions all accept `s` (StringEquals exact, StringLike as an anchored regex; a statement without a subject condition accepts every
+# subject), and no Deny statement covers it. Any probe accepted fails the run, the default-shape environment:prod first among them.
 
-  module {
-    source = "./modules/oidc"
-  }
-
-  assert {
-    condition = toset(one([
-      for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-    ])) == toset(["repo:acme/club:environment:prod"])
-    error_message = "the prod role's subject is exactly repo:<repository>:environment:prod"
-  }
-
-  assert {
-    condition = alltrue([
-      for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.test == "StringEquals"
-    ])
-    error_message = "exact matches only: no StringLike wildcard on the prod role"
-  }
-
-  assert {
-    condition = toset(one([
-      for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:aud"
-    ])) == toset(["sts.amazonaws.com"])
-    error_message = "the audience is STS"
-  }
-
-  assert {
-    condition     = toset(one(data.aws_iam_policy_document.trust_prod.statement).actions) == toset(["sts:AssumeRoleWithWebIdentity"]) && length(data.aws_iam_policy_document.trust_prod.statement) == 1
-    error_message = "one statement: web-identity assumption only"
-  }
-}
-
-run "a_pull_request_or_main_subject_cannot_assume_prod" {
+run "no_github_oidc_subject_can_assume_the_prod_role" {
   command = apply
 
   module {
@@ -161,16 +135,44 @@ run "a_pull_request_or_main_subject_cannot_assume_prod" {
   assert {
     condition = alltrue([
       for s in [
-        "repo:acme/club:pull_request",
+        # GitHub's default shape (template unset or reset with use_default=true), the subject the prod role trusted before T-0074.
+        "repo:acme/club:environment:prod",
         "repo:acme/club:ref:refs/heads/main",
+        "repo:acme/club:pull_request",
         "repo:acme/club:environment:staging",
+        # The customised (inferred) shape: prod-environment jobs from main, another branch and a pull request, and every non-prod one.
+        "repo:acme/club:environment:prod:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+        "repo:acme/club:environment:prod:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
+        "repo:acme/club:environment:prod:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/evil",
+        "repo:acme/club:environment:prod:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/pull/7/merge",
         "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
         "repo:acme/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/7/merge",
-        ] : !contains(tolist(one([
-          for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-      ])), s)
+        ] : !anytrue([
+          for st in data.aws_iam_policy_document.trust_prod.statement : (
+            (st.effect == null || st.effect == "Allow") &&
+            length(setintersection(toset(st.actions), toset(["sts:AssumeRoleWithWebIdentity", "sts:*", "*"]))) > 0 &&
+            anytrue([
+              for p in try(tolist(st.principals), []) : p.type == "*" || (p.type == "Federated" && (contains(p.identifiers, "*") || contains(p.identifiers, "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com")))
+            ]) &&
+            alltrue([
+              for c in try(tolist(st.condition), []) : c.test == "StringEquals" ? contains(c.values, s) : (
+                c.test == "StringLike" ? anytrue([for v in c.values : can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", s))]) : true
+              ) if c.variable == "token.actions.githubusercontent.com:sub"
+            ])
+          )
+      ])
     ])
-    error_message = "none of the PR, main or staging subjects is in the prod role's trust"
+    error_message = "a GitHub OIDC subject (the default-shape environment:prod included) can assume the prod role"
+  }
+
+  # Stated directly as well: no Allow statement at all, no condition, no Federated principal; the one statement denies web identity.
+  assert {
+    condition = alltrue([
+      for st in data.aws_iam_policy_document.trust_prod.statement :
+      st.effect == "Deny" && try(length(st.condition), 0) == 0 && alltrue([for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])])
+    ]) && length(data.aws_iam_policy_document.trust_prod.statement) == 1 && contains(one(data.aws_iam_policy_document.trust_prod.statement).actions, "sts:AssumeRoleWithWebIdentity")
+    error_message = "the prod trust is one Deny of every principal, web identity included, with no Allow, no condition and no GitHub provider"
   }
 
   assert {
@@ -240,8 +242,8 @@ run "no_non_prod_or_plan_subject_matches_a_prod_subject" {
     source = "./modules/oidc"
   }
 
-  # Every subject of the non-prod and plan roles, as an anchored regex (StringLike: * any run, ? one character), against every subject a
-  # prod job could carry: the default shape the prod role trusts, and the customised shape of a prod-environment job of either deploy
+  # Every subject of the non-prod and plan roles, as an anchored regex (StringLike: * any run, `:` included, ? one character), against
+  # every subject a prod job could carry: the default shape (a template reset brings it back), and the customised shape of a prod-environment job of either deploy
   # workflow from main, another branch or a pull request.
   assert {
     condition = alltrue(flatten([
@@ -262,13 +264,14 @@ run "no_non_prod_or_plan_subject_matches_a_prod_subject" {
     error_message = "a non-prod or plan subject matches a prod subject"
   }
 
-  # The prod role's one subject is GitHub's default shape: a customised token always carries :ref: and :job_workflow_ref:, so no job
-  # matches it once the template is set (T-0078 then deletes the trust; GitHub gets no new prod subject here).
+  # StringLike's `*` matches ANY characters, `:` included: the preview pattern accepts a subject whose PR-number slot carries extra
+  # `:`-separated fields. Safe only because GitHub sets `ref` and encodes a `:` inside a claim value as %3A (docs/setup/release.md).
   assert {
-    condition = toset(one([
-      for c in one(data.aws_iam_policy_document.trust_prod.statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
-    ])) == toset(["repo:acme/club:environment:prod"])
-    error_message = "the prod role keeps exactly the default-shape environment:prod subject, which no customised token carries"
+    condition = anytrue([
+      for v in flatten([for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.test == "StringLike"]]) :
+      can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", "repo:acme/club:pull_request:ref:refs/pull/1:environment:prod/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/1/merge"))
+    ])
+    error_message = "the evaluator no longer models StringLike's `*` as crossing `:` (it must, to stay faithful to IAM)"
   }
 }
 
@@ -736,7 +739,7 @@ run "the_plan_role_trusts_exactly_pull_request" {
     condition = length([
       for v in flatten([
         for st in concat(data.aws_iam_policy_document.trust.statement, data.aws_iam_policy_document.trust_prod.statement) : [
-          for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"
+          for c in try(tolist(st.condition), []) : c.values if c.variable == "token.actions.githubusercontent.com:sub"
         ]
       ]) : v if strcontains(v, "terraform-plan.yml")
     ]) == 0

@@ -283,9 +283,11 @@ test('T-0070: prod\'s deploy role trusts the prod CI role alone; staging trusts 
   const shared = tf('envs/shared/main.tf');
   assert.match(shared, /assumable_role_arns\s+= \[local\.deploy_role_arns\["staging"\]\]/);
   assert.match(shared, /prod_deploy_role_arn\s+= local\.deploy_role_arns\["prod"\]/);
+  // T-0074: the prod CI role trusts no GitHub OIDC subject at all (one Deny, no Allow), whatever the repository's subject template.
   const mod = tf('modules/oidc/main.tf');
-  assert.match(mod, /prod_subject = "repo:\$\{var\.github_repository\}:environment:prod"/);
-  assert.match(mod, /variable = "token\.actions\.githubusercontent\.com:sub"\n\s+values {3}= \[local\.prod_subject\]/);
+  const prodTrust = /data "aws_iam_policy_document" "trust_prod" \{([\s\S]*?)\n\}/.exec(mod)?.[1] ?? '';
+  assert.match(prodTrust, /effect\s+= "Deny"/);
+  assert.doesNotMatch(prodTrust, /"Allow"|Federated|githubusercontent|condition/);
 });
 
 test('a failed deploy says how to roll back only when the services were applied', () => {

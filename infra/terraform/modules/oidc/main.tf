@@ -5,8 +5,10 @@
 #                          release.yml and deploy.yml (verify) on main, deploy.yml and deploy-web.yml on environment:staging from main,
 #                          preview.yml on pull requests. Pushes images to the listed ECR repositories, manages records in the listed
 #                          hosted zones, reads/writes the staging and preview Terraform state and assumes ONLY the staging deploy role.
-#   zuz-github-ci-prod  (var.prod_role_name)  subject: environment:prod, in GitHub's DEFAULT shape. Reads/writes prod's Terraform state,
-#                          manages records in the listed hosted zones and assumes the prod deploy role (and staging's, which the prod gate reads).
+#   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): its trust policy is one Deny.
+#                          Its permissions are unchanged (prod's Terraform state, the listed hosted zones, the prod deploy role and staging's)
+#                          for T-0078, which re-trusts it to the AWS prod pipeline's deploy build alone. Prod is reached only through that
+#                          pipeline's manual approval (T-0096, T-0078), never from GitHub.
 #
 #   zuz-github-plan     (var.plan_role_name)  subject: terraform-plan.yml on a pull request, and nothing else (T-0094, T-0074). Read-only:
 #                          reads staging's state object (no write, no lock-table write), assumes ONLY staging's zuz-plan (ReadOnlyAccess with
@@ -14,21 +16,32 @@
 #                          the main control.
 #
 # Subject shape (T-0074). The repository's OIDC subject template is customised (an owner step, docs/setup/release.md) to the claim keys
-# in local.subject_claim_keys, so every job's `sub` reads
+# in local.subject_claim_keys. INFERRED, NOT DOCUMENTED: GitHub documents a customised subject only for an environment job; the shapes
+# below for a push, a pull request and a workflow_dispatch run are our inference from that example and from GitHub's default subjects.
+# docs/setup/release.md makes the owner print the real `sub` of each kind of job and compare it with the subjects rendered here BEFORE
+# any apply. The inferred shape of every job's `sub` is
 #   repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/workflows/<file>@<ref>
 # where <context> is GitHub's default one (ref:refs/heads/<branch>, pull_request or environment:<name>). A trust that names the workflow
 # file and the ref therefore refuses a job from another workflow or another branch, including one that declares the same environment.
-# A pull request's ref is refs/pull/<n>/merge, so the pull-request subjects are StringLike patterns whose only wildcard is that number;
-# every other subject is an exact StringEquals value.
+# A pull request's ref is refs/pull/<n>/merge (inferred likewise, for a closed pull request too), so the pull-request subjects are
+# StringLike patterns whose only wildcard is that number; every other subject is an exact StringEquals value.
 #
-# The prod role deliberately keeps the default-shape subject `environment:prod`: once the template is customised no token carries that
-# shape, so GitHub has no path to prod at all. Prod's gate is moving into an AWS CodePipeline (T-0096); T-0078 then deletes this trust
-# and the GitHub `prod` paths go with T-0079. Nothing here may give GitHub a new prod subject. The module refuses a non-prod or plan
-# subject that would match a prod subject in either shape.
+# StringLike's `*` matches ANY run of characters, `:` and `/` included, so refs/pull/*/merge would also match a ref such as
+# refs/pull/1:environment:x/merge. It is safe only because GitHub, not the workflow, sets `ref`, and GitHub encodes a `:` inside a claim
+# value as %3A, so no token can smuggle extra `:`-separated fields through the PR number.
 #
-# What a subject cannot do: whoever can push to main, or open a pull request, can change the workflow file the subject names. Naming the
-# workflow narrows which runs get a role (another branch, another workflow, a recreated environment); it does not make a hostile pull
-# request or a direct push to main safe. The roles' permissions remain the main control.
+# Prod (T-0074 review): the prod role trusts no GitHub OIDC subject at all, whatever the repository's template. It does not depend on the
+# template being set: resetting the template to GitHub's default (use_default=true), an admin's reset, or an apply before the template
+# is set gives no job a way into prod (the `prod` GitHub environment has no protection rules on this plan, so a default-shape
+# `environment:prod` trust would be open to any writer). Prod is reached only through the AWS CodePipeline approval (T-0096); T-0078
+# re-trusts the role to that pipeline's deploy build. A precondition below fails the plan if the prod trust ever allows anything again
+# (T-0078 changes it together with the trust). The module also refuses a non-prod or plan subject that would match a prod subject.
+#
+# What a subject cannot do: it pins the workflow file's PATH and ref, not its contents. Whoever can push to main, or open a pull request,
+# can change the workflow file the subject names: a hostile pull request that edits preview.yml gets the read-write non-prod role (and
+# one that edits terraform-plan.yml the read-only plan role). That is accepted because previews are already pull-request controlled; the
+# roles' permissions remain the main control. Naming the workflow narrows which runs get a role (another branch, another workflow, a
+# recreated environment); it does not make a hostile pull request or a direct push to main safe.
 
 data "aws_partition" "current" {}
 
@@ -40,9 +53,9 @@ locals {
   # Names the non-prod role may change in the shared zone: the staging domain and everything under it (preview hostnames, ACM validation).
   staging_record_names = [var.staging_domain, "*.${var.staging_domain}"]
 
-  # Fixed here, not a variable: nothing a caller passes can widen who reaches prod. GitHub's default shape, which no job carries once
-  # the subject template is customised (T-0074): see the header. T-0078 deletes it.
-  prod_subject = "repo:${var.github_repository}:environment:prod"
+  # GitHub's DEFAULT-shape prod subject. No role trusts it (the prod role trusts no GitHub subject: see the header); it is kept only as
+  # a probe that no non-prod or plan subject may match, because a reset of the template would bring this shape back.
+  prod_default_subject = "repo:${var.github_repository}:environment:prod"
 
   # ---- subject shape (T-0074) ----
   # The claim keys of the repository's OIDC subject template, in order: the owner PUTs exactly this list (docs/setup/release.md).
@@ -52,6 +65,7 @@ locals {
   # A pull_request run's ref is refs/pull/<number>/merge; the number is the pattern's only wildcard.
   pull_request_ref = "refs/pull/*/merge"
 
+  # The three formats below are the INFERRED subject shapes (header); release.md's verification compares real tokens with them.
   # format(local.main_subject_format, "<file>"): a job WITHOUT an environment, from main, running that workflow file (T-0078's handoff
   # role trusts format(local.main_subject_format, "release.yml")).
   main_subject_format = "repo:${var.github_repository}:ref:${local.main_ref}:ref:${local.main_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.main_ref}"
@@ -74,9 +88,9 @@ locals {
   # Fixed here too: the plan role is for terraform-plan.yml on pull requests alone, and adding it widens no other role's trust.
   plan_subject_pattern = format(local.pull_request_subject_pattern_format, "terraform-plan.yml")
 
-  # Every subject that reaches, or ever reached, prod from GitHub: today's default-shape prod subject and the customised shape of a prod
-  # environment job of either deploy workflow from any branch. No non-prod or plan subject may match one (preconditions below).
-  prod_probe_subjects = concat([local.prod_subject], flatten([
+  # Every subject a prod-environment job could carry: the default shape (template reset) and the customised shape of a prod environment
+  # job of either deploy workflow from main, another branch or a pull request. No non-prod or plan subject may match one (preconditions).
+  prod_probe_subjects = concat([local.prod_default_subject], flatten([
     for f in ["deploy.yml", "deploy-web.yml"] : [
       format(local.environment_subject_format, "prod", f),
       "repo:${var.github_repository}:environment:prod:ref:refs/heads/other:job_workflow_ref:${local.workflow_path}/${f}@refs/heads/other",
@@ -143,22 +157,22 @@ data "aws_iam_policy_document" "trust" {
   }
 }
 
+# The prod role trusts nobody (T-0074): one Deny of every way into a role, for every principal, and no Allow. No GitHub OIDC token, in
+# any subject shape, can assume it; T-0078 replaces this document with a trust of the AWS prod pipeline's deploy build alone.
 data "aws_iam_policy_document" "trust_prod" {
   statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
+    sid    = "NoGitHubOrAnyonePathToProd"
+    effect = "Deny"
+    actions = [
+      "sts:AssumeRole",
+      "sts:AssumeRoleWithSAML",
+      "sts:AssumeRoleWithWebIdentity",
+      "sts:SetSourceIdentity",
+      "sts:TagSession",
+    ]
     principals {
-      type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:sub"
-      values   = [local.prod_subject]
+      type        = "*"
+      identifiers = ["*"]
     }
   }
 }
@@ -187,6 +201,15 @@ resource "aws_iam_role" "ci_prod" {
     precondition {
       condition     = var.prod_role_name != var.role_name
       error_message = "prod_role_name must differ from role_name: prod gets its own role (T-0070)."
+    }
+    # Fails the plan if the prod trust allows anything, names the GitHub provider or carries a condition (T-0074). T-0078 changes this
+    # check together with the trust when it re-trusts the role to the prod pipeline's deploy build.
+    precondition {
+      condition = alltrue([
+        for st in data.aws_iam_policy_document.trust_prod.statement :
+        st.effect == "Deny" && try(length(st.condition), 0) == 0 && alltrue([for p in try(tolist(st.principals), []) : p.type == "*"])
+      ])
+      error_message = "the prod role must trust no GitHub OIDC subject (or anyone): prod is reached only through the AWS prod pipeline's approval (T-0074, T-0096, T-0078)."
     }
   }
 }
