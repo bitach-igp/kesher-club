@@ -76,7 +76,7 @@
 | [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
 | [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
 | [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
-| [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline |
+| [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline · built (branch `claude/t-0077-id-org-probes`, PR pending) |
 | [T-0078](T-0078.md) | SETUP | Shared-account roles for the AWS prod pipeline: the prod CI role stops trusting GitHub, and a handoff role may only start the pipeline (split from T-0096; after T-0074, T-0094, T-0096) | — | 17 pipeline |
 | [T-0079](T-0079.md) | SETUP | GitHub side of the release chain: staging deploys and smokes on every release, then hands the tag to the AWS prod pipeline; no prod path left in GitHub (split from T-0096; after T-0078, T-0082, T-0096) | — | 17 pipeline |
 | [T-0080](T-0080.md) | SETUP | Push-to-main audit: an issue for every commit on main that did not arrive through a reviewed pull request (early warning only) (split from T-0098; after T-0098) | — | 17 pipeline |
