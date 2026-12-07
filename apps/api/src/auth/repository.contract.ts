@@ -273,6 +273,84 @@ export function identityRepositoryContract(name: string, make: () => Promise<Ide
       });
     });
 
+    // T-1238: one transaction for sign-up's writes. Everything through the bound repository commits together or not at all.
+    describe('withTransaction', () => {
+      const write = async (tx: IdentityRepository, partyId: string, p: string, token: string) => {
+        expect(await tx.takeOtpSession(token)).toMatchObject({ phone: p });
+        await tx.createUser({ partyId, phone: p, status: 'active', roles: ['member'], createdAt: T0 });
+        await tx.addPasskey({ credentialId: `tx-${partyId}`, partyId, publicKey: 'pk', counter: 0, deviceId: 'd', deviceName: 'n', createdAt: T0 });
+        expect(await tx.upsertDevice({ partyId, deviceId: 'd', firstSeenAt: T0, lastSeenAt: T0 })).toEqual({ isNew: true });
+        // Reads through the bound repository see its own uncommitted writes.
+        expect((await tx.findUserByPhone(p))?.partyId).toBe(partyId);
+      };
+      const state = async (repo: IdentityRepository, partyId: string, p: string) => ({
+        user: (await repo.findUserByPhone(p))?.partyId,
+        passkeys: (await repo.listPasskeys(partyId)).length,
+        devices: (await repo.listDevices(partyId)).length,
+      });
+
+      it('commits every write when fn returns, and returns its value', async () => {
+        const repo = await make();
+        const [partyId, p, token] = [randomUUID(), phone(), `otps-${randomUUID()}`];
+        await repo.saveOtpSession({ token, phone: p, purpose: 'register', expiresAt: at(10) });
+        expect(await repo.withTransaction(async (tx) => (await write(tx, partyId, p, token), 'done'))).toBe('done');
+        expect(await state(repo, partyId, p)).toEqual({ user: partyId, passkeys: 1, devices: 1 });
+        expect(await repo.takeOtpSession(token)).toBeUndefined();
+      });
+
+      it('undoes every write, the OTP take included, when fn throws, and re-throws the same error', async () => {
+        const repo = await make();
+        const [partyId, p, token] = [randomUUID(), phone(), `otps-${randomUUID()}`];
+        await repo.saveOtpSession({ token, phone: p, purpose: 'register', expiresAt: at(10) });
+        const boom = new Error('after the device');
+        await expect(repo.withTransaction(async (tx) => {
+          await write(tx, partyId, p, token);
+          throw boom;
+        })).rejects.toBe(boom);
+        expect(await state(repo, partyId, p)).toEqual({ user: undefined, passkeys: 0, devices: 0 });
+        expect(await repo.takeOtpSession(token)).toMatchObject({ phone: p, purpose: 'register' });
+      });
+
+      it('leaves alone what was there before: an undone upsert keeps the prior device, an undone take keeps a spent session spent', async () => {
+        const repo = await make();
+        const [partyId, p, token] = [randomUUID(), phone(), `otps-${randomUUID()}`];
+        await repo.createUser({ partyId, phone: p, status: 'active', roles: ['member'], createdAt: T0 });
+        await repo.upsertDevice({ partyId, deviceId: 'd', firstSeenAt: T0, lastSeenAt: T0, pushToken: 'push-1' });
+        await repo.saveOtpSession({ token, phone: p, purpose: 'register', expiresAt: at(10) });
+        await repo.takeOtpSession(token);
+        await expect(repo.withTransaction(async (tx) => {
+          expect(await tx.takeOtpSession(token)).toBeUndefined();
+          await tx.upsertDevice({ partyId, deviceId: 'd', firstSeenAt: at(5), lastSeenAt: at(5), pushToken: 'push-2' });
+          await tx.setUserStatus(partyId, 'restricted');
+          throw new Error('undo');
+        })).rejects.toThrow('undo');
+        expect(await repo.listDevices(partyId)).toEqual([{ partyId, deviceId: 'd', firstSeenAt: T0, lastSeenAt: T0, pushToken: 'push-1' }]);
+        expect((await repo.findUser(partyId))?.status).toBe('active');
+        expect(await repo.takeOtpSession(token)).toBeUndefined();
+      });
+
+      it("keeps the caller's overrides inside: a replaced method is the one the bound repository calls", async () => {
+        const repo = await make();
+        const p = phone();
+        const overridden = Object.assign(Object.create(repo) as IdentityRepository, { findUserByPhone: async () => ({ partyId: 'stub', phone: p, status: 'active' as const, roles: [], createdAt: T0 }) });
+        expect(await overridden.withTransaction(async (tx) => (await tx.findUserByPhone(p))?.partyId)).toBe('stub');
+      });
+
+      it('a nested transaction (createSession inside) commits with the outer one and is undone with it', async () => {
+        const repo = await make();
+        const partyId = randomUUID();
+        const fam = (id: string): SessionFamily => ({ sessionId: id, partyId, deviceId: 'd', roles: ['member'], currentRefreshHash: `h-${id}`, rotatedHashes: [`r-${id}`], createdAt: T0, refreshExpiresAt: at(60) });
+        const [kept, dropped] = [randomUUID(), randomUUID()];
+        await repo.createUser({ partyId, phone: phone(), status: 'active', roles: ['member'], createdAt: T0 });
+        await repo.withTransaction((tx) => tx.createSession(fam(kept)));
+        await expect(repo.withTransaction(async (tx) => {
+          await tx.createSession(fam(dropped));
+          throw new Error('outer fails');
+        })).rejects.toThrow('outer fails');
+        expect((await repo.listSessions(partyId)).map((x) => x.sessionId)).toEqual([kept]);
+      });
+    });
+
     it('links a member to an IdP subject, keeps one link per member and subject (T-0694)', async () => {
       const repo = await make();
       const [a, b] = [randomUUID(), randomUUID()];

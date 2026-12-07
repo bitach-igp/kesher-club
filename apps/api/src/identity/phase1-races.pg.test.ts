@@ -21,6 +21,7 @@ import { RecoveryService } from '../auth/recovery.ts';
 import { TokenService, generateSigningKey } from '../auth/tokens.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
+import { toProblem } from '../http.ts';
 import type { Database, QueryResult, SqlClient } from '../db.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 import { ReferralService, ROTATION_WINDOW_MS } from '../referral/referral.ts';
@@ -232,23 +233,23 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
       tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
     });
 
-    let p5f1: { user: string | undefined; attributions: number; passkeys: number; retry: string } | undefined;
-    it('P5-F1 measured: a failure in addPasskey after createUser strands the member (pinned)', async () => {
+    // T-1238 fixed P5-F1: the measured probe and its expected-fail are now one test, with the retry on the SAME OTP session. What the
+    // failure left behind is recorded before the retry (the retry itself makes the attribution).
+    it('P5-F1 (fixed, T-1238) a failure in addPasskey leaves no account, no attribution and an unspent OTP session, so the member signs up again on it', async () => {
       const { amb, code } = await ambassador();
       const p = phone();
+      const token = await session(p);
       const flaky = Object.assign(Object.create(repo) as PostgresIdentityRepository, { addPasskey: async () => Promise.reject(new Error('injected')) });
-      await expect(signUp(service(flaky), await session(p), code)).rejects.toThrow('injected');
+      await expect(signUp(service(flaky), token, code)).rejects.toThrow('injected');
       const stranded = await repo.findUserByPhone(p);
-      const retrySession = await session(p);
-      const retry = await signUp(service(repo), retrySession, code).then(
+      const left = { user: stranded?.status, attributions: await attributions(amb), passkeys: stranded ? (await repo.listPasskeys(stranded.partyId)).length : 0 };
+      const retry = await signUp(service(repo), token, code).then(
         () => 'fulfilled',
         (e: unknown) => String((e as { code?: unknown }).code),
       );
-      p5f1 = { user: stranded?.status, attributions: await attributions(amb), passkeys: stranded ? (await repo.listPasskeys(stranded.partyId)).length : 0, retry };
-      expect(p5f1).toEqual({ user: 'active', attributions: 1, passkeys: 0, retry: 'IDEMPOTENCY_CONFLICT' }); // pinned: today's wrong result
-    });
-    it.fails('P5-F1 (FINDING, T-1238) that failure must leave no account and no attribution, so the member signs up again', () => {
-      expect(p5f1).toEqual({ user: undefined, attributions: 0, passkeys: 0, retry: 'fulfilled' });
+      expect({ ...left, retry }).toEqual({ user: undefined, attributions: 0, passkeys: 0, retry: 'fulfilled' });
+      const member = await repo.findUserByPhone(p);
+      expect({ attributions: await attributions(amb), passkeys: (await repo.listPasskeys(member!.partyId)).length, devices: (await repo.listDevices(member!.partyId)).length }).toEqual({ attributions: 1, passkeys: 1, devices: 1 });
     });
 
     it('P5 a member stranded without a passkey recovers by OTP recovery alone, no staff, under the 24-hour hold', async () => {
@@ -291,8 +292,15 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
       }
       expect(arrived).toBe(2);
       expect(out.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
-      // The loser's error is the raw unique violation on the phone index (no DomainError): the HTTP layer answers it 500 INTERNAL, not 409.
-      expect(out.find((o) => o.status === 'rejected')).toMatchObject({ reason: { code: '23505', constraint: 'user_account_phone_index_key' } });
+      // T-1238: the loser meets the unique phone index and answers the pre-check's own 409, body for body (minus the trace id), not a 500.
+      const loser = (out.find((o) => o.status === 'rejected') as PromiseRejectedResult).reason;
+      const precheck = await signUp(service(repo), await session(p), code).catch((e: unknown) => e);
+      const problem = (e: unknown) => {
+        const { traceId: _t, ...body } = toProblem(e, 'trace').body!;
+        return { status: toProblem(e, 'trace').status, body };
+      };
+      expect(problem(loser)).toEqual(problem(precheck));
+      expect(problem(loser)).toEqual({ status: 409, body: { type: 'https://api.zuz.example/errors/idempotency-conflict', title: 'Idempotency conflict', status: 409, code: 'IDEMPOTENCY_CONFLICT', detail: 'An account with this phone already exists; sign in or recover' } });
       expect(await count('identity.user_account where phone_index = $1', [pii.index(p, 'identity.user_account.phone')])).toBe(1);
       expect(await attributions(amb)).toBe(1);
     });
