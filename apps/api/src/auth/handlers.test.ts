@@ -1,14 +1,24 @@
 // End-to-end over the HTTP handlers: TST-AUTH-001 sign-up, TST-AUTH-002 sign-in, TST-AUTH-007
 // refresh, TST-AUTH-006 step-up, TST-AUTH-003 recovery, all through the operationId handlers.
-import { describe, expect, it } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Secret, createLogger } from '@zuz/domain';
+import { SimulatorHost } from '@zuz/simulators';
 import { AuthSimulator, NotifySimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type PasskeyRegistrationOptions, type PasskeyAuthenticationOptions } from '@zuz/ports';
+import { createApp, type App } from '../app.ts';
+import { createPiiCipher } from '../crypto/pii.ts';
 import { type HttpRequest, type HttpResponse } from '../http.ts';
+import { createServer, dispatch } from '../server.ts';
+import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { makeRequest } from '../test-http.ts';
 import { authHandlers, bearerMiddleware } from './handlers.ts';
 import { InMemoryIdentityRepository } from './repository.ts';
 import { OtpService } from './otp.ts';
 import { PasskeyService } from './passkeys.ts';
 import { RecoveryService } from './recovery.ts';
+import { PostgresIdentityRepository } from './pg-repository.ts';
+import { CeremonyRateLimiter } from './rate-limit.ts';
 import { StepUpService } from './step-up.ts';
 import { TokenService, generateSigningKey } from './tokens.ts';
 
@@ -21,7 +31,9 @@ async function app() {
   const passkeys = new PasskeyService(port, repo, tokens, clock, otp);
   const stepUp = new StepUpService(port, repo, clock);
   const recovery = new RecoveryService(repo, otp, passkeys, tokens, new NotifySimulator(), clock);
-  const handlers = authHandlers({ otp, passkeys, recovery, tokens, stepUp });
+  const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+  const ceremonyRate = new CeremonyRateLimiter({ repo, index: (v, c) => pii.index(v, c), limitPerMinute: 30 });
+  const handlers = authHandlers({ otp, passkeys, recovery, tokens, stepUp, ceremonyRate });
   const auth = bearerMiddleware(tokens);
   const call = async (op: string, body: unknown, headers: Record<string, string> = {}) => {
     const req: HttpRequest = await auth(makeRequest({ method: 'POST', path: `/${op}`, body, headers, now: clock.now() })).catch((e) => {
@@ -118,5 +130,192 @@ describe('auth handlers', () => {
     const noaDone = await call('authenticatePasskey', { deviceId: 'noa-phone', response: await noa.authenticate(noaStart.options) });
     const danaDone = await call('authenticatePasskey', { deviceId: 'dana-phone', response: await dana.authenticate(danaStart.options) });
     expect([noaDone.status, danaDone.status]).toEqual([200, 200]);
+  });
+});
+
+// T-1229 (TST-AUTH-001, TST-AUTH-002, TST-AUTH-006): the per-address limit through the whole app, on PGlite.
+describe('passkey ceremony rate limit (T-1229)', () => {
+  const NOW = new Date('2026-12-07T10:00:10.000Z');
+  const ISSUER = 'https://api.zuz.example';
+  const ABUSER = '203.0.113.7';
+  const MEMBER = '198.51.100.20';
+  const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+  let db: TestDatabase;
+  const host = new SimulatorHost();
+  const authPort = host.registry.resolve<AuthSimulator>('auth', 'IL');
+  const authSpy = vi.spyOn(authPort, 'authenticationOptions');
+  const registerSpy = vi.spyOn(authPort, 'registrationOptions');
+  /** Every test counts in a minute of its own, so the shared database never carries a count from one test to the next. */
+  let minute = 0;
+  const nextMinute = (): Date => new Date(NOW.getTime() + ++minute * 60_000);
+  let phoneSeq = 0;
+  const phone = (): string => `+97250126${String(1000 + ++phoneSeq)}`;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+  }, 60_000);
+  afterAll(async () => db.close());
+
+  const build = async (limit = 5): Promise<App> =>
+    createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: ISSUER, clock: () => NOW, pii, identity: new PostgresIdentityRepository(db, pii), authCeremonyRatePerMinute: limit });
+
+  const post = (app: App, path: string, body: unknown, o: { ip?: string; bearer?: string; now: Date }) =>
+    dispatch(app, { method: 'POST', url: path, headers: { 'content-type': 'application/json', ...(o.ip ? { 'x-forwarded-for': o.ip } : {}), ...(o.bearer ? { authorization: `Bearer ${o.bearer}` } : {}) }, rawBody: JSON.stringify(body), now: o.now });
+
+  /** An otp-session token for a new phone, taken through the services (which are not rate limited). */
+  async function otpSession(app: App): Promise<string> {
+    const started = await app.services.otp.start({ phone: phone(), locale: 'en' });
+    return (await app.services.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' })).otpSessionToken!;
+  }
+
+  /** A member with a passkey and a session, enrolled through the services. */
+  async function enrol(app: App, deviceId: string) {
+    const token = await otpSession(app);
+    const device = new SimPasskeyDevice();
+    const r1 = await app.services.passkeys.register({ otpSessionToken: token, deviceId, deviceName: 'Phone' });
+    const r2 = await app.services.passkeys.register({ otpSessionToken: token, deviceId, deviceName: 'Phone', response: await device.register(r1.options!) });
+    return { device, access: r2.tokens!.accessToken };
+  }
+
+  /** `n` public option calls from one address in one window. */
+  async function exhaust(app: App, ip: string, now: Date, n: number): Promise<void> {
+    for (let i = 0; i < n; i++) expect((await post(app, '/auth/passkeys/authenticate', { deviceId: `filler-${minute}-${i}` }, { ip, now })).status).toBe(200);
+  }
+
+  const ceremonyRows = async (): Promise<number> => Number((await db.query<{ n: string }>('select count(*) as n from identity.passkey_ceremony')).rows[0]!.n);
+  const liveCeremonies = async (): Promise<number> => Number((await db.query<{ n: string }>('select count(*) as n from identity.passkey_ceremony where consumed_at is null')).rows[0]!.n);
+
+  const refused = (res: HttpResponse, retryAfterSeconds?: number) => {
+    expect(res.status).toBe(429);
+    expect(res.headers?.['content-type']).toBe('application/problem+json');
+    expect(res.body).toMatchObject({ code: 'RATE_LIMITED', ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) });
+  };
+
+  it('authenticatePasskey with no response is refused past the limit, before the port and before any ceremony is written', async () => {
+    const app = await build();
+    const now = nextMinute();
+    await exhaust(app, ABUSER, now, 5);
+    const [rows, calls] = [await ceremonyRows(), authSpy.mock.calls.length];
+    refused(await post(app, '/auth/passkeys/authenticate', { deviceId: 'victim-device' }, { ip: ABUSER, now }), 50);
+    expect(authSpy.mock.calls.length).toBe(calls);
+    expect(await ceremonyRows()).toBe(rows);
+  });
+
+  it('registerPasskey is refused past the limit, before the port and before any ceremony is written', async () => {
+    const app = await build();
+    const now = nextMinute();
+    const token = await otpSession(app);
+    await exhaust(app, ABUSER, now, 5);
+    const [rows, calls] = [await ceremonyRows(), registerSpy.mock.calls.length];
+    refused(await post(app, '/auth/passkeys/register', { deviceId: 'new-device' }, { ip: ABUSER, bearer: token, now }));
+    expect(registerSpy.mock.calls.length).toBe(calls);
+    expect(await ceremonyRows()).toBe(rows);
+  });
+
+  it('stepUp (signed in) is refused past the limit, before the port and before any ceremony is written', async () => {
+    const app = await build();
+    const now = nextMinute();
+    const { access } = await enrol(app, 'stepup-device');
+    await exhaust(app, ABUSER, now, 5);
+    const [rows, calls] = [await ceremonyRows(), authSpy.mock.calls.length];
+    refused(await post(app, '/auth/step-up', {}, { ip: ABUSER, bearer: access, now }));
+    expect(authSpy.mock.calls.length).toBe(calls);
+    expect(await ceremonyRows()).toBe(rows);
+  });
+
+  it('a call that carries a response counts and is refused before takeCeremony, so the pending ceremony survives', async () => {
+    const app = await build();
+    const now = nextMinute();
+    const { device } = await enrol(app, 'verify-device');
+    const options = (await post(app, '/auth/passkeys/authenticate', { deviceId: 'verify-device' }, { ip: ABUSER, now })).body as { options: PasskeyAuthenticationOptions };
+    await exhaust(app, ABUSER, now, 4);
+    const response = await device.authenticate(options.options);
+    const live = await liveCeremonies();
+    refused(await post(app, '/auth/passkeys/authenticate', { deviceId: 'verify-device', response }, { ip: ABUSER, now }));
+    expect(await liveCeremonies()).toBe(live);
+    // The next minute the same response completes the same, still pending, ceremony.
+    const done = await post(app, '/auth/passkeys/authenticate', { deviceId: 'verify-device', response }, { ip: ABUSER, now: nextMinute() });
+    expect(done.status).toBe(200);
+    expect((done.body as { tokens: { accessToken: string } }).tokens.accessToken).toBeTruthy();
+  });
+
+  it('LOCK-OUT: while one address is over the limit, a member on another address registers, signs in and steps up untouched', async () => {
+    const app = await build(10);
+    const now = nextMinute();
+    await exhaust(app, ABUSER, now, 10);
+    refused(await post(app, '/auth/passkeys/authenticate', { deviceId: 'nobody' }, { ip: ABUSER, now }));
+
+    const token = await otpSession(app);
+    const device = new SimPasskeyDevice();
+    const r1 = await post(app, '/auth/passkeys/register', { deviceId: 'noa-phone' }, { ip: MEMBER, bearer: token, now });
+    expect(r1.status).toBe(200);
+    const r2 = await post(app, '/auth/passkeys/register', { deviceId: 'noa-phone', response: await device.register((r1.body as { options: PasskeyRegistrationOptions }).options) }, { ip: MEMBER, bearer: token, now });
+    expect(r2.status).toBe(200);
+    const a1 = await post(app, '/auth/passkeys/authenticate', { deviceId: 'noa-phone' }, { ip: MEMBER, now });
+    const a2 = await post(app, '/auth/passkeys/authenticate', { deviceId: 'noa-phone', response: await device.authenticate((a1.body as { options: PasskeyAuthenticationOptions }).options) }, { ip: MEMBER, now });
+    expect(a2.status).toBe(200);
+    const access = (a2.body as { tokens: { accessToken: string } }).tokens.accessToken;
+    const s1 = await post(app, '/auth/step-up', {}, { ip: MEMBER, bearer: access, now });
+    const s2 = await post(app, '/auth/step-up', { response: await device.authenticate((s1.body as { options: PasskeyAuthenticationOptions }).options) }, { ip: MEMBER, bearer: access, now });
+    expect(s2.status).toBe(200);
+    expect((s2.body as { stepUpToken: string }).stepUpToken).toMatch(/^su_/);
+  });
+
+  it('ACROSS INSTANCES: two apps over one database share the count; the call after the limit is refused on whichever receives it', async () => {
+    const [a, b] = [await build(), await build()];
+    const now = nextMinute();
+    for (let i = 0; i < 5; i++) expect((await post(i % 2 ? b : a, '/auth/passkeys/authenticate', { deviceId: `x-${i}` }, { ip: ABUSER, now })).status).toBe(200);
+    refused(await post(a, '/auth/passkeys/authenticate', { deviceId: 'x-a' }, { ip: ABUSER, now }));
+    refused(await post(b, '/auth/passkeys/authenticate', { deviceId: 'x-b' }, { ip: ABUSER, now }));
+  });
+
+  it('an in-network request (no public address) is never counted', async () => {
+    const app = await build();
+    const now = nextMinute();
+    for (let i = 0; i < 12; i++) expect((await post(app, '/auth/passkeys/authenticate', { deviceId: `in-net-${i}` }, { now })).status).toBe(200);
+    for (let i = 0; i < 12; i++) expect((await post(app, '/auth/passkeys/authenticate', { deviceId: `in-net-${i}` }, { ip: '10.1.2.3', now })).status).toBe(200);
+  });
+
+  describe('no address in output', () => {
+    const logged: string[] = [];
+    let server: ReturnType<typeof createServer>;
+    let base: string;
+    let app: App;
+    beforeAll(async () => {
+      app = await build();
+      server = createServer(app, { log: createLogger({ service: 'api', market: 'IL', write: (l) => logged.push(l) }) });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+    afterAll(async () => {
+      await new Promise((resolve) => server.close(resolve));
+    });
+
+    it('the 429 body, every log line and the table are free of the address; the table holds only the HMAC', async () => {
+      // The server stamps requests with the real clock: do not straddle a minute boundary.
+      if (new Date().getUTCSeconds() >= 54) await new Promise((r) => setTimeout(r, 7000));
+      const statuses: number[] = [];
+      let last: { detail: string } | undefined;
+      for (let i = 0; i < 7; i++) {
+        const res = await fetch(`${base}/v1/auth/passkeys/authenticate`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ABUSER }, body: JSON.stringify({ deviceId: `log-${i}` }) });
+        statuses.push(res.status);
+        if (res.status === 429) {
+          expect(res.headers.get('content-type')).toBe('application/problem+json');
+          last = (await res.json()) as { detail: string };
+        }
+      }
+      expect(statuses).toEqual([200, 200, 200, 200, 200, 429, 429]);
+      expect(last?.detail).toBe('Too many sign-in attempts from this network; try again in a minute');
+      expect(JSON.stringify(last)).not.toContain(ABUSER);
+      expect(logged.length).toBeGreaterThan(0);
+      expect(logged.join('\n')).not.toContain(ABUSER);
+      const rows = (await db.query<{ address_index: Uint8Array }>('select address_index from identity.auth_rate_bucket')).rows;
+      expect(rows.length).toBeGreaterThan(0);
+      for (const r of rows) expect(Buffer.from(r.address_index)).toHaveLength(32);
+      const mine = Buffer.from(pii.index(ABUSER, 'identity.auth_rate_bucket.address'));
+      expect(rows.some((r) => Buffer.from(r.address_index).equals(mine))).toBe(true);
+      const columns = (await db.query<{ column_name: string }>(`select column_name from information_schema.columns where table_schema = 'identity' and table_name = 'auth_rate_bucket' order by 1`)).rows.map((r) => r.column_name);
+      expect(columns).toEqual(['address_index', 'hits', 'window_start']);
+    });
   });
 });

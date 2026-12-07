@@ -51,6 +51,17 @@ describe('API and worker config (T-0020)', () => {
     }
   });
 
+  it('AUTH_CEREMONY_RATE_PER_MINUTE (T-1229) defaults to 30 and accepts whole numbers from 5 to 10000', () => {
+    expect(loadApiConfig(env).AUTH_CEREMONY_RATE_PER_MINUTE).toBe(30);
+    for (const good of ['5', '30', '10000']) expect(loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: good }).AUTH_CEREMONY_RATE_PER_MINUTE).toBe(Number(good));
+    for (const bad of ['0', '4', '10001', '-1', '2.5', 'abc']) {
+      const err = thrown(() => loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: bad }));
+      expect(err.invalid.join(' '), bad).toContain('AUTH_CEREMONY_RATE_PER_MINUTE');
+    }
+    // The message names the key and the rule, never the value.
+    for (const bad of ['2.5', 'abc', '-1']) expect(thrown(() => loadApiConfig({ ...env, AUTH_CEREMONY_RATE_PER_MINUTE: bad })).message, bad).not.toContain(bad);
+  });
+
   it('INVITES_PER_PHONE (T-1135) is optional (unset means the default of 3) and, when set, a whole number from 1 to 20', () => {
     expect(loadApiConfig(env).INVITES_PER_PHONE).toBeUndefined();
     expect(loadApiConfig({ ...env, INVITES_PER_PHONE: '1' }).INVITES_PER_PHONE).toBe(1);

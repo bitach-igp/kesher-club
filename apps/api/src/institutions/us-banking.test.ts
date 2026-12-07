@@ -13,7 +13,7 @@ import { createApp, type App } from '../app.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
-import { clientIp } from './us-banking.ts';
+import { clientIp } from '../client-ip.ts';
 import type { HttpRequest } from '../http.ts';
 
 let db: TestDatabase;
