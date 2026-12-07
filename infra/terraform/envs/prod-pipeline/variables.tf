@@ -1,0 +1,26 @@
+variable "prod_account_id" {
+  description = "The prod account (the owner's existing account that runs the prod stack and its pipeline). The provider refuses any other."
+  type        = string
+}
+
+variable "region" {
+  description = "Region of the prod stack and its pipeline (the region envs/prod uses)."
+  type        = string
+}
+
+variable "secret_admin_principal_arns" {
+  description = "aws:PrincipalArn values (ArnLike patterns allowed, e.g. the owner's Identity Center administrator role) that may put the GitHub read token."
+  type        = list(string)
+}
+
+variable "approver_iam_group_name" {
+  description = "IAM group of the prod release approvers. Set this or approver_permission_set_name, not both."
+  type        = string
+  default     = null
+}
+
+variable "approver_permission_set_name" {
+  description = "Identity Center permission set of the prod release approvers. Set this or approver_iam_group_name, not both."
+  type        = string
+  default     = null
+}
