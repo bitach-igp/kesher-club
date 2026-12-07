@@ -2,6 +2,12 @@
 // The gate wraps the handler, so it runs before the handler's own checks: CONSENT_REQUIRED answers before STEP_UP_REQUIRED
 // and FEATURE_OFF (no point asking for a step-up the member then cannot use). Cancels, rejects and closeAccount are left
 // out on purpose: a member must always be able to stop a movement or leave.
+//
+// Institution money routes (runAllowance, createInstitutionPayout, approvePayout, createInstitutionUsFunding,
+// createInstitutionAchPull, collectFeeBatchInUs) are ungated on purpose: they act for the institution, not the member's own money.
+//
+// Replays: a replay of an already-completed idempotent call is also refused once a new material version is pending. That is
+// acceptable: the member accepts and retries, and the original effect already happened. Replays are not exempted.
 import { DomainError } from '@zuz/domain';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import { route, type Handler } from '../http.ts';
@@ -21,6 +27,8 @@ export const CONSENT_GATED_OPERATIONS: readonly string[] = [
   'approveIntent',
   'createMembership',
   'createAddonOrder',
+  'payPaymentRequest',
+  'payFeeItem',
 ];
 
 export interface ConsentGate {

@@ -10,7 +10,7 @@ import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
 import { ROUTES } from '../routes.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
-import { CONSENT_GATED_OPERATIONS } from './gate.ts';
+import { CONSENT_GATED_OPERATIONS, withConsentGate } from './gate.ts';
 import { LegalService } from './service.ts';
 
 let db: TestDatabase;
@@ -99,6 +99,28 @@ describe('legal.consentRequired', () => {
     const r = await send('ava');
     expect(code(r)).toBe('CONSENT_REQUIRED');
     expect((r.body as { documents: { version: number; reason: string }[] }).documents.map((d) => `${d.version}:${d.reason}`)).toEqual(['3:material_change']);
+  });
+
+  it.each([...CONSENT_GATED_OPERATIONS])('%s answers CONSENT_REQUIRED through the router while a document is pending', async (id) => {
+    const route = ROUTES.find((r) => r.operationId === id)!;
+    const url = route.path.replace(/\{[^}]+\}/g, '00000000-0000-7000-8000-000000000000');
+    const r = await dispatch(on, { method: route.method, url: `/v1${url}`, headers: { authorization: `Bearer ${members['ben']!.token}`, 'idempotency-key': 'consent-gate-key-1' }, rawBody: '{}', now: t0 });
+    expect(code(r), `${route.method} ${url}`).toBe('CONSENT_REQUIRED');
+    expect(r.status).toBe(422);
+  });
+
+  it('a balance read is not gated', async () => {
+    const r = await dispatch(on, { method: 'GET', url: '/v1/accounts', headers: { authorization: `Bearer ${members['ben']!.token}` }, rawBody: '', now: t0 });
+    expect(code(r)).not.toBe('CONSENT_REQUIRED');
+  });
+
+  it('a staff principal and a call with no principal pass through the wrapper', async () => {
+    const table: Record<string, (req: never) => Promise<{ status: number }>> = { x: async () => ({ status: 200 }) };
+    withConsentGate(table as never, ['x'], { flags: { isOn: () => true, keys: () => [] }, pending: async () => [{ docKey: 'terms' } as never] });
+    const base = { method: 'POST', url: '/x', params: {}, query: {}, headers: {}, body: {}, traceId: 't', now: t0 };
+    expect((await table['x']!({ ...base, principal: { kind: 'staff', partyId: 'p', roles: ['admin'], sessionId: 's', deviceId: 'd' } } as never)).status).toBe(200);
+    expect((await table['x']!(base as never)).status).toBe(200);
+    expect((await table['x']!({ ...base, principal: { kind: 'member', partyId: 'p', roles: ['member'], sessionId: 's', deviceId: 'd' } } as never)).status).toBe(422);
   });
 
   it('never gates a cancel or a read: a member can always stop a movement', async () => {
