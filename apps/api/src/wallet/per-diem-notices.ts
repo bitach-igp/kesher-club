@@ -6,11 +6,16 @@
 // `provider` whose `org.member` row is verified or active and has a party, in pages of 200 by entity_id. For each row of the lookback window,
 // h = sha256("{provider}:{transactionRef}"). A marker of kind `perdiem_txn_notice` with claim h means done. Otherwise: send (key
 // `perdiem-txn:{h}`), THEN putMarker. A crash between them is a replay the notify key absorbs, never a lost notice; a row already marked is
-// never sent. Two sweeps racing both send under the one key (the port answers the first delivery) and the marker claim lets one count it.
+// never sent. LIMIT: "never two" holds within ONE process only. The notify key is deduped by each adapter's in-memory IdempotencyStore, so a
+// crash between the send and the marker, or two worker replicas (or overlapping runs), can send a row twice. T-1224 must run this job on a
+// single worker with no overlapping runs until a durable key store or a claim-before-send exists (owner decision pending). Two sweeps in one
+// process (one adapter) send once and the marker claim lets one of them count it.
 // The SMS carries the amount and currency only (the pattern of P2pSendService.notify): never the memo (untrusted, may name a person), a ref,
 // a name or a balance. The marker's claim is the hash and its value the enrolment id: no phone, name or vendor ref is stored. A member with
-// no phone is marked and skipped; an opt-out or a channel refusal ('suppressed') and a quiet-hours deferral are answers, so they are marked
-// too; a notify failure (thrown or a failed delivery) leaves the row unmarked for the next run. Errors never carry a ref or phone: a failed
+// no phone is marked and skipped; an opt-out or a channel refusal ('suppressed') and a delivery reported `failed` (a bounced or unsubscribed
+// recipient: permanent, adapters cache it per key) are answers, so they are marked (a failed one is still counted as failed). A quiet-hours
+// deferral is NOT marked: NotifyService holds deferred messages in memory and nothing flushes them, so a later sweep (the 48h lookback
+// covers quiet hours) sends the row. A thrown notify error leaves the row unmarked for the next run. Errors never carry a ref or phone: a failed
 // listing or send is counted, never kept.
 import { createHash } from 'node:crypto';
 import { isMemberAccountPort, type MemberAccountPort, type MemberAccountTransaction, type NotifyService } from '@zuz/ports';
@@ -44,6 +49,10 @@ export interface PerDiemNoticeSweep {
   sent: number;
   /** Accounts skipped this run because the listing failed (PROVIDER_UNAVAILABLE or any other refusal). */
   unavailable: number;
+  /** The error codes (never messages) of those listing failures, so a persistent bug shows; `UNKNOWN` for an error with no code. */
+  unavailableCodes: Record<string, number>;
+  /** Rows held back by quiet hours this run, left unmarked for a later sweep. */
+  deferred: number;
   /** Rows left unmarked for the next run because the notice could not be sent. */
   failed: number;
 }
@@ -65,7 +74,7 @@ export class PerDiemNotices {
   }
 
   async sweep(now: Date): Promise<PerDiemNoticeSweep> {
-    const out: PerDiemNoticeSweep = { scanned: 0, sent: 0, unavailable: 0, failed: 0 };
+    const out: PerDiemNoticeSweep = { scanned: 0, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 };
     const port = this.d.port;
     if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(port)) return out;
     const from = new Date(now.getTime() - (this.d.lookbackMs ?? DEFAULT_LOOKBACK_MS)).toISOString();
@@ -89,9 +98,11 @@ export class PerDiemNotices {
     const rows: MemberAccountTransaction[] = [];
     try {
       for await (const row of port.transactions({ accountRef, from, to })) rows.push(row);
-    } catch {
-      // This account only; the others go on. Nothing of the error (it may carry a ref) is kept.
+    } catch (e) {
+      // This account only; the others go on. Only the error's code is kept, never its message (it may carry a ref).
+      const code = typeof (e as { code?: unknown } | null)?.code === 'string' ? (e as { code: string }).code : 'UNKNOWN';
       out.unavailable += 1;
+      out.unavailableCodes[code] = (out.unavailableCodes[code] ?? 0) + 1;
       return;
     }
     out.scanned += rows.length;
@@ -109,11 +120,12 @@ export class PerDiemNotices {
             { channel: 'sms', to: phone, template: row.kind === 'debit' ? DEBIT_TEMPLATE : CREDIT_TEMPLATE, locale: 'en', data: { amount: row.amount.minor.toString(), currency: row.amount.currency }, category: 'money' },
             noticeKey(h),
           );
-          if (o.action === 'sent' && o.delivery.status === 'failed') {
-            out.failed += 1;
+          if (o.action === 'deferred') {
+            out.deferred += 1;
             continue;
           }
-          delivered = o.action === 'sent';
+          if (o.action === 'sent' && o.delivery.status === 'failed') out.failed += 1; // permanent: marked below
+          else delivered = o.action === 'sent';
         } catch {
           out.failed += 1;
           continue;

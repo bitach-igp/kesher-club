@@ -25,9 +25,10 @@ afterAll(() => db.close());
 class Bank extends MemberAccountSimulator {
   listCalls = 0;
   unavailable = new Set<string>();
+  failWith: Error | undefined;
   override async *transactions(input: { accountRef: string; from: string; to: string }): AsyncGenerator<MemberAccountTransaction> {
     this.listCalls += 1;
-    if (this.unavailable.has(input.accountRef)) throw new MemberAccountError('PROVIDER_UNAVAILABLE', 'The bank is unavailable');
+    if (this.unavailable.has(input.accountRef)) throw this.failWith ?? new MemberAccountError('PROVIDER_UNAVAILABLE', 'The bank is unavailable');
     yield* super.transactions(input);
   }
 }
@@ -50,13 +51,13 @@ class FlakySms extends NotifySimulator {
 
 let seq = 0;
 let phones = 0;
-const world = (o: { flag?: boolean; lookbackMs?: number; notifyAt?: Date } = {}) => {
+const world = (o: { flag?: boolean; lookbackMs?: number; notifyAt?: () => Date } = {}) => {
   const provider = `bank${++seq}`;
   const clock = fixedClock(T0) as AdvanceableClock;
   const bank = new Bank(clock);
   const sms = new FlakySms();
   const users = new Map<string, UserAccount>();
-  const notify = new NotifyService(sms, new PostgresPreferenceStore(db), () => o.notifyAt ?? NOW);
+  const notify = new NotifyService(sms, new PostgresPreferenceStore(db), o.notifyAt ?? (() => NOW));
   const sweeper = (port: MemberAccountPort | 'none' = bank) =>
     new PerDiemNotices({
       db,
@@ -96,14 +97,14 @@ describe('PerDiemNotices (T-1223)', () => {
     const off = world({ flag: false });
     const s = await off.student();
     off.bank.credit(s.accountRef, USD(500n));
-    expect(await off.sweeper().sweep(NOW)).toEqual({ scanned: 0, sent: 0, unavailable: 0, failed: 0 });
+    expect(await off.sweeper().sweep(NOW)).toEqual({ scanned: 0, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
     expect(off.bank.listCalls).toBe(0);
     expect(off.sms.sent).toHaveLength(0);
 
     const on = world();
     const t = await on.student();
     on.bank.credit(t.accountRef, USD(500n));
-    expect(await on.sweeper('none').sweep(NOW)).toEqual({ scanned: 0, sent: 0, unavailable: 0, failed: 0 });
+    expect(await on.sweeper('none').sweep(NOW)).toEqual({ scanned: 0, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
     expect(on.bank.listCalls).toBe(0);
     expect(on.sms.sent).toHaveLength(0);
   });
@@ -115,7 +116,7 @@ describe('PerDiemNotices (T-1223)', () => {
     const mv = await w.bank.move({ fromRef: s.accountRef, toRef: w.homeRef, amount: USD(1234n), memo: 'Dinner with Dana Cohen' }, 'move-key-0001');
     expect(mv.status).toBe('sent');
     const r = await w.sweeper().sweep(NOW);
-    expect(r).toEqual({ scanned: 2, sent: 2, unavailable: 0, failed: 0 });
+    expect(r).toEqual({ scanned: 2, sent: 2, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
     expect(w.sms.sent).toHaveLength(2);
     const credit = w.sms.sent.find((n) => n.template === CREDIT_TEMPLATE)!;
     const debit = w.sms.sent.find((n) => n.template === DEBIT_TEMPLATE)!;
@@ -133,6 +134,7 @@ describe('PerDiemNotices (T-1223)', () => {
     expect(w.sms.sent).toHaveLength(1);
   });
 
+  // Passes because both sweepers share ONE NotifySimulator (one in-memory key store); see the card's Review notes.
   it('two sweeps racing over the same rows send each notice once (the claim decides)', async () => {
     const w = world();
     const s = await w.student();
@@ -166,13 +168,19 @@ describe('PerDiemNotices (T-1223)', () => {
     expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 0 });
   });
 
-  it('quiet hours defer through NotifyService: nothing goes out now and the row is marked', async () => {
-    const w = world({ notifyAt: new Date('2026-12-07T21:30:00Z') }); // 23:30 in Asia/Jerusalem
+  it('quiet hours defer through NotifyService: the row is left UNMARKED and a sweep after quiet hours sends it once', async () => {
+    let at = new Date('2026-12-07T21:30:00Z'); // 23:30 in Asia/Jerusalem
+    const w = world({ notifyAt: () => at });
     const s = await w.student();
     w.bank.credit(s.accountRef, USD(100n));
-    expect(await w.sweeper().sweep(NOW)).toMatchObject({ scanned: 1, sent: 0, failed: 0 });
+    expect(await w.sweeper().sweep(NOW)).toMatchObject({ scanned: 1, sent: 0, deferred: 1, failed: 0 });
     expect(w.sms.sent).toHaveLength(0);
-    expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 0 });
+    expect(await count(`select count(*) n from ops.workflow_marker where kind = '${NOTICE_MARKER_KIND}' and value = '${s.enrolment}'`)).toBe(0);
+    at = new Date('2026-12-08T06:00:00Z'); // 08:00, quiet hours over
+    expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 1, deferred: 0 });
+    expect(w.sms.sent).toHaveLength(1);
+    expect(await count(`select count(*) n from ops.workflow_marker where kind = '${NOTICE_MARKER_KIND}' and value = '${s.enrolment}'`)).toBe(1);
+    expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 0, deferred: 0 });
   });
 
   it('a notify failure leaves the row for the next sweep, which sends it once', async () => {
@@ -180,21 +188,22 @@ describe('PerDiemNotices (T-1223)', () => {
     const s = await w.student();
     w.bank.credit(s.accountRef, USD(100n));
     w.sms.failNext = 1;
-    expect(await w.sweeper().sweep(NOW)).toEqual({ scanned: 1, sent: 0, unavailable: 0, failed: 1 });
+    expect(await w.sweeper().sweep(NOW)).toEqual({ scanned: 1, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 1 });
     expect(w.sms.sent).toHaveLength(0);
     expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 1, failed: 0 });
     expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 0 });
     expect(w.sms.sent).toHaveLength(1);
   });
 
-  it('a delivery the channel reports failed is not marked either, and is retried', async () => {
+  it('a delivery the channel reports failed is permanent: counted as failed, marked, never retried', async () => {
     const w = world();
     const s = await w.student();
     w.bank.credit(s.accountRef, USD(100n));
     w.sms.failedDeliveries = 1;
     expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 0, failed: 1 });
-    expect(await count(`select count(*) n from ops.workflow_marker where kind = '${NOTICE_MARKER_KIND}' and value = '${s.enrolment}'`)).toBe(0);
-    expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 1, failed: 0 });
+    expect(await count(`select count(*) n from ops.workflow_marker where kind = '${NOTICE_MARKER_KIND}' and value = '${s.enrolment}'`)).toBe(1);
+    expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 0, failed: 0 });
+    expect(w.sms.sent).toHaveLength(0);
   });
 
   it('one account answering PROVIDER_UNAVAILABLE does not stop the others', async () => {
@@ -204,18 +213,29 @@ describe('PerDiemNotices (T-1223)', () => {
     w.bank.credit(a.accountRef, USD(100n));
     w.bank.credit(b.accountRef, USD(200n));
     w.bank.unavailable.add(a.accountRef);
-    expect(await w.sweeper().sweep(NOW)).toEqual({ scanned: 1, sent: 1, unavailable: 1, failed: 0 });
+    expect(await w.sweeper().sweep(NOW)).toEqual({ scanned: 1, sent: 1, unavailable: 1, unavailableCodes: { PROVIDER_UNAVAILABLE: 1 }, deferred: 0, failed: 0 });
     expect(w.sms.sent.map((n) => n.to)).toEqual([b.phone]);
     w.bank.unavailable.clear();
     expect(await w.sweeper().sweep(NOW)).toMatchObject({ sent: 1 });
     expect(w.sms.sent.map((n) => n.to)).toEqual([b.phone, a.phone]);
   });
 
+  it('a listing error with no code is counted as UNKNOWN, never by message', async () => {
+    const w = world();
+    const s = await w.student();
+    w.bank.credit(s.accountRef, USD(100n));
+    w.bank.unavailable.add(s.accountRef);
+    w.bank.failWith = new Error('secret ref d:chap1:123');
+    const r = await w.sweeper().sweep(NOW);
+    expect(r.unavailableCodes).toEqual({ UNKNOWN: 1 });
+    expect(JSON.stringify(r)).not.toContain('secret');
+  });
+
   it('an enrolment that is removed (or has no party) gets nothing', async () => {
     const w = world();
     const gone = await w.student({ status: 'removed' });
     w.bank.credit(gone.accountRef, USD(100n));
-    expect(await w.sweeper().sweep(NOW)).toEqual({ scanned: 0, sent: 0, unavailable: 0, failed: 0 });
+    expect(await w.sweeper().sweep(NOW)).toEqual({ scanned: 0, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
     expect(w.bank.listCalls).toBe(0);
     expect(w.sms.sent).toHaveLength(0);
   });
