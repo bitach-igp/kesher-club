@@ -3,7 +3,7 @@
 import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberCards, CrowdedMemberSubAccounts, CrowdedPerDiemAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@zuz/adapters';
 import { generateKeyPairSync } from 'node:crypto';
 import { createMetrics, money, Secret } from '@zuz/domain';
-import { fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type MemberAccountPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
+import { AuthSimulator, CompositeAuthPort, fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type AuthPort, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type MemberAccountPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
 import { PORTS } from '@zuz/ports';
 import { describe, expect, it, vi } from 'vitest';
 import { handle } from '@zuz/simulators';
@@ -1442,5 +1442,60 @@ describe('member-account and member-card binding (T-1192, TST-INS-028)', () => {
     await registry.resolve<MemberAccountPort>('member-account', 'US').openAccount({ subjectId: 'enrol-1', homeRef: `h:${home}`, owner: { firstName: 'Dovid', lastName: 'Levi', email: 's1@example.test', mobile: '+14155551001', dateOfBirth: '2004-04-17' } }, 'open-key-0001').catch(() => undefined);
     expect(queries.length).toBeGreaterThan(0);
     for (const q of queries) expect(q.params[0]).toBe('crowded');
+  });
+});
+
+// T-1213 (TST-AUTH-001, TST-AUTH-002): the auth port is the simulator unless the passkey leg is configured; then it is the composite.
+describe('the auth port and its passkey leg (T-1213)', () => {
+  const passkey = { provider: 'webauthn' as const, rpId: 'staging.zuzime.com', origins: ['https://staging.zuzime.com'] };
+
+  it('without an authPasskey override the auth binding is the simulator, unchanged, and the summary says nothing about a passkey leg', () => {
+    const { registry, simulators, providers } = createRegistry('sim');
+    for (const market of MARKETS) {
+      expect(registry.resolve('auth', market)).toBe(simulators.simulators.auth);
+      expect(registry.bindingFor('auth', market)).toMatchObject({ provider: 'simulator', mode: 'sim' });
+    }
+    expect(providers).toEqual(ALL_SIM);
+    expect('auth-passkey' in providers).toBe(false);
+  });
+
+  it('with one, auth resolves to the composite in both markets, bound as sim with the provider sim+webauthn, and the summary names webauthn', () => {
+    const { registry, simulators, providers } = createRegistry('sim', systemClock(), { authPasskey: passkey });
+    for (const market of MARKETS) {
+      const bound = registry.resolve<AuthPort>('auth', market);
+      expect(bound).toBeInstanceOf(CompositeAuthPort);
+      expect(bound).not.toBe(simulators.simulators.auth);
+      expect(registry.bindingFor('auth', market)).toMatchObject({ capability: 'auth', market, provider: 'sim+webauthn', mode: 'sim' });
+    }
+    expect(registry.resolve('auth', 'US')).toBe(registry.resolve('auth', 'IL'));
+    expect(providers).toEqual({ ...ALL_SIM, 'auth-passkey': 'webauthn' });
+    // Only auth moved.
+    expect(registry.resolve('notify', 'IL')).toBe(simulators.simulators.notify);
+  });
+
+  it('the composite takes the OTP from the simulator and the passkey options from the WebAuthn adapter (the rpId is the configured one)', async () => {
+    const { registry, simulators } = createRegistry('sim', systemClock(), { authPasskey: passkey });
+    const auth = registry.resolve<AuthPort>('auth', 'IL');
+    const started = await auth.startOtp('+972501234567');
+    expect(simulators.simulators.auth).toBeInstanceOf(AuthSimulator);
+    expect((await auth.verifyOtp(started.otpId, (simulators.simulators.auth as AuthSimulator).lastCode ?? '')).verified).toBe(true);
+    const options = await auth.registrationOptions({ id: 'u1', name: 'noa' });
+    expect(options.rpId).toBe('staging.zuzime.com');
+    expect((await auth.authenticationOptions([])).rpId).toBe('staging.zuzime.com');
+  });
+
+  it('a bad passkey override fails at boot, naming the field and not quoting a value', () => {
+    expect(() => createRegistry('sim', systemClock(), { authPasskey: { ...passkey, rpId: 'Staging.ZuZime.com' } })).toThrow(/rpId/);
+    expect(() => createRegistry('sim', systemClock(), { authPasskey: { ...passkey, origins: ['https://evil.example'] } })).toThrow(/origins/);
+    expect(() => createRegistry('sim', systemClock(), { authPasskey: { ...passkey, origins: [] } })).toThrow(/origins/);
+  });
+
+  it('overridesFromConfig builds the override from the config, and only for webauthn', () => {
+    const db: SqlClient = { async query<R>() { return { rows: [] as R[], rowCount: 0 }; } };
+    expect(overridesFromConfig({ ...sim, PROVIDER_AUTH_PASSKEY: 'sim' }, db).authPasskey).toBeUndefined();
+    expect(overridesFromConfig(sim, db).authPasskey).toBeUndefined();
+    const cfg = { ...sim, PROVIDER_AUTH_PASSKEY: 'webauthn' as const, AUTH_RP_ID: 'staging.zuzime.com', AUTH_ORIGINS: 'https://staging.zuzime.com' };
+    expect(overridesFromConfig(cfg, db).authPasskey).toEqual(passkey);
+    expect(() => overridesFromConfig({ ...cfg, AUTH_ORIGINS: undefined }, db)).toThrow(/AUTH_RP_ID and AUTH_ORIGINS/);
   });
 });
