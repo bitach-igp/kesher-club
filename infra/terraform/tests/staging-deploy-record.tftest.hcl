@@ -4,6 +4,8 @@
 # explicit deny on the record and on the record role. The organization SCP zuz-guardrails denies the same writes to every principal
 # in a member account other than staging's zuz-deploy-record. Providers are mocked, so nothing reaches AWS; the asserts read the
 # policy documents' `statement` blocks, which a mocked plan knows (the rendered `json` is a mock).
+# The guard and the SCP statement exist only when staging_deploy_cutover is true in both roots (default false; T-0090 flips it), because
+# until then deploy.yml writes the record as zuz-deploy. Both values are tested.
 # Not covered here: zuz-deploy can still edit its own policies and zuz-deploy-record's trust until T-0039, and the SCP binds nothing
 # until the organization is applied.
 
@@ -177,6 +179,11 @@ run "staging_deploy_record_is_written_only_by_zuz_deploy_record" {
     source = "./envs/staging"
   }
 
+  # After T-0090's cut-over (the default is false until then; see the *_before_the_cutover runs).
+  variables {
+    staging_deploy_cutover = true
+  }
+
   # ---- zuz-deploy-record: the role, its trust ----
 
   assert {
@@ -252,7 +259,7 @@ run "staging_deploy_record_is_written_only_by_zuz_deploy_record" {
   # ---- zuz-deploy-guard on zuz-deploy ----
 
   assert {
-    condition     = aws_iam_role_policy.deploy_guard.name == "zuz-deploy-guard" && aws_iam_role_policy.deploy_guard.role == "zuz-deploy" && aws_iam_role_policy.deploy_guard.policy == data.aws_iam_policy_document.deploy_guard.json
+    condition     = length(aws_iam_role_policy.deploy_guard) == 1 && aws_iam_role_policy.deploy_guard[0].name == "zuz-deploy-guard" && aws_iam_role_policy.deploy_guard[0].role == "zuz-deploy" && aws_iam_role_policy.deploy_guard[0].policy == data.aws_iam_policy_document.deploy_guard.json
     error_message = "zuz-deploy carries the inline policy zuz-deploy-guard"
   }
 
@@ -358,6 +365,38 @@ run "staging_deploy_record_is_written_only_by_zuz_deploy_record" {
   }
 }
 
+# Before T-0090's cut-over (the default): deploy.yml still writes the record as zuz-deploy, so nothing may refuse those writes. The
+# record role and its Allow exist (they refuse nothing); the guard does not.
+run "staging_nothing_refuses_zuz_deploy_before_the_cutover" {
+  command = plan
+
+  module {
+    source = "./envs/staging"
+  }
+
+  assert {
+    condition     = var.staging_deploy_cutover == false && length(aws_iam_role_policy.deploy_guard) == 0
+    error_message = "by default (before T-0090) zuz-deploy carries no zuz-deploy-guard"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.deploy_iam.statement : s.effect != "Deny"
+    ]) && aws_iam_role_policy_attachment.deploy_power_user.role == "zuz-deploy"
+    error_message = "zuz-deploy's other policies refuse nothing: PowerUserAccess still lets it write the record"
+  }
+
+  assert {
+    condition     = aws_iam_role.deploy_record.name == "zuz-deploy-record" && aws_iam_role_policy.deploy_record.role == "zuz-deploy-record"
+    error_message = "the record role and its Allow are not gated: they refuse nothing"
+  }
+
+  assert {
+    condition     = output.deploy_record_role_arn == "arn:aws:iam::444444444444:role/zuz-deploy-record"
+    error_message = "deploy_record_role_arn does not depend on the cut-over"
+  }
+}
+
 # ---- envs/shared: the SCP statement ----------------------------------------------------------------------------------------
 # The member accounts are applied alone first (against the mocks), so their ids are known to the plan, as a real organization's are
 # after its first apply.
@@ -392,9 +431,10 @@ run "the_scp_protects_staging_deploy_record" {
   }
 
   variables {
-    github_repository    = "acme/club"
-    dmarc_report_address = "dmarc@zuz.test"
-    root_domain          = "zuz.test"
+    staging_deploy_cutover = true
+    github_repository      = "acme/club"
+    dmarc_report_address   = "dmarc@zuz.test"
+    root_domain            = "zuz.test"
     member_accounts = {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
       prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
@@ -484,5 +524,49 @@ run "the_scp_protects_staging_deploy_record" {
       c.test == "StringNotEquals" && c.variable == "aws:RequestedRegion" && toset(c.values) == toset(["us-east-1", "us-west-2"])
     ])
     error_message = "DenyRegionsOutsideAllowList is unchanged"
+  }
+}
+
+# Before T-0090's cut-over (the default): the SCP carries no ProtectStagingDeployRecord, so an early envs/shared apply refuses none of
+# deploy.yml's record writes as zuz-deploy; the existing statements are unchanged.
+run "the_scp_refuses_no_record_write_before_the_cutover" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    github_repository    = "acme/club"
+    dmarc_report_address = "dmarc@zuz.test"
+    root_domain          = "zuz.test"
+    member_accounts = {
+      staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
+      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
+    }
+  }
+
+  assert {
+    condition     = var.staging_deploy_cutover == false && toset([for s in data.aws_iam_policy_document.scp.statement : s.sid]) == toset(["DenyLeavingOrganization", "ProtectAuditTrailAndGuardrails", "DenyRegionsOutsideAllowList"])
+    error_message = "by default (before T-0090) the SCP is its three existing statements, without ProtectStagingDeployRecord"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.scp.statement : [
+        for r in(s.resources == null ? [] : tolist(s.resources)) : !strcontains(r, "/zuz/staging/")
+      ]
+    ]))
+    error_message = "no SCP statement names the staging deploy record before the cut-over"
+  }
+
+  assert {
+    condition = toset(one([
+      for s in data.aws_iam_policy_document.scp.statement : s.actions if s.sid == "ProtectAuditTrailAndGuardrails"
+      ])) == toset([
+      "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail", "s3:PutAccountPublicAccessBlock",
+      "securityhub:DisableSecurityHub", "backup:DeleteBackupVaultLockConfiguration",
+    ])
+    error_message = "ProtectAuditTrailAndGuardrails is unchanged"
   }
 }

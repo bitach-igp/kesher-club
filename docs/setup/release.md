@@ -25,7 +25,7 @@ That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{
   fails on any CRITICAL finding (active or suppressed) that has a full or partial fix, unless the exception list below excuses it. The images are built
   `FROM node:22.22.0-bookworm-slim@sha256:<index digest>`; a test (`tools/release/release.test.mjs`) fails if the Dockerfiles disagree.
   A run that fails the gate leaves its image in ECR (the tags are immutable) but prints no deploy line: do not deploy that tag.
-- **Deploying.** Not part of this workflow: `deploy.yml` (T-0050, `docs/setup/deploy.md`) takes the tag this one prints, migrates the database, rolls the services, runs the smoke suite and records the tag. Staging on demand; prod only after staging has run the tag for an hour and the GitHub environment's reviewers approve.
+- **Deploying.** Not part of this workflow: `deploy.yml` (T-0050, `docs/setup/deploy.md`) takes the tag this one prints, migrates the database, rolls the services, runs the smoke suite and records the tag. Staging on demand; prod only after staging has run the tag for an hour and the GitHub environment's reviewers approve. **Do not set `staging_deploy_cutover` to true** in `envs/staging` or `envs/shared` (T-0089) before T-0090 moves the record writes to `zuz-deploy-record`: until then `deploy.yml` writes the record as `zuz-deploy`, the guard and the SCP would refuse it, and `deploy-in-progress` would stay set, failing every later staging deploy.
 
 The workflow does nothing useful until a person with AWS administrator access has done the one-time steps
 below, in this order.
@@ -129,17 +129,21 @@ and the only one that writes `envs/staging.tfstate`; `zuz-github-ci` loses both.
 in force yet. T-0090 sets it to `true` in the same pull request that moves `deploy.yml`; that apply removes both from `zuz-github-ci`.
 The roll-out of all five cards (T-0076, T-0089, T-0019, T-0039, T-0090) is described in T-0090's docs.
 
-**T-0089: who may write the deploy record.** Only staging's `zuz-deploy-record` may write (`ssm:PutParameter`, `ssm:DeleteParameter`)
-`/zuz/staging/deployed-image-tag`, `deployed-at` and `deploy-in-progress`, and only `zuz-github-staging-deploy` may assume it (trust:
-`sts:AssumeRole` alone, so the job assumes it without session tags). Staging's `zuz-deploy` carries `zuz-deploy-guard`, an explicit deny
-of every SSM write on the record and of everything but `iam:Get*`/`iam:List*` on `zuz-deploy-record`; the organization SCP
-`zuz-guardrails` denies the same writes to every principal in a member account except staging's `zuz-deploy-record`
-(`ProtectStagingDeployRecord`; service-linked roles and the management account are not bound by an SCP). Reading is unchanged:
-`zuz-deploy` reads the record (the prod gate as `zuz-github-ci-prod`, T-0096), and `zuz-plan` reads `deployed-image-tag` alone. The
-record stays a `String` parameter written by `deploy.yml`, not a Terraform resource. Because the SCP binds `OrganizationAccountAccessRole`
-too, a stuck `deploy-in-progress` marker is cleared by a successful staging deploy, or by the audited recovery in `docs/setup/deploy.md`
-(T-0090: relax the statement by a reviewed pull request applied from club-shared, delete the marker, revert). Until T-0039,
-`zuz-deploy` can still edit its own policies and `zuz-deploy-record`'s trust, so the goal is not reached by this card alone.
+**T-0089: who may write the deploy record.** After the cut-over below, only staging's `zuz-deploy-record` may write
+(`ssm:PutParameter`, `ssm:DeleteParameter`) `/zuz/staging/deployed-image-tag`, `deployed-at` and `deploy-in-progress`, and only
+`zuz-github-staging-deploy` may assume it (trust: `sts:AssumeRole` alone, so the job assumes it without session tags). Staging's
+`zuz-deploy` carries `zuz-deploy-guard`, an explicit deny of every SSM write on the record and of everything but `iam:Get*`/`iam:List*`
+on `zuz-deploy-record`; the organization SCP `zuz-guardrails` denies the same writes to every principal in a member account except
+staging's `zuz-deploy-record` (`ProtectStagingDeployRecord`; service-linked roles and the management account are not bound by an SCP).
+Reading is unchanged: `zuz-deploy` reads the record (the prod gate as `zuz-github-ci-prod`, T-0096), and `zuz-plan` reads
+`deployed-image-tag` alone. The record stays a `String` parameter written by `deploy.yml`, not a Terraform resource.
+**Cut-over:** the guard and the SCP statement exist only when `staging_deploy_cutover` is true in `envs/staging` and `envs/shared`
+(default false; the same variable in `envs/shared` also drives T-0076's role cut-over). Until T-0090 flips both defaults, `deploy.yml`
+writes the record as `zuz-deploy`, the protections are inert, and the record can still be forged from a pull request. Once they are in
+force, the SCP binds `OrganizationAccountAccessRole` too, so a stuck `deploy-in-progress` marker is cleared by a successful staging
+deploy, or by the audited recovery in `docs/setup/deploy.md` (T-0090: relax the statement by a reviewed pull request applied from
+club-shared, delete the marker, revert). The guard denies `zuz-deploy` the record, but until T-0039 `zuz-deploy` can still edit its own
+policies (and so drop the guard); T-0039 is what stops it editing itself.
 
 `envs/shared` creates two roles in club-shared through one OIDC provider:
 

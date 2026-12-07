@@ -1160,9 +1160,12 @@ resource "aws_iam_role_policy" "deploy_iam" {
 # The parameters are not Terraform resources: deploy.yml writes them (T-0090, `--type String`), so this root does not fight the workflow.
 # The record stays String, never SecureString: this role has no kms: action, and T-0082's gate.sh refuses a record of another type.
 # Guarded set (T-0076 decision (e)): zuz-deploy-record, its policy, and zuz-deploy and its policies are created and changed only by an
-# operator apply (-var assume_role_name=OrganizationAccountAccessRole); a CI apply that changes them fails with AccessDenied by design.
-# Until T-0039, zuz-deploy can still edit its own policies (ManageZuzRoles above), so this deny is not yet closed against it; the SCP
-# statement ProtectStagingDeployRecord in envs/shared denies the writes to everyone else once the organization is applied.
+# operator apply (-var assume_role_name=OrganizationAccountAccessRole); T-0090's deploy refuses a plan that changes them. Until T-0039,
+# zuz-deploy can still edit its own policies and create zuz-* roles (ManageZuzRoles above), so nothing yet stops a CI apply from doing it.
+# CUT-OVER: the guard exists only when var.staging_deploy_cutover is true (T-0090 flips it, with envs/shared's SCP statement
+# ProtectStagingDeployRecord): before that deploy.yml still writes the record as zuz-deploy, and the guard would refuse those writes and
+# leave deploy-in-progress stuck. The record role and its Allow are not gated: they refuse nothing, and they let T-0090 switch the
+# writes over without first creating a role.
 
 locals {
   deploy_record_parameter_arns = [
@@ -1237,6 +1240,8 @@ data "aws_iam_policy_document" "deploy_guard" {
 }
 
 resource "aws_iam_role_policy" "deploy_guard" {
+  count = var.staging_deploy_cutover ? 1 : 0
+
   name   = "zuz-deploy-guard"
   role   = aws_iam_role.deploy.name
   policy = data.aws_iam_policy_document.deploy_guard.json

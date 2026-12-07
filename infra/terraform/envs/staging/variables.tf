@@ -131,3 +131,11 @@ variable "auth_android_apk_key_hashes" {
     error_message = "auth_android_apk_key_hashes entries must be 43 base64url characters (A-Z, a-z, 0-9, - and _) and distinct."
   }
 }
+
+# T-0089 (orchestrator default 2026-12-08, the same pattern as T-0076's flag in envs/shared): until deploy.yml writes the deploy record
+# through zuz-deploy-record (T-0090), zuz-deploy-guard would refuse deploy.yml's own record writes and leave deploy-in-progress stuck.
+variable "staging_deploy_cutover" {
+  description = "TRANSITIONAL (T-0089). false: zuz-deploy carries no zuz-deploy-guard, so deploy.yml can still write the deploy record as zuz-deploy. T-0090 sets the default to true in the pull request that moves the record writes to zuz-deploy-record, together with envs/shared's variable of the same name; an operator applies this root then (the guard is in the guarded set)."
+  type        = bool
+  default     = false
+}
