@@ -63,6 +63,7 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
         : {}),
       ...(config.INVITES_PER_PHONE !== undefined ? { invitesPerPhone: config.INVITES_PER_PHONE } : {}),
       ...(config.REQUEST_LINK_WEB_ORIGIN ? { requestLinkWebOrigin: config.REQUEST_LINK_WEB_ORIGIN } : {}),
+      ...(config.IMAGE_TAG ? { imageTag: config.IMAGE_TAG } : {}),
       ...(config.MEMBER_APP_URL ? { oauth: { consentUrl: `${config.MEMBER_APP_URL.replace(/\/$/, '')}/connect` } } : {}),
     });
     const server = createServer(app, { role: config.SERVICE_ROLE, log: logger });

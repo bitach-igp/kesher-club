@@ -151,6 +151,8 @@ export interface AppOptions {
   usCollectionCounterpartyRef?: string;
   /** The one web origin that may read the public request-link preview from a browser (T-1109, CORS). Unset: no CORS header. */
   requestLinkWebOrigin?: string;
+  /** The release tag of the image this process runs (T-0095, IMAGE_TAG): `GET /status` answers it in `x-zuz-version`. Unset: no header. */
+  imageTag?: string;
   /** Distinct senders one phone may be texted for in a rolling 7 days (T-1135). Unset: INVITES_PER_PHONE (3). main.ts passes the validated INVITES_PER_PHONE config. */
   invitesPerPhone?: number;
   /** The evidence kinds the owner approved for qualification review (T-1103, T-1112). Unset: the shipped list, which is empty, so no decision can be recorded. Tests inject one. */
@@ -378,7 +380,7 @@ export function createApp(o: AppOptions): App {
     ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp }),
     ...socialHandlers(s.social),
     getCapabilities: capabilitiesHandler({ flags: s.flags, memberships: s.memberships, entitlements: s.entitlements }),
-    getStatus: statusHandler({ flags: s.flags, registry: o.registry, market: o.market }),
+    getStatus: statusHandler({ flags: s.flags, registry: o.registry, market: o.market, imageTag: o.imageTag }),
     ...kycHandlers(s.kyc),
     ...cardHandlers(s.cards, s.jit, s.provisioning, s.stepUp, s.physical),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),

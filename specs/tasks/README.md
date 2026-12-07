@@ -89,7 +89,7 @@
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline |
 | [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
 | [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline |
-| [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline |
+| [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline · built (branch `claude/t-0095-release-on-merge`, PR pending); the repository variable `AWS_REGION` is a person's |
 | [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
 | [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline |
 | [T-0098](T-0098.md) | SETUP | Autopilot v2: review verdict posted as a status record, procedural REST merge gate, three lanes, per-card logs, a bot identity (after T-0091..T-0097, T-0078, T-0079) | — | 17 pipeline |

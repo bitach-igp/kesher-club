@@ -12,6 +12,10 @@ import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { serviceStatus } from './handler.ts';
+import { readFileSync } from 'node:fs';
+
+/** The header the deploy smoke check `api-tag` reads (`VERSION_HEADER`, tools/smoke/checks.mjs), read from there so the two cannot drift. */
+const VERSION_HEADER = /export const VERSION_HEADER = '([^']+)'/.exec(readFileSync(new URL('../../../../tools/smoke/checks.mjs', import.meta.url), 'utf8'))?.[1] ?? 'missing';
 
 let db: TestDatabase;
 let app: App;
@@ -85,5 +89,22 @@ describe('GET /status (T-0911)', () => {
     const flags = new StaticFlags(undefined, { 'fx.enabled': true, 'p2p.enabled': true });
     const registry = { bindingFor: (capability: string) => (capability === 'fx' ? undefined : host.registry.bindingFor(capability, 'IL')) };
     expect(await serviceStatus({ flags, registry, market: 'IL' })).toEqual({ capabilities: { wallet: 'off', card: 'off', p2p: 'ok', fx: 'off', payouts: 'off' } });
+  });
+});
+
+describe('GET /status reports the image tag it runs (T-0095)', () => {
+  it('with IMAGE_TAG configured, answers it in x-zuz-version, the header the smoke suite reads; the body is unchanged', async () => {
+    const tagged = createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => now, imageTag: 'sha-0123456789ab' });
+    const r = await dispatch(tagged, { method: 'GET', url: '/v1/status', headers: {}, rawBody: '', now });
+    expect(r.status).toBe(200);
+    expect(VERSION_HEADER).toBe('x-zuz-version');
+    expect(r.headers?.[VERSION_HEADER]).toBe('sha-0123456789ab');
+    expect(r.body).toEqual((await status()).body);
+  });
+
+  it('without it, sends no version header', async () => {
+    const r = await status();
+    expect(r.status).toBe(200);
+    expect(Object.keys(r.headers ?? {}).map((h) => h.toLowerCase())).not.toContain(VERSION_HEADER);
   });
 });

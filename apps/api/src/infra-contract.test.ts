@@ -214,6 +214,23 @@ describe('the service roles Terraform passes are ones the processes know (T-0063
   }
 });
 
+describe('the API reports the image tag Terraform deploys (T-0095)', () => {
+  for (const file of ['infra/terraform/envs/staging/main.tf', 'infra/terraform/envs/prod/main.tf']) {
+    it(`${file}: IMAGE_TAG = var.image_tag reaches the api and jit containers, and a release tag passes the config`, () => {
+      const hcl = read(file);
+      expect(block(hcl, 'common_env')).toMatch(/^\s*IMAGE_TAG\s*=\s*var\.image_tag\s*$/m);
+      // Both services run the api image with common_env merged in first, so each gets the tag of the image it runs.
+      for (const module of ['api', 'jit']) {
+        const body = hcl.slice(hcl.indexOf(`module "${module}" {`), hcl.indexOf('\nmodule "', hcl.indexOf(`module "${module}" {`) + 10));
+        expect(body, `module ${module}`).toMatch(/image\s*=\s*"\$\{var\.ecr_registry\}\/zuz\/api:\$\{var\.image_tag\}"/);
+        expect(body, `module ${module}`).toMatch(/environment\s*=\s*merge\(local\.common_env,/);
+        expect(body, `module ${module}`).not.toMatch(/IMAGE_TAG/);
+      }
+      expect(loadApiConfig({ ...VALID, APP_ENV: 'staging', PROVIDER_MODE_DEFAULT: 'sandbox', IMAGE_TAG: 'sha-0123456789ab' }).IMAGE_TAG).toBe('sha-0123456789ab');
+    });
+  }
+});
+
 describe('node-postgres reads what Terraform passes (T-0025)', () => {
   it('takes the password from PGPASSWORD when DATABASE_URL carries none, and loads the CA from sslrootcert', () => {
     const before = process.env['PGPASSWORD'];

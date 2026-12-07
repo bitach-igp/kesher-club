@@ -11899,6 +11899,8 @@ export interface operations {
             /** @description Status */
             readonly 200: {
                 headers: {
+                    /** @description T-0095. The release tag of the image this API runs (sha- and 12 hex characters), for the deploy smoke check. Absent when the process was given no IMAGE_TAG. */
+                    readonly "x-zuz-version"?: string;
                     readonly [name: string]: unknown;
                 };
                 content: {

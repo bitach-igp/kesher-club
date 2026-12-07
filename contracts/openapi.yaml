@@ -319,6 +319,8 @@ paths:
       responses:
         "200":
           description: Status
+          headers:
+            x-zuz-version: { description: "T-0095. The release tag of the image this API runs (sha- and 12 hex characters), for the deploy smoke check. Absent when the process was given no IMAGE_TAG.", schema: { type: string, pattern: "^sha-[0-9a-f]{12}$" } }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ServiceStatus" }
