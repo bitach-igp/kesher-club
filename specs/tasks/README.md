@@ -588,4 +588,5 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1190](T-1190.md) | CRD | Ship-to countries come from the card issuer: a Crowded-issued physical card ships to a US address only | REQ-CRD-010, REQ-CRD-009 | later · SCOPED, build-ready (money-adjacent: independent review) |
 | [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
 | [T-1192](T-1192.md) | INS | Bind the Crowded per-diem and card adapters in sandbox mode by config; live is config only | REQ-INS-028, REQ-INS-022, REQ-WAL-002 | later · SCOPED, build-ready after T-1161, T-1169 and T-1191 |
+| [T-1193](T-1193.md) | FX | FxPort carries the provider on vendor quotes and conversions; FxSimulator configurable (name, rates, lifetime, quote- and convert-time outage) | REQ-FX-005, REQ-FX-006 | later · SCOPED, build-ready, no after-card (money port) |
 | [T-1197](T-1197.md) | ID | Add `camper` to the recipient category set (extends T-1101) | REQ-PAY-009 | later · SCOPED, build-ready |
