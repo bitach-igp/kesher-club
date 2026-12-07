@@ -1,0 +1,398 @@
+// T-1204 (TST-DB-RACE): race audit of T-1101 (recipient profile), T-1103 (qualification review), T-1110 and T-1137 (referral codes and
+// rotation) and the passkey sign-up referral step, on two real connections as `club_app`. PGlite is one connection and cannot show any of
+// it. The DB probes run only when TEST_PG_URL and TEST_PG_URL_APP name a migrated Postgres 16 (CI's `postgres` job); P8 and P9 read the source and run everywhere.
+// A probe whose expected outcome does not hold is a FINDING, with a row in docs/ops/race-audit-2026-12.md and a follow-up card; nothing
+// found here is fixed here. Each finding is two tests: a plain `it` (`… measured`) runs the scenario, asserts every setup step and pins
+// today's wrong result, so a setup failure or a changed result fails loudly; then an `it.fails` holding ONLY the expected-outcome
+// assertion on what the measured test recorded. The fix card turns the `it.fails` into `it` and deletes the pin.
+import { randomBytes } from 'node:crypto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Secret, uuidv7 } from '@zuz/domain';
+import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type NotifyPort } from '@zuz/ports';
+import { QualificationService } from '../admin/qualification.ts';
+import { AuditService } from '../audit/service.ts';
+import { OtpService } from '../auth/otp.ts';
+import { PasskeyService } from '../auth/passkeys.ts';
+import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
+import { RecoveryService } from '../auth/recovery.ts';
+import { TokenService, generateSigningKey } from '../auth/tokens.ts';
+import type { FeatureFlags } from '../billing/capabilities.ts';
+import { createPiiCipher } from '../crypto/pii.ts';
+import type { Database, QueryResult, SqlClient } from '../db.ts';
+import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { ReferralService, ROTATION_WINDOW_MS } from '../referral/referral.ts';
+import { EVIDENCE_FLAG } from './evidence.ts';
+import { RecipientProfileService } from './recipient-profile.ts';
+
+const url = process.env['TEST_PG_URL'];
+/** CI's `postgres` job sets both: the owner URL (checks, `pg_stat_activity`) and `club_app`'s (the services under test). */
+const appUrl = process.env['TEST_PG_URL_APP'];
+const run = url && appUrl ? describe : describe.skip;
+const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
+
+const NOW = new Date('2026-12-07T10:00:00Z');
+const later = (ms: number): Date => new Date(NOW.getTime() + ms);
+const flags: FeatureFlags = { isOn: (k) => k !== EVIDENCE_FLAG, keys: () => [] };
+const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+const VERIFY = { status: 'verified', basis: 'idf_id', evidenceRef: 'ref:t1204-ab' };
+const NEEDS_MORE = { status: 'needs_more', reasonCode: 'evidence_unclear', note: 'please send a clearer copy' };
+const phone = (): string => `+97250${String(1_000_000 + Math.floor(Math.random() * 8_999_999))}`;
+
+const deferred = () => {
+  let release!: () => void;
+  const p = new Promise<void>((r) => (release = r));
+  return { p, release };
+};
+/** The advisory locks each transaction took, in order, by prefix (`audit-chain` for the audit chain's two-int4 key): P8 checks them. */
+const txLocks: string[][] = [];
+const lockOf = (sql: string): string | undefined => /hashtextextended\('([a-z-]+):'/.exec(sql)?.[1] ?? (sql.includes('pg_advisory_xact_lock($1::int, $2::int)') ? 'audit-chain' : undefined);
+/** The pool, with each transaction's locks recorded and an optional hook run after each statement inside the transaction (the barrier). */
+const wrap = (base: Database, after?: (sql: string, tx: SqlClient) => Promise<void>): Database => ({
+  query: (t, p) => base.query(t, p),
+  transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> => {
+    const locks: string[] = [];
+    txLocks.push(locks);
+    return base.transaction((raw) =>
+      fn({
+        query: async <R,>(t: string, p?: readonly unknown[]): Promise<QueryResult<R>> => {
+          const r = await raw.query<R>(t, p);
+          const l = lockOf(t);
+          if (l) locks.push(l);
+          if (after) await after(t, raw);
+          return r;
+        },
+      }),
+    );
+  },
+});
+/** A barrier: `hold()` signals `entered` and waits until `release()`. Released in a `finally` by every probe, so nothing stays blocked. */
+const barrier = () => {
+  const entered = deferred();
+  const gate = deferred();
+  return { entered: entered.p, release: gate.release, hold: async (): Promise<void> => (entered.release(), gate.p) };
+};
+type Barrier = ReturnType<typeof barrier>;
+/** A barrier held after the transaction statement that contains `marker`. */
+const holdAfter = (marker: string) => {
+  const b = barrier();
+  return { ...b, hook: async (sql: string): Promise<void> => (sql.includes(marker) ? b.hold() : undefined) };
+};
+const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
+
+run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)', () => {
+  let app: PgDatabase;
+  let admin: PgDatabase;
+  /** Waits until another backend is blocked on a lock (`advisory`, `transactionid`) in a statement that contains `like`. */
+  const waitingOn = async (like: string, event: string): Promise<void> => {
+    for (let i = 0; i < 200; i += 1) {
+      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and wait_event = $2 and query like $1`, [`%${like}%`, event]);
+      if ((r.rows[0]?.n ?? 0) > 0) return;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`no backend waited on ${event} for ${like}`);
+  };
+  /**
+   * Starts `first` and waits until it holds `b` (or settles), then starts `second` and waits until it is blocked on `event` in a statement
+   * containing `like`; the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
+   */
+  const race = async <A, B>(b: Barrier, first: () => Promise<A>, second: () => Promise<B>, like: string, event: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
+    const a = quiet(first());
+    let s: Promise<B> | undefined;
+    try {
+      await Promise.race([b.entered, a]);
+      s = quiet(second());
+      await waitingOn(like, event);
+    } finally {
+      b.release();
+    }
+    return (await Promise.allSettled([a, s])) as [PromiseSettledResult<A>, PromiseSettledResult<B>];
+  };
+  const count = async (sql: string, params: unknown[]): Promise<number> => (await admin.query<{ n: number }>(`select count(*)::int as n from ${sql}`, params)).rows[0]!.n;
+  const active = { findUser: async (partyId: string) => ({ partyId, phone: '', status: 'active' as const, roles: ['member'], createdAt: NOW.toISOString() }) };
+  const qualification = (db: Database): QualificationService => new QualificationService({ db, pii, flags, audit: new AuditService(db), profiles: new RecipientProfileService({ db, pii, flags }), bases: ['idf_id'] });
+  const pendingMember = async (): Promise<string> => {
+    const party = uuidv7();
+    await new RecipientProfileService({ db: wrap(app), pii, flags }).set(party, { category: 'lone_soldier' }, NOW);
+    await qualification(wrap(app)).request(party, NOW);
+    return party;
+  };
+
+  beforeAll(() => void ((app = createPgDatabase(appUrl!, { max: 12 })), (admin = createPgDatabase(url!, { max: 2 }))));
+  afterAll(async () => {
+    await app.close();
+    await admin.close();
+  });
+
+  it('P1 two first PATCHes of one recipient profile: the second waits on the advisory lock, both land, revisions 1 and 2, the row holds both', async () => {
+    const party = uuidv7();
+    const h = holdAfter("'recipient-profile:'");
+    const plain = new RecipientProfileService({ db: wrap(app), pii, flags });
+    const out = await race(h, () => new RecipientProfileService({ db: wrap(app, h.hook), pii, flags }).set(party, { category: 'soldier' }, NOW), () => plain.set(party, { israelConnection: 'Lone soldier in Givati' }, later(1)), 'recipient-profile:', 'advisory');
+    expect(out.map((o) => o.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(await plain.get(party)).toMatchObject({ category: 'soldier', israelConnection: 'Lone soldier in Givati' });
+    const hist = await admin.query<{ revision: number; category: string }>('select revision, category from identity.recipient_profile_history where party_id = $1 order by revision', [party]);
+    expect(hist.rows).toEqual([{ revision: 1, category: 'soldier' }, { revision: 2, category: 'soldier' }]);
+  }, 15_000);
+
+  it('P2 the production pool and club_app run READ COMMITTED; a REPEATABLE READ transaction is refused by all three services before they write', async () => {
+    expect((await app.transaction((tx) => tx.query<{ l: string }>("select current_setting('transaction_isolation') as l"))).rows[0]!.l).toBe('read committed');
+    const roleSet = await admin.query<{ s: string }>(`select coalesce(string_agg(array_to_string(setconfig, ','), ','), '') as s from pg_db_role_setting d left join pg_roles r on r.oid = d.setrole where r.rolname = 'club_app' or d.setrole = 0`);
+    expect(roleSet.rows[0]!.s).not.toMatch(/transaction_isolation/);
+    const rr: Database = { query: (t, p) => app.query(t, p), transaction: (fn) => app.transaction(async (tx) => (await tx.query('set transaction isolation level repeatable read'), fn(tx))) };
+    const party = uuidv7();
+    await expect(new RecipientProfileService({ db: rr, pii, flags }).set(party, { category: 'rabbi' }, NOW)).rejects.toThrow(/READ COMMITTED/);
+    await expect(qualification(rr).request(party, NOW)).rejects.toThrow(/READ COMMITTED/);
+    await expect(new ReferralService({ db: rr, identity: active, flags }).getOrCreate(party, NOW)).rejects.toThrow(/READ COMMITTED/);
+    for (const t of ['identity.recipient_profile', 'identity.qualification', 'identity.referral_code']) expect(await count(`${t} where party_id = $1`, [party])).toBe(0);
+  });
+
+  it('P3 two staff decisions on one pending member: one lands, the other is 409 IDEMPOTENCY_CONFLICT; one decision row, one audit entry', async () => {
+    const party = await pendingMember();
+    const h = holdAfter("'qualification:'");
+    const out = await race(h, () => qualification(wrap(app, h.hook)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(1)), () => qualification(wrap(app)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(2)), 'qualification:', 'advisory');
+    expect(out[0]).toMatchObject({ status: 'fulfilled', value: { revision: 2 } });
+    expect(out[1]).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
+    expect(await count(`identity.qualification_history where party_id = $1 and status <> 'pending'`, [party])).toBe(1);
+    expect(await count(`audit.entry where action = 'qualification.decide' and subject = $1`, [party])).toBe(1);
+  }, 15_000);
+
+  let p3f1: PromiseSettledResult<unknown> | undefined;
+  it('P3-F1 measured: a decision read from the queue at revision 1, racing the member re-requesting after needs_more, lands on the re-request (pinned)', async () => {
+    const party = await pendingMember();
+    const reviewerB = qualification(wrap(app));
+    expect((await reviewerB.queue(undefined, 100)).items.map((i) => i.partyId)).toContain(party); // B reads the queue: revision 1
+    await qualification(wrap(app)).decide(party, NEEDS_MORE, { partyId: uuidv7(), role: 'compliance' }, later(1)); // reviewer A: revision 2
+    const h = holdAfter("'qualification:'");
+    // The member asks again (revision 3, pending) holding the lock; B's decision waits on it.
+    const [member, decision] = await race(h, () => qualification(wrap(app, h.hook)).request(party, later(2)), () => reviewerB.decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(3)), 'qualification:', 'advisory');
+    expect(member).toMatchObject({ status: 'fulfilled', value: { status: 'pending' } });
+    p3f1 = decision;
+    expect(decision).toMatchObject({ status: 'fulfilled', value: { status: 'verified', revision: 4 } }); // pinned: today's wrong result
+  }, 15_000);
+  it.fails('P3-F1 (FINDING, T-1237) that decision must answer 409 IDEMPOTENCY_CONFLICT, not land on revision 3', () => {
+    expect(p3f1).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
+  });
+
+  it('P4 (ACCEPTED) an attribution that starts while a rotation holds the lock and has written its revocation credits the old code once, to the same ambassador; one after the commit credits nothing', async () => {
+    const amb = uuidv7();
+    const plain = new ReferralService({ db: wrap(app), identity: active, flags });
+    const old = await plain.getOrCreate(amb, later(-2 * ROTATION_WINDOW_MS));
+    const during = uuidv7();
+    const after = uuidv7();
+    const rotating = new ReferralService({
+      db: wrap(app, async (sql, tx) => {
+        if (!sql.includes('insert into identity.referral_code_state')) return;
+        const attribution = plain.attribute(during, old, NOW); // another connection, inside the rotation's window
+        await tx.query('select pg_sleep(0.2)');
+        await attribution;
+      }),
+      identity: active,
+      flags,
+    });
+    const fresh = await rotating.rotate(amb, NOW);
+    await plain.attribute(after, old, later(1));
+    expect(fresh).not.toBe(old);
+    const x = await admin.query<{ referred_party_id: string; ambassador_party_id: string }>('select referred_party_id, ambassador_party_id from identity.referral_attribution where referred_party_id = any($1::uuid[])', [[during, after]]);
+    expect(x.rows).toEqual([{ referred_party_id: during, ambassador_party_id: amb }]);
+    expect((await plain.mine(amb)).signUps).toBe(1);
+  });
+
+  describe('P5 passkey sign-up with a referral code (PostgresIdentityRepository)', () => {
+    let repo: PostgresIdentityRepository;
+    let referral: ReferralService;
+    let otp: OtpService;
+    let tokens: TokenService;
+    const clock = fixedClock();
+    const port = new AuthSimulator(clock);
+    const service = (r: PostgresIdentityRepository) => new PasskeyService(port, r, tokens, clock, otp, referral);
+    const session = async (p: string, purpose: 'register' | 'recovery' = 'register'): Promise<string> => {
+      const { otpId } = await otp.start({ phone: p, locale: 'en' });
+      return (await otp.verify({ otpId, code: SIM_OTP_CODE, purpose })).otpSessionToken!;
+    };
+    const signUp = async (svc: PasskeyService, otpSessionToken: string, code: string) => {
+      const step1 = await svc.register({ otpSessionToken, deviceId: 'phone-1', deviceName: 'Noa phone' });
+      const response = await new SimPasskeyDevice().register(step1.options!);
+      return svc.register({ otpSessionToken, deviceId: 'phone-1', deviceName: 'Noa phone', response, referralCode: code });
+    };
+    const ambassador = async (): Promise<{ amb: string; code: string }> => {
+      const amb = uuidv7();
+      await repo.createUser({ partyId: amb, phone: phone(), status: 'active', roles: ['member'], createdAt: NOW.toISOString() });
+      return { amb, code: await referral.getOrCreate(amb, NOW) };
+    };
+    const attributions = (amb: string): Promise<number> => count('identity.referral_attribution where ambassador_party_id = $1', [amb]);
+
+    beforeAll(async () => {
+      const db = wrap(app);
+      repo = new PostgresIdentityRepository(db, pii);
+      referral = new ReferralService({ db, identity: repo, flags });
+      otp = new OtpService(port, repo, clock);
+      tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
+    });
+
+    let p5f1: { user: string | undefined; attributions: number; passkeys: number; retry: string } | undefined;
+    it('P5-F1 measured: a failure in addPasskey after createUser strands the member (pinned)', async () => {
+      const { amb, code } = await ambassador();
+      const p = phone();
+      const flaky = Object.assign(Object.create(repo) as PostgresIdentityRepository, { addPasskey: async () => Promise.reject(new Error('injected')) });
+      await expect(signUp(service(flaky), await session(p), code)).rejects.toThrow('injected');
+      const stranded = await repo.findUserByPhone(p);
+      const retrySession = await session(p);
+      const retry = await signUp(service(repo), retrySession, code).then(
+        () => 'fulfilled',
+        (e: unknown) => String((e as { code?: unknown }).code),
+      );
+      p5f1 = { user: stranded?.status, attributions: await attributions(amb), passkeys: stranded ? (await repo.listPasskeys(stranded.partyId)).length : 0, retry };
+      expect(p5f1).toEqual({ user: 'active', attributions: 1, passkeys: 0, retry: 'IDEMPOTENCY_CONFLICT' }); // pinned: today's wrong result
+    });
+    it.fails('P5-F1 (FINDING, T-1238) that failure must leave no account and no attribution, so the member signs up again', () => {
+      expect(p5f1).toEqual({ user: undefined, attributions: 0, passkeys: 0, retry: 'fulfilled' });
+    });
+
+    it('P5 a member stranded without a passkey recovers by OTP recovery alone, no staff, under the 24-hour hold', async () => {
+      const p = phone();
+      const party = uuidv7();
+      await repo.createUser({ partyId: party, phone: p, status: 'active', roles: ['member'], createdAt: NOW.toISOString() });
+      const passkeys = service(repo);
+      const recovery = new RecoveryService(repo, otp, passkeys, tokens, { send: async () => ({}) } as unknown as NotifyPort, clock);
+      const token = await session(p, 'recovery');
+      const step1 = await recovery.recover({ otpSessionToken: token, deviceId: 'phone-2', deviceName: 'Noa phone' });
+      const step2 = await recovery.recover({ otpSessionToken: token, deviceId: 'phone-2', deviceName: 'Noa phone', response: await new SimPasskeyDevice().register(step1.options!) });
+      expect(step2.tokens).toBeDefined();
+      expect((await repo.listPasskeys(party)).length).toBe(1);
+      expect((await repo.findUser(party))?.status).toBe('restricted');
+    });
+
+    it('P5 two registrations for one phone past the phone check together: the unique phone index settles it, one account, one attribution', async () => {
+      const { amb, code } = await ambassador();
+      const p = phone();
+      let arrived = 0;
+      const both = deferred();
+      // Both sign-ups pass the phone check before either creates the account; the barrier opens on the second arrival, or after 5 s.
+      const opened = setTimeout(both.release, 5_000);
+      const racing = Object.assign(Object.create(repo) as PostgresIdentityRepository, {
+        findUserByPhone: async (x: string) => {
+          const found = await repo.findUserByPhone(x);
+          if ((arrived += 1) === 2) both.release();
+          await both.p;
+          return found;
+        },
+      });
+      const svc = service(racing);
+      const [s1, s2] = [await session(p), await session(p)];
+      let out: PromiseSettledResult<unknown>[];
+      try {
+        out = await Promise.allSettled([signUp(svc, s1, code), signUp(svc, s2, code)]);
+      } finally {
+        clearTimeout(opened);
+        both.release();
+      }
+      expect(arrived).toBe(2);
+      expect(out.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+      // The loser's error is the raw unique violation on the phone index (no DomainError): the HTTP layer answers it 500 INTERNAL, not 409.
+      expect(out.find((o) => o.status === 'rejected')).toMatchObject({ reason: { code: '23505', constraint: 'user_account_phone_index_key' } });
+      expect(await count('identity.user_account where phone_index = $1', [pii.index(p, 'identity.user_account.phone')])).toBe(1);
+      expect(await attributions(amb)).toBe(1);
+    });
+  });
+
+  let p6f1: { draws: number; code: string } | undefined;
+  it('P6-F1 measured: two issues of one member generation with the lock bypassed; the loser redraws 8 times and throws a plain Error (pinned)', async () => {
+    const party = uuidv7();
+    const draws = { a: 0, b: 0 };
+    const svc = (k: 'a' | 'b') => new ReferralService({ db: app, identity: active, flags, random: (n) => ((draws[k] += 1), randomBytes(n)) });
+    type Issue = (tx: SqlClient, partyId: string, after: number | undefined, now: Date) => Promise<string>;
+    const issue = (s: ReferralService): Issue => (s as unknown as { issue: Issue }).issue.bind(s);
+    const b = barrier();
+    const [a, loser] = await race(
+      b,
+      () => app.transaction(async (tx) => (await issue(svc('a'))(tx, party, undefined, NOW).then(async (c) => (await b.hold(), c)))),
+      () => app.transaction((tx) => issue(svc('b'))(tx, party, undefined, NOW)),
+      'insert into identity.referral_code ',
+      'transactionid',
+    );
+    expect(a.status).toBe('fulfilled');
+    expect(draws.a).toBe(1);
+    expect(loser.status).toBe('rejected');
+    const reason = (loser as PromiseRejectedResult).reason as { code?: unknown; message?: unknown };
+    p6f1 = { draws: draws.b, code: String(reason.code) };
+    expect({ ...p6f1, message: reason.message }).toEqual({ draws: 8, code: 'undefined', message: 'could not allocate a referral code' }); // pinned: today's wrong result
+  }, 15_000);
+  it.fails('P6-F1 (FINDING, T-1239) the loser must draw once and surface the generation conflict (23505), not 8 draws and a plain Error', () => {
+    expect(p6f1).toEqual({ draws: 1, code: '23505' });
+  });
+
+  it('P6 two first getOrCreate calls through the public path (lock held) end with one code', async () => {
+    const party = uuidv7();
+    const codes = await Promise.all([0, 1].map(() => new ReferralService({ db: wrap(app), identity: active, flags }).getOrCreate(party, NOW)));
+    expect(new Set(codes).size).toBe(1);
+    expect(await count('identity.referral_code where party_id = $1', [party])).toBe(1);
+  });
+
+  it('P7 (ACCEPTED) two API clocks 90 s apart: the shortest real gap between two allowed rotations is 24 h minus the skew; one clock never allows less than 24 h', async () => {
+    const SKEW = 90_000;
+    const svc = new ReferralService({ db: wrap(app), identity: active, flags });
+    const one = uuidv7();
+    await svc.getOrCreate(one, later(-2 * ROTATION_WINDOW_MS));
+    await svc.rotate(one, NOW);
+    await expect(svc.rotate(one, later(ROTATION_WINDOW_MS - 1))).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' });
+    // Instance A runs SKEW behind real time and rotates at real NOW; instance B is on time and rotates SKEW short of a real day later.
+    const two = uuidv7();
+    await svc.getOrCreate(two, later(-2 * ROTATION_WINDOW_MS));
+    await svc.rotate(two, later(-SKEW));
+    await expect(svc.rotate(two, later(ROTATION_WINDOW_MS - SKEW))).resolves.toMatch(/^[A-Z2-9]{8}$/);
+  });
+
+  it('P8 every transaction the probes ran took at most one feature lock, and the audit chain lock only after it', () => {
+    const shapes = new Set(txLocks.filter((l) => l.length > 0).map((l) => l.join('>')));
+    expect([...shapes].sort()).toEqual(['qualification', 'qualification>audit-chain', 'recipient-profile', 'referral-code']);
+  });
+});
+
+describe('T-1204 static probes (source, everywhere)', () => {
+  const sources = (dir: string): string[] =>
+    readdirSync(dir).flatMap((n) => {
+      const p = join(dir, n);
+      return statSync(p).isDirectory() ? sources(p) : p.endsWith('.ts') && !p.endsWith('.test.ts') ? [p] : [];
+    });
+  const read = (p: string): string => readFileSync(join(ROOT, p), 'utf8');
+  const occurrences = (text: string, needle: string): number => text.split(needle).length - 1;
+
+  it('P8 each advisory lock prefix in apps/api/src belongs to one feature (a new or reused prefix must be added here with its lock order)', () => {
+    const byPrefix: Record<string, string[]> = {};
+    for (const f of sources(join(ROOT, 'apps/api/src')))
+      for (const m of readFileSync(f, 'utf8').matchAll(/hashtextextended\('([a-z-]+):'/g)) (byPrefix[m[1]!] ??= []).push(relative(join(ROOT, 'apps/api/src'), f));
+    for (const k of Object.keys(byPrefix)) byPrefix[k]!.sort();
+    expect(byPrefix).toEqual({
+      'fx-claim': ['fx/service.ts'],
+      'institution-credit': ['institutions/credit.ts'],
+      'invite-phone': ['p2p/recipient-invite.ts'], // nested: always second, after recipient-invite
+      legal: ['legal/service.ts'],
+      'legal-propose': ['legal/admin.ts'],
+      qualification: ['admin/qualification.ts', 'identity/evidence.ts'], // one member lock shared by request, decide and evidence upload
+      'recipient-invite': ['p2p/recipient-invite.ts'],
+      'recipient-profile': ['identity/recipient-profile.ts'],
+      'referral-code': ['referral/referral.ts'],
+      'request-link': ['p2p/request-link.ts'],
+    });
+  });
+
+  it('P9 after the side-by-side merges: one service each in app.ts on the shared db, one flag each, contiguous identity migrations, each operation once', () => {
+    const appTs = read('apps/api/src/app.ts');
+    for (const s of ['RecipientProfileService', 'QualificationService', 'ReferralService', 'PasskeyService']) expect(occurrences(appTs, `new ${s}(`), s).toBe(1);
+    for (const s of ['RecipientProfileService({ db: o.db', 'QualificationService({ db: o.db', 'ReferralService({ db: o.db']) expect(appTs).toContain(s);
+    const flagsJson = read('config/flags.json');
+    for (const k of ['phase1.recipientProfile', 'phase1.qualification', 'growth.referral']) expect(occurrences(flagsJson, `"key": "${k}"`), k).toBe(1);
+    const nums = readdirSync(join(ROOT, 'db/migrations/identity')).filter((n) => n.endsWith('.sql')).map((n) => Number(n.slice(0, 4)));
+    expect(nums).toEqual(Array.from({ length: nums.length }, (_, i) => i + 1));
+    expect(readdirSync(join(ROOT, 'db/migrations/identity')).filter((n) => /^00(09|1[0-2])_/.test(n))).toEqual(['0009_recipient_profile.sql', '0010_referral.sql', '0011_qualification.sql', '0012_referral_code_state.sql']);
+    const routes = read('apps/api/src/routes.ts');
+    const openapi = read('contracts/openapi.yaml');
+    for (const op of ['getRecipientProfile', 'updateRecipientProfile', 'getMyReferral', 'createMyReferralCode', 'rotateMyReferralCode', 'listAdminReferrals', 'getMyQualification', 'requestMyQualification', 'listAdminQualifications', 'decideAdminQualification']) {
+      expect(occurrences(routes, `operationId: '${op}'`), op).toBe(1);
+      expect(openapi.match(new RegExp(`operationId: ${op}\\s*$`, 'gm'))?.length ?? 0, op).toBe(1);
+    }
+  });
+});

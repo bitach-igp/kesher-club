@@ -95,6 +95,7 @@ from `envs/shared`, or under Settings → Secrets and variables → Actions → 
 
 ```sh
 gh variable set AWS_CI_ROLE_ARN        --repo bitach-igp/zuzime --body "$(terraform output -raw ci_role_arn)"
+gh variable set AWS_STAGING_DEPLOY_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw staging_deploy_role_arn)"
 gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/zuzime --body "$(terraform output -raw ci_prod_role_arn)"
 gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/zuzime --body "<shared id>"
 gh variable set AWS_STAGING_ACCOUNT_ID --repo bitach-igp/zuzime --body "$(terraform output -json member_account_ids | jq -r .staging)"
@@ -106,7 +107,8 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Variable | Where the value comes from | Used by |
 |---|---|---|
-| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074) | release, preview, deploy (`verify`, staging), deploy-web (staging) |
+| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074) | release, preview, deploy (`verify`; staging until T-0090), deploy-web (staging) |
+| `AWS_STAGING_DEPLOY_ROLE_ARN` | `envs/shared` output `staging_deploy_role_arn` (T-0076: `deploy.yml` on `environment:staging` from `main` alone) | deploy (staging job), from T-0090 |
 | `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: since T-0074 it trusts no GitHub OIDC subject at all, so a GitHub prod job fails to assume it; T-0078 re-trusts it to the AWS prod pipeline) | deploy and deploy-web, prod jobs only |
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
 | `AWS_STAGING_ACCOUNT_ID` | `envs/shared` output `member_account_ids.staging` | preview, deploy |
@@ -115,11 +117,24 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 ## Two CI roles: prod is reachable only from the prod environment job (T-0070)
 
+**T-0076: a staging-deploy-only role.** Every pull-request preview job assumes `zuz-github-ci` and through it staging's `zuz-deploy`,
+so the staging deploy record the prod soak gate reads (`/zuz/staging/deployed-image-tag`, `deployed-at`, `deploy-in-progress`) must
+not be writable from that path. `deploy.yml`'s staging job gets its own role, `zuz-github-staging-deploy`, trusted by that one subject
+alone and pinned to `main` (the GitHub environments have no protection rules on this plan, so the ref pin is what stops a branch that
+edits `deploy.yml` and declares `environment: staging`). It is the only role that may assume staging's `zuz-deploy-record` (T-0089)
+and the only one that writes `envs/staging.tfstate`; `zuz-github-ci` loses both. Staging's `zuz-deploy` trusts `zuz-github-ci`,
+`zuz-github-ci-prod` and `zuz-github-staging-deploy`. **Cut-over:** `module "oidc"` in `envs/shared` sets
+`staging_deploy_cutover = false` until T-0090 moves `deploy.yml` to the new role. While it is false, `zuz-github-ci` keeps its trust of
+`deploy.yml` on staging and `envs/staging.tfstate`, so applying `envs/shared` early breaks no staging deploy, but the separation is not
+in force yet. T-0090 sets it to `true` in the same pull request that moves `deploy.yml`; that apply removes both from `zuz-github-ci`.
+The roll-out of all five cards (T-0076, T-0089, T-0019, T-0039, T-0090) is described in T-0090's docs.
+
 `envs/shared` creates two roles in club-shared through one OIDC provider:
 
 | Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
 |---|---|---|---|
-| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | since T-0074, named workflows only: see "OIDC subject" below (before it: `ref:refs/heads/main`, `pull_request`, `environment:staging`) | staging's `zuz-deploy` only | `envs/staging.tfstate`, `preview/*` |
+| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | since T-0074, named workflows only: see "OIDC subject" below (before it: `ref:refs/heads/main`, `pull_request`, `environment:staging`); since T-0076 (once `staging_deploy_cutover` is true, T-0090) not `deploy.yml` on `environment:staging` | staging's `zuz-deploy` only (never `zuz-deploy-record`) | `preview/*` (also `envs/staging.tfstate` until `staging_deploy_cutover` is true, T-0090) |
+| `zuz-github-staging-deploy` (`AWS_STAGING_DEPLOY_ROLE_ARN`, T-0076) | exactly one: `deploy.yml` on `environment:staging` from `main` (`StringEquals`, pinned to `ref:refs/heads/main` and `deploy.yml@refs/heads/main`) | staging's `zuz-deploy` and `zuz-deploy-record` (T-0089; the only role that may write the deploy record) | `envs/staging.tfstate` |
 | `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | none since T-0074 (before it: `environment:prod`) | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
 
 Prod's `zuz-deploy` trusts only `zuz-github-ci-prod`. Under T-0070 AWS issued credentials that reach prod only to a job whose
@@ -208,7 +223,8 @@ repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/
 |---|---|---|---|
 | `zuz-github-ci` | `release.yml`, push on `main`, no environment | `ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/release.yml@refs/heads/main` (inferred) | exact |
 | `zuz-github-ci` | `deploy.yml` (`verify`), `workflow_dispatch` from `main`, no environment | the same with `deploy.yml` (inferred) | exact |
-| `zuz-github-ci` | `deploy.yml` and `deploy-web.yml` on `environment: staging`, run from `main` | `environment:staging:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/<file>@refs/heads/main` | exact |
+| `zuz-github-ci` | `deploy-web.yml` on `environment: staging`, run from `main` | `environment:staging:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/deploy-web.yml@refs/heads/main` | exact |
+| `zuz-github-staging-deploy` (T-0076) | `deploy.yml` on `environment: staging`, run from `main` | the same with `deploy.yml` | exact, and the role's only subject |
 | `zuz-github-ci` | `preview.yml` on a pull request (opened, synchronize, reopened, closed) | `pull_request:ref:refs/pull/*/merge:job_workflow_ref:<owner>/<repo>/.github/workflows/preview.yml@refs/pull/*/merge` (inferred) | `StringLike`, the PR number the only wildcard |
 | `zuz-github-plan` | `terraform-plan.yml` on a pull request | the same pattern with `terraform-plan.yml` (inferred) | `StringLike`, as above |
 | `zuz-github-ci-prod` | none | **no GitHub subject in any shape**: an `Allow` for the account root alone, overridden by a `Deny` of every principal | none |

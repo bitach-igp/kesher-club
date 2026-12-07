@@ -11,6 +11,7 @@ import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresIdentityRepository } from './pg-repository.ts';
 import { InMemoryIdentityRepository } from './repository.ts';
+import { MemoryAuthEvents } from './auth-events.ts';
 import { OtpService } from './otp.ts';
 import { PasskeyService } from './passkeys.ts';
 import { TokenService, generateSigningKey } from './tokens.ts';
@@ -21,8 +22,9 @@ async function setup() {
   const port = new AuthSimulator(clock);
   const otp = new OtpService(port, repo, clock);
   const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
-  const passkeys = new PasskeyService(port, repo, tokens, clock, otp);
-  return { clock, repo, port, otp, tokens, passkeys };
+  const events = new MemoryAuthEvents();
+  const passkeys = new PasskeyService(port, repo, tokens, clock, otp, undefined, events);
+  return { clock, repo, port, otp, tokens, passkeys, events };
 }
 
 async function registerUser(s: Awaited<ReturnType<typeof setup>>, phone = '+972501234567') {
@@ -122,7 +124,7 @@ describe('PasskeyService authentication (REQ-AUTH-002)', () => {
     const user = (await s.repo.findUserByPhone('+972501234567'))!;
     const devices = await s.repo.listDevices(user.partyId);
     expect(devices.map((d) => d.deviceId).sort()).toEqual(['ipad-9', 'iphone-1']);
-    expect(s.passkeys.events.filter((e) => e.type === 'new_device_sign_in').length).toBe(1);
+    expect(s.events.items.filter((e) => e.type === 'new_device_sign_in').length).toBe(1);
   });
 });
 
@@ -404,7 +406,7 @@ describe('PasskeyService compare-and-set on the signature counter (T-1230, REQ-A
     expect(await sessionCount()).toBe(before + 1);
     // iphone-1 from registration plus the winner's device: the loser's was never upserted.
     expect(await s.repo.listDevices(s.user.partyId)).toHaveLength(2);
-    expect(s.passkeys.events.filter((e) => e.type === 'new_device_sign_in')).toHaveLength(1);
+    expect((s.passkeys.events as MemoryAuthEvents).items.filter((e) => e.type === 'new_device_sign_in')).toHaveLength(1); // the default sink of a PasskeyService built without one (T-1127)
     expect((await s.repo.findPasskey(s.credentialId))?.counter).toBe(6);
   });
 

@@ -11,7 +11,8 @@ import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { ok, route, type Handler } from '../http.ts';
 import { openCase } from '../ops/cases.ts';
-import type { AuthEvent } from './passkeys.ts';
+import type { AuthEventSink } from './auth-events.ts';
+import { recordSignIn } from './passkeys.ts';
 import type { IdentityRepository } from './repository.ts';
 import type { SocialLinks } from './social-links.ts';
 import type { TokenPair, TokenService } from './tokens.ts';
@@ -28,8 +29,8 @@ export interface SocialSignInDeps {
   identity: IdentityRepository;
   tokens: TokenService;
   clock: { now(): Date };
-  /** The same event list the passkey service fills, so a new device notifies the same way. */
-  events: AuthEvent[];
+  /** The same durable sink the passkey service emits to (T-1127), so a new device notifies the same way. */
+  events: AuthEventSink;
 }
 
 export class SocialSignIn {
@@ -69,8 +70,7 @@ export class SocialSignIn {
 
     const at = this.d.clock.now().toISOString();
     const deviceId = input.deviceId;
-    const { isNew } = await this.d.identity.upsertDevice({ partyId: user.partyId, deviceId, firstSeenAt: at, lastSeenAt: at });
-    if (isNew) this.d.events.push({ type: 'new_device_sign_in', partyId: user.partyId, deviceId, at });
+    await recordSignIn(this.d.identity, this.d.events, user.partyId, deviceId, at);
     return { tokens: await this.d.tokens.issue({ partyId: user.partyId, deviceId, roles: user.roles }) };
   }
 }

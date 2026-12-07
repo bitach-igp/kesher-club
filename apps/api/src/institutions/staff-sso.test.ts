@@ -102,7 +102,7 @@ async function signIn(inst: string, code: string, p = pair(), now = NOW) {
 }
 
 const mk = (over: Partial<StaffSsoDeps> = {}) =>
-  new StaffSso({ db, flags, identity: app.services.identity, events: app.services.passkeys.events, tokens: app.services.tokens, links, team: app.services.team, port: () => host.simulators['org-idp'], configured: () => true, orgs: ORGS, consoleUrl: CONSOLE, callbackUrl: CALLBACK, metrics, floorMs: 0, ...over });
+  new StaffSso({ db, flags, identity: app.services.identity, events: app.services.authEvents, tokens: app.services.tokens, links, team: app.services.team, port: () => host.simulators['org-idp'], configured: () => true, orgs: ORGS, consoleUrl: CONSOLE, callbackUrl: CALLBACK, metrics, floorMs: 0, ...over });
 const counting = (base: Database) => {
   const n = { q: 0 };
   return { n, db: { query: (t: string, p?: readonly unknown[]) => { n.q += 1; return base.query(t, p); }, transaction: base.transaction } as Database };
@@ -674,8 +674,9 @@ describe('uniformity, timing and opacity', () => {
 });
 
 describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', () => {
-  const sink = () => app.services.passkeys.events;
-  const alerts = (party: string) => sink().filter((e) => e.type === 'new_device_sign_in' && e.partyId === party);
+  /** Every auth event in the durable outbox (T-1127). */
+  const allEvents = async () => (await db.query<{ n: number }>('select count(*)::int as n from ops.auth_event')).rows[0]!.n;
+  const alerts = async (party: string) => (await app.services.authEvents.list(party)).filter((e) => e.type === 'new_device_sign_in');
   const devices = async (party: string) => (await app.services.identity.listDevices(party)).map((d) => d.deviceId).sort();
   const reach = async (inst: string, subject: string, deviceId: string, p = pair()) => {
     const start = await post(`/institutions/${inst}/sso/start`, { deviceId, challenge: p.challenge });
@@ -688,19 +689,31 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     const before = await devices(party);
     const a = await reach(OHR, 'idp-dev1', 'sso-laptop');
     expect(await devices(party)).toEqual(before); // the callback registers nothing
-    expect(alerts(party)).toHaveLength(0);
+    expect(await alerts(party)).toHaveLength(0);
     const out = await ex(a.code, a.p.verifier);
     expect(out.status).toBe(200);
     expect(await devices(party)).toEqual([...before, 'sso-laptop'].sort());
-    expect(alerts(party)).toEqual([{ type: 'new_device_sign_in', partyId: party, deviceId: 'sso-laptop', at: NOW.toISOString() }]);
+    expect(await alerts(party)).toEqual([{ type: 'new_device_sign_in', partyId: party, deviceId: 'sso-laptop', at: NOW.toISOString() }]);
     const b = await reach(OHR, 'idp-dev1', 'sso-laptop');
     expect((await ex(b.code, b.p.verifier)).status).toBe(200);
-    expect(alerts(party)).toHaveLength(1);
+    expect(await alerts(party)).toHaveLength(1);
     const c = await reach(OHR, 'idp-dev1', 'sso-phone');
     expect((await ex(c.code, c.p.verifier)).status).toBe(200);
-    expect(alerts(party).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-laptop', 'sso-phone']);
+    expect((await alerts(party)).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-laptop', 'sso-phone']);
     // the token carries the registered device
     expect((await app.services.tokens.verifyAccess((out.body as { tokens: { accessToken: string } }).tokens.accessToken)).deviceId).toBe('sso-laptop');
+  });
+
+  it('T-1127: the SSO new-device event reaches the member: the consumer pushes the security alert to their other device once', async () => {
+    const party = await staffer('dev11', OHR, 'staff', 'idp-dev11');
+    const known = (await devices(party))[0]!;
+    await app.services.identity.upsertDevice({ partyId: party, deviceId: known, firstSeenAt: NOW.toISOString(), lastSeenAt: NOW.toISOString(), pushToken: 'ExponentPushToken[dev11]' });
+    const r = await reach(OHR, 'idp-dev11', 'sso-dev11');
+    expect((await ex(r.code, r.p.verifier)).status).toBe(200);
+    await app.services.authEventDelivery.run();
+    await app.services.authEventDelivery.run();
+    const sent = host.simulators.notify.sent.filter((m) => m.to === 'ExponentPushToken[dev11]');
+    expect(sent.map((m) => [m.template, m.category])).toEqual([['security.new_device_sign_in', 'security']]);
   });
 
   it('a device the member already uses (passkey) raises no alert', async () => {
@@ -708,7 +721,7 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     const known = (await devices(party))[0]!;
     const r = await reach(OHR, 'idp-dev2', known);
     expect((await ex(r.code, r.p.verifier)).status).toBe(200);
-    expect(alerts(party)).toHaveLength(0);
+    expect(await alerts(party)).toHaveLength(0);
   });
 
   it('the event and the device row carry no state, code, verifier, token or IdP claim', async () => {
@@ -716,9 +729,9 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     const r = await reach(OHR, 'idp-dev3-secret', 'sso-d3');
     const out = await ex(r.code, r.p.verifier);
     const tokens = (out.body as { tokens: { accessToken: string; refreshToken: string } }).tokens;
-    const seen = JSON.stringify([alerts(party), await app.services.identity.listDevices(party)]);
+    const seen = JSON.stringify([await alerts(party), await app.services.identity.listDevices(party)]);
     for (const secret of [r.code, r.p.verifier, r.p.challenge, tokens.accessToken, tokens.refreshToken, 'idp-dev3-secret', 'example.com', 'state', 'verifier']) expect(seen).not.toContain(secret);
-    expect(Object.keys(alerts(party)[0]!).sort()).toEqual(['at', 'deviceId', 'partyId', 'type']);
+    expect(Object.keys((await alerts(party))[0]!).sort()).toEqual(['at', 'deviceId', 'partyId', 'type']);
   });
 
   it('the device is the one stored at start: a deviceId in the exchange request is ignored', async () => {
@@ -728,13 +741,13 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     expect(out.status).toBe(200);
     expect(await devices(party)).toContain('sso-stored');
     expect(await devices(party)).not.toContain('sso-evil');
-    expect(alerts(party).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-stored']);
+    expect((await alerts(party)).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-stored']);
     // the handler forwards only code and verifier; the service itself also ignores a stray field
     const r2 = await reach(OHR, 'idp-dev4', 'sso-stored-2');
     await mk().exchange({ code: r2.code, verifier: r2.p.verifier, deviceId: 'sso-evil' } as never, NOW);
     expect(await devices(party)).toContain('sso-stored-2');
     expect(await devices(party)).not.toContain('sso-evil');
-    expect(alerts(party).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-stored', 'sso-stored-2']);
+    expect((await alerts(party)).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-stored', 'sso-stored-2']);
   });
 
   it('a link-mode sign-in registers the device too', async () => {
@@ -743,13 +756,13 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     const start = await linkIn('dev5', NER, p, { deviceId: 'sso-link-dev' });
     const res = await cb({ code: idp('idp-dev5'), state: (start.body as { state: string }).state }, cookieOf(start));
     expect((await ex(frag(res).slice(5), p.verifier)).status).toBe(200);
-    expect(alerts(party).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-link-dev']);
+    expect((await alerts(party)).map((e) => (e as { deviceId: string }).deviceId)).toEqual(['sso-link-dev']);
   });
 
   it('every refusal writes no device row and emits nothing: the callback causes and the exchange 401s', async () => {
     const party = await staffer('dev6', OHR, 'staff', 'idp-dev6');
     const stranger = await staffer('dev6b', OHR, 'staff');
-    const snap = async () => JSON.stringify([sink().length, await devices(party), await devices(stranger)]);
+    const snap = async () => JSON.stringify([await allEvents(), await devices(party), await devices(stranger)]);
     const base = await snap();
     const svc = mk();
     const begin = async (deviceId = 'sso-refused') => { const p = pair(); const s = await svc.startSignIn(OHR, { deviceId, challenge: p.challenge }, NOW); return { p, state: s.body.state, cookie: s.setCookie.split(';')[0]! }; };
@@ -788,15 +801,15 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     const both = await Promise.all([ex(r.code, r.p.verifier), ex(r.code, r.p.verifier)]);
     expect(both.map((x) => x.status).sort()).toEqual([200, 401]);
     expect((await ex(r.code, r.p.verifier)).status).toBe(401);
-    expect(alerts(party)).toHaveLength(1);
+    expect(await alerts(party)).toHaveLength(1);
   });
 
-  it('a failing device write fails the exchange closed: no token, no alert, the claim is released, the retry redeems once, then the code is dead', async () => {
+  it('a failing device write fails the exchange closed: no token, the claim is released, the retry redeems once, then the code is dead; the alert is durable from the first try and never doubled (T-1127)', async () => {
     const party = await staffer('dev8', OHR, 'staff', 'idp-dev8');
     let fail = true;
     const issued: string[] = [];
     const svc = mk({
-      identity: { findSession: (i) => app.services.identity.findSession(i), findUser: (i) => app.services.identity.findUser(i), upsertDevice: async (d) => { if (fail) { fail = false; throw new Error('device store down'); } return app.services.identity.upsertDevice(d); } },
+      identity: { findSession: (i) => app.services.identity.findSession(i), findUser: (i) => app.services.identity.findUser(i), listDevices: (i) => app.services.identity.listDevices(i), upsertDevice: async (d) => { if (fail) { fail = false; throw new Error('device store down'); } return app.services.identity.upsertDevice(d); } },
       tokens: { issue: async (i) => { issued.push(i.deviceId); return app.services.tokens.issue(i); } },
     });
     const p = pair();
@@ -805,14 +818,14 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     const released = await markerCount('sso_code_released');
     await expect(svc.exchange({ code, verifier: p.verifier }, NOW)).rejects.toThrow('device store down');
     expect(issued).toEqual([]);
-    expect(alerts(party)).toHaveLength(0);
+    expect(await alerts(party)).toHaveLength(1); // the event is written before the device row: a verified credential on a new device is reported
     expect(await devices(party)).not.toContain('sso-flaky');
     expect(await markerCount('sso_code_released')).toBe(released + 1);
     expect((await svc.exchange({ code, verifier: p.verifier }, NOW)).institutionId).toBe(OHR);
     expect(issued).toEqual(['sso-flaky']);
-    expect(alerts(party)).toHaveLength(1);
+    expect(await alerts(party)).toHaveLength(1);
     await expect(svc.exchange({ code, verifier: p.verifier }, NOW)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
-    expect(alerts(party)).toHaveLength(1);
+    expect(await alerts(party)).toHaveLength(1);
   });
 
   it('a token failure after the device write does not double the alert on the retry', async () => {
@@ -824,7 +837,7 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     const code = (await svc.callback({ code: idp('idp-dev9'), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location.split('#code=')[1]!;
     await expect(svc.exchange({ code, verifier: p.verifier }, NOW)).rejects.toThrow('token store down');
     await svc.exchange({ code, verifier: p.verifier }, NOW);
-    expect(alerts(party)).toHaveLength(1);
+    expect(await alerts(party)).toHaveLength(1);
     expect(await devices(party)).toContain('sso-t');
   });
 
@@ -834,7 +847,7 @@ describe('device registration and the new-device alert (TST-AUTH-008, T-1121)', 
     flagState.on = false;
     expect((await ex(r.code, r.p.verifier)).status).toBe(404);
     flagState.on = true;
-    expect(alerts(party)).toHaveLength(0);
+    expect(await alerts(party)).toHaveLength(0);
     expect(await devices(party)).not.toContain('sso-dark');
   });
 });
@@ -1274,7 +1287,7 @@ describe('invite path: accept and link are one transaction, the subject is check
 
 describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', () => {
   let k = 0;
-  const events = () => app.services.passkeys.events;
+  const events = async () => (await db.query<{ n: number }>('select count(*)::int as n from ops.auth_event')).rows[0]!.n;
   const deviceRows = async (party: string) => app.services.identity.listDevices(party);
   /** A sign-in that reached the exchange: the code and the verifier, for a linked staff member of OHR. */
   async function minted(deviceId = 'web-t1124') {
@@ -1293,13 +1306,13 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', ()
 
   it('O24: a user closed after the callback is refused at the exchange: the uniform 401, no token, no device row, no alert; the code is not burnt by it', async () => {
     const m = await minted('sso-o24');
-    const before = events().length;
+    const before = await events();
     await app.services.identity.setUserStatus(m.party, 'closed');
     const res = await ex(m.code, m.p.verifier);
     expect(res.status).toBe(401);
     expect(JSON.stringify(res.body)).not.toContain('tokens');
     expect((await deviceRows(m.party)).map((d) => d.deviceId)).not.toContain('sso-o24');
-    expect(events().length).toBe(before);
+    expect(await events()).toBe(before);
     // the refusal is metered as the stale case, and a user who is not closed is let through (the guard is the status, not the call)
     lines.length = 0;
     await expect(mk().exchange({ code: m.code, verifier: m.p.verifier }, NOW)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
@@ -1338,7 +1351,7 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', ()
     for (const which of ['findSession', 'findUser'] as const) {
       const party = await staffer(`t1124-o30-${which}`, OHR, 'staff');
       const id = app.services.identity;
-      const svc = mk({ identity: { findSession: which === 'findSession' ? async () => { throw new Error('identity store down'); } : (i) => id.findSession(i), findUser: which === 'findUser' ? async () => { throw new Error('identity store down'); } : (i) => id.findUser(i), upsertDevice: (d) => id.upsertDevice(d) } });
+      const svc = mk({ identity: { findSession: which === 'findSession' ? async () => { throw new Error('identity store down'); } : (i) => id.findSession(i), findUser: which === 'findUser' ? async () => { throw new Error('identity store down'); } : (i) => id.findUser(i), listDevices: (i) => id.listDevices(i), upsertDevice: (d) => id.upsertDevice(d) } });
       const s = await svc.startLink({ partyId: party, sessionId: people[`t1124-o30-${which}`]!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge }, NOW);
       lines.length = 0;
       expect((await svc.callback({ code: idp(`idp-t1124-o30-${which}`), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location, which).toBe(`${CONSOLE}#error=unavailable`);
@@ -1465,21 +1478,23 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', ()
     expect(await row()).toMatchObject({ firstSeenAt: NOW.toISOString(), lastSeenAt: later.toISOString() });
   });
 
-  it('M29 (KNOWN GAP, no durable outbox yet): when the event sink throws AFTER the device write, the exchange fails and releases the claim, the retry succeeds, and the alert is LOST', async () => {
-    // Pinned as it is today. When an outbox lands, flip DELIVERED_AFTER_RETRY to 1 and rename this test: the alert must then survive the retry.
-    const DELIVERED_AFTER_RETRY = 0;
+  it('M29 (T-1127, the outbox landed): when the event sink throws, the exchange fails before the device write and releases the claim; the retry emits again and the alert is DELIVERED once', async () => {
+    // Was pinned at 0 while the sink was an in-memory array written after the device row (the retry found the device known and the alert was lost).
+    const DELIVERED_AFTER_RETRY = 1;
     const party = await staffer('t1124-m29', OHR, 'staff', 'idp-t1124-m29');
-    const delivered: AuthEvent[] = [];
+    const outbox = app.services.authEvents;
     let fail = true;
-    const svc = mk({ events: { push: (...items: AuthEvent[]) => { if (fail) { fail = false; throw new Error('event sink down'); } delivered.push(...items); return delivered.length; } } });
+    const svc = mk({ events: { emit: async (e: AuthEvent) => { if (fail) { fail = false; throw new Error('event sink down'); } await outbox.emit(e); } } });
     const p = pair();
     const s = await svc.startSignIn(OHR, { deviceId: 'sso-m29', challenge: p.challenge }, NOW);
     const code = (await svc.callback({ code: idp('idp-t1124-m29'), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location.split('#code=')[1]!;
     const released = await markerCount('sso_code_released');
     await expect(svc.exchange({ code, verifier: p.verifier }, NOW)).rejects.toThrow('event sink down');
     expect(await markerCount('sso_code_released')).toBe(released + 1);
-    expect((await deviceRows(party)).map((d) => d.deviceId)).toContain('sso-m29'); // the device write was not rolled back
+    expect((await deviceRows(party)).map((d) => d.deviceId)).not.toContain('sso-m29'); // nothing is written after a failed emit
     expect((await svc.exchange({ code, verifier: p.verifier }, NOW)).institutionId).toBe(OHR); // the retry redeems
+    await app.services.authEventDelivery.run();
+    const delivered = (await db.query("select 1 from ops.auth_event e join ops.auth_event_delivery d on d.event_id = e.id where e.party_id = $1 and e.device_id = 'sso-m29'", [party])).rows;
     expect(delivered).toHaveLength(DELIVERED_AFTER_RETRY);
     await expect(svc.exchange({ code, verifier: p.verifier }, NOW)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
   });

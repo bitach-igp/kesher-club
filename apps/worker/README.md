@@ -41,6 +41,7 @@ their own flag checks.
 | `p2p-release-holds` | `p2p/release-holds` | 1 min |
 | `fx-void-stale` | `fx/void-stale` | 1 min |
 | `webhook-replay` | `apps/api` `webhooks/handler` (RUN-05) | 1 min |
+| `auth-event-deliver` | `apps/api` `auth/auth-events` (new-device and passkey-added alerts from the durable outbox, T-1127) | 30 s |
 | `fx-refresh-rates` | `fx/refresh-rates` | 5 min |
 | `ach-release-holds` | `wallet/release-holds` | 5 min |
 | `p2p-expire-requests` | `p2p/expire-requests` | 15 min |

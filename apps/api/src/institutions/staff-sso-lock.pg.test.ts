@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMetrics, uuidv7 } from '@zuz/domain';
 import type { OrgIdPPort } from '@zuz/ports';
 import { AuditService } from '../audit/service.ts';
+import { MemoryAuthEvents } from '../auth/auth-events.ts';
 import type { Database, QueryResult, SqlClient } from '../db.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 import { StaffIdpLinks } from './staff-idp-link.ts';
@@ -72,6 +73,7 @@ run('staff SSO link completion on real Postgres: one lock order, no deadlock (T-
     findSession: async (id) => (sessions.has(id) ? ({ sessionId: id, partyId: sessions.get(id)!, revokedAt: undefined } as never) : undefined),
     findUser: async (partyId) => ({ partyId, status: 'active', roles: roles.get(partyId) ?? ['member'] }) as never,
     setUserRoles: async (partyId, r) => void roles.set(partyId, [...r]),
+    listDevices: async () => [],
     upsertDevice: async () => ({ isNew: false }),
   };
   // A stand-in IdP: the code is the subject, always of this institution.
@@ -114,7 +116,7 @@ run('staff SSO link completion on real Postgres: one lock order, no deadlock (T-
     links = new StaffIdpLinks({ db, audit });
     // Only `staff` invites here: approvals and notify are never reached.
     const team = new InstitutionTeam({ db, identity, approvals: undefined as never, audit, notify: undefined as never });
-    return new StaffSso({ db, flags: { isOn: async () => true, keys: () => [] }, identity, events: [], tokens: { issue: async () => ({}) as never }, links, team, port: () => port, configured: () => true, orgs: { [INST]: {} }, consoleUrl: CONSOLE, callbackUrl: 'https://api.zuz.example/v1/sso/callback', metrics: createMetrics({ write: () => undefined }), log: (l) => log.push(l), floorMs: 0, ...over });
+    return new StaffSso({ db, flags: { isOn: async () => true, keys: () => [] }, identity, events: new MemoryAuthEvents(), tokens: { issue: async () => ({}) as never }, links, team, port: () => port, configured: () => true, orgs: { [INST]: {} }, consoleUrl: CONSOLE, callbackUrl: 'https://api.zuz.example/v1/sso/callback', metrics: createMetrics({ write: () => undefined }), log: (l) => log.push(l), floorMs: 0, ...over });
   };
 
   beforeAll(async () => {
