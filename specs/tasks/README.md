@@ -83,7 +83,7 @@
 | [T-0081](T-0081.md) | SETUP | Prod pipeline root: artifact store, deploy parameters, GitHub read token and the named approvers, each scoped by resource policy (split from T-0096) | — | 17 pipeline · built (branch `claude/t-0081-prod-pipeline-base`, PR pending) |
 | [T-0082](T-0082.md) | SETUP | Prod gate scripts embedded in the pipeline, not read from the release: verify, commit provenance and soak (split from T-0096; after T-0076) | — | 17 pipeline |
 | [T-0083](T-0083.md) | SETUP | Audit every IAM principal in the shared prod account for reach into the prod pipeline (split from T-0096; after T-0085) | — | 17 pipeline |
-| [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline |
+| [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline · built (branch `claude/t-0084-prod-pipeline-iam`, PR pending) |
 | [T-0085](T-0085.md) | SETUP | Prod pipeline guard: an explicit deny on the pipeline's resources for every other principal in the shared prod account, prod's deploy role included (split from T-0096; after T-0081, T-0095) | — | 17 pipeline |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline · built (branch `claude/t-0092-pg-integration`) |
@@ -588,4 +588,5 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1190](T-1190.md) | CRD | Ship-to countries come from the card issuer: a Crowded-issued physical card ships to a US address only | REQ-CRD-010, REQ-CRD-009 | later · SCOPED, build-ready (money-adjacent: independent review) |
 | [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
 | [T-1192](T-1192.md) | INS | Bind the Crowded per-diem and card adapters in sandbox mode by config; live is config only | REQ-INS-028, REQ-INS-022, REQ-WAL-002 | later · SCOPED, build-ready after T-1161, T-1169 and T-1191 |
+| [T-1193](T-1193.md) | FX | FxPort carries the provider on vendor quotes and conversions; FxSimulator configurable (name, rates, lifetime, quote- and convert-time outage) | REQ-FX-005, REQ-FX-006 | later · SCOPED, build-ready, no after-card (money port) |
 | [T-1197](T-1197.md) | ID | Add `camper` to the recipient category set (extends T-1101) | REQ-PAY-009 | later · SCOPED, build-ready |
