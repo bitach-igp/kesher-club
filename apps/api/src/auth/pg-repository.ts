@@ -134,8 +134,10 @@ export class PostgresIdentityRepository implements IdentityRepository {
     return r.rows[0] && this.passkey(r.rows[0]);
   }
 
-  async updatePasskeyCounter(credentialId: string, counter: number, usedAt: string): Promise<void> {
-    await this.db.query(`update identity.passkey set counter = $2, last_used_at = $3 where credential_id = $1`, [credentialId, counter, usedAt]);
+  async updatePasskeyCounter(credentialId: string, counter: number, usedAt: string): Promise<boolean> {
+    // One statement decides the race: only an assertion that raises the counter (or a synced 0 -> 0) writes.
+    const r = await this.db.query(`update identity.passkey set counter = $2, last_used_at = $3 where credential_id = $1 and (counter < $2 or (counter = 0 and $2 = 0))`, [credentialId, counter, usedAt]);
+    return r.rowCount === 1;
   }
 
   async removePasskeys(partyId: string): Promise<void> {
