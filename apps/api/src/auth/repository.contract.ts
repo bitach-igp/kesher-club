@@ -1,7 +1,7 @@
 // The IdentityRepository contract (T-0119): one suite, run against every implementation, so the
 // in-memory repository the unit tests use and the Postgres one production uses cannot drift apart.
 // Times are full ISO strings with milliseconds, as the auth services write them.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { IdentityRepository, SessionFamily, UserAccount } from './repository.ts';
@@ -134,6 +134,67 @@ export function identityRepositoryContract(name: string, make: () => Promise<Ide
       expect(await repo.findPasskey(key(2).credentialId)).toBeUndefined();
     });
 
+    // T-1230: the counter write is a compare-and-set, so a cloned authenticator's second assertion loses.
+    describe('updatePasskeyCounter compare-and-set (T-1230)', () => {
+      const seedKey = async (repo: IdentityRepository, counter: number) => {
+        const partyId = randomUUID();
+        const k = { credentialId: `cred-${partyId}`, partyId, publicKey: 'pk', counter, deviceId: 'dev', deviceName: 'x', createdAt: at(0) };
+        await repo.addPasskey(k);
+        return k;
+      };
+
+      it('accepts a rising counter and stores it with lastUsedAt', async () => {
+        const repo = await make();
+        const k = await seedKey(repo, 5);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 6, at(1))).toBe(true);
+        expect(await repo.findPasskey(k.credentialId)).toEqual({ ...k, counter: 6, lastUsedAt: at(1) });
+      });
+
+      it('refuses an equal or backwards counter and changes nothing', async () => {
+        const repo = await make();
+        const k = await seedKey(repo, 5);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 6, at(1))).toBe(true);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 6, at(2))).toBe(false);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 5, at(3))).toBe(false);
+        expect(await repo.findPasskey(k.credentialId)).toEqual({ ...k, counter: 6, lastUsedAt: at(1) });
+      });
+
+      it('lets a synced passkey report 0 again and again, and refuses a drop from non-zero to 0', async () => {
+        const repo = await make();
+        const synced = await seedKey(repo, 0);
+        expect(await repo.updatePasskeyCounter(synced.credentialId, 0, at(1))).toBe(true);
+        expect(await repo.updatePasskeyCounter(synced.credentialId, 0, at(2))).toBe(true);
+        expect(await repo.findPasskey(synced.credentialId)).toEqual({ ...synced, counter: 0, lastUsedAt: at(2) });
+        const k = await seedKey(repo, 3);
+        expect(await repo.updatePasskeyCounter(k.credentialId, 0, at(1))).toBe(false);
+        expect(await repo.findPasskey(k.credentialId)).toEqual(k);
+      });
+
+      it('returns false for an unknown credential', async () => {
+        const repo = await make();
+        expect(await repo.updatePasskeyCounter(`never-${randomUUID()}`, 1, at(1))).toBe(false);
+      });
+
+      it('lets exactly one of two concurrent updates to the same counter win', async () => {
+        const repo = await make();
+        const k = await seedKey(repo, 5);
+        const results = await Promise.all([repo.updatePasskeyCounter(k.credentialId, 6, at(1)), repo.updatePasskeyCounter(k.credentialId, 6, at(2))]);
+        expect(results.filter(Boolean)).toHaveLength(1);
+        expect((await repo.findPasskey(k.credentialId))?.counter).toBe(6);
+      });
+
+      it('never ends below the highest concurrent counter', async () => {
+        for (let i = 0; i < 5; i++) {
+          const repo = await make();
+          const k = await seedKey(repo, 5);
+          const [six, seven] = await Promise.all([repo.updatePasskeyCounter(k.credentialId, 6, at(1)), repo.updatePasskeyCounter(k.credentialId, 7, at(2))]);
+          expect(seven).toBe(true);
+          expect(typeof six).toBe('boolean');
+          expect((await repo.findPasskey(k.credentialId))?.counter).toBe(7);
+        }
+      });
+    });
+
     it('reports a device as new only the first time, and keeps its push token when a later visit has none', async () => {
       const repo = await make();
       const partyId = randomUUID();
@@ -172,6 +233,44 @@ export function identityRepositoryContract(name: string, make: () => Promise<Ide
       await repo.setRestriction(partyId, at(60 * 24), 'otp_recovery');
       await repo.setRestriction(partyId, at(60 * 48), 'otp_recovery');
       expect(await repo.getRestriction(partyId)).toMatchObject({ partyId, until: at(60 * 48), reason: 'otp_recovery', createdAt: expect.any(String) });
+    });
+
+    // T-1229: the passkey ceremony rate bucket.
+    describe('hitAuthRate', () => {
+      const key = (): Uint8Array => randomBytes(32);
+
+      it('is atomic: 50 concurrent hits for one key and window return each of 1 to 50 exactly once', async () => {
+        const repo = await make();
+        const k = key();
+        const got = await Promise.all(Array.from({ length: 50 }, () => repo.hitAuthRate(k, at(0), at(-2))));
+        expect([...got].sort((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+      });
+
+      it('another window or another key starts at 1', async () => {
+        const repo = await make();
+        const [a, b] = [key(), key()];
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(2);
+        expect(await repo.hitAuthRate(a, at(1), at(-1))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(3);
+      });
+
+      it("a hit that opens a window deletes every key's rows older than staleBefore, and nothing newer", async () => {
+        const repo = await make();
+        const [a, b] = [key(), key()];
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(1), at(-1))).toBe(1);
+        // A hit that does not open a window sweeps nothing, whatever staleBefore says.
+        expect(await repo.hitAuthRate(a, at(0), at(5))).toBe(2);
+        expect(await repo.hitAuthRate(b, at(0), at(5))).toBe(2);
+        // Opening minute 2 with staleBefore = minute 1 drops minute 0 (both keys) and keeps minute 1.
+        expect(await repo.hitAuthRate(key(), at(2), at(1))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(1), at(-1))).toBe(2);
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
+        expect(await repo.hitAuthRate(b, at(0), at(-2))).toBe(1);
+      });
     });
 
     it('links a member to an IdP subject, keeps one link per member and subject (T-0694)', async () => {
