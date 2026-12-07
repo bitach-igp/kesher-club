@@ -54,6 +54,18 @@ export interface CardClearingEvent {
   amount: Money;
 }
 
+/**
+ * A card-network dispute on a cleared authorisation (T-0686): opened, then won or lost. The processor's own dispute
+ * id is `disputeId`; the amount is what is in dispute, in the authorisation's currency. Arrives on the same webhook.
+ */
+export interface CardDisputeEvent {
+  eventId: string;
+  type: 'dispute.opened' | 'dispute.won' | 'dispute.lost';
+  disputeId: string;
+  authId: string;
+  amount: Money;
+}
+
 export type JitDecision = { approve: true; holdAmount: Money } | { approve: false; reason: 'CARD_FROZEN' | 'INSUFFICIENT_FUNDS' | 'LIMIT_EXCEEDED' | 'MCC_BLOCKED' | 'COUNTRY_BLOCKED' | 'CHANNEL_BLOCKED' | 'AGENT_NOT_ALLOWED' | 'TIMEOUT' | 'UNKNOWN_CARD' };
 
 export type ShipToCountry = 'US' | 'IL';

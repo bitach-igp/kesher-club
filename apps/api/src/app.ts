@@ -38,6 +38,7 @@ import { JitService } from './cards/jit.ts';
 import { PhysicalCardService } from './cards/physical.ts';
 import { detailsTokenProvisioning, ProvisioningService, TOKEN_EVENT_PROVIDER } from './cards/provisioning.ts';
 import { CardSettlementService, cardIssuingProcessor } from './cards/settlement.ts';
+import { CardDisputeService } from './cards/disputes.ts';
 import { fxHandlers } from './fx/handlers.ts';
 import { FxService } from './fx/service.ts';
 import { kycHandlers } from './kyc/handlers.ts';
@@ -292,7 +293,7 @@ function buildServices(o: AppOptions) {
   // receipt; the worker's token-events job sweeps anything left pending within its cycle (REQ-CRD-007).
   // A clearing settles its authorisation's hold (T-0410).
   const settlement = new CardSettlementService(o.db, ledger, accounts);
-  const cardEvents = cardIssuingProcessor({ provisioning, settlement });
+  const cardEvents = cardIssuingProcessor({ provisioning, settlement, disputes: new CardDisputeService(o.db) });
   webhooks.bind(TOKEN_EVENT_PROVIDER, { verifier: ProvisioningService.verifier(o.registry.bindingFor('card-issuing', o.market)?.mode), process: (e) => cardEvents(e, clock.now()).then(() => undefined) });
   // The KYC provider's decisions arrive on /hooks/kyc; the port verifies and parses, the service applies,
   // and a T2 approval issues the virtual card while card.virtual is on (REQ-CRD-001). A processor failure
