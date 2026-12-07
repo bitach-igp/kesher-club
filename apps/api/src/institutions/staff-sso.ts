@@ -13,6 +13,7 @@
 //   verified), never by email match. Sign-in needs a live link to an ACTIVE staff row; the token carries the user's own stored roles.
 // - The invite path (T-1122): the IdP subject is shape-checked first, then accept and link run as ONE transaction (a failure of either leaves the
 //   invite unconsumed, no staff row, no acceptance, no audit row); the token role and a finance/admin grant settle right after the commit.
+//   If that settle fails the staff row and link stay without the role (T-1128): the exchange reconciles the role from the staff row at the next sign-in.
 // - Every refusal is the same 302 `#error=refused` (an IdP outage `#error=unavailable`) padded to one latency floor, with the same reads.
 //   The one write of a refusal after the claim is the consumed state. Reasons go to the closed metric `staff.sso_refused` only.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -85,7 +86,7 @@ export interface StaffSsoDeps {
   events: Pick<AuthEvent[], 'push'>;
   tokens: Pick<TokenService, 'issue'>;
   links: Pick<StaffIdpLinks, 'find' | 'link'>;
-  team: Pick<InstitutionTeam, 'acceptById'>;
+  team: Pick<InstitutionTeam, 'acceptById' | 'healRole'>;
   port: () => OrgIdPPort;
   /** An `org-idp` binding exists and the console and callback URLs are configured: otherwise every operation answers FEATURE_OFF. */
   configured: () => boolean;
@@ -310,8 +311,12 @@ export class StaffSso {
     }
     // Re-checked at redemption: a removal in the 60 seconds since the callback is honoured.
     const live = (await this.d.db.query('select 1 from org.staff_idp_link l join org.staff s on s.party_id = l.party_id and s.institution_id = l.institution_id and s.active where l.party_id = $1 and l.institution_id = $2 and l.unlinked_at is null', [rec.party, rec.inst])).rowCount;
-    const user = await this.d.identity.findUser(rec.party);
-    if (!live || !user || user.status === 'closed') throw fail('exchange_stale');
+    const found = await this.d.identity.findUser(rec.party);
+    if (!live || !found || found.status === 'closed') throw fail('exchange_stale');
+    // T-1128: a link accepted through an invite whose post-commit settle failed has a staff row and no token role; the role is reconciled from the
+    // staff row before the token is issued, so the next sign-in is whole. A failure here fails the exchange and the code is not consumed.
+    await this.d.team.healRole(rec.party);
+    const user = (await this.d.identity.findUser(rec.party)) ?? found;
     for (let g = 0; g < MAX_GENERATIONS; g += 1) {
       if (!(await putMarker(this.d.db, { kind: 'sso_code_used', subjectId: row.subject_id, seq: g, value: 'used' }))) {
         if ((await getMarker(this.d.db, 'sso_code_released', row.subject_id, g)) !== undefined) continue;

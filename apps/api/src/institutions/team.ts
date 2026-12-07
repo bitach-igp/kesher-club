@@ -129,7 +129,10 @@ export class InstitutionTeam {
    * The same acceptance by invite id: the SSO link flow (T-0792) keeps the id, never the token, between its start and its callback.
    * With `tx` (T-1122) every row, audit row included, is written inside the caller's transaction, so a failure there leaves none of it.
    * The two steps that live outside SQL (the token role in the identity repository, the grant proposal on the shared approvals) cannot
-   * join it: they come back as `settle`, which the caller runs after the commit. Both are idempotent, so a repeat finishes them.
+   * join it: they come back as `settle`, which the caller runs after the commit. Before the commit nothing is written. After it, a failed
+   * `settle` leaves the staff row and acceptance in place with no role, and the invite can no longer be taken by anyone else: only a heal
+   * finishes the role. Both heals are idempotent: a repeated accept by the same party runs the settle steps again (the role from the staff
+   * row, then the grant), and the SSO exchange reconciles the role from the staff row (`healRole`).
    */
   async acceptById(inviteId: string, partyId: string, now: Date, tx?: Database): Promise<{ staff: TeamMember; grant?: ApprovalRequest; settle?: () => Promise<ApprovalRequest | undefined> }> {
     return this.acceptWhere('i.id = $1', inviteId, partyId, now, tx);
@@ -162,11 +165,12 @@ export class InstitutionTeam {
       return {
         staff,
         settle: async () => {
-          if (!current) await this.setOrgRole(partyId, 'staff');
+          await this.ensureOrgRole(partyId, current?.role ?? 'staff');
           return inv.role === 'staff' ? undefined : grant();
         },
       };
     }
+    if (current) await this.ensureOrgRole(partyId, current.role);
     if (inv.role === 'staff') return { staff };
     return { staff, grant: await grant() };
   }
@@ -248,6 +252,23 @@ export class InstitutionTeam {
     if (target.role !== 'admin') return;
     const r = await this.d.db.query<{ n: number }>(`select count(*)::int as n from org.staff where institution_id = $1 and active and role = 'admin' and party_id <> $2`, [institutionId, target.partyId]);
     if (!r.rows[0]?.n) throw new DomainError('IDEMPOTENCY_CONFLICT', 'The institution needs at least one admin');
+  }
+
+  /**
+   * Reconciles the token role from the active staff row (T-1128): the SSO exchange calls it so a member whose post-commit `settle` failed
+   * is whole at the next sign-in. Writes only when the stored role differs, and never for a party with no active staff row.
+   */
+  async healRole(partyId: string): Promise<void> {
+    const r = await this.d.db.query<{ role: StaffRole }>('select role from org.staff where party_id = $1 and active', [partyId]);
+    if (r.rows[0]) await this.ensureOrgRole(partyId, r.rows[0].role);
+  }
+
+  private async ensureOrgRole(partyId: string, role: StaffRole): Promise<void> {
+    const user = await this.d.identity.findUser(partyId);
+    if (!user) return;
+    const held = user.roles.filter((r) => r.startsWith('org_'));
+    if (held.length === 1 && held[0] === ORG_ROLE[role]) return;
+    await this.setOrgRole(partyId, role);
   }
 
   private async setOrgRole(partyId: string, role: StaffRole | undefined): Promise<void> {

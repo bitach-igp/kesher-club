@@ -1003,6 +1003,89 @@ describe('invite path: accept and link are one transaction, the subject is check
     expect((await app.services.team.read(OHR, NOW)).pendingGrants.some((g) => (g.payload as { partyId?: string }).partyId === h.party)).toBe(true);
   });
 
+  describe('a settle that fails after the commit is healed (T-1128)', () => {
+    /** The real team, except that `settle` throws: the commit has happened, the token role and the grant have not. */
+    const failing = () =>
+      mk({
+        team: {
+          acceptById: async (...a) => ({ ...(await app.services.team.acceptById(...a)), settle: async () => { throw new Error('identity store down'); } }),
+          healRole: (p) => app.services.team.healRole(p),
+        },
+      });
+    const halfState = async (role: 'staff' | 'finance', subject: string) => {
+      const h = await holder(role);
+      const svc = failing();
+      const s = await svc.startLink({ partyId: h.party, sessionId: people[h.name]!.sessionId, deviceId: 'web' }, OHR, { challenge: pair().challenge, inviteToken: h.token }, NOW);
+      expect((await svc.callback({ code: idp(subject), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(`${CONSOLE}#error=unavailable`);
+      // the half state: a staff row, an acceptance and a link, but no org_staff role
+      expect(await h.staffRows()).toBe(1);
+      expect(await h.accepted()).toBe(1);
+      expect(await linkRows(h.party)).toBe(1);
+      expect((await app.services.identity.findUser(h.party))?.roles).not.toContain('org_staff');
+      return h;
+    };
+    const inviteId = async (token: string) => (await db.query<{ id: string }>('select id from org.staff_invite where token_hash = $1', [createHash('sha256').update(token).digest('hex')])).rows[0]!.id;
+
+    it('the next SSO sign-in heals the role: the token carries org_staff and /me/institution answers 200', async () => {
+      const h = await halfState('staff', 'idp-t1128-signin');
+      const r = await signIn(OHR, idp('idp-t1128-signin'));
+      expect(r.f).toMatch(/^code=/);
+      const done = await ex(r.f.slice(5), r.p.verifier);
+      expect(done.status).toBe(200);
+      const access = (done.body as { tokens: { accessToken: string } }).tokens.accessToken;
+      expect((await app.services.tokens.verifyAccess(access)).roles).toContain('org_staff');
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+      const mine = await dispatch(app, { method: 'GET', url: '/v1/me/institution', headers: { authorization: `Bearer ${access}` }, rawBody: '', now: NOW });
+      expect(mine.status).toBe(200);
+    });
+
+    it("the heal keeps the staff row's own role: an admin whose token role was lost gets org_admin, never org_staff", async () => {
+      const party = await staffer('t1128-admin', OHR, 'admin', 'idp-t1128-admin');
+      await app.services.identity.setUserRoles(party, ['member']);
+      const r = await signIn(OHR, idp('idp-t1128-admin'));
+      const done = await ex(r.f.slice(5), r.p.verifier);
+      const access = (done.body as { tokens: { accessToken: string } }).tokens.accessToken;
+      expect((await app.services.tokens.verifyAccess(access)).roles).toEqual(['member', 'org_admin']);
+    });
+
+    it('a replayed accept heals the role and opens the grant that settle never opened', async () => {
+      const h = await halfState('finance', 'idp-t1128-replay');
+      const id = await inviteId(h.token);
+      const again = await app.services.team.acceptById(id, h.party, NOW);
+      expect(again.staff).toMatchObject({ role: 'staff', active: true });
+      expect(again.grant?.status).toBe('awaiting_second_approval');
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+      expect(await h.staffRows()).toBe(1);
+      expect(await h.accepted()).toBe(1);
+    });
+
+    it('a replayed accept inside a transaction heals through its settle', async () => {
+      const h = await halfState('staff', 'idp-t1128-tx');
+      const id = await inviteId(h.token);
+      const done = await db.transaction(async (raw) => app.services.team.acceptById(id, h.party, NOW, { query: raw.query, transaction: async (fn) => fn(raw) } as Database));
+      await done.settle!();
+      expect((await app.services.identity.findUser(h.party))?.roles).toContain('org_staff');
+    });
+
+    it('a healthy sign-in writes no role, and a removed member is not healed back in', async () => {
+      const party = await staffer('t1128-ok', OHR, 'staff', 'idp-t1128-ok');
+      const writes: string[][] = [];
+      const real = app.services.identity.setUserRoles.bind(app.services.identity);
+      app.services.identity.setUserRoles = async (p, r) => { writes.push([...r]); return real(p, r); };
+      try {
+        const r = await signIn(OHR, idp('idp-t1128-ok'));
+        expect((await ex(r.f.slice(5), r.p.verifier)).status).toBe(200);
+        expect(writes).toEqual([]);
+      } finally {
+        app.services.identity.setUserRoles = real;
+      }
+      await db.query('update org.staff set active = false where party_id = $1', [party]);
+      await app.services.identity.setUserRoles(party, ['member']);
+      await app.services.team.healRole(party);
+      expect((await app.services.identity.findUser(party))?.roles).toEqual(['member']);
+    });
+  });
+
   it('two callbacks for one invite (two states, two parties): exactly one wins, the other is refused, no half state', async () => {
     const a = await holder();
     const b = await holder();
