@@ -91,7 +91,7 @@
 | [T-0087](T-0087.md) | SETUP | Release refuses a tag of another commit, and records each image's digest in a parameter only the release role can write (part 3 of 4 of T-0075; after T-0086, T-0095) | — | 16 deploy |
 | [T-0088](T-0088.md) | SETUP | Staging and prod deploy by digest read from the release record, never by tag (part 4 of 4 of T-0075; after T-0087, T-0095) | — | 16 deploy |
 | [T-0089](T-0089.md) | SETUP | Staging's deploy record is writable only by `zuz-deploy-record`, assumable only by the staging-deploy role; `zuz-deploy` is explicitly denied the record (part 2 of 4 of T-0076; after T-0076, T-0074) | — | 16 deploy |
-| [T-0090](T-0090.md) | SETUP | deploy.yml's staging job runs as `zuz-github-staging-deploy` and writes the record and the in-progress marker through `zuz-deploy-record` (part 3 of 4 of T-0076, built last; after T-0076, T-0089, T-0039) | — | 16 deploy |
+| [T-0090](T-0090.md) | SETUP | deploy.yml's staging job runs as `zuz-github-staging-deploy` and writes the record and the in-progress marker through `zuz-deploy-record` (part 3 of 4 of T-0076, built last; after T-0076, T-0089, T-0039, T-0088) | — | 16 deploy |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline · built (branch `claude/t-0092-pg-integration`) |
 | [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
