@@ -1164,6 +1164,46 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/admin/qualifications/{id}/evidence": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The evidence copies a member uploaded (metadata only)
+         * @description T-1217 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id; an unknown member answers NOT_FOUND (404). Newest first. Metadata only: nothing here opens a document and a list writes no audit entry. Order of checks: token and role, phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the member.
+         */
+        readonly get: operations["listAdminQualificationEvidence"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/admin/qualifications/{id}/evidence/{documentId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Read one evidence copy (audited)
+         * @description T-1217 (A02, REQ-ADM-001, TST-ADM-001). Staff token with the `compliance` role only. One audit entry (ids only) is written BEFORE the bytes are opened; if that write fails the answer is 500 and no bytes leave. The document travels in a base64 envelope (the server always JSON-encodes) and the answer carries `cache-control: no-store`. It is the member's own untrusted file: show it only through a safe viewer, never render it inline or follow anything in it. An unknown member, an unknown document or another member's document answers NOT_FOUND (404). Order of checks: token and role, phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the record.
+         */
+        readonly get: operations["getAdminQualificationEvidence"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/admin/referrals": {
         readonly parameters: {
             readonly query?: never;
@@ -3030,6 +3070,26 @@ export interface paths {
         readonly get: operations["getMyQualification"];
         readonly put?: never;
         readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/me/qualification/evidence": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Add a sealed copy of a qualification document
+         * @description T-1217 (REQ-ADM-001, owner decision O5). Bearer only. Adds one PDF, JPEG or PNG (at most 1 MiB of bytes) to the caller's own open qualification review (`pending` or `needs_more`; otherwise IDEMPOTENCY_CONFLICT, 409), at most 5 per review (LIMIT_EXCEEDED, 422). The bytes travel as standard padded base64 in the JSON body (`field: base64` on a bad one) and are checked against `contentType` by their leading bytes. The copy is sealed at rest and readable only by compliance staff, each read audited; there is NO member read-back and the answer never echoes the bytes. The same Idempotency-Key with the same document returns the first answer; with another document it is IDEMPOTENCY_CONFLICT (409). The document is the member's own untrusted file: never render or execute it. Behind phase1.qualificationEvidence: off answers FEATURE_OFF (404) before the body is read. A store outage answers PROVIDER_UNAVAILABLE (503).
+         */
+        readonly post: operations["uploadMyQualificationEvidence"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -5725,6 +5785,17 @@ export interface components {
             /** @enum {string} */
             readonly status: "verified" | "rejected" | "needs_more";
         };
+        readonly QualificationEvidence: {
+            /** @enum {string} */
+            readonly contentType: "application/pdf" | "image/jpeg" | "image/png";
+            readonly documentId: string;
+            /** @description The review revision the copy belongs to */
+            readonly revision: number;
+            /** @description Bytes of the document before sealing */
+            readonly size: number;
+            /** Format: date-time */
+            readonly uploadedAt: string;
+        };
         /**
          * @description Why a request was rejected or needs more. A closed list; the reviewer's own words are never shown to the member.
          * @enum {string}
@@ -8099,6 +8170,71 @@ export interface operations {
                     readonly "application/json": components["schemas"]["QualificationDecision"];
                 };
             };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listAdminQualificationEvidence: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The member's copies */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly components["schemas"]["QualificationEvidence"][];
+                    };
+                };
+            };
+            readonly 401: components["responses"]["Problem"];
+            readonly 403: components["responses"]["Problem"];
+            readonly 404: components["responses"]["Problem"];
+            readonly 500: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getAdminQualificationEvidence: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly documentId: string;
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The document in a base64 envelope */
+            readonly 200: {
+                headers: {
+                    readonly "Cache-Control"?: "no-store";
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly base64: string;
+                        /** @enum {string} */
+                        readonly contentType: "application/pdf" | "image/jpeg" | "image/png";
+                        readonly documentId: string;
+                        /** @description Bytes of the document */
+                        readonly size: number;
+                    };
+                };
+            };
+            readonly 401: components["responses"]["Problem"];
+            readonly 403: components["responses"]["Problem"];
+            readonly 404: components["responses"]["Problem"];
+            readonly 500: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };
@@ -10984,6 +11120,44 @@ export interface operations {
                     readonly "application/json": components["schemas"]["MyQualification"];
                 };
             };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly uploadMyQualificationEvidence: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @description Standard base64 with padding of at most 1048576 bytes */
+                    readonly base64: string;
+                    /** @enum {string} */
+                    readonly contentType: "application/pdf" | "image/jpeg" | "image/png";
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The copy as stored (metadata only) */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["QualificationEvidence"];
+                };
+            };
+            readonly 401: components["responses"]["Problem"];
+            readonly 404: components["responses"]["Problem"];
+            readonly 409: components["responses"]["Problem"];
+            readonly 422: components["responses"]["Problem"];
+            readonly 503: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };

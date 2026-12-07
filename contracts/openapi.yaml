@@ -868,6 +868,43 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MyQualification" }
         default: { $ref: "#/components/responses/Problem" }
+  /me/qualification/evidence:
+    post:
+      operationId: uploadMyQualificationEvidence
+      summary: Add a sealed copy of a qualification document
+      description: >-
+        T-1217 (REQ-ADM-001, owner decision O5). Bearer only. Adds one PDF, JPEG or PNG (at most 1 MiB of bytes) to the caller's own open
+        qualification review (`pending` or `needs_more`; otherwise IDEMPOTENCY_CONFLICT, 409), at most 5 per review (LIMIT_EXCEEDED, 422). The bytes
+        travel as standard padded base64 in the JSON body (`field: base64` on a bad one) and are checked against `contentType` by their leading bytes.
+        The copy is sealed at rest and readable only by compliance staff, each read audited; there is NO member read-back and the answer never
+        echoes the bytes. The same Idempotency-Key with the same document returns the first answer; with another document it is
+        IDEMPOTENCY_CONFLICT (409). The document is the member's own untrusted file: never render or execute it. Behind
+        phase1.qualificationEvidence: off answers FEATURE_OFF (404) before the body is read. A store outage answers PROVIDER_UNAVAILABLE (503).
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contentType, base64]
+              properties:
+                contentType: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+                base64: { type: string, maxLength: 1398104, description: "Standard base64 with padding of at most 1048576 bytes" }
+      responses:
+        "201":
+          description: The copy as stored (metadata only)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualificationEvidence" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
   /me/referral:
     get:
       operationId: getMyReferral
@@ -4479,6 +4516,67 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/QualificationDecision" }
         default: { $ref: "#/components/responses/Problem" }
+  /admin/qualifications/{id}/evidence:
+    get:
+      operationId: listAdminQualificationEvidence
+      tags: [admin]
+      summary: The evidence copies a member uploaded (metadata only)
+      description: >-
+        T-1217 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id; an unknown member answers NOT_FOUND
+        (404). Newest first. Metadata only: nothing here opens a document and a list writes no audit entry. Order of checks: token and role,
+        phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the member.
+      security: [{ staff: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The member's copies
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/QualificationEvidence" } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
+  /admin/qualifications/{id}/evidence/{documentId}:
+    get:
+      operationId: getAdminQualificationEvidence
+      tags: [admin]
+      summary: Read one evidence copy (audited)
+      description: >-
+        T-1217 (A02, REQ-ADM-001, TST-ADM-001). Staff token with the `compliance` role only. One audit entry (ids only) is written BEFORE the bytes
+        are opened; if that write fails the answer is 500 and no bytes leave. The document travels in a base64 envelope (the server always
+        JSON-encodes) and the answer carries `cache-control: no-store`. It is the member's own untrusted file: show it only through a safe viewer,
+        never render it inline or follow anything in it. An unknown member, an unknown document or another member's document answers NOT_FOUND
+        (404). Order of checks: token and role, phase1.qualificationEvidence (off answers FEATURE_OFF, 404), then the record.
+      security: [{ staff: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: documentId, in: path, required: true, schema: { type: string, pattern: "^doc_[a-z]{26}$" } }
+      responses:
+        "200":
+          description: The document in a base64 envelope
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [documentId, contentType, size, base64]
+                properties:
+                  documentId: { type: string, pattern: "^doc_[a-z]{26}$" }
+                  contentType: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+                  size: { type: integer, minimum: 1, maximum: 1048576, description: Bytes of the document }
+                  base64: { type: string, maxLength: 1398104 }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "500": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
   /admin/phone-opt-outs:
     post:
       operationId: recordAdminPhoneOptOut
@@ -6363,6 +6461,15 @@ components:
       type: string
       enum: [evidence_missing, evidence_unclear, evidence_expired, details_mismatch, not_eligible, other]
       description: Why a request was rejected or needs more. A closed list; the reviewer's own words are never shown to the member.
+    QualificationEvidence:
+      type: object
+      required: [documentId, contentType, size, revision, uploadedAt]
+      properties:
+        documentId: { type: string, pattern: "^doc_[a-z]{26}$" }
+        contentType: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+        size: { type: integer, minimum: 1, maximum: 1048576, description: Bytes of the document before sealing }
+        revision: { type: integer, minimum: 1, description: The review revision the copy belongs to }
+        uploadedAt: { type: string, format: date-time }
     MyQualification:
       type: object
       required: [status, reasonCategory, updatedAt]
