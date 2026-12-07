@@ -488,6 +488,42 @@ describe('the per-diem move workflow (T-1163)', () => {
       expect((await transfersOf(w.wf)).map((x) => [legName(x.idempotency_key), x.state, x.failure_code])).toEqual([['out', 'failed', 'INSUFFICIENT_FUNDS']]);
     });
 
+    it('a stored rejection answers the replay even if the home changed since: no refs are resolved, no call, the stored error', async () => {
+      const w = await world({ funds: 100n });
+      class Crashy extends TransferService {
+        override async apply(id: string, event: TransferEvent, now: Date, extra = {}) {
+          if (event === 'fail') throw new Error('process died');
+          return super.apply(id, event, now, extra);
+        }
+      }
+      w.deps.transfers = new Crashy(db);
+      await expect(outcome(w)).rejects.toThrow('process died');
+      const marker = await db.query<{ value: string }>(`select value from ops.workflow_marker where kind = 'perdiem_rejection'`);
+      expect(marker.rows.map((r) => r.value)).toContain('INSUFFICIENT_FUNDS');
+      expect((await db.query(`select 1 from ops.external_ref where entity_type = 'perdiem_rejection'`)).rows).toHaveLength(0);
+      w.deps.transfers = new TransferService(db);
+      w.deps.homeOf = async () => 'h:elsewhere';
+      expect((await code(outcome(w))).code).toBe('INSUFFICIENT_FUNDS');
+      expect(sim.moves).toHaveLength(1);
+      expect(await casesOf(w.wf)).toHaveLength(0);
+    });
+
+    it('under the claim a leg whose row already ended is not sent again, even when the caller read it stale', async () => {
+      const w = await world({ funds: 100n });
+      expect((await code(outcome(w))).code).toBe('INSUFFICIENT_FUNDS');
+      expect(sim.moves).toHaveLength(1);
+      class Stale extends TransferService {
+        override async create(...a: Parameters<TransferService['create']>) {
+          const t = await super.create(...a);
+          return t.state === 'failed' ? { ...t, state: 'submitted' as const } : t;
+        }
+      }
+      w.deps.transfers = new Stale(db);
+      expect((await code(outcome(w))).code).toBe('INSUFFICIENT_FUNDS');
+      expect(sim.moves).toHaveLength(1);
+      expect((await transfersOf(w.wf)).map((x) => x.state)).toEqual(['failed']);
+    });
+
     it('an `out` that is still created (nothing sent) is not running: the kill-switch applies', async () => {
       const w = await world({ flags: { 'p2p.enabled': false } });
       await w.deps.transfers.create({ idempotencyKey: legKey(w.wf, 'out'), kind: 'p2p', fromPartyId: w.senderParty, amount: w.input.amount, note: `pdm1:${w.sender}:${w.recipient}:h=0000000000000000` }, NOW);

@@ -32,7 +32,7 @@
 // two processes never both call `move` with no stored ref. The ref is stored for `sent` too, so a crash between the port answer and the settle is
 // recovered by `moveStatus`. PGlite runs one transaction at a time, so the lock is proven only on real Postgres (desktop apply).
 // Under the claim the leg's row is re-read first (not `submitted`: nobody is called), and a bank rejection is recorded in the same transaction
-// (`perdiem_rejection` ref), so a waiter or a replay after a crash before `fail` never asks the bank again. `out` still `created` means nothing was
+// (`perdiem_rejection` workflow marker, not an external ref), so a waiter or a replay after a crash before `fail` never asks the bank again. `out` still `created` means nothing was
 // sent: it is a new move and every guard applies. The note also carries a digest of the home (`:h=`, no vendor id); a resume that would pay from
 // another home, or whose member row is gone or has no party, opens the stuck case (`home_changed`, `cannot_resume`) and pays nothing.
 // No name, mobile, email, vendor ref or account id is in a memo, error, case payload or log line.
@@ -43,6 +43,7 @@ import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';
 import { openCase } from '../ops/cases.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import type { Transfer, TransferService } from '../transfers/service.ts';
 import type { TransferEvent } from '../transfers/state-machine.ts';
 import { PER_DIEM_FLAG, perDiemAccountOf } from './member-accounts.ts';
@@ -110,7 +111,7 @@ interface Side {
 const UNVERIFIED = 'REJECTED_UNVERIFIED';
 const NOTE_PREFIX = 'pdm1:';
 const HOME_TAG = ':h=';
-export const REJECTION_REF = 'perdiem_rejection';
+export const REJECTION_MARKER = 'perdiem_rejection';
 /** A digest of the home ref: the note holds no vendor id. */
 const homeTag = (home: string | undefined): string => createHash('sha256').update(home ?? 'none').digest('hex').slice(0, 16);
 
@@ -259,7 +260,8 @@ class Runner {
     let reason: MoveRejection | undefined;
     try {
       // Resolved outside the claim (it reads through the pool), and only when no payment ref is stored yet.
-      const refs = (await refOf(db, PAYMENT_REF, t.id, provider)) ? undefined : await spec.refs();
+      const answered = (await refOf(db, PAYMENT_REF, t.id, provider)) !== undefined || (await getMarker(db, REJECTION_MARKER, t.id)) !== undefined;
+      const refs = answered ? undefined : await spec.refs();
       const port = this.port ?? (await this.noPort(leg));
       const memo = legMemo(this.workflowId, leg);
       const answer = await db.transaction(async (tx) => {
@@ -272,13 +274,13 @@ class Runner {
           const v = await port.moveStatus(paymentRef);
           return { done: false as const, status: v.status, reason: v.reason };
         }
-        const rejected = await refOf(tx, REJECTION_REF, t.id, provider);
-        if (rejected) return { done: false as const, status: 'rejected' as const, reason: rejected.slice(rejected.lastIndexOf(':') + 1) as MoveRejection };
+        const rejected = await getMarker(tx, REJECTION_MARKER, t.id);
+        if (rejected) return { done: false as const, status: 'rejected' as const, reason: rejected as MoveRejection };
         if (!refs) throw new MemberAccountError('UNKNOWN_ACCOUNT', 'The payment ref is gone');
         const r = await port.move({ fromRef: refs.fromRef, toRef: refs.toRef, amount: this.amount, memo }, key);
         if (r.status === 'rejected') {
           // Recorded in the same transaction, so a waiter (or a replay after a crash before `fail`) never asks the bank again.
-          await linkRef(tx, { entityType: REJECTION_REF, entityId: t.id, provider, externalId: `${t.id}:${r.reason}` });
+          await putMarker(tx, { kind: REJECTION_MARKER, subjectId: t.id, value: r.reason });
           return { done: false as const, status: 'rejected' as const, reason: r.reason };
         }
         await linkRef(tx, { entityType: PAYMENT_REF, entityId: t.id, provider, externalId: r.paymentRef });
