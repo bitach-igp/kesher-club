@@ -594,7 +594,7 @@ export const RETIRED_BINDINGS: readonly { readonly name: string; readonly port: 
   { name: 'CrowdedMemberSubAccounts', port: 'MemberSubAccountPort', matches: (b: unknown) => b instanceof CrowdedMemberSubAccounts },
 ]);
 
-/** Every capability the catalogue lists (`funding`, `billing`, `institution-banking`, ...). The check sees only these: a binding under an uncatalogued capability name would evade it. */
+/** Every capability the catalogue lists (`funding`, `billing`, `institution-banking`, ...) plus the two Crowded-only names bound outside it (`member-account`, `member-card`). The check sees only these: a binding under any other capability name would evade it. */
 const BINDABLE_CAPABILITIES: readonly string[] = [...PORTS.map((p) => p.capability), 'member-account', 'member-card'];
 
 /**
