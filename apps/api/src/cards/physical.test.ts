@@ -2,9 +2,9 @@
 // T2 and the flag; a shipped card carries tracking; activation with the last four digits under a fresh
 // step-up makes it active and records the PIN as set, never the PIN. Also the card list and the
 // details token under step-up (REQ-CRD-002).
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@zuz/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DomainError, uuidv7 } from '@zuz/domain';
+import { CardIssuingSimulator, SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -144,5 +144,37 @@ describe('lost or stolen (REQ-CRD-004/009)', () => {
     expect(replacement.status).toBe(201);
     expect((replacement.body as CardBody).id).not.toBe(physical.id);
     expect((await call('GET', '/v1/cards')).body).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: physical.id, status: 'closed' }), expect.objectContaining({ id: (replacement.body as CardBody).id, status: 'inactive' })]) });
+  });
+});
+
+describe('ship-to countries come from the issuer (TST-CRD-010, REQ-CRD-010)', () => {
+  it('a US-only issuer refuses IL with 422 and the country list before the issuer is called or anything is written; a US address is forwarded once', async () => {
+    // Start from a member with no card rows so the service creates its own cardholder at the US-only issuer.
+    await db.query(`delete from cards.card_token where card_id in (select id from cards.card where party_id = $1)`, [member]);
+    await db.query(`delete from cards.card where party_id = $1`, [member]);
+    const usOnly = new CardIssuingSimulator(undefined, { shipToCountries: ['US'] });
+    const createCardholder = vi.spyOn(usOnly, 'createCardholder');
+    const issueCard = vi.spyOn(usOnly, 'issueCard');
+    const svc = new PhysicalCardService(db, usOnly, app.services.kyc, app.services.cards, new StaticFlags(undefined, { 'card.physical': true }));
+    const rows = async () => (await db.query<{ n: string }>(`select count(*)::text as n from cards.card where party_id = $1`, [member])).rows[0]!.n;
+
+    const refused = svc.order(member, parseShipTo(IL), 'ship-to-il-1', NOW);
+    await expect(refused).rejects.toMatchObject({ code: 'VALIDATION_FAILED', message: expect.stringMatching(/country must be US$/), extra: { countries: ['US'] } });
+    expect(((await refused.catch((e: unknown) => e)) as Error).message).not.toMatch(/crowded|simulator|processor/i);
+    expect(createCardholder).not.toHaveBeenCalled();
+    expect(issueCard).not.toHaveBeenCalled();
+    expect(await rows()).toBe('0');
+
+    const placed = await svc.order(member, parseShipTo(US), 'ship-to-us-1', NOW);
+    expect(placed).toMatchObject({ type: 'physical', status: 'inactive' });
+    expect((await svc.order(member, parseShipTo(US), 'ship-to-us-1', NOW)).id).toBe(placed.id);
+    expect(issueCard).toHaveBeenCalledTimes(1);
+    expect(await rows()).toBe('1');
+    expect(JSON.stringify((await db.query(`select * from cards.card`)).rows)).not.toContain('Brooklyn');
+  });
+
+  it('the refusal is a 422 problem carrying the countries the app can show', () => {
+    const e = new DomainError('VALIDATION_FAILED', 'shipTo.country must be US', { countries: ['US'] });
+    expect(e.toProblem('t-1')).toMatchObject({ status: 422, code: 'VALIDATION_FAILED', countries: ['US'] });
   });
 });

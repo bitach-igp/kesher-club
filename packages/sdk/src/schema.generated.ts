@@ -1575,7 +1575,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Order a physical card to a US or Israeli address
-         * @description REQ-CRD-009. Needs T2 identity verification and the card.physical flag. The address goes to the processor and is not stored; tracking comes back on the card. One physical card at a time. Idempotent by key.
+         * @description REQ-CRD-009, REQ-CRD-010. Needs T2 identity verification and the card.physical flag. A country the card issuer does not ship to answers 422 VALIDATION_FAILED with `countries` (the ones it does) before the issuer is called and before anything is written. The address goes to the processor and is not stored; tracking comes back on the card. One physical card at a time. Idempotent by key.
          */
         readonly post: operations["orderPhysicalCard"];
         readonly delete?: never;
@@ -5558,6 +5558,8 @@ export interface components {
             readonly balance?: components["schemas"]["Money"];
             /** @enum {string} */
             readonly code: "UNAUTHENTICATED" | "STEP_UP_REQUIRED" | "RECOVERY_HOLD" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "INSUFFICIENT_FUNDS" | "LIMIT_EXCEEDED" | "QUOTE_EXPIRED" | "CARD_FROZEN" | "FEATURE_OFF" | "PROVIDER_UNAVAILABLE" | "IDEMPOTENCY_CONFLICT" | "RATE_LIMITED" | "AGENT_NOT_ALLOWED";
+            /** @description VALIDATION_FAILED on a physical card order: the countries the card issuer mails to (REQ-CRD-010) */
+            readonly countries?: readonly ("US" | "IL")[];
             /** @description INSUFFICIENT_FUNDS on an allowance run: the approved credit limit */
             readonly creditLimit?: components["schemas"]["Money"];
             readonly detail?: string;

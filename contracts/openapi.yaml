@@ -1744,7 +1744,7 @@ paths:
     post:
       operationId: orderPhysicalCard
       summary: Order a physical card to a US or Israeli address
-      description: REQ-CRD-009. Needs T2 identity verification and the card.physical flag. The address goes to the processor and is not stored; tracking comes back on the card. One physical card at a time. Idempotent by key.
+      description: REQ-CRD-009, REQ-CRD-010. Needs T2 identity verification and the card.physical flag. A country the card issuer does not ship to answers 422 VALIDATION_FAILED with `countries` (the ones it does) before the issuer is called and before anything is written. The address goes to the processor and is not stored; tracking comes back on the card. One physical card at a time. Idempotent by key.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -5218,6 +5218,7 @@ components:
         creditLimit: { $ref: "#/components/schemas/Money", description: "INSUFFICIENT_FUNDS on an allowance run: the approved credit limit" }
         reserved: { $ref: "#/components/schemas/Money", description: "INSUFFICIENT_FUNDS on an allowance run: what runs already started still owe" }
         needed: { $ref: "#/components/schemas/Money", description: "INSUFFICIENT_FUNDS on an allowance run: what this run needs" }
+        countries: { type: array, items: { type: string, enum: [US, IL] }, description: "VALIDATION_FAILED on a physical card order: the countries the card issuer mails to (REQ-CRD-010)" }
     OtpStartRequest:
       type: object
       required: [phone]

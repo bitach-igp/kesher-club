@@ -58,6 +58,14 @@ export function cardIssuingContract(name: string, make: () => CardIssuingPort, o
       expect(active.shipping?.activatedAt).toBeTruthy();
     });
 
+    it('declares ship-to countries as a non-empty subset of US and IL, or nothing (REQ-CRD-010)', () => {
+      const declared = make().shipToCountries;
+      if (declared === undefined) return; // the default: US and IL
+      expect(declared.length).toBeGreaterThan(0);
+      for (const c of declared) expect(['US', 'IL']).toContain(c);
+      expect(new Set(declared).size).toBe(declared.length);
+    });
+
     it('parses a signed JIT request with Money amounts and rejects a bad signature', async () => {
       const port = make();
       const { cardholderId } = await port.createCardholder({ partyId: 'p5', kycSessionId: opts.kycSessionId }, 'ch-5');
