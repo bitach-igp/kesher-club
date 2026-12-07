@@ -43,3 +43,9 @@ POST /payouts added the new `cancelled` enum value to the `state` response prope
 
 # T-1020 (REQ-UX-002): PATCH /me/preferences takes either field, so receiveCurrency stops being required and the body must carry at least one (minProperties 1). The only body the old contract accepted and the new one refuses is `{}`, which the server already refused with VALIDATION_FAILED, so no working client is broken.
 PATCH /me/preferences the request's body minProperties was set to `1`
+
+# T-0686 (REQ-CRD-008): a card-network dispute opens an ops case of kind `card_dispute`, so OpsCaseKind gains the word. OpsCase is read only by the admin console, which is ours (ADR-013), ships with the API and gains the kind's words in the same change.
+GET /admin/cases added the new `card_dispute` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `card_dispute` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `card_dispute` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `card_dispute` enum value to the `kind` response property for the response status `200`

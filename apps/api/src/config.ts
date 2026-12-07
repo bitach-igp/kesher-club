@@ -167,6 +167,75 @@ export const PROVIDER_PORTS = {
   'notify-push': { env: 'PROVIDER_NOTIFY_PUSH', adapters: { expo: ['EXPO_ACCESS_TOKEN', 'EXPO_TEMPLATES'] } },
 } as const satisfies Record<string, { env: string; adapters: Record<string, readonly string[]>; plain?: Record<string, readonly string[]> }>;
 
+/**
+ * The passkey leg of the auth port (T-1212). It has the shape of a `PROVIDER_PORTS` row, `auth-passkey: { env: 'PROVIDER_AUTH_PASSKEY',
+ * adapters: { webauthn: ['AUTH_RP_ID', 'AUTH_ORIGINS'] } }`, and the same all-there-or-refused rule for `webauthn`, but it is its own table: the
+ * Terraform contract test walks every `PROVIDER_PORTS` row and wants a `var.<port>` and a Secrets Manager container for it, and the
+ * rpId and origins are public values that Terraform passes in T-1214. Unlike a vendor set, a stray key while the port is `sim` is refused too.
+ */
+export const AUTH_PASSKEY_PORT = { env: 'PROVIDER_AUTH_PASSKEY', adapters: { webauthn: ['AUTH_RP_ID', 'AUTH_ORIGINS'] } } as const;
+
+/** The relying-party id each deployed environment must use, and no other environment may (owner decision R2, 2026-12-07). */
+export const AUTH_RP_IDS = { staging: 'staging.zuzime.com', prod: 'zuzime.com' } as const;
+
+const RP_ID_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** A lower-case DNS host: no scheme, port, path, wildcard, trailing dot or IP address (a WebAuthn rpId is a registrable domain suffix, compared exactly). */
+const isRpIdHost = (v: string): boolean => {
+  const labels = v.split('.');
+  return v.length <= 253 && labels.every((l) => RP_ID_LABEL.test(l)) && !/^\d+$/.test(labels[labels.length - 1]!);
+};
+
+const ANDROID_ORIGIN = /^android:apk-key-hash:[A-Za-z0-9_-]{43}$/;
+
+/** The origins as listed, in order. Whitespace around an entry is dropped; an empty entry is kept so its position can be reported. */
+export const splitAuthOrigins = (raw: string): string[] => raw.split(',').map((o) => o.trim());
+
+/**
+ * What is wrong with `AUTH_ORIGINS`, by position and rule, never by value (T-1212). Each entry is `https://<rpId>`, `https://<host under rpId>`
+ * or `android:apk-key-hash:<43 base64url characters>`; in staging and prod an https origin is exactly `https://<rpId>`. `rpId` is undefined
+ * when it is absent or itself invalid: the host rules are then skipped, the shape rules are not.
+ */
+export function authOriginProblems(raw: string, rpId: string | undefined, appEnv: string | undefined): string[] {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  splitAuthOrigins(raw).forEach((origin, i) => {
+    const at = `entry ${i + 1}`;
+    if (origin === '') return void problems.push(`${at} is empty`);
+    if (seen.has(origin)) return void problems.push(`${at} repeats an earlier entry`);
+    seen.add(origin);
+    if (origin.startsWith('android:')) {
+      if (!ANDROID_ORIGIN.test(origin)) problems.push(`${at} must be android:apk-key-hash: followed by 43 base64url characters`);
+      return;
+    }
+    if (origin.startsWith('http:')) return void problems.push(`${at} must be https, not http`);
+    if (origin.includes('*')) return void problems.push(`${at} must not contain a wildcard`);
+    const host = origin.startsWith('https://') ? origin.slice('https://'.length) : undefined;
+    if (host === undefined) return void problems.push(`${at} must be an https origin or an android:apk-key-hash: origin`);
+    if (/[/?#:@]/.test(host)) return void problems.push(`${at} must be a bare https host with no port, path, query or credentials`);
+    if (!isRpIdHost(host)) return void problems.push(`${at} must be a lower-case https host`);
+    if (rpId === undefined) return;
+    if (appEnv === 'staging' || appEnv === 'prod') {
+      if (host !== rpId) problems.push(`${at} must be exactly https://<AUTH_RP_ID> in ${appEnv}`);
+    } else if (host !== rpId && !host.endsWith(`.${rpId}`)) {
+      problems.push(`${at} must be https://<AUTH_RP_ID> or a host under it`);
+    }
+  });
+  return problems;
+}
+
+/** What the WebAuthn passkey adapter reads (T-1213): parsed and frozen. Absent while the passkey leg is `sim`. */
+export interface AuthPasskeyConfig {
+  readonly provider: 'webauthn';
+  readonly rpId: string;
+  readonly origins: readonly string[];
+}
+
+export function authPasskeyConfig(config: { PROVIDER_AUTH_PASSKEY?: 'sim' | 'webauthn' | undefined; AUTH_RP_ID?: string | undefined; AUTH_ORIGINS?: string | undefined }): AuthPasskeyConfig | undefined {
+  if (config.PROVIDER_AUTH_PASSKEY !== 'webauthn') return undefined;
+  if (config.AUTH_RP_ID === undefined || config.AUTH_ORIGINS === undefined) throw new Error('PROVIDER_AUTH_PASSKEY=webauthn needs AUTH_RP_ID and AUTH_ORIGINS');
+  return Object.freeze({ provider: 'webauthn', rpId: config.AUTH_RP_ID, origins: Object.freeze(splitAuthOrigins(config.AUTH_ORIGINS)) });
+}
+
 /** A JSON object of our insurance product codes to XCover policy types. The message never quotes the value. */
 const coverGeniusProducts = () =>
   z.string().transform((raw, ctx): Record<string, { policyType: string; policyTypeVersion?: number; commissionBps: bigint }> => {
@@ -319,6 +388,10 @@ const shared = {
   /** The binding mode recorded for the port: `sandbox` (default, whatever the base URL) or `live`, only when set explicitly. Not part of the all-or-nothing set. */
   CROWDED_BINDING: z.enum(['sandbox', 'live']).default('sandbox'),
   CROWDED_API_TOKEN: secret().optional(),
+  /** T-1192: which provider backs the per-diem and card ports. `sim` by default; `crowded` needs CROWDED_BASE_URL, CROWDED_API_TOKEN and CROWDED_MEMBER_HMAC_KEY. */
+  PROVIDER_MEMBER_ACCOUNT: z.enum(['sim', 'crowded']).default('sim'),
+  /** At least 32 characters, no default: it keys the hashes the per-diem and card adapters store. */
+  CROWDED_MEMBER_HMAC_KEY: secret().refine((k) => k.reveal().length >= 32, 'must be at least 32 characters').optional(),
   /** The endpoint secret and, during a rotation, the previous one, comma-separated. */
   CROWDED_WEBHOOK_SECRETS: secretPair().optional(),
   /** Which vendor backs each marketplace and identity port (T-0042): `sim` by default; a named adapter needs its whole credential set. */
@@ -394,6 +467,14 @@ const shared = {
     const body = localised(v['body']);
     return title && body ? { title, body } : undefined;
   }).optional(),
+  /**
+   * The passkey leg of the auth port (T-1212): `sim` by default; `webauthn` needs AUTH_RP_ID and AUTH_ORIGINS, and while it is `sim` neither may be set.
+   * Public values, not secrets. The environment rules for the rpId and the origin list are in `processRules`.
+   */
+  PROVIDER_AUTH_PASSKEY: z.enum(['sim', 'webauthn']).default('sim'),
+  AUTH_RP_ID: z.string().refine(isRpIdHost, 'must be a lower-case DNS host such as zuzime.com, with no scheme, port, path, wildcard or trailing dot').optional(),
+  /** Comma-separated: `https://<rpId>`, `https://<host under rpId>` or `android:apk-key-hash:<43 base64url characters>`. Checked against the rpId in `processRules`. */
+  AUTH_ORIGINS: z.string().optional(),
   /** The member token key: a private ES256 JWK as JSON, from Secrets Manager. Checked here, because a
    *  JSON.parse error quotes its input and would carry the key into a boot log. */
   JWT_SIGNING_KEY: secret().refine((k) => {
@@ -432,6 +513,13 @@ const shared = {
     .regex(/^([1-9]|1\d|20)$/, 'must be a whole number from 1 to 20')
     .transform(Number)
     .optional(),
+  /** Calls a minute per source address across the passkey ceremony routes (T-1229): a whole number from 5 to 10000. Tuning, not a feature: always on, and the bounds keep a typo from turning it off. */
+  AUTH_CEREMONY_RATE_PER_MINUTE: z.coerce
+    .number({ message: 'must be a whole number from 5 to 10000' })
+    .int('must be a whole number from 5 to 10000')
+    .min(5, 'must be a whole number from 5 to 10000')
+    .max(10000, 'must be a whole number from 5 to 10000')
+    .default(30),
   MARKET: z.enum(['US', 'IL']),
   /** Directory sync for institution staff (T-1118): the per-institution WorkOS record as secret JSON (see `parseOrgSsoDirectories`). Unset: no institution has a directory. */
   ORG_SSO_DIRECTORIES: secret()
@@ -447,13 +535,27 @@ const shared = {
   /** Field-level PII keys (T-0024): one seals, the other blind-indexes. Never the same key. */
   PII_DATA_KEY: key32(),
   PII_INDEX_KEY: key32(),
+  /**
+   * The key-encryption key for sealed qualification evidence copies (T-1216, owner decision O5): 32 bytes, base64, never the same as a PII key.
+   * Optional here because whether it is required depends on `phase1.qualificationEvidence`, which lives in the flag store: `assertDocumentKek`
+   * refuses the boot when that flag is on and this is missing (no fallback to a PII key). It arrives from Secrets Manager like every key.
+   */
+  DOCUMENT_KEK: key32().optional(),
 };
+
+/**
+ * T-1192: `PROVIDER_MEMBER_ACCOUNT=crowded` binds the per-diem and card adapters over the existing CROWDED_BASE_URL and CROWDED_API_TOKEN, plus a
+ * key of its own that keys the adapters' stored hashes. Not part of PROVIDER_PORTS: a Crowded URL and token set for banking alone must not
+ * suddenly demand it.
+ */
+const MEMBER_ACCOUNT_KEYS = ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY'] as const;
 
 const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
   const c = cfg as {
     PROVIDER_MODE_DEFAULT: string;
     PII_DATA_KEY: Secret;
     PII_INDEX_KEY: Secret;
+    DOCUMENT_KEK?: Secret | undefined;
   } & Record<string, unknown>;
   if (c.PROVIDER_MODE_DEFAULT !== 'sim' && c.PROVIDER_MODE_DEFAULT !== 'sandbox') {
     ctx.addIssue({ code: 'custom', path: ['PROVIDER_MODE_DEFAULT'], message: 'only sim or sandbox; live waits for the production guard (T-0043)' });
@@ -466,6 +568,11 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
       for (const k of keys) if (c[k] === undefined) ctx.addIssue({ code: 'custom', path: [k], message: `required when any ${adapter} key is set or ${port.env}=${adapter}` });
     }
   }
+  if (c['PROVIDER_MEMBER_ACCOUNT'] === 'crowded') {
+    // The Crowded set rule above already names a URL or token left out once any Crowded key is set; do not name it twice.
+    const bankingNamed = (PROVIDER_PORTS['institution-banking'].adapters.crowded as readonly string[]).some((k) => c[k] !== undefined);
+    for (const k of MEMBER_ACCOUNT_KEYS) if (c[k] === undefined && !(bankingNamed && k !== 'CROWDED_MEMBER_HMAC_KEY')) ctx.addIssue({ code: 'custom', path: [k], message: 'required when PROVIDER_MEMBER_ACCOUNT=crowded' });
+  }
   // auth.social.enabled is both or neither (REQ-AUTH-004). The issue sits on a key that IS present, because loadConfig reports an absent
   // key by name only and drops its message.
   const apple = PROVIDER_PORTS['federated-idp'].adapters.oidc.filter((k) => k.startsWith('APPLE_'));
@@ -476,10 +583,50 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
     const present = appleHas.length > 0 ? appleHas : googleHas;
     ctx.addIssue({ code: 'custom', path: [present[0]!], message: `Sign in with Apple and Google are offered together or not at all (auth.social.enabled): the ${appleHas.length > 0 ? 'GOOGLE_*' : 'APPLE_*'} keys are missing` });
   }
+  // The passkey leg (T-1212). Issues sit on a key that IS present: loadConfig reports an absent key by name only.
+  const passkey = c[AUTH_PASSKEY_PORT.env];
+  const rpId = c['AUTH_RP_ID'] as string | undefined;
+  const origins = c['AUTH_ORIGINS'] as string | undefined;
+  const appEnv = c['APP_ENV'] as string | undefined;
+  if (passkey !== 'webauthn') {
+    for (const k of AUTH_PASSKEY_PORT.adapters.webauthn) if (c[k] !== undefined) ctx.addIssue({ code: 'custom', path: [k], message: `must not be set while ${AUTH_PASSKEY_PORT.env} is sim` });
+  } else {
+    for (const k of AUTH_PASSKEY_PORT.adapters.webauthn) if (c[k] === undefined) ctx.addIssue({ code: 'custom', path: [k], message: `required when ${AUTH_PASSKEY_PORT.env}=webauthn` });
+    if (rpId !== undefined) {
+      const required = appEnv === 'staging' || appEnv === 'prod' ? AUTH_RP_IDS[appEnv] : undefined;
+      if (required !== undefined && rpId !== required) {
+        ctx.addIssue({ code: 'custom', path: ['AUTH_RP_ID'], message: `must be exactly ${required} in ${String(appEnv)}` });
+      } else if (required === undefined && (Object.values(AUTH_RP_IDS) as string[]).includes(rpId)) {
+        ctx.addIssue({ code: 'custom', path: ['AUTH_RP_ID'], message: `is a deployed rpId (${AUTH_RP_IDS.staging} is staging's, ${AUTH_RP_IDS.prod} is prod's) and is refused in ${String(appEnv)}` });
+      }
+    }
+    if (origins !== undefined) {
+      // A wrong rpId is reported above; the host rules then have nothing sound to compare with.
+      const sound = rpId !== undefined && (appEnv === 'staging' || appEnv === 'prod' ? rpId === AUTH_RP_IDS[appEnv] : !(Object.values(AUTH_RP_IDS) as string[]).includes(rpId));
+      for (const message of authOriginProblems(origins, sound ? rpId : undefined, appEnv)) ctx.addIssue({ code: 'custom', path: ['AUTH_ORIGINS'], message });
+    }
+  }
   if (c.PII_DATA_KEY.reveal() === c.PII_INDEX_KEY.reveal()) {
     ctx.addIssue({ code: 'custom', path: ['PII_INDEX_KEY'], message: 'must differ from PII_DATA_KEY' });
   }
+  if (c.DOCUMENT_KEK !== undefined) {
+    const kek = c.DOCUMENT_KEK.reveal();
+    if (kek === c.PII_DATA_KEY.reveal() || kek === c.PII_INDEX_KEY.reveal()) {
+      ctx.addIssue({ code: 'custom', path: ['DOCUMENT_KEK'], message: 'must differ from PII_DATA_KEY and PII_INDEX_KEY' });
+    }
+  }
 };
+
+/** The flag that needs DOCUMENT_KEK (T-1216). */
+export const QUALIFICATION_EVIDENCE_FLAG = 'phase1.qualificationEvidence';
+
+/**
+ * Boot rule (T-1216): while `phase1.qualificationEvidence` is on for this environment, DOCUMENT_KEK must be set. There is no fallback: sealing
+ * evidence under a PII key, or under nothing, would be worse than not starting. Names the key, never a value.
+ */
+export function assertDocumentKek(config: { DOCUMENT_KEK?: Secret | undefined }, evidenceFlagOn: boolean): void {
+  if (evidenceFlagOn && config.DOCUMENT_KEK === undefined) throw new Error(`Refusing to start: ${QUALIFICATION_EVIDENCE_FLAG} is on but DOCUMENT_KEK is not set`);
+}
 
 export const apiConfigSchema = defineConfig({
   ...shared,
@@ -508,6 +655,8 @@ const missingProviderKeys = (env: Record<string, string | undefined>): string[] 
       if (env[port.env] === adapter || (keys as readonly string[]).some(set)) missing.push(...(keys as readonly string[]).filter((k) => !set(k)));
     }
   }
+  if (env['PROVIDER_MEMBER_ACCOUNT'] === 'crowded') missing.push(...MEMBER_ACCOUNT_KEYS.filter((k) => !set(k) && !missing.includes(k)));
+  if (env[AUTH_PASSKEY_PORT.env] === 'webauthn') missing.push(...AUTH_PASSKEY_PORT.adapters.webauthn.filter((k) => !set(k)));
   return missing;
 };
 
@@ -547,6 +696,7 @@ export const PORT_FLAGS: Readonly<Record<string, readonly string[]>> = {
   concierge: ['concierge.partner'],
   pass: ['wallet.pass'],
   'il-payinit': ['il.payinit'],
+  'document-store': ['phase1.qualificationEvidence'],
   'org-idp': ['auth.orgSso'],
   'federated-idp': ['auth.social.enabled'],
 };
@@ -575,10 +725,12 @@ export function assertNoLiveFlagOnSimulator(violations: readonly SimulatorFlagVi
 /**
  * T-1176: `auth` has no flag, so the flag check above never sees it, and its simulator accepts one fixed code for every phone
  * number. In production the `auth` port must not be a simulator. Names the market; never quotes a value.
+ * T-1213: the hybrid (simulated OTP leg, WebAuthn passkey leg) is bound with mode `sim` and is refused the same way: the port's mode
+ * is what is read, never a leg's.
  */
 export function assertAuthNotSimulated(modeOf: (port: string) => string | undefined, market: string): void {
   if (modeOf('auth') !== 'sim') return;
-  throw new Error(`Production refuses to start: port auth (${market}) is a simulator, which accepts one fixed one-time code for every phone number; bind a real auth adapter first`);
+  throw new Error(`Production refuses to start: port auth (${market}) is a simulator (or its OTP leg is simulated), which accepts one fixed one-time code for every phone number; bind a real auth adapter first`);
 }
 
 /** What the adapter and the app each get, built together from the one record. */

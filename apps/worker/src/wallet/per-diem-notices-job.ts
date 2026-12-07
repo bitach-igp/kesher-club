@@ -1,0 +1,70 @@
+// The per-diem notice sweep hosted in the worker (T-1224, REQ-NOT-001): every 5 minutes, one money SMS per posted row of a student's
+// per-diem account, read from the bank's listing. The body is `PerDiemNotices.sweep(now)` (T-1223); this module only decides WHEN and
+// with WHICH port. The port and its provider name are resolved when the run starts, never at boot (the pattern of UsBankingRecon and
+// DepositReconcileJob): a market with no `member-account` binding does nothing and never throws, and with `wallet.perDiem` off nothing
+// is resolved and no vendor is called.
+//
+// No overlap (T-1223 review notes): "never two" holds within one process and one notify key store only, so this job must not run twice
+// at once. Three layers: (1) the Scheduler times the next run from the END of the last (scheduler.ts, `runOnce`), so one worker never
+// overlaps a job with itself; (2) the advisory lock (lock.ts, `advisoryLock`) skips a run while another worker task holds the job's lock;
+// (3) this class skips a call that arrives while a run is still going (a manual `run()`, a test, a future caller), answering `skipped`;
+// defence in depth: unreachable under the Scheduler, which never calls a job while its run is going.
+// ASSUMPTION, owner decision pending: the notify adapters dedupe a key in memory, so a crash between the send and its marker, or a
+// lock lost with a dropped connection, can still send a row twice. Until a durable notify-key store or a claim-before-send exists,
+// run ONE worker replica per market.
+// NEVER call NotifyService.flush() from here: its deferred list holds duplicates and phone numbers, counts each copy as sent, and a
+// flush racing a sweep can send twice (T-1223 review notes). A quiet-hours row stays unmarked and a later sweep sends it.
+import type { IdentityRepository } from '@zuz/api/auth/repository';
+import type { FeatureFlags } from '@zuz/api/billing/capabilities';
+import type { Database } from '@zuz/api/db';
+import { PER_DIEM_FLAG } from '@zuz/api/wallet/member-accounts';
+import { PerDiemNotices, type PerDiemNoticeSweep } from '@zuz/api/wallet/per-diem-notices';
+import type { MemberAccountPort, NotifyService } from '@zuz/ports';
+
+export const PER_DIEM_NOTICES_CYCLE_MS = 5 * 60_000;
+
+export interface PerDiemNoticesJobDeps {
+  db: Database;
+  flags: FeatureFlags;
+  /** Called when a run starts, only with `wallet.perDiem` on: the market's per-diem binding, or `undefined` when none is bound. */
+  port: () => MemberAccountPort | undefined;
+  /** The `ops.external_ref` provider name of that binding; called with the port. */
+  provider: () => string;
+  identity: Pick<IdentityRepository, 'findUser'>;
+  /**
+   * Called once per run, after the flag and the port: a FRESH service each time, so its in-memory deferred list (quiet-hours rows with
+   * phone numbers, never drained) is dropped after the sweep. `undefined` when `notify` is unbound: the run does nothing. `send` only:
+   * this job never flushes.
+   */
+  notify: () => Pick<NotifyService, 'send'> | undefined;
+  clock?: () => Date;
+}
+
+export type PerDiemNoticesRun = PerDiemNoticeSweep | { skipped: 'running' };
+
+const nothing = (): PerDiemNoticeSweep => ({ scanned: 0, sent: 0, unavailable: 0, unavailableCodes: {}, deferred: 0, failed: 0 });
+
+export class PerDiemNoticesJob {
+  private readonly d: PerDiemNoticesJobDeps;
+  private running = false;
+  constructor(deps: PerDiemNoticesJobDeps) {
+    this.d = deps;
+  }
+
+  async run(): Promise<PerDiemNoticesRun> {
+    if (this.running) return { skipped: 'running' };
+    this.running = true;
+    try {
+      // Flag first: with it off nothing is resolved, so nothing that could call a vendor is built.
+      if (!(await this.d.flags.isOn(PER_DIEM_FLAG))) return nothing();
+      const port = this.d.port();
+      if (!port) return nothing();
+      const notify = this.d.notify();
+      if (!notify) return nothing();
+      const sweeper = new PerDiemNotices({ db: this.d.db, flags: this.d.flags, port, provider: this.d.provider(), identity: this.d.identity, notify });
+      return await sweeper.sweep((this.d.clock ?? (() => new Date()))());
+    } finally {
+      this.running = false;
+    }
+  }
+}

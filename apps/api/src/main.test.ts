@@ -375,6 +375,17 @@ describe('simulators in production (T-0043)', () => {
     await expect(fetch(`http://127.0.0.1:${port}/v1/status`)).rejects.toThrow();
   });
 
+  // T-1213: the WebAuthn passkey leg does not make the auth port real while its OTP leg is the simulator.
+  it('refuses to boot in production with the WebAuthn passkey leg bound and the OTP leg still the simulator, and listens on nothing', async () => {
+    await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
+    const port = String(await freePort());
+    const passkey = { PROVIDER_AUTH_PASSKEY: 'webauthn', AUTH_RP_ID: 'zuzime.com', AUTH_ORIGINS: 'https://zuzime.com' };
+    const err = await main({ ...env, ...passkey, APP_ENV: 'prod', PORT: port }).catch((e: unknown) => e);
+    expect(String(err)).toMatch(/Production refuses to start: port auth \(\w+\) is a simulator \(or its OTP leg is simulated\)/);
+    expect(String(err)).not.toContain('246810');
+    await expect(fetch(`http://127.0.0.1:${port}/v1/status`)).rejects.toThrow();
+  });
+
   it('refuses to start while a simulator port has a flag on, naming both, and listens on nothing', async () => {
     await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
     await setFlags(true, ['billing.stripe']);

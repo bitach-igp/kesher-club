@@ -12,7 +12,7 @@ Nothing here was run: no build has been made, no store was contacted, no device 
 | `https://api.zuzime.com` is created by Terraform since T-1174 (an alias of the IL API for phase 1, the member token issuer's name) but the record exists only after the owner's next apply of `envs/prod` | **A `production` build is BLOCKED** until that apply has run and the smoke suite has passed against `https://api.zuzime.com` (it would otherwise point at a host that does not resolve). The owner confirmed `api.zuzime.com`; the mobile config enforces it | T-1174 (built; apply is the owner's) |
 | The apex `zuzime.com` serves the site and the `.well-known` files since T-1178, but only after the owner's apply of `envs/staging` and `envs/prod`, a deploy of the web site with the real Apple Team ID and Android fingerprint in `apps/web/src/app-ids.ts` (placeholders today), and no other CloudFront distribution holding the alias | **Blocks T-0059**: passkeys and universal links cannot be verified on a device until then | owner apply + `app-ids.ts` (T-1178 built) |
 | The staging apex `staging.zuzime.com` needs the same apply and the same `app-ids.ts` values for the `review` build | The review build's passkeys and links | owner apply (T-1178 built) |
-| The reviewer cannot sign in: the simulator's passkey ceremony cannot complete with a real passkey (section 8) | **Blocks the store submission** as drafted | T-1175, T-0059 |
+| The reviewer's sign-in needs a real passkey ceremony on staging: the API side is built (staging runs the WebAuthn leg on `staging.zuzime.com`), but the app cannot create a passkey until native passkeys exist, and staging needs its first apply and the real ids (section 8) | **Blocks the store submission** | T-1210 to T-1214 (built), T-0059, T-0060, T-0058 ids |
 | Production now refuses to boot on the simulated `auth` port (T-1176); it cannot start at all until a real `auth` adapter is bound | Any prod build | a real `auth` adapter (vendor decision) |
 | The AASA file claims more paths than the Android filter (`/r` only) | Consistency; before T-0059 tests links | T-1177 |
 
@@ -206,7 +206,7 @@ review question.
 
 **Approach:** submit the **`review`** build, which is a store-distribution build **pointed at staging, with the simulators on**,
 together with plain review notes. The app has no knowledge of simulators; staging runs them. (Production refuses to boot with the simulated `auth` port, which has no flag of its own and accepts one fixed code for every phone number: T-1176, in `assertProdSimulatorsSafe`. Other simulator ports may still run in production while their live flags are off. Production therefore cannot start until a real `auth` adapter exists.) On staging a reviewer could use every screen that is on, without real money,
-real KYC or a real bank, **once they can sign in, which is blocked (below)**.
+real KYC or a real bank, **once they can sign in, which still waits on the items listed under "Sign-in" below**.
 
 What the reviewer sees:
 
@@ -218,19 +218,37 @@ What the reviewer sees:
   others do not. If Apple or Google asks to see money movement, the answer is a **demo video from staging with the money flags on in
   staging**, an owner decision per request, not an account setting. If the owner later wants a reviewer-only override, that is a new
   card with its own review (it is an authorization feature).
-- **Sign-in: BLOCKED.** A reviewer cannot be handed a passkey. The simulator does issue one fixed one-time code for every phone
-  number (`SIM_OTP_CODE` in `packages/ports/src/auth.simulator.ts`), but its passkey ceremony is bound to its own relying party
-  (`RP_ID` `zuz.example` and origins `https://zuz.example` / `https://app.zuz.example`, with fake authenticator data), so a real iOS
-  or Android passkey for `zuzime.com` cannot complete it. The path "sign up with any phone and the fixed code, then create a
-  passkey" therefore **cannot work as it stands**. It needs T-0059 (native passkeys) AND an API-side review-account sign-in path,
-  scoped in **T-1175**. Until both exist there is no reviewer sign-in and no review notes can be finished; do not submit.
+- **Sign-in (owner decision R2, 2026-12-07): the real WebAuthn passkey leg on staging, with the simulated one-time code.** A reviewer
+  cannot be handed a passkey, so there is no review account and no back door. Staging runs the auth port as a hybrid (T-1213): the
+  one-time-code leg stays simulated (one fixed code for every phone number, `SIM_OTP_CODE` in `packages/ports/src/auth.simulator.ts`)
+  and the passkey leg is the real WebAuthn adapter, bound to the relying party `staging.zuzime.com` (T-1214: the staging API and
+  worker get `PROVIDER_AUTH_PASSKEY`, `AUTH_RP_ID` and `AUTH_ORIGINS` from `infra/terraform/envs/staging`; the `review` build adds
+  `webcredentials:staging.zuzime.com` to its associated domains through `apps/mobile/app.config.ts`, and no other profile does). The
+  flow a reviewer follows, on any phone: choose Create account, enter any phone number, enter the staging code from the review
+  notes, then accept the system "Create a passkey" sheet. Later launches use "Sign in with passkey". "Can't use passkey?" runs
+  one-time-code recovery with the same code. Production is untouched: it still refuses to boot on a simulated `auth` port.
+  **What still blocks it** (none of these is code in this card):
+  - **T-0059**, native passkeys in the app: until they exist the app cannot show the system sheet.
+  - **T-0060**, staging's first deploy, with `var.domain` = `staging.zuzime.com` (any other domain fails the API's rpId rule at boot,
+    on purpose), and the owner's apply of `envs/staging`; no `terraform apply` runs from a session.
+  - **The two person-held ids** (T-0058): the Apple Team ID and the Android signing fingerprint, in `apps/web/src/app-ids.ts`, so the
+    staging apex serves real `apple-app-site-association` and `assetlinks.json` files (T-1178).
+  - **The Android hash list**: `auth_android_apk_key_hashes` (a staging Terraform variable, default empty) takes the base64url
+    SHA-256 of each signing certificate, 43 characters, one `android:apk-key-hash:` origin each. While it is empty only the https
+    origin is allowed and **Android cannot complete a passkey yet**; iOS is not affected. The Play app-signing key hash is a person's to supply.
+  **Store-policy risks, not verified** (design doc `docs/ops/t-1175-review-signin-design.md` section 6; check the current text per
+  section 9): whether App Review accepts a passkey-only sign-in as the "demo account", a reviewer device or Apple ID with no passkey
+  support, an Android emulator or a device with no screen lock (passkey creation can fail there), and the same for Play's "App
+  access" declaration. The mitigation is a short **screen recording of the whole flow in the review notes** as the fallback; a path that
+  skips the passkey is exactly the back door R2 rejects, so there is none.
 - Staging data is not real; the notes say so. Staging must be up for the whole review window (a stable HTTPS URL, rollout plan 1.4).
 
 **Review notes (plain text for the "Notes for review" and Play "App access" fields; H owns and edits):**
 
 > Zuz is a membership app for [one sentence from the listing]. This build is connected to our test environment, so all data is
 > sample data and no real money moves. To sign in: choose Create account, enter any phone number, and enter the one-time code
-> [from the sign-in path T-1175 defines] when asked. The money features (adding money, sending, cards) are not
+> [the staging one-time code, `SIM_OTP_CODE`; H copies it in] when asked, then accept the "Create a passkey" prompt (screen lock required;
+> a screen recording of this flow is attached). The money features (adding money, sending, cards) are not
 > enabled in this release; they will appear in the app only when we turn them on for all members. Account deletion is in
 > Settings, Close account. Support: [support address, once decided]. Contact for questions: [name, phone, e-mail].
 

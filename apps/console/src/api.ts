@@ -16,16 +16,26 @@ export interface ConsoleApi {
 
 export interface SignInApi {
   /** Without a response: the discoverable-credential options. With one: the pair, once verified. */
-  authenticate(deviceId: string, response?: unknown): Promise<{ options?: unknown; tokens?: TokenPair }>;
+  authenticate(deviceId: string, response?: unknown, opts?: { clientIp?: string }): Promise<{ options?: unknown; tokens?: TokenPair }>;
+}
+
+/** `fetch` that sends the browser's address as the only `x-forwarded-for` entry (T-0069, T-1231); without one, `fetch` as given. */
+function forwardingFetch(base: typeof fetch | undefined, clientIp: string | undefined): typeof fetch | undefined {
+  if (!clientIp) return base;
+  const inner = base ?? fetch;
+  return (input, init) => inner(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), 'x-forwarded-for': clientIp } });
 }
 
 export function consoleApi(baseUrl: string, fetchImpl?: typeof fetch): ConsoleApi & SignInApi {
-  const client = (token?: string) => createClient({ baseUrl, ...(fetchImpl ? { fetch: fetchImpl } : {}), ...(token ? { getAccessToken: () => token } : {}) });
+  const client = (token?: string, clientIp?: string) => {
+    const f = forwardingFetch(fetchImpl, clientIp);
+    return createClient({ baseUrl, ...(f ? { fetch: f } : {}), ...(token ? { getAccessToken: () => token } : {}) });
+  };
   return {
     myInstitution: (accessToken) => client(accessToken).get('/me/institution'),
     refresh: (refreshToken, deviceId) => client(refreshToken).post('/auth/token/refresh', { body: { deviceId } }),
-    async authenticate(deviceId, response) {
-      const r = await client().post('/auth/passkeys/authenticate', { body: { deviceId, ...(response ? { response: response as Record<string, never> } : {}) } });
+    async authenticate(deviceId, response, opts = {}) {
+      const r = await client(undefined, opts.clientIp).post('/auth/passkeys/authenticate', { body: { deviceId, ...(response ? { response: response as Record<string, never> } : {}) } });
       return { ...(r.options ? { options: r.options } : {}), ...(r.tokens ? { tokens: r.tokens } : {}) };
     },
   };
@@ -41,10 +51,9 @@ export const statusOf = (e: unknown): number | undefined => (e instanceof ApiErr
 
 /** The API as the signed-in staff member, for pages and server actions; the step-up token comes from its httpOnly cookie. */
 export function institutionApi(baseUrl: string, accessToken: string, stepUpToken?: string, opts: { clientIp?: string; fetch?: typeof fetch } = {}) {
-  const base = opts.fetch ?? fetch;
   // The API reads the person's address from X-Forwarded-For (the bank's application form wants it): the console's server forwards the browser's, and
   // CONSOLE_API_URL is the internal ALB (T-0069), which appends this task's private address after it; the API skips that one private hop.
-  const forwarding: typeof fetch | undefined = opts.clientIp ? (input, init) => base(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), 'x-forwarded-for': opts.clientIp! } }) : opts.fetch;
+  const forwarding = forwardingFetch(opts.fetch, opts.clientIp);
   const c = createClient({
     baseUrl,
     ...(forwarding ? { fetch: forwarding } : {}),
