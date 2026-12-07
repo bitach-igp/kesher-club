@@ -39,6 +39,7 @@
 | [T-0036](T-0036.md) | SETUP | The mobile layout tests warm their module graph, so CI's first test does not time out | REQ-AUTH-001 | 12 |
 | [T-0037](T-0037.md) | SETUP | The README says where the project stands; the six ADR drafts are recorded as accepted | — | 12 |
 | [T-0038](T-0038.md) | SETUP | The AuthPort contract measures OTP expiry on the port's own clock, not the wall clock | REQ-AUTH-001 | 15 |
+| [T-0039](T-0039.md) | SETUP | Staging's `zuz-deploy` cannot widen its own reach: a permissions boundary on every zuz-* role it creates or changes, and no edits to itself, the boundary or `zuz-deploy-record` (part 4 of 4 of T-0076; after T-0089) | — | 16 deploy |
 | [T-0040](T-0040.md) | SETUP | Per-port provider binding: PROVIDER_<PORT> picks sim or an adapter, PROVIDER_MODE_DEFAULT may be sandbox | — | 16 deploy |
 | [T-0041](T-0041.md) | SETUP | Bind the Stripe (funding, billing) and notification adapters (Twilio, Postmark, Expo push) by config | — | 16 deploy · RESCOPED by ADR-019 |
 | [T-0042](T-0042.md) | SETUP | Bind the marketplace (Airalo, Cover Genius) and identity (WorkOS, Apple, Google) adapters by config | — | 16 deploy |
@@ -75,7 +76,7 @@
 | [T-0073](T-0073.md) | SETUP | Re-record the committed screenshots after the navy and sky redesign | — | 16 deploy |
 | [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
 | [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
-| [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
+| [T-0076](T-0076.md) | SETUP | A staging-deploy-only OIDC role: only deploy.yml on environment:staging may reach the deploy record role; the non-prod role loses the staging deploy (part 1 of 4 of T-0076, rescoped 2026-12-07; after T-0070, T-0074) | — | 16 deploy |
 | [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline · built (branch `claude/t-0077-id-org-probes`, PR pending) |
 | [T-0078](T-0078.md) | SETUP | Shared-account roles for the AWS prod pipeline: the prod CI role stops trusting GitHub, and a handoff role may only start the pipeline (split from T-0096; after T-0074, T-0094, T-0096) | — | 17 pipeline |
 | [T-0079](T-0079.md) | SETUP | GitHub side of the release chain: staging deploys and smokes on every release, then hands the tag to the AWS prod pipeline; no prod path left in GitHub (split from T-0096; after T-0078, T-0082, T-0096) | — | 17 pipeline |
@@ -85,6 +86,8 @@
 | [T-0083](T-0083.md) | SETUP | Audit every IAM principal in the shared prod account for reach into the prod pipeline (split from T-0096; after T-0085) | — | 17 pipeline |
 | [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline · built (branch `claude/t-0084-prod-pipeline-iam`, PR pending) |
 | [T-0085](T-0085.md) | SETUP | Prod pipeline guard: an explicit deny on the pipeline's resources for every other principal in the shared prod account, prod's deploy role included (split from T-0096; after T-0081, T-0095) | — | 17 pipeline |
+| [T-0089](T-0089.md) | SETUP | Staging's deploy record is writable only by `zuz-deploy-record`, assumable only by the staging-deploy role; `zuz-deploy` is explicitly denied the record (part 2 of 4 of T-0076; after T-0076, T-0074) | — | 16 deploy |
+| [T-0090](T-0090.md) | SETUP | deploy.yml's staging job runs as `zuz-github-staging-deploy` and writes the record and the in-progress marker through `zuz-deploy-record` (part 3 of 4 of T-0076; after T-0076, T-0089) | — | 16 deploy |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline · built (branch `claude/t-0092-pg-integration`) |
 | [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
