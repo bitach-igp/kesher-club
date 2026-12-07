@@ -1,15 +1,15 @@
 // T-0659 (REQ-INS-022, REQ-INS-025): the provider registry a process runs on. `sim` binds every port to the
 // simulators; a per-port override binds `institution-banking` to the Crowded adapter and nothing else.
-import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberSubAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@zuz/adapters';
+import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberCards, CrowdedMemberSubAccounts, CrowdedPerDiemAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@zuz/adapters';
 import { generateKeyPairSync } from 'node:crypto';
-import { createMetrics, Secret } from '@zuz/domain';
-import { fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
+import { createMetrics, money, Secret } from '@zuz/domain';
+import { AuthSimulator, CompositeAuthPort, fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type AuthPort, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type MemberAccountPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
 import { PORTS } from '@zuz/ports';
 import { describe, expect, it, vi } from 'vitest';
 import { handle } from '@zuz/simulators';
 import { simulatorFlagViolations } from './config.ts';
 import type { SqlClient } from './db.ts';
-import { assertNoRetiredBindings, createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, RETIRED_BINDINGS, systemClock, type CrowdedBankingOverride, type RegistryOverrides } from './registry.ts';
+import { assertNoRetiredBindings, createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, RETIRED_BINDINGS, systemClock, type CrowdedBankingOverride, type CrowdedMemberOverride, type RegistryOverrides } from './registry.ts';
 
 const BASE = 'https://crowded.test/api/v1';
 const TOKEN = 'crowded-token-do-not-print';
@@ -1253,5 +1253,249 @@ describe('retired bindings are refused in production (T-1149, ADR-019)', () => {
     const message = (() => { try { assertNoRetiredBindings('prod', registry); } catch (e) { return (e as Error).message; } return ''; })();
     expect(message).not.toContain(KEY);
     expect(message).not.toContain(TOKEN_T);
+  });
+});
+
+// T-1192 (REQ-INS-028, TST-INS-028): the per-diem and card adapters are bound by config over ONE client, and live is configuration only.
+// Every request goes to an injected FakeCrowded; nothing here reaches the network or uses a real token.
+describe('member-account and member-card binding (T-1192, TST-INS-028)', () => {
+  const MEMBER_TOKEN = 'member-token-do-not-print';
+  const LIVE_TOKEN = 'member-live-token-do-not-print';
+  const HMAC = 'member-hmac-key-do-not-print-0123456789';
+  const LIVE_BASE = 'https://live.crowded.test/api/v1';
+  const CAPS = ['member-account', 'member-card'] as const;
+  const memberOverride = (extra: Partial<CrowdedMemberOverride> = {}): CrowdedMemberOverride => ({ provider: 'crowded', baseUrl: BASE, token: new Secret(MEMBER_TOKEN), hmacKey: new Secret(HMAC), ...extra });
+  const bound = (extra: Partial<CrowdedMemberOverride> = {}, appEnv?: string) => createRegistry('sim', systemClock(), { memberAccount: memberOverride(extra), ...(appEnv ? { appEnv } : {}) });
+  const clientOf = (adapter: unknown): unknown => (adapter as { c?: unknown; client?: unknown }).c ?? (adapter as { client?: unknown }).client;
+  const wireAmounts = (fake: FakeCrowded) => fake.calls.flatMap((c) => { const d = (c.body as { data?: { type?: string; payments?: { amount: unknown }[] } } | undefined)?.data; return c.method === 'POST' && c.path.endsWith('/payments') && d?.type === 'book' ? (d.payments ?? []).map((p) => p.amount) : []; });
+
+  it('binds the per-diem and card adapters in both markets, over ONE client, recorded as sandbox, leaving every other port on its simulator', () => {
+    const { registry, simulators, providers } = bound();
+    for (const market of MARKETS) {
+      expect(registry.resolve('member-account', market)).toBeInstanceOf(CrowdedPerDiemAccounts);
+      expect(registry.resolve('member-card', market)).toBeInstanceOf(CrowdedMemberCards);
+      for (const capability of CAPS) expect(registry.bindingFor(capability, market)).toMatchObject({ provider: 'crowded', mode: 'sandbox' });
+      expect(registry.resolve('institution-banking', market)).toBe(simulators.simulators['institution-banking']);
+    }
+    expect(clientOf(registry.resolve('member-account', 'US'))).toBeInstanceOf(CrowdedClient);
+    expect(clientOf(registry.resolve('member-account', 'US'))).toBe(clientOf(registry.resolve('member-card', 'US')));
+    expect(clientOf(registry.resolve('member-account', 'US'))).toBe(clientOf(registry.resolve('member-account', 'IL')));
+    expect(providers).toEqual({ ...ALL_SIM, 'member-account': 'crowded' });
+  });
+
+  it('is not bound unless the config says so, and the summary then has no member entry', () => {
+    const { registry, providers } = createRegistry('sim');
+    for (const capability of CAPS) expect(() => registry.resolve(capability, 'US')).toThrow(/is not bound/);
+    expect(providers).toEqual(ALL_SIM);
+  });
+
+  it('a missing or bad URL or token or key stops the boot, without echoing a value', () => {
+    for (const bad of [{ baseUrl: 'http://crowded.test' }, { baseUrl: '' }, { token: new Secret('') }, { hmacKey: new Secret('short') }]) {
+      let err: Error | undefined;
+      try {
+        bound(bad);
+      } catch (e) {
+        err = e as Error;
+      }
+      expect(err, JSON.stringify(Object.keys(bad))).toBeInstanceOf(Error);
+      expect(err!.message).not.toContain(MEMBER_TOKEN);
+      expect(err!.message).not.toContain(HMAC);
+    }
+  });
+
+  it('from config: crowded without the URL, token or key fails closed by name; sim binds nothing', () => {
+    const cfg = { ...sim, PROVIDER_MEMBER_ACCOUNT: 'crowded' as const, CROWDED_BASE_URL: BASE, CROWDED_API_TOKEN: new Secret(MEMBER_TOKEN), CROWDED_MEMBER_HMAC_KEY: new Secret(HMAC) };
+    for (const key of ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY'] as const) {
+      let err: Error | undefined;
+      try {
+        overridesFromConfig({ ...cfg, [key]: undefined }, nodb);
+      } catch (e) {
+        err = e as Error;
+      }
+      expect(err?.message).toBe(`PROVIDER_MEMBER_ACCOUNT=crowded needs ${key}`);
+    }
+    expect(overridesFromConfig({ ...cfg, PROVIDER_MEMBER_ACCOUNT: 'sim' }, nodb)).toEqual({});
+    expect(overridesFromConfig(cfg, nodb).memberAccount).toMatchObject({ provider: 'crowded', baseUrl: BASE, binding: 'sandbox' });
+    expect(overridesFromConfig({ ...cfg, CROWDED_BINDING: 'live' }, nodb).memberAccount).toMatchObject({ binding: 'live' });
+    // Banking and the member adapters together: both bind, the live warning is said once.
+    const both = { ...cfg, PROVIDER_INSTITUTION_BANKING: 'crowded' as const, CROWDED_WEBHOOK_SECRETS: [new Secret(CURRENT)], CROWDED_BINDING: 'live' as const };
+    const warnings: string[] = [];
+    const o = overridesFromConfig(both, nodb, (m) => warnings.push(m));
+    expect(o.institutionBanking).toBeDefined();
+    expect(o.memberAccount).toBeDefined();
+    createRegistry('sim', systemClock(), o);
+    expect(warnings).toEqual([LIVE_BINDING_WARNING]);
+  });
+
+  it('live changes ONLY the recorded mode, the base URL and the token: the same classes and the same graph resolve (a diff of the two graphs)', async () => {
+    const graph = (registry: ReturnType<typeof createRegistry>['registry']) =>
+      Object.fromEntries(
+        MARKETS.flatMap((market) =>
+          CAPS.map((capability) => {
+            const port = registry.resolve<object>(capability, market);
+            const client = clientOf(port) as object;
+            const { provider, mode } = registry.bindingFor(capability, market)!;
+            return [`${capability}@${market}`, { provider, mode, port: port.constructor.name, ownKeys: Object.keys(port).sort(), client: client.constructor.name, clientKeys: Object.keys(client).sort() }];
+          }),
+        ),
+      );
+    const urls: string[] = [];
+    const tapped = (fake: FakeCrowded): typeof globalThis.fetch => async (input, init) => {
+      urls.push(`${String(input).split('/chapters')[0]} ${new Headers(init?.headers).get('authorization') ?? ''}`);
+      return fake.fetch(input, init);
+    };
+    const sandboxFake = new FakeCrowded({ token: MEMBER_TOKEN });
+    const liveFake = new FakeCrowded({ token: LIVE_TOKEN });
+    const warnings: string[] = [];
+    const sandbox = bound({ fetch: tapped(sandboxFake) });
+    const live = bound({ baseUrl: LIVE_BASE, token: new Secret(LIVE_TOKEN), binding: 'live', fetch: tapped(liveFake), warn: (m) => warnings.push(m) });
+    const [a, b] = [graph(sandbox.registry), graph(live.registry)];
+    const strip = (g: ReturnType<typeof graph>) => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, { ...(v as object), mode: undefined }]));
+    expect(strip(b)).toEqual(strip(a));
+    for (const v of Object.values(a)) expect(v).toMatchObject({ mode: 'sandbox' });
+    for (const v of Object.values(b)) expect(v).toMatchObject({ mode: 'live' });
+    expect(a['member-account@US']).toMatchObject({ port: 'CrowdedPerDiemAccounts', client: 'CrowdedClient' });
+    expect(a['member-card@US']).toMatchObject({ port: 'CrowdedMemberCards', client: 'CrowdedClient' });
+    expect(live.providers).toEqual(sandbox.providers);
+    // The base URL and the token are the only inputs that differ, and the live approval stays a human step.
+    expect(warnings).toEqual([LIVE_BINDING_WARNING]);
+    const home = sandboxFake.seedChapter('Home');
+    const liveHome = liveFake.seedChapter('Home');
+    await sandbox.registry.resolve<MemberAccountPort>('member-account', 'US').account(`d:${home}:1`).catch(() => undefined);
+    await live.registry.resolve<MemberAccountPort>('member-account', 'US').account(`d:${liveHome}:1`).catch(() => undefined);
+    expect(urls).toEqual([`${BASE} Bearer ${MEMBER_TOKEN}`, `${LIVE_BASE} Bearer ${LIVE_TOKEN}`]);
+  });
+
+  it('a wrong token reaches Crowded as a refusal, never as a fallback, and does not echo the token', async () => {
+    const fake = new FakeCrowded({ token: 'another-token' });
+    const { registry } = bound({ fetch: fake.fetch });
+    const home = fake.seedChapter('Home');
+    const err = await registry.resolve<MemberAccountPort>('member-account', 'US').openAccount({ subjectId: 'enrol-1', homeRef: `h:${home}`, owner: { firstName: 'Dovid', lastName: 'Levi', email: 's1@example.test', mobile: '+14155551001', dateOfBirth: '2004-04-17' } }, 'open-key-0001').catch((e: unknown) => e as Error);
+    expect(err).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect((err as Error).message).not.toContain(MEMBER_TOKEN);
+  });
+
+  it('a per-diem funding of 12.34 USD (1234n) is sent as the JSON number 1234: integer cents, never 12.34 and never a string', async () => {
+    const fake = new FakeCrowded({ token: MEMBER_TOKEN });
+    fake.autoSettlePendingBook = true;
+    const seen: unknown[] = [];
+    const spy: typeof globalThis.fetch = async (input, init) => {
+      if (init?.method === 'POST' && String(input).endsWith('/payments')) seen.push(init.body);
+      return fake.fetch(input, init);
+    };
+    const { registry } = bound({ fetch: spy });
+    const home = fake.seedChapter('Home');
+    fake.fund(home, 100_000n);
+    const accounts = registry.resolve<MemberAccountPort>('member-account', 'US');
+    const opened = await accounts.openAccount({ subjectId: 'enrol-1', homeRef: `h:${home}`, owner: { firstName: 'Dovid', lastName: 'Levi', email: 's1@example.test', mobile: '+14155551001', dateOfBirth: '2004-04-17' } }, 'open-key-0001');
+    if (!('accountRef' in opened)) throw new Error('expected an account');
+    const moved = await accounts.move({ fromRef: `h:${home}`, toRef: opened.accountRef, amount: money(1234n, 'USD'), memo: 'per diem' }, 'move-key-0001');
+    expect(moved).toMatchObject({ status: 'sent' });
+    expect(wireAmounts(fake)).toEqual([1234]);
+    expect(typeof wireAmounts(fake)[0]).toBe('number');
+    expect(seen).toHaveLength(1);
+    expect(String(seen[0])).toMatch(/"amount":1234[,}]/);
+    expect(String(seen[0])).not.toMatch(/"amount":"|12\.34/);
+    expect((await accounts.account(opened.accountRef)).balance).toEqual(money(1234n, 'USD'));
+    // The vendor refuses what is not integer cents: a decimal and a string both answer 400 (FakeCrowded).
+    const client = clientOf(accounts) as CrowdedClient;
+    const sentItem = (fake.calls.find((c) => c.path.endsWith('/payments') && c.method === 'POST')!.body as { data: { payments: Record<string, unknown>[] } }).data.payments[0]!;
+    let n = 0;
+    const outcome = async (amount: unknown) => {
+      const r = await client.post(`/chapters/${home}/payments`, { type: 'book', payments: [{ ...sentItem, amount, idempotencyKey: `00000000-0000-4000-8000-00000000000${++n}` }] });
+      return (r.data as { results: { status: string; errorCode?: string }[] }).results[0]!;
+    };
+    expect(await outcome(12.34)).toMatchObject({ status: 'failed', errorCode: 'VALIDATION_ERROR' });
+    expect(await outcome('1234')).toMatchObject({ status: 'failed', errorCode: 'VALIDATION_ERROR' });
+    expect(await outcome(1234)).toMatchObject({ status: 'success' }); // the same item with integer cents is not refused for its amount
+  });
+
+  it('production still refuses a retired binding next to the member bindings, and the member bindings themselves pass', () => {
+    expect(() => bound({}, 'prod')).not.toThrow();
+    const { registry } = bound({}, 'prod');
+    expect(() => assertNoRetiredBindings('prod', registry)).not.toThrow();
+    // A retired object bound under a member capability is seen by the T-1149 check (the two capabilities are in its list).
+    const { client, chapterId } = (() => {
+      const f = new FakeCrowded({ token: TOKEN });
+      return { client: new CrowdedClient({ baseUrl: BASE, token: TOKEN, fetch: f.fetch }), chapterId: f.seedChapter('Home') };
+    })();
+    const host = bound({}).simulators;
+    const retired = new CrowdedMemberAccounts({ client, chapterId, hmacKey: HMAC });
+    host.registry.register('member-account', 'retired', () => retired);
+    for (const market of MARKETS) host.registry.bind({ capability: 'member-account', market, provider: 'retired', mode: 'sandbox' });
+    expect(() => assertNoRetiredBindings('prod', host.registry)).toThrow(/capability member-account \(US\) is bound to CrowdedMemberAccounts/);
+    expect(() => assertNoRetiredBindings('staging', host.registry)).not.toThrow();
+  });
+
+  it('keeps the adapters\' keys in Postgres under the crowded provider when a ledger is given', async () => {
+    const queries: { text: string; params: readonly unknown[] }[] = [];
+    const db: SqlClient = {
+      async query<R>(text: string, params: readonly unknown[] = []) {
+        queries.push({ text, params });
+        return { rows: [] as R[], rowCount: 0 };
+      },
+    };
+    const cfg = { ...sim, PROVIDER_MEMBER_ACCOUNT: 'crowded' as const, CROWDED_BASE_URL: BASE, CROWDED_API_TOKEN: new Secret(MEMBER_TOKEN), CROWDED_MEMBER_HMAC_KEY: new Secret(HMAC) };
+    const fake = new FakeCrowded({ token: MEMBER_TOKEN });
+    const { registry } = createRegistry('sim', systemClock(), overridesFromConfig(cfg, db, undefined, fake.fetch));
+    const home = fake.seedChapter('Home');
+    await registry.resolve<MemberAccountPort>('member-account', 'US').openAccount({ subjectId: 'enrol-1', homeRef: `h:${home}`, owner: { firstName: 'Dovid', lastName: 'Levi', email: 's1@example.test', mobile: '+14155551001', dateOfBirth: '2004-04-17' } }, 'open-key-0001').catch(() => undefined);
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) expect(q.params[0]).toBe('crowded');
+  });
+});
+
+// T-1213 (TST-AUTH-001, TST-AUTH-002): the auth port is the simulator unless the passkey leg is configured; then it is the composite.
+describe('the auth port and its passkey leg (T-1213)', () => {
+  const passkey = { provider: 'webauthn' as const, rpId: 'staging.zuzime.com', origins: ['https://staging.zuzime.com'] };
+
+  it('without an authPasskey override the auth binding is the simulator, unchanged, and the summary says nothing about a passkey leg', () => {
+    const { registry, simulators, providers } = createRegistry('sim');
+    for (const market of MARKETS) {
+      expect(registry.resolve('auth', market)).toBe(simulators.simulators.auth);
+      expect(registry.bindingFor('auth', market)).toMatchObject({ provider: 'simulator', mode: 'sim' });
+    }
+    expect(providers).toEqual(ALL_SIM);
+    expect('auth-passkey' in providers).toBe(false);
+  });
+
+  it('with one, auth resolves to the composite in both markets, bound as sim with the provider sim+webauthn, and the summary names webauthn', () => {
+    const { registry, simulators, providers } = createRegistry('sim', systemClock(), { authPasskey: passkey });
+    for (const market of MARKETS) {
+      const bound = registry.resolve<AuthPort>('auth', market);
+      expect(bound).toBeInstanceOf(CompositeAuthPort);
+      expect(bound).not.toBe(simulators.simulators.auth);
+      expect(registry.bindingFor('auth', market)).toMatchObject({ capability: 'auth', market, provider: 'sim+webauthn', mode: 'sim' });
+    }
+    expect(registry.resolve('auth', 'US')).toBe(registry.resolve('auth', 'IL'));
+    expect(providers).toEqual({ ...ALL_SIM, 'auth-passkey': 'webauthn' });
+    // Only auth moved.
+    expect(registry.resolve('notify', 'IL')).toBe(simulators.simulators.notify);
+  });
+
+  it('the composite takes the OTP from the simulator and the passkey options from the WebAuthn adapter (the rpId is the configured one)', async () => {
+    const { registry, simulators } = createRegistry('sim', systemClock(), { authPasskey: passkey });
+    const auth = registry.resolve<AuthPort>('auth', 'IL');
+    const started = await auth.startOtp('+972501234567');
+    expect(simulators.simulators.auth).toBeInstanceOf(AuthSimulator);
+    expect((await auth.verifyOtp(started.otpId, (simulators.simulators.auth as AuthSimulator).lastCode ?? '')).verified).toBe(true);
+    const options = await auth.registrationOptions({ id: 'u1', name: 'noa' });
+    expect(options.rpId).toBe('staging.zuzime.com');
+    expect((await auth.authenticationOptions([])).rpId).toBe('staging.zuzime.com');
+  });
+
+  it('a bad passkey override fails at boot, naming the field and not quoting a value', () => {
+    expect(() => createRegistry('sim', systemClock(), { authPasskey: { ...passkey, rpId: 'Staging.ZuZime.com' } })).toThrow(/rpId/);
+    expect(() => createRegistry('sim', systemClock(), { authPasskey: { ...passkey, origins: ['https://evil.example'] } })).toThrow(/origins/);
+    expect(() => createRegistry('sim', systemClock(), { authPasskey: { ...passkey, origins: [] } })).toThrow(/origins/);
+  });
+
+  it('overridesFromConfig builds the override from the config, and only for webauthn', () => {
+    const db: SqlClient = { async query<R>() { return { rows: [] as R[], rowCount: 0 }; } };
+    expect(overridesFromConfig({ ...sim, PROVIDER_AUTH_PASSKEY: 'sim' }, db).authPasskey).toBeUndefined();
+    expect(overridesFromConfig(sim, db).authPasskey).toBeUndefined();
+    const cfg = { ...sim, PROVIDER_AUTH_PASSKEY: 'webauthn' as const, AUTH_RP_ID: 'staging.zuzime.com', AUTH_ORIGINS: 'https://staging.zuzime.com' };
+    expect(overridesFromConfig(cfg, db).authPasskey).toEqual(passkey);
+    expect(() => overridesFromConfig({ ...cfg, AUTH_ORIGINS: undefined }, db)).toThrow(/AUTH_RP_ID and AUTH_ORIGINS/);
   });
 });

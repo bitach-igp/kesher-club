@@ -17,8 +17,10 @@ import {
   CrowdedClient,
   CrowdedInstitutionBankingAdapter,
   CrowdedMemberAccounts,
+  CrowdedMemberCards,
   CrowdedMemberSubAccounts,
   CrowdedMirror,
+  CrowdedPerDiemAccounts,
   crowdedHeaderValue,
   createEumSmsClient,
   createSesClient,
@@ -32,6 +34,7 @@ import {
   StripeBillingAdapter,
   StripeFundingAdapter,
   TwilioNotifyAdapter,
+  WebAuthnPasskeyAdapter,
   verifyStripeSignature,
   type EumSmsClientLike,
   type ExpoPushOptions,
@@ -42,6 +45,7 @@ import {
 import { guarded, type Metrics, type Secret } from '@zuz/domain';
 import {
   type AdvanceableClock,
+  type AuthPort,
   type BillingPort,
   type Channel,
   type Clock,
@@ -55,12 +59,14 @@ import {
   type OrgIdPPort,
   type Market,
   type ProviderRegistry,
+  CompositeAuthPort,
   isFundingAccountPort,
   isMemberSubAccountPort,
   isMirrorPort,
   PORTS,
 } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
+import { authPasskeyConfig } from './config.ts';
 import type { SqlClient } from './db.ts';
 import { PostgresVendorKeyLedger } from './institutions/crowded-keys.ts';
 import { CROWDED_PROVIDER } from './webhooks/crowded.ts';
@@ -105,6 +111,27 @@ export interface CrowdedBankingOverride {
   subAccountEmail?: string;
   collectionCounterpartyRef?: string;
   payer?: { ip: string; consented: true };
+}
+
+/**
+ * Binds the per-diem and card capabilities (`member-account`, `member-card`) to the Crowded adapters (T-1192, REQ-INS-028). Everything
+ * is the config's: no default and no fallback secret. Both adapters share ONE `CrowdedClient`. Going live changes `binding`, `baseUrl`
+ * and `token` and nothing else: no adapter reads which environment it is in, and the same classes resolve.
+ */
+export interface CrowdedMemberOverride {
+  provider: 'crowded';
+  /** https; the production host is not documented, so there is no default. */
+  baseUrl: string;
+  token: Secret;
+  /** Keys every hash the adapters store (32+ characters; the adapters refuse a shorter one). */
+  hmacKey: Secret;
+  /** Idempotency ledgers on the registry's clock, one per adapter; left out, each keeps its keys in memory. */
+  keys?: (now: () => Date) => KeyLedger;
+  /** `sandbox` unless the config says `live` (CROWDED_BINDING=live); the approval record is a human step, never this switch. */
+  binding?: 'sandbox' | 'live';
+  warn?: (message: string) => void;
+  /** The HTTP transport; tests inject a fake Crowded. */
+  fetch?: typeof globalThis.fetch;
 }
 
 /** Said when CROWDED_BINDING=live is set: the env switch changes the label here, not the approval record. */
@@ -225,6 +252,22 @@ export interface ExpoPushOverride {
   fetch?: typeof globalThis.fetch;
 }
 
+/**
+ * The passkey leg of the `auth` port (T-1213): the WebAuthn adapter. `rpId` and `origins` are what `authPasskeyConfig` parsed, public
+ * values; the adapter checks them again at boot and refuses a bad one. The OTP leg stays the simulator, the only OTP leg that exists.
+ */
+export interface AuthPasskeyOverride {
+  provider: 'webauthn';
+  rpId: string;
+  origins: readonly string[];
+}
+
+/** The provider name of the composed `auth` binding: the simulated OTP leg plus the WebAuthn passkey leg (T-1213). */
+export const AUTH_COMPOSITE_PROVIDER = 'sim+webauthn';
+
+/** The relying-party name the passkey prompt shows; the same as the simulator's. */
+const AUTH_RP_NAME = 'Zuz';
+
 export interface RegistryOverrides {
   /** The process's `APP_ENV` (`overridesFromConfig` copies it). In `prod`, `createRegistry` refuses a retired binding (T-1149). */
   appEnv?: string;
@@ -233,15 +276,19 @@ export interface RegistryOverrides {
   notifyEmail?: PostmarkEmailOverride | SesEmailOverride;
   notifyPush?: ExpoPushOverride;
   institutionBanking?: CrowdedBankingOverride;
+  memberAccount?: CrowdedMemberOverride;
   esim?: AiraloEsimOverride;
   insurance?: CoverGeniusInsuranceOverride;
   orgIdp?: WorkOsOrgIdpOverride;
   federatedIdp?: OidcFederatedIdpOverride;
+  authPasskey?: AuthPasskeyOverride;
 }
 
 /** The provider each overridable port runs on, for the start-up log. Never a credential. */
 export type ProviderSummary = {
   'institution-banking': 'sim' | 'crowded';
+  /** Present (as `crowded`) only when the per-diem and card adapters are bound (T-1192); absent while they are not. */
+  'member-account'?: 'crowded';
   esim: 'sim' | 'airalo';
   insurance: 'sim' | 'cover-genius';
   'org-idp': 'sim' | 'workos';
@@ -251,6 +298,8 @@ export type ProviderSummary = {
   'notify-sms': 'sim' | 'twilio' | 'eum-sms';
   'notify-email': 'sim' | 'postmark' | 'ses';
   'notify-push': 'sim' | 'expo';
+  /** Present (as `webauthn`) only when the passkey leg of `auth` is the WebAuthn adapter (T-1213); absent while it is the simulator. */
+  'auth-passkey'?: 'webauthn';
 };
 
 const requireHttps = (what: string, url: string): string => {
@@ -398,6 +447,26 @@ export function createRegistry(
     for (const market of ['US', 'IL'] as const) simulators.registry.bind({ capability: 'institution-banking', market, provider: CROWDED_PROVIDER, mode: bindingMode, webhook: Object.freeze({ secrets }) });
     providers['institution-banking'] = 'crowded';
   }
+  const member = overrides.memberAccount;
+  if (member) {
+    // ONE client for both adapters; a bad URL or token fails here, at boot, and the adapters refuse a short hmacKey. Nothing below reads
+    // the base URL or the mode: `live` differs from `sandbox` only in what the config passed in (T-1192).
+    const client = new CrowdedClient({ baseUrl: member.baseUrl, token: member.token.reveal(), ...(member.fetch ? { fetch: member.fetch } : {}) });
+    const hmacKey = member.hmacKey.reveal();
+    const ledger = (): { ledger: KeyLedger } | Record<string, never> => {
+      const l = member.keys?.(() => clock.now());
+      return l ? { ledger: l } : {};
+    };
+    const accounts = new CrowdedPerDiemAccounts({ client, hmacKey, now: () => clock.now(), ...ledger() });
+    const cards = new CrowdedMemberCards({ client, hmacKey, ...ledger() });
+    const bindingMode = member.binding ?? 'sandbox';
+    if (bindingMode === 'live') member.warn?.(LIVE_BINDING_WARNING);
+    for (const [capability, adapter] of [['member-account', accounts], ['member-card', cards]] as const) {
+      simulators.registry.register(capability, CROWDED_PROVIDER, () => adapter);
+      for (const market of ['US', 'IL'] as const) simulators.registry.bind({ capability, market, provider: CROWDED_PROVIDER, mode: bindingMode });
+    }
+    providers['member-account'] = 'crowded';
+  }
   // The marketplace and identity ports (T-0042). Each is bound in sandbox mode, whatever the base URL: going live is a
   // provider_binding approval (T-0043), not an env switch. Both markets share one adapter instance.
   const bindBoth = <P>(capability: string, provider: string, adapter: P, webhook?: { secrets: readonly string[] }): void => {
@@ -527,6 +596,17 @@ export function createRegistry(
     providers['notify-push'] = 'expo';
   }
   if (Object.keys(routes).length > 0) bindBoth('notify', 'notify-router', new NotifyChannelRouter(routes, simulators.simulators.notify));
+  const authPasskey = overrides.authPasskey;
+  if (authPasskey) {
+    const adapter = new WebAuthnPasskeyAdapter({ rpId: authPasskey.rpId, rpName: AUTH_RP_NAME, origins: authPasskey.origins, clock });
+    const composite: AuthPort = new CompositeAuthPort({ otp: simulators.simulators.auth, passkey: adapter });
+    simulators.registry.register('auth', AUTH_COMPOSITE_PROVIDER, () => composite);
+    // Mode `sim`, never `sandbox` and never through `bindBoth` (which writes `sandbox`): the OTP leg is still the simulator, whose one fixed
+    // code is accepted for every phone number, so production must keep refusing to boot on this port (T-1176, `assertAuthNotSimulated`).
+    // The mode is read from the whole port, not from the passkey leg: a real passkey leg does not make the port real.
+    for (const market of ['US', 'IL'] as const) simulators.registry.bind({ capability: 'auth', market, provider: AUTH_COMPOSITE_PROVIDER, mode: 'sim' });
+    providers['auth-passkey'] = 'webauthn';
+  }
   // T-1149: before metering wraps what resolve returns, so the check sees the bound objects themselves.
   assertNoRetiredBindings(overrides.appEnv, simulators.registry);
   if (metrics) meterResolve(simulators.registry, metrics);
@@ -548,8 +628,8 @@ export const RETIRED_BINDINGS: readonly { readonly name: string; readonly port: 
   { name: 'CrowdedMemberSubAccounts', port: 'MemberSubAccountPort', matches: (b: unknown) => b instanceof CrowdedMemberSubAccounts },
 ]);
 
-/** Every capability the catalogue lists (`funding`, `billing`, `institution-banking`, ...). The check sees only these: a binding under an uncatalogued capability name would evade it. */
-const BINDABLE_CAPABILITIES: readonly string[] = PORTS.map((p) => p.capability);
+/** Every capability the catalogue lists (`funding`, `billing`, `institution-banking`, ...) plus the two Crowded-only names bound outside it (`member-account`, `member-card`). The check sees only these: a binding under any other capability name would evade it. */
+const BINDABLE_CAPABILITIES: readonly string[] = [...PORTS.map((p) => p.capability), 'member-account', 'member-card'];
 
 /**
  * In production, throws one error naming each capability, market and retired entry (ADR-019); outside production it does nothing.
@@ -578,6 +658,9 @@ export interface ProviderConfig {
   CROWDED_WEBHOOK_SECRETS?: readonly Secret[] | undefined;
   /** `live` only when set explicitly; anything else, or nothing, is `sandbox`. */
   CROWDED_BINDING?: 'sandbox' | 'live' | undefined;
+  /** T-1192: `sim` by default; `crowded` binds the per-diem and card adapters and needs CROWDED_BASE_URL, CROWDED_API_TOKEN and CROWDED_MEMBER_HMAC_KEY. */
+  PROVIDER_MEMBER_ACCOUNT?: 'sim' | 'crowded' | undefined;
+  CROWDED_MEMBER_HMAC_KEY?: Secret | undefined;
   /** T-0042: each defaults to `sim`; the config has refused a named adapter without its whole credential set. */
   PROVIDER_ESIM?: 'sim' | 'airalo' | undefined;
   AIRALO_BASE_URL?: string | undefined;
@@ -620,6 +703,10 @@ export interface ProviderConfig {
   EUM_CONFIGURATION_SET?: string | undefined;
   EUM_SMS_TEMPLATES?: Record<string, Record<'en' | 'he', string>> | undefined;
   PROVIDER_NOTIFY_PUSH?: 'sim' | 'expo' | undefined;
+  /** T-1212, T-1213: the passkey leg of `auth`; `webauthn` needs AUTH_RP_ID and AUTH_ORIGINS (the config has refused it without them). */
+  PROVIDER_AUTH_PASSKEY?: 'sim' | 'webauthn' | undefined;
+  AUTH_RP_ID?: string | undefined;
+  AUTH_ORIGINS?: string | undefined;
   EXPO_ACCESS_TOKEN?: Secret | undefined;
   EXPO_TEMPLATES?: ExpoPushOptions['templates'] | undefined;
   APPLE_CLIENT_ID?: Secret | undefined;
@@ -728,16 +815,23 @@ function marketplaceOverrides(config: ProviderConfig, fetch?: typeof globalThis.
  */
 export function overridesFromConfig(config: ProviderConfig, db: SqlClient, warn?: (message: string) => void, fetch?: typeof globalThis.fetch): RegistryOverrides {
   // `fetch` is the transport for the marketplace and identity adapters (T-0042); tests inject a fake vendor, a process passes none.
-  const marketplace = marketplaceOverrides(config, fetch);
+  const passkey = authPasskeyConfig(config);
+  const marketplace: RegistryOverrides = {
+    ...marketplaceOverrides(config, fetch),
+    ...(passkey ? { authPasskey: { provider: 'webauthn', rpId: passkey.rpId, origins: passkey.origins } } : {}),
+  };
   const institutionBanking = crowdedOverride(config, db, warn);
+  const memberAccount = memberOverride(config, db, institutionBanking !== undefined ? undefined : warn, fetch);
   const appEnv = config.APP_ENV ? { appEnv: config.APP_ENV } : {};
+  const member = memberAccount ? { memberAccount } : {};
+
   if (!institutionBanking) {
     // T-0771 slice 2: the warning reads whether a Crowded binding was declared, not the provider's name. A live setting for a
-    // vendor that is not bound binds nothing; say so rather than accept it silently.
-    if (config.CROWDED_BINDING === 'live') warn?.(IGNORED_LIVE_BINDING_WARNING);
-    return { ...marketplace, ...appEnv };
+    // vendor that is not bound binds nothing; say so rather than accept it silently. Binding the per-diem adapters is a declaration too (T-1192).
+    if (config.CROWDED_BINDING === 'live' && !memberAccount) warn?.(IGNORED_LIVE_BINDING_WARNING);
+    return { ...marketplace, ...member, ...appEnv };
   }
-  return { ...marketplace, institutionBanking, ...appEnv };
+  return { ...marketplace, institutionBanking, ...member, ...appEnv };
 }
 
 /** The Crowded banking override, or `undefined` when the config does not bind Crowded (the one place the choice is read). */
@@ -746,6 +840,14 @@ function crowdedOverride(config: ProviderConfig, db: SqlClient, warn?: (message:
   const { CROWDED_BASE_URL: baseUrl, CROWDED_API_TOKEN: token, CROWDED_WEBHOOK_SECRETS: webhookSecrets } = config;
   if (!baseUrl || !token || !webhookSecrets) throw new Error('PROVIDER_INSTITUTION_BANKING=crowded needs CROWDED_BASE_URL, CROWDED_API_TOKEN and CROWDED_WEBHOOK_SECRETS');
   return { provider: 'crowded', baseUrl, token, webhookSecrets, binding: config.CROWDED_BINDING === 'live' ? 'live' : 'sandbox', ...(warn ? { warn } : {}), keys: (now) => new PostgresVendorKeyLedger(db, CROWDED_PROVIDER, now) };
+}
+
+/** The Crowded per-diem and card override (T-1192), or `undefined` when the config does not bind it. Fails closed on a missing URL, token or key, naming them and never a value. */
+function memberOverride(config: ProviderConfig, db: SqlClient, warn?: (message: string) => void, fetch?: typeof globalThis.fetch): CrowdedMemberOverride | undefined {
+  if (config.PROVIDER_MEMBER_ACCOUNT !== 'crowded') return undefined;
+  const { CROWDED_BASE_URL: baseUrl, CROWDED_API_TOKEN: token, CROWDED_MEMBER_HMAC_KEY: hmacKey } = config;
+  if (!baseUrl || !token || !hmacKey) throw new Error(needs('PROVIDER_MEMBER_ACCOUNT=crowded', { CROWDED_BASE_URL: baseUrl, CROWDED_API_TOKEN: token, CROWDED_MEMBER_HMAC_KEY: hmacKey }));
+  return { provider: 'crowded', baseUrl, token, hmacKey, binding: config.CROWDED_BINDING === 'live' ? 'live' : 'sandbox', ...(warn ? { warn } : {}), ...(fetch ? { fetch } : {}), keys: (now) => new PostgresVendorKeyLedger(db, CROWDED_PROVIDER, now) };
 }
 
 /** The Crowded webhook secrets the receiver verifies with: what the institution-banking binding carries, none when it carries none (every delivery is refused, as before). */

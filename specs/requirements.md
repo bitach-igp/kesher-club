@@ -79,14 +79,14 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-INS-024 | P3 | A linked institution funds its master account from the US account held for it, by ACH or book transfer, carrying its ZUZ- payment reference, after a quote and a second finance approver; the deposit posts only when the credit arrives |
 | REQ-INS-025 | P3 | Provider webhooks are accepted only with a valid HMAC-SHA256 signature over the raw body, deduplicated by event id, and payment state is re-read from the provider before it changes anything |
 | REQ-INS-026 | P3 | Nightly reconciliation of a linked US account's transactions and collected payments against Zuz's records opens a case for any break by 06:00 IL |
-| REQ-INS-028 | P3 | Moving the member-account and card vendor binding from sandbox to live changes configuration only: the same adapters, the same contract suites |
+| REQ-INS-028 | P3 | Moving the member-account and card vendor binding from sandbox to live changes configuration and the recorded approval only: the same adapter classes resolve, the same contract suites pass, and a missing base URL or token stops the process at boot |
 | REQ-FX-001 | P2 | Quotes lock 30 s with rate, markup, total |
 | REQ-FX-002 | P2 | Markup from plan config stored on the journal |
 | REQ-FX-003 | P2 | Conversions use the club-published, versioned rate; the version is on the quote and the journal |
 | REQ-FX-004 | P2 | A rate past its validity is never used; without a valid rate, quotes answer PROVIDER_UNAVAILABLE |
 | REQ-FX-005 | P2 | More than one provider may stand behind the FX port; a configured mode (primary with fallback, or exclusive) picks which one prices each vendor (hedge or rate-feed) quote, and the vendor quote names it; the member quote stays the club rate |
 | REQ-FX-006 | P2 | A vendor conversion executes on the provider that issued its vendor quote; past that provider's own expiry the issuer refuses it with QUOTE_EXPIRED and no other provider is called; a replay under a filled key returns the fill |
-| REQ-FX-007 | P2 | A vendor-quote outage on the primary is answered by the next allowed provider; with none, PROVIDER_UNAVAILABLE and nothing created; once a vendor quote was issued for a conversion, every retry stays on its provider |
+| REQ-FX-007 | P2 | A vendor-quote outage on the primary is answered by the next allowed provider; with none, PROVIDER_UNAVAILABLE and nothing created; once a vendor quote was issued for a conversion, every retry stays on its provider (recorded before the vendor convert), and only a definite QUOTE_EXPIRED from the issuer earns one fresh quote pinned to that same provider |
 | REQ-FX-008 | P2 | A club rate published from a provider feed records which provider fed it |
 | REQ-PO-001 | P2 | Payee validation and 24 h cooling-off |
 | REQ-PO-002 | P2 | Failed payout auto-reverses and notifies |

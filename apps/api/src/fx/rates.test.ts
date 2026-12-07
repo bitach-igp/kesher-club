@@ -232,3 +232,62 @@ describe('T-0546: a feed rate that jumps is refused, and a manual rate runs out 
   });
 });
 
+
+describe('TST-FX-008: the club rate records the provider that fed it (T-1198)', () => {
+  let db3: TestDatabase;
+  let r: RateService;
+  const T0 = new Date('2026-11-14T09:00:00Z');
+  const t = (ms: number) => new Date(T0.getTime() + ms);
+  const finance = (n: string) => ({ partyId: `00000000-0000-7000-8000-0000000001${n}`, role: 'finance', subject: `auth0|fin-${n}` });
+  const stored = async () => (await db3.query<{ version: number; provider: string | null }>(`select version, provider from ops.fx_rate order by version`)).rows;
+
+  beforeAll(async () => {
+    db3 = await createTestDatabase();
+    const a = createApp({ db: db3, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0 });
+    r = a.services.rates;
+  }, 60_000);
+  afterAll(async () => db3.close());
+
+  it('a provider-fed rate stores the provider and returns it; a call without one leaves it null and absent', async () => {
+    const v1 = (await r.publishFromPort('USD/ILS', 3_710_000n, T0))!;
+    expect('provider' in v1).toBe(false);
+    const v2 = (await r.publishFromPort('USD/ILS', 3_720_000n, t(5 * 60_000), 'currencycloud'))!;
+    expect(v2).toMatchObject({ version: 2, source: 'port', provider: 'currencycloud', midScaled: 3_720_000n });
+    expect(await stored()).toEqual([
+      { version: 1, provider: null },
+      { version: 2, provider: 'currencycloud' },
+    ]);
+    expect(await r.current('USD/ILS', t(5 * 60_000))).toMatchObject({ version: 2, provider: 'currencycloud' });
+    expect((await r.get(v2.id))?.provider).toBe('currencycloud');
+    expect((await r.history('USD/ILS')).map((x) => [x.version, x.provider])).toEqual([
+      [2, 'currencycloud'],
+      [1, undefined],
+    ]);
+  });
+
+  it('a row written before the migration (provider null) reads back with no provider key', async () => {
+    const v1 = (await r.history('USD/ILS')).find((x) => x.version === 1)!;
+    expect('provider' in v1).toBe(false);
+  });
+
+  it('a fallback provider mid beyond the bound is refused exactly like the primary: old rate kept, one fx_rate_deviation case, nothing published', async () => {
+    const before = await stored();
+    await expect(r.publishFromPort('USD/ILS', 4_100_000n, t(10 * 60_000), 'currencycloud')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await stored()).toEqual(before);
+    expect((await r.current('USD/ILS', t(10 * 60_000)))?.provider).toBe('currencycloud');
+    expect((await db3.query<{ n: number }>(`select count(*)::int as n from ops.case where kind = 'fx_rate_deviation'`)).rows[0]!.n).toBe(1);
+    // Exactly 10% from 3.720000 (4.092000) is accepted, as for any feed.
+    expect(await r.publishFromPort('USD/ILS', 4_092_000n, t(11 * 60_000), 'crowded-ils')).toMatchObject({ version: 3, provider: 'crowded-ils' });
+  });
+
+  it('a manual rate has no provider, and while it stands it wins over a provider-fed mid', async () => {
+    const base = t(30 * 60_000);
+    const { rate } = await r.propose('USD/ILS', 4_000_000n, finance('01'), 'Fixing', base);
+    expect('provider' in rate).toBe(false);
+    const { rate: active } = await r.approve(rate.id, { partyId: finance('02').partyId, role: 'finance' }, base);
+    expect('provider' in active).toBe(false);
+    expect(await r.publishFromPort('USD/ILS', 4_010_000n, t(35 * 60_000), 'currencycloud')).toBeUndefined();
+    expect((await db3.query<{ provider: string | null }>(`select provider from ops.fx_rate where id = $1`, [rate.id])).rows[0]!.provider).toBeNull();
+    expect((await r.current('USD/ILS', t(35 * 60_000)))?.source).toBe('manual');
+  });
+});
