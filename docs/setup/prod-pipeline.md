@@ -54,6 +54,10 @@ Changing the bucket later: `s3:PutBucketPolicy`, `DeleteBucketPolicy`, `PutBucke
 to every principal but the pipeline roles, administrators included, so an apply that changes any of them fails with AccessDenied. To
 change one, sign in as the account's root user (S3 always lets it put or delete a bucket policy), delete the bucket policy
 (`aws s3api delete-bucket-policy --bucket <bucket>`), then apply as the administrator: the apply puts the policy back last.
+The same applies to `terraform destroy` and to anything that replaces the bucket policy. If the AWS Organization has removed
+member-account root credentials, the root step is done with `sts:AssumeRoot` and the `S3UnlockBucketPolicy` task policy.
+Whoever applies must also be in `secret_admin_principal_arns`: any change to the secret (description, key) is an `UpdateSecret`,
+which the secret's policy denies to everyone else.
 
 ## Owner actions
 
