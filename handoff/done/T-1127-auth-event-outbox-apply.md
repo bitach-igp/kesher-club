@@ -25,3 +25,13 @@ Steps (from repo root, PowerShell on Windows unless stated):
 22. docker rm -f kesher-pg
 Expected: step 3 ends with `accepting connections`. Step 5 prints `ok` for every schema, with ledger at 40 migrations. Step 6 reports no pending migrations. Step 7 prints migrations 40, latest 0040. Step 8 prints `INSERT 0 1`. Step 9 prints `INSERT 0 0` (the same key is one event). Step 10 prints `INSERT 0 1`. Steps 11 and 13 fail with `permission denied for table auth_event`; step 12 fails with `permission denied for table auth_event_delivery`. Step 14 fails with `violates check constraint "auth_event_type_check"`. Step 15 prints delivered 1. Step 16 prints `INSERT 0 1`. Step 17 fails with `duplicate key value violates unique constraint "auth_event_attempt_pkey"`. Step 18 prints `INSERT 0 1`. Steps 19 and 20 fail with `permission denied for table auth_event_attempt`. Step 21 prints 2 rows: `1 | NotifyError | f` and `2 | gave_up | t`.
 Report back: the console output of steps 3 and 5 to 21.
+
+## Result
+DONE 2026-12-07 (Asia/Jerusalem, desktop checker, postgres:16 on the PC, runner worktree at b63fbb98). All 22 steps matched Expected:
+- Step 3: `accepting connections`. Step 5: `ok` for every schema. Step 6: no migration files to execute. Step 7: 40 migrations, latest 0040.
+- 8: `INSERT 0 1`; 9: `INSERT 0 0`; 10: `INSERT 0 1`.
+- 11, 13: `permission denied for table auth_event`; 12: `permission denied for table auth_event_delivery`.
+- 14: `violates check constraint "auth_event_type_check"`. 15: delivered 1.
+- 16: `INSERT 0 1`; 17: `duplicate key value violates unique constraint "auth_event_attempt_pkey"`; 18: `INSERT 0 1`.
+- 19, 20: `permission denied for table auth_event_attempt`. 21: `1 | NotifyError | f` and `2 | gave_up | t`.
+Container removed.
