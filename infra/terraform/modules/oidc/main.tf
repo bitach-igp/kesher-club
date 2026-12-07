@@ -5,7 +5,7 @@
 #                          release.yml and deploy.yml (verify) on main, deploy.yml and deploy-web.yml on environment:staging from main,
 #                          preview.yml on pull requests. Pushes images to the listed ECR repositories, manages records in the listed
 #                          hosted zones, reads/writes the staging and preview Terraform state and assumes ONLY the staging deploy role.
-#   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): its trust policy is one Deny.
+#   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): an Allow to the account root, overridden by a Deny of all.
 #                          Its permissions are unchanged (prod's Terraform state, the listed hosted zones, the prod deploy role and staging's)
 #                          for T-0078, which re-trusts it to the AWS prod pipeline's deploy build alone. Prod is reached only through that
 #                          pipeline's manual approval (T-0096, T-0078), never from GitHub.
@@ -44,6 +44,7 @@
 # recreated environment); it does not make a hostile pull request or a direct push to main safe.
 
 data "aws_partition" "current" {}
+data "aws_caller_identity" "current" {}
 
 locals {
   # The state lock table's LockID is "<bucket>/<key>" (and "<bucket>/<key>-md5" for the digest), which dynamodb:LeadingKeys can scope.
@@ -56,6 +57,11 @@ locals {
   # GitHub's DEFAULT-shape prod subject. No role trusts it (the prod role trusts no GitHub subject: see the header); it is kept only as
   # a probe that no non-prod or plan subject may match, because a reset of the template would bring this shape back.
   prod_default_subject = "repo:${var.github_repository}:environment:prod"
+  # The prod trust's one Allow (a well-formed trust policy needs one): club-shared's own account root, from data sources. The Deny
+  # beside it overrides it, so nobody assumes the role.
+  account_root_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root"
+  # Every way into a role; the prod trust's Deny names all of them for every principal.
+  prod_denied_actions = ["sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity", "sts:TagSession"]
 
   # ---- subject shape (T-0074) ----
   # The claim keys of the repository's OIDC subject template, in order: the owner PUTs exactly this list (docs/setup/release.md).
@@ -157,19 +163,26 @@ data "aws_iam_policy_document" "trust" {
   }
 }
 
-# The prod role trusts nobody (T-0074): one Deny of every way into a role, for every principal, and no Allow. No GitHub OIDC token, in
-# any subject shape, can assume it; T-0078 replaces this document with a trust of the AWS prod pipeline's deploy build alone.
+# The prod role trusts nobody (T-0074). The document has the shape IAM is known to accept for a trust policy: one Allow, here only
+# club-shared's own account root and only sts:AssumeRole (no Federated principal, no GitHub provider, no condition), plus a Deny of
+# every way into a role for every principal. An explicit Deny overrides any Allow, so the root's Allow grants nothing: no GitHub OIDC
+# token in any subject shape, and no principal of the account, can assume the role. T-0078 replaces this document with a trust of the
+# AWS prod pipeline's deploy build alone.
 data "aws_iam_policy_document" "trust_prod" {
   statement {
-    sid    = "NoGitHubOrAnyonePathToProd"
-    effect = "Deny"
-    actions = [
-      "sts:AssumeRole",
-      "sts:AssumeRoleWithSAML",
-      "sts:AssumeRoleWithWebIdentity",
-      "sts:SetSourceIdentity",
-      "sts:TagSession",
-    ]
+    sid     = "AccountRootOnlyOverriddenByTheDeny"
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = [local.account_root_arn]
+    }
+  }
+
+  statement {
+    sid     = "NoGitHubOrAnyonePathToProd"
+    effect  = "Deny"
+    actions = local.prod_denied_actions
     principals {
       type        = "*"
       identifiers = ["*"]
@@ -202,14 +215,25 @@ resource "aws_iam_role" "ci_prod" {
       condition     = var.prod_role_name != var.role_name
       error_message = "prod_role_name must differ from role_name: prod gets its own role (T-0070)."
     }
-    # Fails the plan if the prod trust allows anything, names the GitHub provider or carries a condition (T-0074). T-0078 changes this
-    # check together with the trust when it re-trusts the role to the prod pipeline's deploy build.
+    # Fails the plan unless the prod trust is exactly: one Allow of sts:AssumeRole to the account root alone (no Federated principal,
+    # no GitHub provider, no condition), and a Deny of every way into a role for every principal (T-0074). T-0078 changes this check
+    # together with the trust when it re-trusts the role to the prod pipeline's deploy build.
     precondition {
-      condition = alltrue([
-        for st in data.aws_iam_policy_document.trust_prod.statement :
-        st.effect == "Deny" && try(length(st.condition), 0) == 0 && alltrue([for p in try(tolist(st.principals), []) : p.type == "*"])
-      ])
-      error_message = "the prod role must trust no GitHub OIDC subject (or anyone): prod is reached only through the AWS prod pipeline's approval (T-0074, T-0096, T-0078)."
+      condition = length(data.aws_iam_policy_document.trust_prod.statement) == 2 && length([
+        for st in data.aws_iam_policy_document.trust_prod.statement : st
+        if st.effect == "Allow" && toset(st.actions) == toset(["sts:AssumeRole"]) && try(length(st.condition), 0) == 0 &&
+        try(length(st.not_actions), 0) == 0 && try(length(st.not_principals), 0) == 0 &&
+        length(try(tolist(st.principals), [])) == 1 && alltrue([
+          for p in try(tolist(st.principals), []) : p.type == "AWS" && toset(p.identifiers) == toset([local.account_root_arn])
+        ])
+        ]) == 1 && length([
+        for st in data.aws_iam_policy_document.trust_prod.statement : st
+        if st.effect == "Deny" && length(setsubtract(toset(local.prod_denied_actions), toset(st.actions))) == 0 && try(length(st.condition), 0) == 0 &&
+        length(try(tolist(st.principals), [])) == 1 && alltrue([
+          for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])
+        ])
+      ]) == 1
+      error_message = "the prod role's trust must be one Allow of sts:AssumeRole to the account root alone plus a Deny of every sts:AssumeRole* for every principal: it trusts no GitHub OIDC subject, and prod is reached only through the AWS prod pipeline's approval (T-0074, T-0096, T-0078)."
     }
   }
 }

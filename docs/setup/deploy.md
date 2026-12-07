@@ -78,7 +78,7 @@ These need an owner or admin; the workflow cannot do them. Nothing was verified 
    `ssm:PutParameter` on `/zuz/<env>/*`, run ECS tasks and pass the migrate execution role). **Who may assume them (T-0070):** prod's `zuz-deploy` trusts only
    `zuz-github-ci-prod`. Under T-0070 AWS issued it only to a job whose OIDC subject was `environment:prod`, so the `prod`
    environment's rules (required reviewers, wait timer, deployment branches) decided who got that subject. Since T-0074 `zuz-github-ci-prod` trusts no GitHub subject at all
-   (one `Deny`, independent of the subject template), so GitHub has no prod path; prod's gate is the AWS pipeline's approval (T-0096, T-0078), `docs/setup/release.md`, "OIDC subject". Staging's `zuz-deploy` trusts `zuz-github-ci` (main, pull requests,
+   (an `Allow` for the account root alone, overridden by a `Deny` of every principal; independent of the subject template), so GitHub has no prod path; prod's gate is the AWS pipeline's approval (T-0096, T-0078), `docs/setup/release.md`, "OIDC subject". Staging's `zuz-deploy` trusts `zuz-github-ci` (main, pull requests,
    staging; the previews need it) and the prod role (the prod gate). **That is not the same as "a pull request cannot reach prod":** the `prod` environment's "Deployment branches:
    main only" and required reviewers are load bearing (set them, step 1; "Allow administrators to bypass" off), a deleted or renamed `prod` environment is recreated unprotected by any
    workflow that names it, a pull request job can push an image under an unreleased commit's tag (T-0075), and it can write staging's deploy record, so the soak gate is not evidence

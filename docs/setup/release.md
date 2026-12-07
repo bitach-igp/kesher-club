@@ -199,7 +199,7 @@ repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/
 | `zuz-github-ci` | `deploy.yml` and `deploy-web.yml` on `environment: staging`, run from `main` | `environment:staging:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/<file>@refs/heads/main` | exact |
 | `zuz-github-ci` | `preview.yml` on a pull request (opened, synchronize, reopened, closed) | `pull_request:ref:refs/pull/*/merge:job_workflow_ref:<owner>/<repo>/.github/workflows/preview.yml@refs/pull/*/merge` (inferred) | `StringLike`, the PR number the only wildcard |
 | `zuz-github-plan` | `terraform-plan.yml` on a pull request | the same pattern with `terraform-plan.yml` (inferred) | `StringLike`, as above |
-| `zuz-github-ci-prod` | none | **no GitHub subject in any shape**: its trust policy is one `Deny` and no `Allow` | none |
+| `zuz-github-ci-prod` | none | **no GitHub subject in any shape**: an `Allow` for the account root alone, overridden by a `Deny` of every principal | none |
 
 The non-prod list is the module variable `ci_workflow_subjects` (a file name and `ref:refs/heads/main`, `pull_request` or
 `environment:<name>`; anything naming prod, another branch, a path or a wildcard is refused). A new workflow that needs AWS gets an entry
@@ -216,7 +216,10 @@ declares `environment: staging` all fail `AssumeRoleWithWebIdentity`. Because th
 workflow on another branch that calls `release.yml@main` as a reusable workflow does not get `release.yml`'s subject either.
 
 **Prod: no GitHub subject at all.** `zuz-github-ci-prod` trusts no GitHub OIDC subject, in the default shape or the customised one: its
-trust policy is a single `Deny` of every principal and no `Allow`, and a precondition fails the plan if that ever changes. This does
+trust policy is one `Allow` of `sts:AssumeRole` to club-shared's own account root (taken from data sources; no Federated principal, no
+GitHub provider, no condition), there only so the document has the shape IAM accepts, plus a `Deny` of every `sts:AssumeRole*`,
+`SetSourceIdentity` and `TagSession` for every principal. An explicit `Deny` overrides any `Allow`, so nobody, the account's own
+principals included, can assume the role. A precondition fails the plan if that shape ever changes. This does
 **not** depend on the template. Resetting the template to GitHub's default (`use_default=true`), an admin's reset, or an apply before the
 template is set leaves prod closed, which matters because the `prod` GitHub environment has no protection rules on this plan: a
 default-shape `environment:prod` trust would let any writer's workflow that names `environment: prod` assume the prod role.
@@ -236,8 +239,8 @@ adding `repository_id` to the template (and to the module, through `envs/shared`
 
 ### Roll-out (owner, AWS admin and GitHub admin; the pull request applies nothing)
 
-The verification (step 3) is **mandatory and comes before any apply**, whether or not an AWS account exists yet. If `envs/shared` has
-already been applied, steps 2 to 4 refuse every OIDC job in between (the old trust does not match new-shape tokens), so do them in a quiet
+The verifications (steps 3 and 4) are **mandatory and come before any apply**, whether or not an AWS account exists yet. If `envs/shared` has
+already been applied, steps 2 to 5 refuse every OIDC job in between (the old trust does not match new-shape tokens), so do them in a quiet
 window with no workflow running, back to back; the throwaway workflow of step 3 needs no AWS access.
 
 1. Merge the pull request. Apply nothing yet.
@@ -277,10 +280,15 @@ window with no workflow running, back to back; the throwaway workflow of step 3 
              printf '%s' "$token" | python3 -c 'import sys,json,base64;p=sys.stdin.read().split(".")[1];p+="="*(-len(p)%4);print("sub:",json.loads(base64.urlsafe_b64decode(p))["sub"])'
    ```
 
-   Collect four subjects: **a push on `main`** (merge the probe to `main`, which runs `plain` and `staging` on the push), **a pull
-   request** (open a pull request from another throwaway branch carrying the probe: `plain` on `opened`), **a closed pull request** (close
-   that pull request unmerged: `plain` on `closed`, the event `preview.yml` destroys on) and **a staging environment job** (the `staging`
-   job of the push on `main`, or a `workflow_dispatch` from `main`). Then print the module's rendered subjects, offline (no AWS call, no
+   Collect six subjects, from two throwaway pull requests that both carry the probe:
+   - **a pull request**: open pull request A (`plain` on `opened`);
+   - **a closed pull request**: close A **unmerged** (`plain` on `closed`, the event `preview.yml` destroys on);
+   - **a merged-then-closed pull request**: open pull request B and **merge** it (`plain` on `closed` with `merged: true`);
+   - **a push on `main`**: B's merge pushes the probe to `main` (`plain` on the push);
+   - **a staging environment job**: the `staging` job of that push;
+   - **a `workflow_dispatch` run**: run the probe from `main` (`gh workflow run oidc-sub-probe.yml --ref main`; its `plain` job).
+
+   Then print the module's rendered subjects, offline (no AWS call, no
    state; the ARNs are placeholders the module only validates):
 
    ```sh
@@ -293,26 +301,50 @@ window with no workflow running, back to back; the throwaway workflow of step 3 
    rm -rf .terraform .terraform.lock.hcl
    ```
 
-   With `oidc-sub-probe.yml` in place of the real file name, the push subject must equal the `release.yml` entry of `exact`, the staging
-   subject the `deploy.yml` staging entry, and the pull-request and closed-pull-request subjects must match the `preview.yml` pattern of
-   `pull_request` with the PR number in place of `*` (and nothing else differing). **Apply only when all four match.** If any differs,
-   stop: reset the template (`-F use_default=true`), and fix `modules/oidc` in a new pull request before trying again. Delete the probe
-   from `main` and both throwaway branches afterwards.
-4. **Apply `envs/shared`** (club-shared admin session, the command in "One-time setup", step 3; if no account exists yet, this is its
+   With `oidc-sub-probe.yml` in place of the real file name, the push subject must equal the `release.yml` entry of `exact`, the
+   `workflow_dispatch` subject the `deploy.yml` entry without an environment (the `verify` job), the staging subject the `deploy.yml`
+   staging entry, and the three pull-request subjects (opened, closed unmerged, merged then closed) must match the `preview.yml` pattern of
+   `pull_request` with the PR number in place of `*` (and nothing else differing). **Apply only when all six match.** If any differs,
+   stop (nothing has been applied yet): reset the template (`-F use_default=true`), and fix `modules/oidc` in a new pull request before
+   trying again. Delete the probe from `main` and both throwaway branches afterwards.
+4. **Validate the prod trust policy with IAM Access Analyzer.** Render the exact `zuz-github-ci-prod` trust document from a plan of
+   `envs/shared` (club-shared admin session; a plan changes nothing, but it is not offline: the account id in the document comes from
+   `aws_caller_identity`, so `terraform console` cannot render it without credentials), then validate it:
+
+   ```sh
+   cd infra/terraform/envs/shared
+   terraform plan -out=tfplan.oidc   # same variables as the apply in "One-time setup", step 3
+   terraform show -json tfplan.oidc |
+     jq -r '.resource_changes[] | select(.address == "module.oidc.aws_iam_role.ci_prod") | .change.after.assume_role_policy' > trust_prod.json
+   rm tfplan.oidc
+   aws accessanalyzer validate-policy --policy-type RESOURCE_POLICY \
+     --validate-policy-resource-type AWS::IAM::AssumeRolePolicyDocument --policy-document file://trust_prod.json \
+     --query 'findings[?findingType==`ERROR`]'
+   rm trust_prod.json
+   ```
+
+   The document must be the account-root `Allow` plus the `Deny` of `*` and nothing else, and the query must print `[]` (no `ERROR`
+   finding; read any warnings). **Apply only when it does.**
+5. **Apply `envs/shared`** (club-shared admin session, the command in "One-time setup", step 3; if no account exists yet, this is its
    first apply). Expect in-place edits to the trust policies of `zuz-github-ci` and `zuz-github-plan`, and `zuz-github-ci-prod`'s trust
-   replaced by the single `Deny` (GitHub's prod deploy stops here); nothing else.
-5. Prove it, from a throwaway branch and pull request (then delete them):
+   replaced by the account-root `Allow` plus the `Deny` of every principal (GitHub's prod deploy stops here); nothing else.
+   **If the `zuz-github-ci-prod` trust update fails** (a partial apply: the other roles' trusts may already be in the new shape), **do not
+   reset the template**. With the default template, a prod trust still on the old `environment:prod` would be reachable by any writer's
+   workflow naming `environment: prod`. Keep the customised template (under which no token carries that default-shape subject) and fix
+   forward: correct the prod trust in a new pull request and apply again.
+6. Prove it, from a throwaway branch and pull request (then delete them):
    - `release.yml` started from `main` assumes `AWS_CI_ROLE_ARN`; the same workflow started from the throwaway branch fails at
      "Assume the CI role" with `Not authorized to perform sts:AssumeRoleWithWebIdentity`;
    - the pull request's preview and Terraform plan run; a new workflow in that pull request that assumes `AWS_CI_ROLE_ARN` or
      `TF_PLAN_ROLE_ARN` fails the same way;
    - a `pull_request` job that declares `environment: prod` and assumes `AWS_CI_ROLE_PROD_ARN` fails the same way (if GitHub starts it),
      and so does `deploy.yml` for prod from `main`;
-   - in club-shared's CloudTrail, the `AssumeRoleWithWebIdentity` events of the passing runs show the subjects step 3 printed.
+   - in club-shared's CloudTrail, the `AssumeRoleWithWebIdentity` events of the passing runs show the subjects step 3 printed;
+   - `aws iam get-role --role-name zuz-github-ci-prod --query Role.AssumeRolePolicyDocument` shows the account-root `Allow` and the `Deny`.
 
 Rollback (**staging, previews and the plan role only**): `gh api -X PUT repos/bitach-igp/zuzime/actions/oidc/customization/sub -F use_default=true`,
 then, back to back, apply `envs/shared` with a fix whose non-prod and plan trusts use the default shape again **and whose prod role keeps
-its `Deny`**. The reset is safe only once `zuz-github-ci-prod` has no GitHub trust (step 4 done): with the default template, a prod trust of
+its `Deny`**. The reset is safe only once `zuz-github-ci-prod` has no GitHub trust (step 5 done, including the prod trust update): with the default template, a prod trust of
 `environment:prod` would be reachable by any writer's workflow that names `environment: prod`, because the environment is unprotected on
 this plan. So never roll back by re-applying the commit before this card: that brings the old `environment:prod` prod trust back.
 

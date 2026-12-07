@@ -10,7 +10,7 @@ variable "role_name" {
 }
 
 variable "prod_role_name" {
-  description = "The prod CI role: it trusts no GitHub OIDC subject and no other principal (one Deny, fixed in the module; T-0074), whatever the repository's subject template; T-0078 re-trusts it to the AWS prod pipeline's deploy build."
+  description = "The prod CI role: it trusts no GitHub OIDC subject and no other principal (an Allow for the account root alone, overridden by a Deny of every principal, fixed in the module; T-0074), whatever the repository's subject template; T-0078 re-trusts it to the AWS prod pipeline's deploy build."
   type        = string
   default     = "zuz-github-ci-prod"
 }

@@ -6,8 +6,8 @@
 # names its workflow file and ref; pull-request subjects are StringLike patterns whose only wildcard is the PR number. The subject
 # strings below for push, pull_request and workflow_dispatch jobs are INFERRED from GitHub's one documented (environment) example, not
 # documented by GitHub; docs/setup/release.md has the owner compare them with real tokens before any apply. These tests prove the
-# module's logic over those strings, not that GitHub issues them. The prod role trusts NO GitHub OIDC subject in any shape (one Deny,
-# no Allow), so neither a template reset nor an apply before the template is set opens prod; no non-prod or plan subject matches a prod
+# module's logic over those strings, not that GitHub issues them. The prod role trusts NO GitHub OIDC subject in any shape (an Allow
+# for the account root alone, overridden by a Deny of every principal), so neither a template reset nor an apply before the template is set opens prod; no non-prod or plan subject matches a prod
 # subject in either shape (IAM's StringLike evaluated here as an anchored regex: `*` matches any run, `:` included).
 
 mock_provider "aws" {
@@ -123,7 +123,8 @@ variables {
 # A small evaluator of the prod trust document: a web-identity token with subject `s` from the GitHub provider can assume the role
 # when some Allow statement names that provider (or any principal), allows AssumeRoleWithWebIdentity (or sts:* / *) and whose subject
 # conditions all accept `s` (StringEquals exact, StringLike as an anchored regex; a statement without a subject condition accepts every
-# subject), and no Deny statement covers it. Any probe accepted fails the run, the default-shape environment:prod first among them.
+# subject). The evaluator ignores the Deny on purpose, so it is stricter than IAM: no Allow may admit a GitHub token at all, even one
+# the Deny would override. Any probe accepted fails the run, the default-shape environment:prod first among them.
 
 run "no_github_oidc_subject_can_assume_the_prod_role" {
   command = apply
@@ -153,7 +154,7 @@ run "no_github_oidc_subject_can_assume_the_prod_role" {
             (st.effect == null || st.effect == "Allow") &&
             length(setintersection(toset(st.actions), toset(["sts:AssumeRoleWithWebIdentity", "sts:*", "*"]))) > 0 &&
             anytrue([
-              for p in try(tolist(st.principals), []) : p.type == "*" || (p.type == "Federated" && (contains(p.identifiers, "*") || contains(p.identifiers, "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com")))
+              for p in try(tolist(st.principals), []) : p.type == "*" || contains(p.identifiers, "*") || (p.type == "Federated" && (contains(p.identifiers, "*") || contains(p.identifiers, "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com")))
             ]) &&
             alltrue([
               for c in try(tolist(st.condition), []) : c.test == "StringEquals" ? contains(c.values, s) : (
@@ -166,13 +167,29 @@ run "no_github_oidc_subject_can_assume_the_prod_role" {
     error_message = "a GitHub OIDC subject (the default-shape environment:prod included) can assume the prod role"
   }
 
-  # Stated directly as well: no Allow statement at all, no condition, no Federated principal; the one statement denies web identity.
+  # Stated directly as well. Exactly one Allow: sts:AssumeRole for the account root alone (the mocked caller identity's account), no
+  # condition, no Federated principal, no GitHub provider. It is there so IAM accepts the document; the Deny below overrides it.
   assert {
-    condition = alltrue([
+    condition = length([
+      for st in data.aws_iam_policy_document.trust_prod.statement : st if st.effect == null || st.effect == "Allow"
+      ]) == 1 && alltrue([
       for st in data.aws_iam_policy_document.trust_prod.statement :
-      st.effect == "Deny" && try(length(st.condition), 0) == 0 && alltrue([for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])])
-    ]) && length(data.aws_iam_policy_document.trust_prod.statement) == 1 && contains(one(data.aws_iam_policy_document.trust_prod.statement).actions, "sts:AssumeRoleWithWebIdentity")
-    error_message = "the prod trust is one Deny of every principal, web identity included, with no Allow, no condition and no GitHub provider"
+      toset(st.actions) == toset(["sts:AssumeRole"]) && try(length(st.condition), 0) == 0 && length(try(tolist(st.principals), [])) == 1 &&
+      alltrue([for p in try(tolist(st.principals), []) : p.type == "AWS" && toset(p.identifiers) == toset(["arn:aws:iam::444444444444:root"])])
+      if st.effect == null || st.effect == "Allow"
+    ])
+    error_message = "the prod trust's only Allow is sts:AssumeRole for the account root, with no condition, no Federated principal and no GitHub provider"
+  }
+
+  # And the Deny of every principal for every way into a role, web identity included, with no condition: it overrides the root's Allow.
+  assert {
+    condition = length([
+      for st in data.aws_iam_policy_document.trust_prod.statement : st
+      if st.effect == "Deny" && try(length(st.condition), 0) == 0 &&
+      length(setsubtract(toset(["sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity", "sts:TagSession"]), toset(st.actions))) == 0 &&
+      alltrue([for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])]) && length(try(tolist(st.principals), [])) == 1
+    ]) == 1 && length(data.aws_iam_policy_document.trust_prod.statement) == 2
+    error_message = "the prod trust has a Deny of every principal for sts:AssumeRole*, SetSourceIdentity and TagSession, and nothing besides it and the root's Allow"
   }
 
   assert {
