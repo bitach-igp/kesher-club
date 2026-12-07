@@ -336,7 +336,7 @@
 | [T-0683](T-0683.md) | LED | A statement source for the partner reconciliation, read from the funding vendor | REQ-LED-004 | 16 deploy |
 | [T-0684](T-0684.md) | LED | The nightly job runs partner reconciliation and opens a case for each break before 06:00 IL | REQ-LED-004 | 16 deploy |
 | [T-0685](T-0685.md) | LED | A ledger correction is proposed through two-person approval and executes as a reversing journal | REQ-LED-001, REQ-ADM-002 | 16 deploy |
-| [T-0686](T-0686.md) | LED | A card-network dispute opens a case, holds the amount and resolves to a reversal or a release | REQ-CRD-008 | 16 deploy |
+| [T-0686](T-0686.md) | LED | READY 2026-12-07 (O8, case only): a card-network dispute event opens and updates a case; no money moves on the event | REQ-CRD-008 | 16 deploy |
 | [T-0687](T-0687.md) | NOT | The outbox is drained on a schedule, safely across two workers | REQ-NOT-002 | 16 deploy |
 | [T-0688](T-0688.md) | NOT | Institutions manage webhook endpoints and ops replays a delivery, behind `webhooks.outbound` | REQ-NOT-002 | 16 deploy |
 | [T-0689](T-0689.md) | MON | `provider.error` is emitted for every port and rejected webhooks are counted | — | 16 deploy |
@@ -388,8 +388,8 @@
 | [T-0744](T-0744.md) | INS | Make the roster-import console test robust under CI load (5000ms timeout on one case) | REQ-INS-001 | later (built, merged) |
 | [T-0745](T-0745.md) | WAL | An ACH load reads `succeeded` once its hold date has passed, so the credit and the release sweep can finish it (fix to T-0741) | REQ-WAL-003 | fix (built, PR open) · RETIRE UNLESS fund holding is required (ADR-019, UNCONFIRMED) |
 | [T-0746](T-0746.md) | WAL | Runbook for the `load_credit_refused` case and the stuck-submitted load alert | REQ-WAL-002, REQ-WAL-003 | later · BUILT 2026-12-07 (RUN-12, open questions in it) · RESCOPED by ADR-019 |
-| [T-0747](T-0747.md) | SETUP | Rename scope: the product name Zuz becomes Zuz (Züz), customer-facing copy and docs first; identifiers are a separate owner decision (scoping card, not build-ready) | — | later |
-| [T-0748](T-0748.md) | INS | An `updateContact` verb (Crowded contact PATCH) on the member-accounts adapter and FundingAccountPort so a rejected member can re-apply (scoping card, not build-ready) | REQ-INS-022 | later · option 2: re-scope (owner), scoping |
+| [T-0747](T-0747.md) | SETUP | DONE (decided 2026-12-03): Rename scope: the product is Zuz, the domain zuzime.com, the rename shipped | — | later |
+| [T-0748](T-0748.md) | INS | RETIRED 2026-12-07 (R5, superseded by ADR-019): An `updateContact` verb (Crowded contact PATCH) on the member-accounts adapter and FundingAccountPort so a rejected member can re-apply | REQ-INS-022 | later · option 2: re-scope (owner), scoping |
 | [T-0749](T-0749.md) | SETUP | Research Crowded's API fields and the direct-debit authorization for the platform's own fees (research, scoping card, not build-ready) | — | later · RESCOPED by ADR-019 |
 | [T-0750](T-0750.md) | WAL | MemberSubAccountPort: ensure a member's sub-account under the nonprofit, with simulator and contract suite | REQ-WAL-002 | RETIRED 2026-12-02 (owner, after ADR-019: per-diem model; code dormant, T-1149) · was: later (option 2, built, PR open) |
 | [T-0751](T-0751.md) | SETUP | The nonprofit chapter is configuration, and sub-accounts sit behind a flag that is off by default | REQ-WAL-002 | RETIRED 2026-12-02 (owner, after ADR-019: per-diem model; code dormant, T-1149) · was: later (option 2, BUILT narrower: config key + flag; boot assertion moved to T-0709) |
