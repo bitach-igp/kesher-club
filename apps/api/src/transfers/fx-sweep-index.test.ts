@@ -1,0 +1,42 @@
+// TST-FX-001 (T-1236, REQ-FX-001): the partial index that serves the FX sweep and repair scans exists, is valid, and the sweep's
+// query can use it. The realistic plan on Postgres 16 with data comes from handoff/desktop/T-1236-fx-sweep-index.md.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+
+let db: TestDatabase;
+beforeAll(async () => {
+  db = await createTestDatabase();
+});
+afterAll(async () => {
+  await db.close();
+});
+
+describe('transfer_fx_sweep_idx (TST-FX-001)', () => {
+  it('is a valid partial btree on (state, updated_at) for fx rows in submitted and failed', async () => {
+    const r = await db.query<{ indexdef: string; indisvalid: boolean }>(
+      `select i.indexdef, x.indisvalid
+         from pg_indexes i
+         join pg_index x on x.indexrelid = (i.schemaname || '.' || i.indexname)::regclass
+        where i.schemaname = 'ops' and i.tablename = 'transfer' and i.indexname = 'transfer_fx_sweep_idx'`,
+    );
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0]?.indexdef).toContain('USING btree (state, updated_at)');
+    expect(r.rows[0]?.indexdef).toContain(
+      "WHERE ((kind = 'fx'::text) AND (state = ANY (ARRAY['submitted'::text, 'failed'::text])))",
+    );
+    expect(r.rows[0]?.indisvalid).toBe(true);
+  });
+
+  it("is named by the plan of today's voidStale query when sequential scans are off", async () => {
+    await db.query('set enable_seqscan = off');
+    try {
+      const r = await db.query<Record<string, string>>(
+        `explain select id from ops.transfer where kind = 'fx' and state = 'submitted' and updated_at <= now() - interval '330 seconds' order by updated_at limit 100`,
+      );
+      const plan = r.rows.map((row) => Object.values(row).join(' ')).join('\n');
+      expect(plan).toContain('transfer_fx_sweep_idx');
+    } finally {
+      await db.query('reset enable_seqscan');
+    }
+  });
+});
