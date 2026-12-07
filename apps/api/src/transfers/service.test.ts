@@ -227,6 +227,9 @@ describe('TransferService.apply guard (T-1232)', () => {
     expect((await transfers.history(a.id)).map((h) => h.to)).toEqual(['created', 'submitted']);
   });
 
+  // PGlite has one connection and runs whole transactions one at a time, so the ordering tests here show the queue, not
+  // `for update`: they would also pass with the guard ahead of the row lock, and the guarded-race count holds only because
+  // transactions serialise. The real row lock and the unique-violation path of a true race need a real-Postgres check (a desktop follow-up).
   it('a guard holding the row serialises a second apply on it, which then sees the first one\'s state', async () => {
     const t = await fresh();
     const g = gate();

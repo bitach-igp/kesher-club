@@ -51,7 +51,10 @@ export class PostgresLedger {
    * and reaches the caller unchanged. It gets the posting transaction, so it may lock a row (an `ops.transfer` row `for update`)
    * and read what was committed before that lock was granted. It takes no advisory lock, so a guarded post adds no club-wide
    * lock. Lock order: a guard's row lock is taken before the balance-row upserts, which run in account-id order after it. A
-   * guard must not call a vendor: the transaction is only the check and the writes.
+   * guard must not call a vendor: the transaction is only the check and the writes. The replay check (`findByKey`) runs before
+   * the guard's row lock, so under READ COMMITTED a concurrent first writer of the same key may not be visible to it yet: a guard
+   * that the winner's own commit would make refuse hands the loser the guard's error, not the winner's journal. Guards that read
+   * other keys (T-1233's "failed and no settle") are not affected; a guard that checks its own key would be.
    */
   async post(input: JournalInput, guard?: (tx: SqlClient) => Promise<void>): Promise<PostedJournal> {
     if (!guard) return this.write(input);

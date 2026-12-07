@@ -216,6 +216,9 @@ describe('PostgresLedger per-call guard (T-1232)', () => {
     expect(calls).toBe(0);
   });
 
+  // PGlite has one connection and runs whole transactions one at a time, so the ordering tests here show the queue, not
+  // `for update`: they would also pass with the guard ahead of the row lock, and the guarded-race count holds only because
+  // transactions serialise. The real row lock and the unique-violation path of a true race need a real-Postgres check (a desktop follow-up).
   it('a replayed key answers its first journal and the guard is called zero times; two guarded posts of one key make one journal (TST-LED-003)', async () => {
     const input = { idempotencyKey: 'guard-replay-1', kind: 'load', postings: pair(7n) };
     let calls = 0;
