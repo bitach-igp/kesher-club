@@ -1190,6 +1190,45 @@ describe('mutation gaps the reviewers proved survive (TST-AUTH-008, T-1124)', ()
     expect((await svc.startLink(principal, OHR, { challenge: pair().challenge, inviteToken: token }, new Date(expires.getTime() - 1))).body.state).toHaveLength(43);
   });
 
+  /** An invite to a fresh invitee, its raw token and its expiry instant. */
+  async function invited(name: string) {
+    await person(name, ['member']);
+    await app.services.team.invite(OHR, people['rivka']!.partyId, { role: 'staff', email: `${name}@example.com` }, `key-${name}-invite`, NOW);
+    const token = String(host.simulators.notify.sent.filter((n) => n.to === `${name}@example.com`).at(-1)!.data['inviteUrl']).split('token=')[1]!;
+    const expires = (await db.query<{ expires_at: Date }>('select expires_at from org.staff_invite where token_hash = $1', [createHash('sha256').update(token).digest('hex')])).rows[0]!.expires_at;
+    return { token, expires, principal: { partyId: people[name]!.partyId, sessionId: people[name]!.sessionId, deviceId: 'web' } };
+  }
+
+  it('T-1132 expiry: an invite that expires between the link start and the callback is refused BEFORE any transaction opens (completeLink re-checks pendingInvite)', async () => {
+    const inv = await invited('t1132-exp');
+    const spy = spyTx();
+    const svc = mk({ db: spy.db });
+    const s = await svc.startLink(inv.principal, OHR, { challenge: pair().challenge, inviteToken: inv.token }, new Date(inv.expires.getTime() - 1));
+    const cookie = s.setCookie.split(';')[0];
+    expect((await svc.callback({ code: idp('idp-t1132-exp'), state: s.body.state }, cookie, new Date(inv.expires.getTime()))).location).toBe(uniform);
+    expect(spy.n.tx).toBe(0);
+    expect(await linkRows(inv.principal.partyId)).toBe(0);
+    expect(await links.find(OHR, 'idp-t1132-exp')).toBeUndefined();
+    expect((await db.query('select 1 from org.staff where party_id = $1', [inv.principal.partyId])).rows).toHaveLength(0);
+    // the same start one millisecond before the expiry completes, so the refusal above is the expiry and nothing else
+    const ok = await svc.startLink(inv.principal, OHR, { challenge: pair().challenge, inviteToken: inv.token }, new Date(inv.expires.getTime() - 2));
+    expect((await svc.callback({ code: idp('idp-t1132-exp'), state: ok.body.state }, ok.setCookie.split(';')[0], new Date(inv.expires.getTime() - 1))).location).toMatch(/#code=/);
+    expect(spy.n.tx).toBe(1);
+  });
+
+  it('T-1132 accepted: an invite accepted by someone else between the link start and the callback is refused BEFORE any transaction opens', async () => {
+    const inv = await invited('t1132-acc');
+    await person('t1132-acc-other', ['member']);
+    const spy = spyTx();
+    const svc = mk({ db: spy.db });
+    const s = await svc.startLink(inv.principal, OHR, { challenge: pair().challenge, inviteToken: inv.token }, NOW);
+    await app.services.team.accept(inv.token, people['t1132-acc-other']!.partyId, NOW);
+    expect((await svc.callback({ code: idp('idp-t1132-acc'), state: s.body.state }, s.setCookie.split(';')[0], NOW)).location).toBe(uniform);
+    expect(spy.n.tx).toBe(0);
+    expect(await linkRows(inv.principal.partyId)).toBe(0);
+    expect(await links.find(OHR, 'idp-t1132-acc')).toBeUndefined();
+  });
+
   it('M16: the device row of a first SSO sign-in carries firstSeenAt = lastSeenAt = the exchange time; a later sign-in moves lastSeenAt only', async () => {
     const m = await minted('sso-m16');
     expect((await ex(m.code, m.p.verifier)).status).toBe(200);
