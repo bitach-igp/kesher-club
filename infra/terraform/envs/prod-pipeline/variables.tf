@@ -24,3 +24,19 @@ variable "approver_permission_set_name" {
   type        = string
   default     = null
 }
+
+variable "shared_account_id" {
+  description = "club-shared: the zuz/* ECR repositories, the prod CI role the deploy build assumes and the GitHub handoff role that may start the pipeline."
+  type        = string
+}
+
+variable "codeconnections_connection_arn" {
+  description = "The CodeConnections connection to the GitHub organisation, created and completed by the owner (AVAILABLE)."
+  type        = string
+}
+
+variable "approval_topic_arn" {
+  description = "SNS topic the approval action notifies; null for none."
+  type        = string
+  default     = null
+}

@@ -370,11 +370,16 @@ describe('listDirectory fails closed (T-1116, TST-AUTH-008 3 and 4)', () => {
     expect(dir.find((d) => d.subject === 'u1')).toMatchObject({ active: true, rawState: 'active' }); // listed active, then inactive
   });
 
-  it('PINNED CURRENT BEHAVIOUR (T-1124, the fix is a separate card): a user listed twice with [suspended, inactive] reads inactive, with [inactive, suspended] reads suspended: the answer depends on the ORDER of the pages', async () => {
-    const read = async (states: string[]) => (await reading(() => ok(states.map((s) => user(1, s)))).adapter.listDirectory(ORG)).map((d) => [d.subject, d.active, d.rawState]);
-    expect(await read(['suspended', 'inactive'])).toEqual([['u1', false, 'inactive']]); // the later non-active entry replaces the earlier one
+  it('a user listed twice: any doubtful entry (suspended or unknown) wins over inactive in BOTH orders; only all-inactive reads inactive (T-1130)', async () => {
+    const read = async (states: Array<string | null>) => (await reading(() => ok(states.map((s) => user(1, s)))).adapter.listDirectory(ORG)).map((d) => [d.subject, d.active, d.rawState]);
+    expect(await read(['suspended', 'inactive'])).toEqual([['u1', false, 'suspended']]);
     expect(await read(['inactive', 'suspended'])).toEqual([['u1', false, 'suspended']]);
-    // what is NOT order dependent: an active entry anywhere wins
+    expect(await read(['inactive', 'brand-new'])).toEqual([['u1', false, 'brand-new']]);
+    expect(await read(['brand-new', 'inactive'])).toEqual([['u1', false, 'brand-new']]);
+    expect(await read(['inactive', null])).toEqual([['u1', false, undefined]]);
+    expect(await read([null, 'inactive'])).toEqual([['u1', false, undefined]]);
+    expect(await read(['inactive', 'inactive'])).toEqual([['u1', false, 'inactive']]); // still removable
+    // an active entry anywhere still wins
     expect(await read(['suspended', 'active'])).toEqual([['u1', true, 'active']]);
     expect(await read(['active', 'suspended'])).toEqual([['u1', true, 'active']]);
     expect(await read(['inactive', 'active'])).toEqual([['u1', true, 'active']]);
