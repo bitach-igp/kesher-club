@@ -37,6 +37,11 @@ export interface ClearingEvent {
 
 export const isClearingPayload = (payload: unknown): boolean => (payload as { type?: unknown } | undefined)?.type === CLEARING_EVENT;
 
+export const isDisputePayload = (payload: unknown): boolean => {
+  const t = (payload as { type?: unknown } | undefined)?.type;
+  return typeof t === 'string' && t.startsWith('dispute.');
+};
+
 export function parseClearingEvent(payload: unknown): ClearingEvent {
   const p = payload as { eventId?: unknown; type?: unknown; authId?: unknown; amount?: unknown } | undefined;
   if (!p || typeof p.eventId !== 'string' || typeof p.authId !== 'string' || p.type !== CLEARING_EVENT) throw new DomainError('VALIDATION_FAILED', 'Clearing event lacks eventId, authId or its type');
@@ -190,7 +195,11 @@ function scaled(rate: string): bigint {
   return BigInt(whole!) * 1_000_000n + BigInt(frac.padEnd(6, '0').slice(0, 6));
 }
 
-/** One processor for the card issuer's webhook: clearings settle, everything else is a token event. */
-export function cardIssuingProcessor(d: { provisioning: { applyTokenEvent(e: InboundEvent, now: Date): Promise<unknown> }; settlement: Pick<CardSettlementService, 'applyClearing'> }): (e: InboundEvent, now: Date) => Promise<unknown> {
-  return (e, now) => (isClearingPayload(e.payload) ? d.settlement.applyClearing(e, now) : d.provisioning.applyTokenEvent(e, now));
+/** One processor for the card issuer's webhook: clearings settle, disputes open or update a case (T-0686), everything else is a token event. */
+export function cardIssuingProcessor(d: { provisioning: { applyTokenEvent(e: InboundEvent, now: Date): Promise<unknown> }; settlement: Pick<CardSettlementService, 'applyClearing'>; disputes?: { apply(e: InboundEvent, now: Date): Promise<unknown> } }): (e: InboundEvent, now: Date) => Promise<unknown> {
+  return (e, now) => {
+    if (isClearingPayload(e.payload)) return d.settlement.applyClearing(e, now);
+    if (d.disputes && isDisputePayload(e.payload)) return d.disputes.apply(e, now);
+    return d.provisioning.applyTokenEvent(e, now);
+  };
 }
