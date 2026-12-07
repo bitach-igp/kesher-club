@@ -27,7 +27,7 @@ import { isPgError, type Database, type SqlClient } from '../db.ts';
 import { ok, requirePrincipal, route, type Handler, type HttpRequest } from '../http.ts';
 import { getMarker, getMarkers, putMarker } from '../ops/workflow-marker.ts';
 import { ORG_SSO_FLAG } from './staff-deprovision.ts';
-import { isValidSubject, type StaffIdpLinks } from './staff-idp-link.ts';
+import { isValidSubject, isWellFormed, type StaffIdpLinks } from './staff-idp-link.ts';
 import type { InstitutionTeam } from './team.ts';
 
 export const SIGN_IN_TTL_MS = 10 * 60_000;
@@ -353,6 +353,8 @@ export class StaffSso {
 }
 
 const bad = (m: string): DomainError => new DomainError('VALIDATION_FAILED', m);
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001F\u007F]/;
 const str = (v: unknown, min: number, max: number): v is string => typeof v === 'string' && v.length >= min && v.length <= max;
 
 export function staffSsoHandlers(sso: StaffSso, stepUp: StepUpService): Record<string, Handler> {
@@ -360,7 +362,7 @@ export function staffSsoHandlers(sso: StaffSso, stepUp: StepUpService): Record<s
     const b = typeof req.body === 'object' && req.body !== null ? (req.body as Record<string, unknown>) : undefined;
     if (!b) throw bad('A JSON body is required');
     if (typeof b['challenge'] !== 'string' || !CHALLENGE.test(b['challenge'])) throw bad('challenge must be the 43-character base64url SHA-256 of the verifier');
-    if (b['deviceId'] !== undefined ? !str(b['deviceId'], 1, 128) : !link) throw bad('deviceId is required: 1 to 128 characters');
+    if (b['deviceId'] !== undefined ? !str(b['deviceId'], 1, 128) || CONTROL.test(b['deviceId']) || !isWellFormed(b['deviceId']) : !link) throw bad('deviceId is required: 1 to 128 characters, without control characters');
     if (b['inviteToken'] !== undefined && (!link || !str(b['inviteToken'], 1, 128))) throw bad('inviteToken must be 1 to 128 characters');
     return { challenge: b['challenge'], ...(b['deviceId'] !== undefined ? { deviceId: b['deviceId'] as string } : {}), ...(b['inviteToken'] !== undefined ? { inviteToken: b['inviteToken'] as string } : {}) };
   };

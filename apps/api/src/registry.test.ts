@@ -329,6 +329,15 @@ describe('marketplace and identity bindings (T-0042)', () => {
     expect(registry.resolve<FederatedIdPPort>('federated-idp', 'US')).toBeInstanceOf(FederatedIdPRouter);
   });
 
+  it('T-1134: WorkOS refuses to boot on a fixed clock when APP_ENV is prod or staging; a wall clock boots, and tests and development may use a fixed one', () => {
+    const overrides = (appEnv?: string) => ({ ...overridesFromConfig({ PROVIDER_INSTITUTION_BANKING: 'sim', ...chosen }, nodb), ...(appEnv ? { appEnv } : {}) });
+    for (const env of ['prod', 'staging']) {
+      expect(() => createRegistry('sandbox', (fixedClock() as AdvanceableClock), overrides(env))).toThrow(/WorkOS adapter .*clock/);
+      expect(() => createRegistry('sandbox', systemClock(), overrides(env))).not.toThrow();
+    }
+    for (const env of ['test', 'development', undefined]) expect(() => createRegistry('sandbox', (fixedClock() as AdvanceableClock), overrides(env))).not.toThrow();
+  });
+
   it('the federated port routes each provider to its own adapter and refuses another', async () => {
     const apple = new AppleFederatedIdPAdapter({ clientId: 'c', teamId: 't', keyId: 'k', privateKeyPem: APPLE_PEM });
     const google = new GoogleFederatedIdPAdapter({ clientId: 'g', clientSecret: 's' });
