@@ -95,8 +95,8 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Variable | Where the value comes from | Used by |
 |---|---|---|
-| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: `main`, pull requests, staging) | release, preview, deploy (`verify`, staging), deploy-web (staging) |
-| `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: subject `environment:prod` only) | deploy and deploy-web, prod jobs only |
+| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074) | release, preview, deploy (`verify`, staging), deploy-web (staging) |
+| `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: since T-0074 it trusts no GitHub OIDC subject at all, so a GitHub prod job fails to assume it; T-0078 re-trusts it to the AWS prod pipeline) | deploy and deploy-web, prod jobs only |
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
 | `AWS_STAGING_ACCOUNT_ID` | `envs/shared` output `member_account_ids.staging` | preview, deploy |
 | `AWS_PROD_ACCOUNT_ID` | `envs/shared` output `member_account_ids.prod` | deploy |
@@ -107,12 +107,13 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
 |---|---|---|---|
-| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | `ref:refs/heads/main`, `pull_request`, `environment:staging` | staging's `zuz-deploy` only | `envs/staging.tfstate`, `preview/*` |
-| `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | `environment:prod` only | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
+| `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | since T-0074, named workflows only: see "OIDC subject" below (before it: `ref:refs/heads/main`, `pull_request`, `environment:staging`) | staging's `zuz-deploy` only | `envs/staging.tfstate`, `preview/*` |
+| `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | none since T-0074 (before it: `environment:prod`) | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
 
-Prod's `zuz-deploy` trusts only `zuz-github-ci-prod`. AWS therefore issues credentials that reach prod only to a job whose
-OIDC subject is `repo:<owner>/<repo>:environment:prod`, and GitHub gives a job that subject only after the `prod` environment's
-rules passed (required reviewers, wait timer, deployment branches). A `pull_request` run, a run on `main` and a staging job
+Prod's `zuz-deploy` trusts only `zuz-github-ci-prod`. Under T-0070 AWS issued credentials that reach prod only to a job whose
+OIDC subject is `repo:<owner>/<repo>:environment:prod`, and GitHub gave a job that subject only after the `prod` environment's
+rules passed (required reviewers, wait timer, deployment branches). **Since T-0074 `zuz-github-ci-prod` trusts no GitHub subject at
+all** ("OIDC subject" below), so no GitHub job reaches prod; the rest of this section describes the T-0070 state. A `pull_request` run, a run on `main` and a staging job
 cannot assume a prod role. Previews (`pull_request`) keep what they need: ECR push, the previews' state and staging's deploy role.
 The non-prod role may change DNS records only at `staging.<root_domain>` and under it (Route 53 condition on the record names), and
 its state-bucket listing and lock-table items are limited to staging's and the previews' states, so it cannot repoint prod's hostnames or
@@ -134,9 +135,9 @@ and what the roll-out and the follow-up cards below deal with:
    prod. Follow-up: T-0076.
 4. **Fork pull requests.** If "Send write tokens to workflows from fork pull requests" is enabled, a fork's `pull_request` run gets the
    `pull_request` subject and so the non-prod role. Keep it off (`preview.yml` already skips forks).
-5. The non-prod role (any pull request in this repository) can still change staging and write the previews' state, and the prod role can
-   assume staging's deploy role (the prod gate needs it). The OIDC subject does not name a branch or a workflow: customising the
-   claim so the prod role trusts exactly `environment:prod`, `ref:refs/heads/main` and `deploy.yml@refs/heads/main` is T-0074 (owner decision).
+5. The non-prod role (a `preview.yml` run of any pull request in this repository) can still change staging and write the previews' state, and
+   the prod role can assume staging's deploy role (the prod gate needs it). T-0074 customises the OIDC subject so every subject names its
+   workflow file and ref ("OIDC subject" below); prod's GitHub path closes with it, and the prod gate moves into AWS (T-0096, T-0078).
 
 ### Roll-out (needs a person with AWS admin: nothing here is applied by the pull request)
 
@@ -149,7 +150,7 @@ something goes wrong.
 2. **Apply `envs/shared` first** (club-shared admin session, the same command as in step 3 above). It creates `zuz-github-ci-prod`, narrows `zuz-github-ci` (drops the `environment:prod` trust, prod's deploy role, prod's state object and lock items, and every DNS name outside `staging.<root_domain>`). Review the plan: expect one new role and its policy, and edits to the existing role's trust and policy; nothing is destroyed. Check first that staging's `domain` lies under `staging.<root_domain>`, or staging's and the previews' DNS and certificate steps fail.
 3. **Then set the repository variable**: `gh variable set AWS_CI_ROLE_PROD_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw ci_prod_role_arn)"` (from `envs/shared`). `AWS_CI_ROLE_ARN` stays as it is.
 4. **Apply `envs/staging`** by hand with an operator session that may assume `zuz-deploy` (or `OrganizationAccountAccessRole`), same variables as before. Its deploy role now trusts both CI roles: the plan is one trust-policy change.
-5. **Apply `envs/prod`** likewise. Prod's deploy role now trusts `zuz-github-ci-prod` only: one trust-policy change. From here a prod deploy works again, through the `prod` environment.
+5. **Apply `envs/prod`** likewise. Prod's deploy role now trusts `zuz-github-ci-prod` only: one trust-policy change. From here a prod deploy works again, through the `prod` environment (until T-0074's `envs/shared` apply, after which `zuz-github-ci-prod` trusts no GitHub subject and prod is deployed only through the AWS pipeline, T-0096).
 6. **GitHub settings** (Settings, Environments and Rules). On `prod`: "Deployment branches" limited to `main`, required reviewers (at least two, "Prevent self-review" ON), the wait timer, and **"Allow administrators to bypass" OFF**. On `staging`: deployment branches limited to `main`. Require review for changes under `.github/workflows/**` (a ruleset, or a CODEOWNERS entry with "Require review from Code Owners"). Leave "Send write tokens to workflows from fork pull requests" off.
 7. **Prove it** (the card's check), from a throwaway branch and pull request, then delete the branch:
    - a `pull_request` workflow that runs `aws-actions/configure-aws-credentials` with `role-to-assume: <AWS_CI_ROLE_PROD_ARN>` must fail with `Not authorized to perform sts:AssumeRoleWithWebIdentity`;
@@ -160,7 +161,192 @@ something goes wrong.
 
 Rollback: re-apply the previous commit's roots in this order: `envs/prod`, then `envs/staging` (their deploy roles trust the old CI role again), then `envs/shared` last. Applying `envs/shared` first would delete the prod CI role while prod's deploy role still names it.
 
-Follow-up cards (not built here): [T-0074](../../specs/tasks/T-0074.md) customise the OIDC subject claim (owner decision), [T-0075](../../specs/tasks/T-0075.md) split ECR so a pull request cannot squat a release tag, [T-0076](../../specs/tasks/T-0076.md) make the staging deploy record unwritable by the PR role.
+Follow-up cards (not built here): [T-0074](../../specs/tasks/T-0074.md) customise the OIDC subject claim (built: "OIDC subject" below), [T-0075](../../specs/tasks/T-0075.md) split ECR so a pull request cannot squat a release tag, [T-0076](../../specs/tasks/T-0076.md) make the staging deploy record unwritable by the PR role.
+
+## OIDC subject: every subject names its workflow and branch (T-0074)
+
+GitHub's default OIDC subject names the repository and one context (`ref:refs/heads/<branch>`, `pull_request` or
+`environment:<name>`), never the workflow. A trust on `environment:staging` therefore accepted any workflow from any branch that declared
+that environment, and `pull_request` accepted every workflow of every pull request. T-0074 customises the repository's subject template so
+each subject also carries the ref and the workflow file, and `modules/oidc` trusts exactly the workflows that need each role.
+
+**Owner decision (taken by applying this).** The template is one setting for the whole repository: it changes the `sub` of **every** job,
+so every trust that names a subject of this repository must use the new shape. `modules/oidc` is the only such trust (no other root or
+account trusts this repository's OIDC tokens). Applying this card also removes GitHub's last path to prod (below). The template is:
+
+```sh
+gh api -X PUT repos/bitach-igp/zuzime/actions/oidc/customization/sub --input - <<'JSON'
+{"use_default": false, "include_claim_keys": ["repo", "context", "ref", "job_workflow_ref"]}
+JSON
+gh api repos/bitach-igp/zuzime/actions/oidc/customization/sub   # check: the same four keys, in this order
+```
+
+The keys and their order are `local.subject_claim_keys` in `modules/oidc/main.tf`; change both together or every role stops matching.
+
+**The subject shapes are inferred, not documented.** GitHub's documentation shows a customised subject for one case only, a job on an
+environment. The shapes below for a push on `main`, a `pull_request` run (including its `closed` event) and a `workflow_dispatch` run are
+**inferred** from that example and from GitHub's default subjects; GitHub does not document them. Every row of the table is therefore
+inferred until the verification below has been run, and no apply may happen before it. The inferred shape of every job's subject is
+
+```
+repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/workflows/<file>@<ref>
+```
+
+| Role | Workflow and context | Subject after `repo:<owner>/<repo>:` (inferred; the environment row follows GitHub's documented example) | Match |
+|---|---|---|---|
+| `zuz-github-ci` | `release.yml`, push on `main`, no environment | `ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/release.yml@refs/heads/main` (inferred) | exact |
+| `zuz-github-ci` | `deploy.yml` (`verify`), `workflow_dispatch` from `main`, no environment | the same with `deploy.yml` (inferred) | exact |
+| `zuz-github-ci` | `deploy.yml` and `deploy-web.yml` on `environment: staging`, run from `main` | `environment:staging:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/<file>@refs/heads/main` | exact |
+| `zuz-github-ci` | `preview.yml` on a pull request (opened, synchronize, reopened, closed) | `pull_request:ref:refs/pull/*/merge:job_workflow_ref:<owner>/<repo>/.github/workflows/preview.yml@refs/pull/*/merge` (inferred) | `StringLike`, the PR number the only wildcard |
+| `zuz-github-plan` | `terraform-plan.yml` on a pull request | the same pattern with `terraform-plan.yml` (inferred) | `StringLike`, as above |
+| `zuz-github-ci-prod` | none | **no GitHub subject in any shape**: an `Allow` for the account root alone, overridden by a `Deny` of every principal | none |
+
+The non-prod list is the module variable `ci_workflow_subjects` (a file name and `ref:refs/heads/main`, `pull_request` or
+`environment:<name>`; anything naming prod, another branch, a path or a wildcard is refused). A new workflow that needs AWS gets an entry
+there, in its own reviewed pull request.
+
+**StringLike's `*` matches any characters, `:` included.** `refs/pull/*/merge` would also match `refs/pull/1:environment:prod/merge`,
+so a `*` in a subject pattern could in principle swallow extra `:`-separated fields. It is safe here only because GitHub, not the
+workflow, sets the `ref` claim, and GitHub encodes a `:` inside a claim value as `%3A`, so no token carries an unencoded `:` in the PR
+number's place. `oidc.tftest.hcl` models `*` this way (an anchored regex in which `*` is `.*`) and proves that no non-prod or plan pattern
+matches any prod subject.
+
+**What it closes.** A workflow on another branch, a different workflow on `main` or in a pull request, and a job on another branch that
+declares `environment: staging` all fail `AssumeRoleWithWebIdentity`. Because the template carries `ref` as well as `job_workflow_ref`, a
+workflow on another branch that calls `release.yml@main` as a reusable workflow does not get `release.yml`'s subject either.
+
+**Prod: no GitHub subject at all.** `zuz-github-ci-prod` trusts no GitHub OIDC subject, in the default shape or the customised one: its
+trust policy is one `Allow` of `sts:AssumeRole` to club-shared's own account root (taken from data sources; no Federated principal, no
+GitHub provider, no condition), there only so the document has the shape IAM accepts, plus a `Deny` of every `sts:AssumeRole*`,
+`SetSourceIdentity` and `TagSession` for every principal. An explicit `Deny` overrides any `Allow`, so nobody, the account's own
+principals included, can assume the role. A precondition fails the plan if that shape ever changes. This does
+**not** depend on the template. Resetting the template to GitHub's default (`use_default=true`), an admin's reset, or an apply before the
+template is set leaves prod closed, which matters because the `prod` GitHub environment has no protection rules on this plan: a
+default-shape `environment:prod` trust would let any writer's workflow that names `environment: prod` assume the prod role.
+`oidc.tftest.hcl` asserts that no GitHub subject, the default-shape `environment:prod` included, can assume the prod role. **From the
+`envs/shared` apply on, GitHub has no prod deploy path** (`deploy.yml`'s prod job and `deploy-web.yml`'s prod publish fail at "assume the
+role"). Prod is reached only through the AWS CodePipeline with a manual approval (T-0096); T-0078 re-trusts the prod role to that
+pipeline's deploy build and adds `zuz-github-prod-handoff`, which may only start that pipeline and trusts `release.yml` on `main` in this
+shape (`format(local.main_subject_format, "release.yml")`); T-0079 removes the `prod` options from the workflows.
+
+**What it does not close.** The trust pins the workflow file's **path** and ref, **not its contents**. Whoever can open a pull request
+can edit `preview.yml` (or `terraform-plan.yml`) in it, and that run then gets the preview role, `zuz-github-ci`, which is read-write
+(ECR push, previews' and staging's state, staging's deploy role), or the read-only plan role. That is accepted: previews are already
+controlled by the pull request's own code. Whoever can push to `main` (no branch protection on this plan) can edit `release.yml` or
+`deploy.yml`. Naming the workflow stops other workflows and other branches from borrowing a role; the roles' permissions stay the main
+control (T-0075, T-0076 and the prod pipeline deal with the rest). The subject names the repository by name, not by its numeric id;
+adding `repository_id` to the template (and to the module, through `envs/shared`) would also survive a rename, and is left to a later card.
+
+### Roll-out (owner, AWS admin and GitHub admin; the pull request applies nothing)
+
+The verifications (steps 3 and 4) are **mandatory and come before any apply**, whether or not an AWS account exists yet. If `envs/shared` has
+already been applied, steps 2 to 5 refuse every OIDC job in between (the old trust does not match new-shape tokens), so do them in a quiet
+window with no workflow running, back to back; the throwaway workflow of step 3 needs no AWS access.
+
+1. Merge the pull request. Apply nothing yet.
+2. **Set the template** (the `gh api -X PUT` above) and read it back.
+3. **Verify the real subjects against the module's.** On a throwaway branch, add `.github/workflows/oidc-sub-probe.yml` that prints the
+   decoded token's `sub` and **never the token itself**:
+
+   ```yaml
+   name: oidc-sub-probe
+   on:
+     push: { branches: [main] }
+     pull_request: { types: [opened, closed] }
+     workflow_dispatch: {}
+   permissions: { id-token: write, contents: read }
+   jobs:
+     plain:
+       runs-on: ubuntu-latest
+       steps:
+         - name: Print the decoded sub (the token itself is masked and never printed)
+           run: |
+             set -euo pipefail
+             token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+             echo "::add-mask::$token"
+             printf '%s' "$token" | python3 -c 'import sys,json,base64;p=sys.stdin.read().split(".")[1];p+="="*(-len(p)%4);print("sub:",json.loads(base64.urlsafe_b64decode(p))["sub"])'
+     staging:
+       if: github.event_name != 'pull_request'
+       runs-on: ubuntu-latest
+       environment: staging
+       steps:
+         - name: Print the decoded sub on environment staging (the token itself is masked and never printed)
+           run: |
+             set -euo pipefail
+             token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+             echo "::add-mask::$token"
+             printf '%s' "$token" | python3 -c 'import sys,json,base64;p=sys.stdin.read().split(".")[1];p+="="*(-len(p)%4);print("sub:",json.loads(base64.urlsafe_b64decode(p))["sub"])'
+   ```
+
+   Collect six subjects, from two throwaway pull requests that both carry the probe:
+   - **a pull request**: open pull request A (`plain` on `opened`);
+   - **a closed pull request**: close A **unmerged** (`plain` on `closed`, the event `preview.yml` destroys on);
+   - **a merged-then-closed pull request**: open pull request B and **merge** it (`plain` on `closed` with `merged: true`);
+   - **a push on `main`**: B's merge pushes the probe to `main` (`plain` on the push);
+   - **a staging environment job**: the `staging` job of that push;
+   - **a `workflow_dispatch` run**: run the probe from `main` (`gh workflow run oidc-sub-probe.yml --ref main`; its `plain` job).
+
+   Then print the module's rendered subjects, offline (no AWS call, no
+   state; the ARNs are placeholders the module only validates):
+
+   ```sh
+   cd infra/terraform/modules/oidc && terraform init -backend=false -input=false >/dev/null
+   echo '{ exact = local.ci_exact_subjects, pull_request = local.ci_pull_request_patterns, plan = local.plan_subject_pattern }' |
+     terraform console -var github_repository=bitach-igp/zuzime -var 'ecr_repository_arns=[]' -var 'assumable_role_arns=[]' \
+       -var prod_deploy_role_arn=arn:aws:iam::000000000002:role/zuz-deploy -var staging_domain=staging.example.com \
+       -var state_bucket_arn=arn:aws:s3:::placeholder -var state_lock_table_arn=placeholder -var state_kms_key_arn=placeholder \
+       -var plan_assumable_role_arn=arn:aws:iam::000000000001:role/zuz-plan
+   rm -rf .terraform .terraform.lock.hcl
+   ```
+
+   With `oidc-sub-probe.yml` in place of the real file name, the push subject must equal the `release.yml` entry of `exact`, the
+   `workflow_dispatch` subject the `deploy.yml` entry without an environment (the `verify` job), the staging subject the `deploy.yml`
+   staging entry, and the three pull-request subjects (opened, closed unmerged, merged then closed) must match the `preview.yml` pattern of
+   `pull_request` with the PR number in place of `*` (and nothing else differing). **Apply only when all six match.** If any differs,
+   stop (nothing has been applied yet): reset the template (`-F use_default=true`), and fix `modules/oidc` in a new pull request before
+   trying again. Delete the probe from `main` and both throwaway branches afterwards.
+4. **Validate the prod trust policy with IAM Access Analyzer.** Render the exact `zuz-github-ci-prod` trust document from a plan of
+   `envs/shared` (club-shared admin session; a plan changes nothing, but it is not offline: the account id in the document comes from
+   `aws_caller_identity`, so `terraform console` cannot render it without credentials), then validate it:
+
+   ```sh
+   cd infra/terraform/envs/shared
+   terraform plan -out=tfplan.oidc   # same variables as the apply in "One-time setup", step 3
+   terraform show -json tfplan.oidc |
+     jq -r '.resource_changes[] | select(.address == "module.oidc.aws_iam_role.ci_prod") | .change.after.assume_role_policy' > trust_prod.json
+   rm tfplan.oidc
+   aws accessanalyzer validate-policy --policy-type RESOURCE_POLICY \
+     --validate-policy-resource-type AWS::IAM::AssumeRolePolicyDocument --policy-document file://trust_prod.json \
+     --query 'findings[?findingType==`ERROR`]'
+   rm trust_prod.json
+   ```
+
+   The document must be the account-root `Allow` plus the `Deny` of `*` and nothing else, and the query must print `[]` (no `ERROR`
+   finding; read any warnings). **Apply only when it does.**
+5. **Apply `envs/shared`** (club-shared admin session, the command in "One-time setup", step 3; if no account exists yet, this is its
+   first apply). Expect in-place edits to the trust policies of `zuz-github-ci` and `zuz-github-plan`, and `zuz-github-ci-prod`'s trust
+   replaced by the account-root `Allow` plus the `Deny` of every principal (GitHub's prod deploy stops here); nothing else.
+   **If the `zuz-github-ci-prod` trust update fails** (a partial apply: the other roles' trusts may already be in the new shape), **do not
+   reset the template**. With the default template, a prod trust still on the old `environment:prod` would be reachable by any writer's
+   workflow naming `environment: prod`. Keep the customised template (under which no token carries that default-shape subject) and fix
+   forward: correct the prod trust in a new pull request and apply again.
+6. Prove it, from a throwaway branch and pull request (then delete them):
+   - `release.yml` started from `main` assumes `AWS_CI_ROLE_ARN`; the same workflow started from the throwaway branch fails at
+     "Assume the CI role" with `Not authorized to perform sts:AssumeRoleWithWebIdentity`;
+   - the pull request's preview and Terraform plan run; a new workflow in that pull request that assumes `AWS_CI_ROLE_ARN` or
+     `TF_PLAN_ROLE_ARN` fails the same way;
+   - a `pull_request` job that declares `environment: prod` and assumes `AWS_CI_ROLE_PROD_ARN` fails the same way (if GitHub starts it),
+     and so does `deploy.yml` for prod from `main`;
+   - in club-shared's CloudTrail, the `AssumeRoleWithWebIdentity` events of the passing runs show the subjects step 3 printed;
+   - `aws iam get-role --role-name zuz-github-ci-prod --query Role.AssumeRolePolicyDocument` shows the account-root `Allow` and the `Deny`.
+
+Rollback (**staging, previews and the plan role only**): `gh api -X PUT repos/bitach-igp/zuzime/actions/oidc/customization/sub -F use_default=true`,
+then, back to back, apply `envs/shared` with a fix whose non-prod and plan trusts use the default shape again **and whose prod role keeps
+its `Deny`**. The reset is safe only once `zuz-github-ci-prod` has no GitHub trust (step 5 done, including the prod trust update): with the default template, a prod trust of
+`environment:prod` would be reachable by any writer's workflow that names `environment: prod`, because the environment is unprotected on
+this plan. So never roll back by re-applying the commit before this card: that brings the old `environment:prod` prod trust back.
 
 ## Terraform plan on pull requests (T-0094)
 
@@ -173,7 +359,7 @@ It runs with its own read-only roles, not with the CI roles:
 
 | Role | Where | Trusted by | May |
 |---|---|---|---|
-| `zuz-github-plan` (`TF_PLAN_ROLE_ARN`, `envs/shared` output `plan_role_arn`) | club-shared | OIDC subject `pull_request` only | read staging's state object (`s3:GetObject`, the lock table's digest item, `kms:Decrypt` on the state key; no `PutObject`, no lock write), read the listed hosted zones, assume staging's `zuz-plan` and nothing else |
+| `zuz-github-plan` (`TF_PLAN_ROLE_ARN`, `envs/shared` output `plan_role_arn`) | club-shared | OIDC subject: `terraform-plan.yml` on a pull request only (T-0074; inferred shape, "OIDC subject" above) | read staging's state object (`s3:GetObject`, the lock table's digest item, `kms:Decrypt` on the state key; no `PutObject`, no lock write), read the listed hosted zones, assume staging's `zuz-plan` and nothing else |
 | `zuz-plan` | staging | `zuz-github-plan` only | `ReadOnlyAccess`, with an explicit deny on every action in it that returns data rather than configuration (secret and parameter values, object bodies, table items, log events, queue messages, image layers, code downloads, credentials; the list is in `envs/staging/main.tf`) |
 
 `ssm:GetParameter*` stays allowed on `zuz-plan` for `/zuz/staging/deployed-image-tag` (the workflow plans with the tag staging runs,
@@ -185,8 +371,9 @@ make the job do anything `zuz-github-plan` and `zuz-plan` allow. The roles guard
 their permissions are the main control, and they are not airtight: `zuz-plan` is `ReadOnlyAccess` minus a deny list, which narrows
 what a pull request can read but cannot promise to cover every data-returning action AWS adds to the managed policy (re-diff it when
 the policy version changes). Adding `pull_request` to the plan role's trust widens no other role. The non-prod CI role
-(`zuz-github-ci`) still trusts `pull_request` too (previews need it), so a pull request can already assume it; narrowing that is
-T-0074's subject scoping, which this does not fix.
+(`zuz-github-ci`) still trusts pull request runs of `preview.yml` too (previews need it), so a pull request can already assume it by
+editing that file. T-0074's subject scoping narrows each role to its own workflow file (the plan role to `terraform-plan.yml`, the CI role
+to `preview.yml`), which stops another workflow from borrowing a role but not a pull request that edits the named file.
 
 **Forks.** What keeps a fork's pull request away from these roles is the repository's fork pull request settings: keep "Send write
 tokens to workflows from fork pull requests" off (and fork workflows on approval), so a fork's run gets no OIDC token and no write
@@ -216,7 +403,7 @@ Roll-out (a person with AWS admin; the pull request applies nothing):
 
 ## Release a commit
 
-The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts a job without an environment from `main` only (`infra/terraform/modules/oidc`). Start the workflow from `main`
+The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts `release.yml` only as a job without an environment on `main` (`infra/terraform/modules/oidc`, T-0074). Start the workflow from `main`
 and pass the commit to build as `ref`. The workflow refuses a commit that is not on `main`.
 
 ```sh

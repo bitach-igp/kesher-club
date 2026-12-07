@@ -101,7 +101,8 @@ export function webhookTimestampFresh(tMs: number, nowMs: number, toleranceMs: n
   return Math.abs(nowMs - tMs) <= toleranceMs;
 }
 
-export type OrgIdPErrorCode = 'UNKNOWN_ORG' | 'INVALID_CODE' | 'STATE_MISMATCH' | 'SCIM_UNAUTHORIZED' | 'SCIM_MALFORMED' | 'PROVIDER_UNAVAILABLE';
+/** `START_CAPACITY` (T-1133): a sign-in start refused because the organisation already holds its cap of logins in flight; the caller answers it like an outage. */
+export type OrgIdPErrorCode = 'UNKNOWN_ORG' | 'INVALID_CODE' | 'STATE_MISMATCH' | 'SCIM_UNAUTHORIZED' | 'SCIM_MALFORMED' | 'PROVIDER_UNAVAILABLE' | 'START_CAPACITY';
 
 export class OrgIdPError extends Error {
   readonly code: OrgIdPErrorCode;

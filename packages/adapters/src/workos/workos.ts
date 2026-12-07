@@ -54,10 +54,14 @@ export interface PendingSsoState {
  * unknown to the next. A multi-instance deployment MUST inject an implementation backed by a shared store (Postgres; no vendor SDK). It is
  * not built here (it needs the production wiring of T-1118 and a decision on tables); the contract it must keep:
  * - `takeState` is atomic and single-use: of two concurrent takes of one state, exactly one gets the record.
+ * - `putState` never evicts a live state to admit a new one (T-1133): an unauthenticated start must not push out a login in flight. At an
+ *   organisation's cap of live states (and at any total cap the store keeps) it answers `false` and stores nothing; the adapter then refuses
+ *   the start with `START_CAPACITY` before any WorkOS call. A live state is taken (by its callback) or expires (its TTL); only then does its slot come back.
  * - deactivations are never evicted or expired by the store: forgetting one re-admits a removed person.
  */
 export interface WorkOsStateStore {
-  putState(state: string, record: PendingSsoState, ttlMs: number): Promise<void>;
+  /** `false`: refused at a cap, nothing stored (T-1133). A replaced key keeps its slot. */
+  putState(state: string, record: PendingSsoState, ttlMs: number): Promise<boolean>;
   takeState(state: string): Promise<PendingSsoState | undefined>;
   markDeactivated(orgId: string, subject: string): Promise<void>;
   clearDeactivated(orgId: string, subject: string): Promise<void>;
@@ -67,35 +71,75 @@ export interface WorkOsStateStore {
   putEvent(orgId: string, eventId: string, event: ScimEvent): Promise<void>;
 }
 
-/** Bounds of the in-process store: unauthenticated starts cannot grow it without limit (oldest first out). */
-export const MAX_PENDING_SSO_STATES = 2_000;
+/**
+ * Bounds of the in-process store (T-1133): live SSO states per organisation, so one institution's flood of unauthenticated starts cannot touch
+ * another's logins, and a total backstop. The per-organisation cap is well above what one client IP can hold: the edge rule lets one IP make
+ * 20 starts per 5 minutes, so at most about 40 within the 10-minute state TTL; filling 1 000 slots takes 25 or more addresses (T-1133). Both refuse a new start at the bound; neither evicts a live state. The adapter refuses an unknown
+ * organisation before the store, so the total is also bounded by the configured organisations times the per-organisation cap.
+ */
+export const MAX_PENDING_SSO_STATES_PER_ORG = 1_000;
+export const MAX_PENDING_SSO_STATES = 50_000;
 export const MAX_SEEN_EVENTS = 10_000;
 
-/** The default store: per-process memory with a TTL sweep and a size cap on states and seen events. Deactivations are kept, never evicted. */
+export interface InMemoryWorkOsStateStoreOptions {
+  maxPendingPerOrg?: number | undefined;
+  maxPending?: number | undefined;
+}
+
+/** The default store: per-process memory with a TTL sweep, a per-organisation and a total cap on live states (refusing, never evicting), and a size cap on seen events. Deactivations are kept, never evicted. */
 export class InMemoryWorkOsStateStore implements WorkOsStateStore {
   private readonly states = new Map<string, PendingSsoState & { expiresAt: number }>();
+  /** Live states per organisation, kept in step with `states`. */
+  private readonly perOrg = new Map<string, number>();
   private readonly deactivated = new Map<string, Set<string>>();
   private readonly events = new Map<string, ScimEvent>();
+  private readonly maxPerOrg: number;
+  private readonly maxTotal: number;
+
+  constructor(opts: InMemoryWorkOsStateStoreOptions = {}) {
+    this.maxPerOrg = opts.maxPendingPerOrg ?? MAX_PENDING_SSO_STATES_PER_ORG;
+    this.maxTotal = opts.maxPending ?? MAX_PENDING_SSO_STATES;
+    if (!(Number.isInteger(this.maxPerOrg) && this.maxPerOrg > 0 && Number.isInteger(this.maxTotal) && this.maxTotal > 0)) throw new RangeError('state caps must be positive integers');
+  }
 
   /** Pending SSO states held (for tests and metrics). */
   get size(): number {
     return this.states.size;
   }
 
-  async putState(state: string, record: PendingSsoState, ttlMs: number): Promise<void> {
+  /** Pending SSO states held for one organisation (for tests and metrics). */
+  pendingFor(orgId: string): number {
+    return this.perOrg.get(orgId) ?? 0;
+  }
+
+  async putState(state: string, record: PendingSsoState, ttlMs: number): Promise<boolean> {
     for (const [k, v] of this.states) {
       if (v.expiresAt > record.issuedAt) break; // insertion order is issue order: the rest are younger
-      this.states.delete(k);
+      this.drop(k);
     }
-    this.states.delete(state);
+    const prior = this.states.get(state);
+    const sameOrg = prior?.orgId === record.orgId;
+    // A new key (or a key moving organisation) needs a free slot; a full organisation or store refuses it and evicts nothing (T-1133).
+    if (!sameOrg && (this.pendingFor(record.orgId) >= this.maxPerOrg || (!prior && this.states.size >= this.maxTotal))) return false;
+    if (prior) this.drop(state);
     this.states.set(state, { ...record, expiresAt: record.issuedAt + ttlMs });
-    while (this.states.size > MAX_PENDING_SSO_STATES) this.states.delete(this.states.keys().next().value as string);
+    this.perOrg.set(record.orgId, this.pendingFor(record.orgId) + 1);
+    return true;
+  }
+
+  private drop(state: string): void {
+    const v = this.states.get(state);
+    if (!v) return;
+    this.states.delete(state);
+    const n = this.pendingFor(v.orgId) - 1;
+    if (n > 0) this.perOrg.set(v.orgId, n);
+    else this.perOrg.delete(v.orgId);
   }
 
   async takeState(state: string): Promise<PendingSsoState | undefined> {
     const v = this.states.get(state);
     if (!v) return undefined;
-    this.states.delete(state);
+    this.drop(state);
     return { orgId: v.orgId, issuedAt: v.issuedAt };
   }
 
@@ -212,16 +256,23 @@ export class WorkOsOrgIdPAdapter implements OrgIdPPort {
   async startSso(orgId: string, input: OrgSsoStartInput): Promise<OrgSsoStart> {
     if (input.maxAge !== undefined && (!Number.isInteger(input.maxAge) || input.maxAge < 0)) throw new RangeError('maxAge must be a non-negative integer');
     const org = this.org(orgId);
-    // WorkOS reports an unreachable or misconfigured connection at the authorize step; probe it so the
-    // console can show "unavailable" instead of bouncing the admin through the IdP.
-    await this.probeConnection(org);
+    // T-1133: the slot is taken BEFORE the WorkOS call, so a start refused at the organisation's cap costs no API call and evicts no login in
+    // flight. The refusal is its own code (`START_CAPACITY`), which the start answers like an outage; a failed probe gives the slot back.
+    if (!(await this.store.putState(input.state, { orgId, issuedAt: this.clock.now().getTime() }, this.stateTtl))) throw new OrgIdPError('START_CAPACITY', 'Too many sign-ins in flight for this organisation');
+    try {
+      // WorkOS reports an unreachable or misconfigured connection at the authorize step; probe it so the
+      // console can show "unavailable" instead of bouncing the admin through the IdP.
+      await this.probeConnection(org);
+    } catch (e) {
+      await this.store.takeState(input.state);
+      throw e;
+    }
     const q = new URLSearchParams({ response_type: 'code', client_id: this.opts.clientId, redirect_uri: input.redirectUri, state: input.state, organization: org.workosOrganizationId });
     // OIDC authentication-request parameters (T-1141): a link start asks the IdP to authenticate again. They are passed through as plain query
     // parameters; whether a given connection honours them is verified in the staging drill (a SAML connection needs `ForceAuthn` set on the connection,
     // not here), and the link alarms stay on either way.
     if (input.prompt) q.set('prompt', input.prompt);
     if (input.maxAge !== undefined) q.set('max_age', String(input.maxAge));
-    await this.store.putState(input.state, { orgId, issuedAt: this.clock.now().getTime() }, this.stateTtl);
     return { url: `${this.base}/sso/authorize?${q.toString()}`, state: input.state };
   }
 

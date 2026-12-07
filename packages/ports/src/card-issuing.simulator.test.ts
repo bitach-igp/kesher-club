@@ -14,6 +14,19 @@ cardIssuingContract('simulator', () => new CardIssuingSimulator(), {
     }),
 });
 
+describe('CardIssuingSimulator dispute() (T-0686)', () => {
+  it('signs a dispute event body for opened, won and lost, with an amount on the wire', () => {
+    const sim = new CardIssuingSimulator();
+    const amount = { minor: 2_500n, currency: 'ILS' as const };
+    for (const kind of ['opened', 'won', 'lost'] as const) {
+      const s = sim.dispute(kind, { disputeId: 'dp_1', authId: 'auth_1', amount });
+      expect(s.headers['x-sim-signature']).toBe('sim');
+      expect(JSON.parse(s.rawBody)).toEqual({ eventId: `dsp_dp_1_${kind}`, type: `dispute.${kind}`, disputeId: 'dp_1', authId: 'auth_1', amount: { minor: '2500', currency: 'ILS' } });
+    }
+    expect(JSON.parse(sim.dispute('opened', { disputeId: 'dp_1', authId: 'auth_1', amount, eventId: 'evt_x' }).rawBody).eventId).toBe('evt_x');
+  });
+});
+
 describe('CardIssuingSimulator shipToCountries option', () => {
   it('declares nothing by default and a US-only issuer refuses an IL physical card at issue', async () => {
     expect(new CardIssuingSimulator().shipToCountries).toBeUndefined();

@@ -4,7 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { DomainError, Ledger, uuidv7, type Currency, type Posting } from '@zuz/domain';
 import { PostgresLedger } from './post.ts';
+import type { SqlClient } from '../db.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { seedTransfer } from '../test-seed.ts';
+import { TransferService } from '../transfers/service.ts';
 
 let db: TestDatabase;
 let ledger: PostgresLedger;
@@ -186,5 +189,102 @@ describe('PostgresLedger.post()', () => {
         where b.balance_minor <> s.s`,
     );
     expect(breaks.rows).toEqual([]);
+  });
+});
+
+describe('PostgresLedger per-call guard (T-1232)', () => {
+  const journals = async () => Number((await db.query<{ n: string }>('select count(*)::text as n from ledger.journal')).rows[0]!.n);
+  const postings = async () => Number((await db.query<{ n: string }>('select count(*)::text as n from ledger.posting')).rows[0]!.n);
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((r) => { open = r; });
+    return { opened, open };
+  };
+  const ticks = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  const pair = (n: bigint) => [p('wallet:dani', n), p('wallet:noa', -n)];
+
+  it('a guard that throws writes no journal, posting or balance and reaches the caller unchanged', async () => {
+    const [j0, p0, b0] = [await journals(), await postings(), await ledger.balance(acct['wallet:dani']!, 'USD')];
+    const err = await ledger.post({ idempotencyKey: 'guard-throw-1', kind: 'load', postings: pair(40n) }, async () => { throw new DomainError('IDEMPOTENCY_CONFLICT', 'refused', { y: 2 }); }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', extra: { y: 2 } });
+    expect([await journals(), await postings(), await ledger.balance(acct['wallet:dani']!, 'USD')]).toEqual([j0, p0, b0]);
+  });
+
+  it('UNBALANCED is refused before the guard runs (TST-LED-001)', async () => {
+    let calls = 0;
+    await expect(ledger.post({ idempotencyKey: 'guard-unbal-1', kind: 'load', postings: [p('wallet:dani', 100n), p('wallet:noa', -99n)] }, async () => { calls++; })).rejects.toMatchObject({ code: 'UNBALANCED' });
+    expect(calls).toBe(0);
+  });
+
+  // PGlite has one connection and runs whole transactions one at a time, so the ordering tests here show the queue, not
+  // `for update`: they would also pass with the guard ahead of the row lock, and the guarded-race count holds only because
+  // transactions serialise. The real row lock and the unique-violation path of a true race need a real-Postgres check (a desktop follow-up).
+  it('a replayed key answers its first journal and the guard is called zero times; two guarded posts of one key make one journal (TST-LED-003)', async () => {
+    const input = { idempotencyKey: 'guard-replay-1', kind: 'load', postings: pair(7n) };
+    let calls = 0;
+    const first = await ledger.post(input, async () => { calls++; });
+    expect(calls).toBe(1);
+    const again = await ledger.post(input, async () => { calls++; });
+    expect(again.id).toBe(first.id);
+    expect(calls).toBe(1);
+    const race = { idempotencyKey: 'guard-replay-2', kind: 'load', postings: pair(9n) };
+    const [a, b] = await Promise.all([ledger.post(race, async () => { calls++; }), ledger.post(race, async () => { calls++; })]);
+    expect(a.id).toBe(b.id);
+    expect((await db.query('select 1 from ledger.journal where idempotency_key = $1', ['guard-replay-2'])).rowCount).toBe(1);
+    expect(calls).toBe(2);
+  });
+
+  it('reverse takes the same guard: refusal writes nothing, a replay skips it, no guard behaves as before', async () => {
+    const j = await ledger.post({ idempotencyKey: 'guard-rev-orig', kind: 'p2p', postings: pair(33n) });
+    const before = await journals();
+    await expect(ledger.reverse(j.id, 'guard-rev-1', { guard: async () => { throw new DomainError('IDEMPOTENCY_CONFLICT', 'no'); } })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await journals()).toBe(before);
+    let calls = 0;
+    const r = await ledger.reverse(j.id, 'guard-rev-1', { guard: async () => { calls++; } });
+    expect(r.reversesId).toBe(j.id);
+    expect((await ledger.reverse(j.id, 'guard-rev-1', { guard: async () => { calls++; } })).id).toBe(r.id);
+    expect(calls).toBe(1);
+  });
+
+  describe('the T-1233 shape: lock a transfer row, read a journal by key', () => {
+    const setup = async (state: string) => {
+      const id = uuidv7();
+      await seedTransfer(db, { id, kind: 'fx', state, market: 'IL', at: new Date('2026-11-01T10:00:00Z') });
+      const orig = await ledger.post({ idempotencyKey: `shape-orig-${id}`, kind: 'fx', postings: pair(11n) });
+      const guard = async (tx: SqlClient) => {
+        const t = await tx.query<{ state: string }>('select state from ops.transfer where id = $1 for update', [id]);
+        if (t.rows[0]?.state !== 'failed') throw new DomainError('IDEMPOTENCY_CONFLICT', 'transfer is not failed');
+        const s = await tx.query('select 1 from ledger.journal where idempotency_key = $1', [`${id}:settle`]);
+        if (s.rowCount > 0) throw new DomainError('IDEMPOTENCY_CONFLICT', 'settled');
+      };
+      return { id, orig, guard };
+    };
+
+    it('is refused while submitted, posts once failed, and is refused again once the settle journal exists', async () => {
+      const { id, orig, guard } = await setup('submitted');
+      await expect(ledger.reverse(orig.id, `${id}:r1`, { guard })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      await new TransferService(db).apply(id, 'fail', new Date(), { failureCode: 'x' });
+      const r = await ledger.reverse(orig.id, `${id}:r1`, { guard });
+      expect(r.reversesId).toBe(orig.id);
+      const orig2 = await ledger.post({ idempotencyKey: `shape-orig2-${id}`, kind: 'fx', postings: pair(12n) });
+      await ledger.post({ idempotencyKey: `${id}:settle`, kind: 'fx', postings: pair(1n) });
+      await expect(ledger.reverse(orig2.id, `${id}:r2`, { guard })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    });
+
+    it('waits for an apply holding the same row and then sees the state it committed', async () => {
+      const { id, orig, guard } = await setup('submitted');
+      const g = gate();
+      let entered!: () => void;
+      const inGuard = new Promise<void>((r) => { entered = r; });
+      const applying = new TransferService(db).apply(id, 'fail', new Date(), { failureCode: 'x', guard: async () => { entered(); await g.opened; } });
+      await inGuard;
+      let done = false;
+      const reversing = ledger.reverse(orig.id, `${id}:r1`, { guard }).then((r) => { done = true; return r; });
+      await ticks();
+      expect(done).toBe(false);
+      g.open();
+      await applying;
+      expect((await reversing).reversesId).toBe(orig.id);
+    });
   });
 });
