@@ -587,4 +587,6 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1183](T-1183.md) | PAY | Send wizard, server rule: the whole recipient context is required on `POST /transfers` when the wizard is on (after T-1197) | REQ-PAY-010, REQ-PAY-005 | later · SCOPED, build-ready after T-1197 (money path) |
 | [T-1184](T-1184.md) | PAY | Send wizard contract: new context fields and the organizations list (OpenAPI, SDK) (after T-1183) | REQ-PAY-010 | later · SCOPED, build-ready after T-1183 |
 | [T-1185](T-1185.md) | UX | Mobile send wizard, steps 1 to 3: recipient name, type and Israel connection (EN/HE) (after T-1184) | REQ-PAY-010, REQ-PAY-009 | later · SCOPED, build-ready after T-1184 |
+| [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
+| [T-1192](T-1192.md) | INS | Bind the Crowded per-diem and card adapters in sandbox mode by config; live is config only | REQ-INS-028, REQ-INS-022, REQ-WAL-002 | later · SCOPED, build-ready after T-1161, T-1169 and T-1191 |
 | [T-1197](T-1197.md) | ID | Add `camper` to the recipient category set (extends T-1101) | REQ-PAY-009 | later · SCOPED, build-ready |
