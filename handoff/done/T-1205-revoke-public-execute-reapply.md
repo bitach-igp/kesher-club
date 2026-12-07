@@ -31,3 +31,14 @@ Expected:
 - Step 15: `SET`, `INSERT 0 1`, `INSERT 0 1` (two lines, not three: the posting insert succeeds, but the deferred balance trigger fires at the implicit commit of the -c and psql prints its error in place of the third statement's result; verified on a local Postgres 16 with psql 16), then `ERROR:  UNBALANCED journal 01938a00-0000-7000-8000-000000001207` with context `PL/pgSQL function ledger.assert_balanced()` (the trigger fired with PUBLIC EXECUTE revoked; a 42501 permission error is a FAIL). Step 16 prints `0`.
 - Also: main's 0043 adds no function, so step 8 still lists exactly the five functions.
 Report back: the output of steps 3 to 16 (trimmed), the date, and any difference from the expected. Then step 17.
+
+## Result
+PASS, 2026-12-08 (Asia/Jerusalem), throwaway postgres:16 on the desktop, runner worktree at 199c7fa0.
+- Step 3-5: roles.sql applied via docker cp + psql -f (ALTER DEFAULT PRIVILEGES present), ALTER ROLE, GRANT.
+- Step 6: "Migrating to version 0044 (44 migrations)" for ledger, org to 0015; `ok` for all nine schemas, Atlas accepted both atlas.sum. Step 7: "No migration files to execute".
+- Step 8: five rows (ledger.assert_balanced, ops.request_link_guard, ops.workflow_marker_delete_guard, org.balance_band, org.staff_idp_link_unlink_once), owner club_migrator, public_exec f.
+- Step 9: `club_migrator | f | 0 | {club_migrator=X/club_migrator}`.
+- Step 10: CREATE FUNCTION, public_exec f, DROP FUNCTION. Step 11: band = ok. Step 12: jit_exec f.
+- Step 13: `ERROR:  permission denied for function balance_band`; step 14: 0.
+- Step 15: SET, INSERT 0 1, INSERT 0 1, `ERROR:  UNBALANCED journal 01938a00-...1207` from ledger.assert_balanced(); step 16: 0.
+- Step 17: container removed. No differences from expected. (Steps 13-16 were re-run once on a fresh container because the first run's -t flag was swallowed by PowerShell for steps 14 and 16; same outcome.)
