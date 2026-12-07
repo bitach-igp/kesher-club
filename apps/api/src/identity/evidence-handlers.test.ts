@@ -102,6 +102,22 @@ describe('T-1217: member upload', () => {
     expect(problem(c).code).toBe('IDEMPOTENCY_CONFLICT');
   });
 
+  it('same key, same member, type and size but different bytes replays the first metadata and stores nothing new', async () => {
+    const m = await member();
+    const k = key();
+    const first = pdf(200);
+    const other = pdf(200);
+    expect(other.length).toBe(first.length);
+    expect(other.equals(first)).toBe(false);
+    const a = await upload(m.token, envelope(first), k);
+    const b = await upload(m.token, envelope(other), k);
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    expect((b.body as { documentId: string }).documentId).toBe((a.body as { documentId: string }).documentId);
+    expect(await rows('select 1 from identity.qualification_evidence where party_id = $1', [m.id])).toHaveLength(1);
+    expect(sim.size()).toBe(1);
+  });
+
   it('needs a bearer: no token 401, a staff token 403', async () => {
     expect((await upload(undefined, envelope(pdf()))).status).toBe(401);
     expect((await upload(staffCompliance, envelope(pdf()))).status).toBe(403);
