@@ -11,7 +11,8 @@ import { OutboxPublisher } from '@zuz/api/transfers/outbox';
 import { cardIssuingProcessor } from '@zuz/api/cards/settlement';
 import type { Database } from '@zuz/api/db';
 import { US_BANKING_FLAG } from '@zuz/api/institutions/us-banking';
-import { FundingError, type BankPort, type EsimPort, type FundingPort, type FundingStatementPort, type FxPort, type InstitutionBankingPort, type InsurancePort, type KybPort, type Market, type NotifyPort, type OrgIdPPort, type ProviderRegistry } from '@zuz/ports';
+import { PostgresPreferenceStore } from '@zuz/api/notify/preferences';
+import { FundingError, type BankPort, type EsimPort, type FundingPort, type FundingStatementPort, type FxPort, type InstitutionBankingPort, type InsurancePort, type KybPort, type Market, type MemberAccountPort, type NotifyPort, NotifyService, type OrgIdPPort, type ProviderRegistry } from '@zuz/ports';
 import { guarded, minorToNumber, stdoutMetrics, type Metrics } from '@zuz/domain';
 import { z } from 'zod';
 import { EXPIRE_INTENTS_CYCLE_MS, ExpireIntentsJob } from './agent/expire-intents.ts';
@@ -37,6 +38,7 @@ import { SWEEP_CYCLE_MS as SEND_SWEEP_CYCLE_MS, SendWorkflow } from './p2p/send-
 import { SWEEP_CYCLE_MS as PAYOUT_SWEEP_CYCLE_MS, PayoutWorkflow } from './payouts/payout-workflow.ts';
 import { daily, israelClock, type Job, type RunLog } from './scheduler.ts';
 import { AUTO_RELOAD_CYCLE_MS, AutoReloadJob } from './wallet/auto-reload-job.ts';
+import { PER_DIEM_NOTICES_CYCLE_MS, PerDiemNoticesJob } from './wallet/per-diem-notices-job.ts';
 import { SWEEP_CYCLE_MS as LOAD_SWEEP_CYCLE_MS, LoadWorkflow } from './wallet/load-workflow.ts';
 import { RELEASE_CYCLE_MS as ACH_RELEASE_CYCLE_MS, ReleaseHoldsJob } from './wallet/release-holds.ts';
 
@@ -157,6 +159,16 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     const devices = await s.identity.listDevices(partyId);
     return devices.filter((d) => d.pushToken).sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt))[0]?.pushToken;
   }, market);
+  // Per-diem notices (T-1224): the `member-account` binding and its provider name are read when the run starts, and only with `wallet.perDiem` on.
+  const perDiemNotices = new PerDiemNoticesJob({
+    db,
+    flags: s.flags,
+    port: () => (registry.bindingFor('member-account', market) ? registry.resolve<MemberAccountPort>('member-account', market) : undefined),
+    provider: () => registry.bindingFor('member-account', market)?.provider ?? '',
+    identity: s.identity,
+    notify: new NotifyService(registry.resolve<NotifyPort>('notify', market), new PostgresPreferenceStore(db), clock),
+    clock,
+  });
   // The only sink today is the outbound-events service (T-0803); it ignores messages that are not institution events and
   // sends the rest through the events port (the simulator in tests), so the drain is harmless where no endpoint exists.
   const outbox = new OutboxPublisher(db, s.outbound);
@@ -218,6 +230,7 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     { name: 'card-release-holds', scope: 'club', everyMs: CARD_HOLD_RELEASE_CYCLE_MS, run: () => cardHolds.run() },
     { name: 'directory-drift', scope: 'market', everyMs: DRIFT_CYCLE_MS, run: () => drift.run() },
     { name: 'sso-marker-purge', scope: 'club', everyMs: SSO_PURGE_CYCLE_MS, run: () => ssoPurge.run() },
+    { name: 'per-diem-notices', scope: 'market', everyMs: PER_DIEM_NOTICES_CYCLE_MS, run: () => perDiemNotices.run() },
     { name: 'esim-usage', scope: 'market', everyMs: ESIM_USAGE_CYCLE_MS, run: () => esim.poll(clock()) },
     daily({ name: 'balance-proof', scope: 'club', at: NIGHTLY['balance-proof'], run: (now) => proof.run(now) }, runs, clock),
     daily(
