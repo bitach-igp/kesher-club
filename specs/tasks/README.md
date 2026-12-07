@@ -387,7 +387,7 @@
 | [T-0743](T-0743.md) | WAL | End-to-end self top-up against the Crowded fake: hosted load, payment event, credit, ACH hold and release, returns | REQ-WAL-002, REQ-WAL-003 | later · option 2: re-scope, last of the chain · RESCOPED by ADR-019 |
 | [T-0744](T-0744.md) | INS | Make the roster-import console test robust under CI load (5000ms timeout on one case) | REQ-INS-001 | later (built, merged) |
 | [T-0745](T-0745.md) | WAL | An ACH load reads `succeeded` once its hold date has passed, so the credit and the release sweep can finish it (fix to T-0741) | REQ-WAL-003 | fix (built, PR open) · RETIRE UNLESS fund holding is required (ADR-019, UNCONFIRMED) |
-| [T-0746](T-0746.md) | WAL | Runbook for the `load_credit_refused` case and the stuck-submitted load alert | REQ-WAL-002, REQ-WAL-003 | later · RESCOPED by ADR-019 |
+| [T-0746](T-0746.md) | WAL | Runbook for the `load_credit_refused` case and the stuck-submitted load alert | REQ-WAL-002, REQ-WAL-003 | later · BUILT 2026-12-07 (RUN-12, open questions in it) · RESCOPED by ADR-019 |
 | [T-0747](T-0747.md) | SETUP | Rename scope: the product name Zuz becomes Zuz (Züz), customer-facing copy and docs first; identifiers are a separate owner decision (scoping card, not build-ready) | — | later |
 | [T-0748](T-0748.md) | INS | An `updateContact` verb (Crowded contact PATCH) on the member-accounts adapter and FundingAccountPort so a rejected member can re-apply (scoping card, not build-ready) | REQ-INS-022 | later · option 2: re-scope (owner), scoping |
 | [T-0749](T-0749.md) | SETUP | Research Crowded's API fields and the direct-debit authorization for the platform's own fees (research, scoping card, not build-ready) | — | later · RESCOPED by ADR-019 |
