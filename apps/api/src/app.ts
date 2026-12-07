@@ -93,6 +93,7 @@ import { TransactionService, transactionHandlers } from './wallet/transactions.t
 import { EntitlementService } from './billing/entitlements.ts';
 import { MembershipService, type Membership } from './billing/memberships.ts';
 import { capabilitiesHandler, type FeatureFlags } from './billing/capabilities.ts';
+import { BILLING_WEBHOOK_PROVIDER, billingWebhookVerifier, leaveForBillingJob } from './billing/billing-events.ts';
 import { statusHandler } from './status/handler.ts';
 import { TransferService } from './transfers/service.ts';
 import { AutoReloadService } from './wallet/auto-reload.ts';
@@ -394,6 +395,10 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
+  // Stripe billing webhooks (T-0794): on a real billing binding only; the verifier answers 404 while billing.stripe is off. Stored, never
+  // applied here: the worker's billing-events job (T-0795) feeds DunningService from the stored rows.
+  const billingMode = o.registry.bindingFor('billing', o.market)?.mode;
+  if (billingMode && billingMode !== 'sim') webhooks.bind(BILLING_WEBHOOK_PROVIDER, { verifier: billingWebhookVerifier(billingPort, flags), process: leaveForBillingJob });
   return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
