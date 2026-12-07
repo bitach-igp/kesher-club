@@ -586,3 +586,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
 | [T-1182](T-1182.md) | OPS | Create the zuz-autopilot GitHub App through the manifest flow (desktop handoff) | — | later (built, PR pending) |
 | [T-1187](T-1187.md) | PAY | DEFERRED, scope marker only: receive direction, full home choice, wallet, card, eSIM and insurance surfaces | REQ-PAY-011 | later · DEFERRED (no build) |
+| [T-1192](T-1192.md) | INS | Bind the Crowded per-diem and card adapters in sandbox mode by config; live is config only | REQ-INS-028, REQ-INS-022, REQ-WAL-002 | later · SCOPED, build-ready after T-1161, T-1169 and T-1191 |
