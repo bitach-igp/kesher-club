@@ -14,15 +14,12 @@ import { openCase } from '../ops/cases.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import { CLEARING_JOURNAL_KIND, endKey, lateKey } from './settlement.ts';
 
+// `isDisputePayload` lives in settlement.ts beside `isClearingPayload`, so the dispatcher needs no import from here.
+
 export const DISPUTE_PROVIDER = 'card-issuing';
 export const DISPUTE_ENTITY = 'card_dispute';
 export const DISPUTE_CASE_KIND = 'card_dispute';
 export const DISPUTE_EVENTS = ['dispute.opened', 'dispute.won', 'dispute.lost'] as const;
-
-export const isDisputePayload = (payload: unknown): boolean => {
-  const t = (payload as { type?: unknown } | undefined)?.type;
-  return typeof t === 'string' && t.startsWith('dispute.');
-};
 
 export function parseDisputeEvent(payload: unknown): CardDisputeEvent {
   const p = payload as { eventId?: unknown; type?: unknown; disputeId?: unknown; authId?: unknown; amount?: unknown } | undefined;
@@ -77,20 +74,32 @@ export class CardDisputeService {
         if (again) return { caseId: again, changed: false };
         throw new DomainError('IDEMPOTENCY_CONFLICT', `Dispute ${d.disputeId} has a case but no link`);
       }
-      await linkRef(tx, { entityType: DISPUTE_ENTITY, entityId: id, provider: DISPUTE_PROVIDER, externalId: d.disputeId });
+      // The case id is new, so a link that is not written means the vendor id already points elsewhere: roll back, leave the event unprocessed.
+      if (!(await linkRef(tx, { entityType: DISPUTE_ENTITY, entityId: id, provider: DISPUTE_PROVIDER, externalId: d.disputeId }))) {
+        throw new DomainError('IDEMPOTENCY_CONFLICT', `External id ${d.disputeId} is already linked to another entity`);
+      }
       return { caseId: id, changed: true };
     });
   }
 
-  /** Records the outcome on the case for finance to read; the case stays open for their decision. */
+  /**
+   * Records the outcome on the case for finance to read; the case stays open for their decision. The first outcome is
+   * immutable; every outcome event is appended once (by event id) to `outcomeHistory`, and a later outcome that
+   * differs from the first sets `outcomeConflict` (a network can reverse a decision). Nothing here throws on that.
+   */
   private async settle(d: CardDisputeEvent, now: Date): Promise<{ caseId: string; changed: boolean }> {
     const caseId = await entityOf(this.db, DISPUTE_ENTITY, DISPUTE_PROVIDER, d.disputeId);
-    // Thrown, so the webhook router retries the delivery until the opening event has been applied.
+    // Thrown, so the event stays unprocessed and the replay tool retries it once the opening event has been applied.
     if (!caseId) throw new DomainError('NOT_FOUND', `No case for dispute ${d.disputeId}`);
+    const row = await this.db.query<{ auth_id: string | null }>(`select payload->>'authId' as auth_id from ops.case where id = $1`, [caseId]);
+    if (row.rows[0]?.auth_id !== d.authId) throw new DomainError('VALIDATION_FAILED', `Dispute ${d.disputeId} event names a different authorisation than its case`);
     const outcome = d.type === 'dispute.won' ? 'won' : 'lost';
     const r = await this.db.query(
-      `update ops.case set payload = payload || jsonb_build_object('outcome', $2::text, 'outcomeEventId', $3::text, 'outcomeAt', $4::text)
-        where id = $1 and (payload->>'outcomeEventId') is distinct from $3`,
+      `update ops.case set payload = payload
+          || case when payload->>'outcome' is null then jsonb_build_object('outcome', $2::text, 'outcomeEventId', $3::text, 'outcomeAt', $4::text) else '{}'::jsonb end
+          || jsonb_build_object('outcomeHistory', coalesce(payload->'outcomeHistory', '[]'::jsonb) || jsonb_build_array(jsonb_build_object('outcome', $2::text, 'eventId', $3::text, 'at', $4::text)))
+          || case when payload->>'outcome' is not null and payload->>'outcome' <> $2::text then jsonb_build_object('outcomeConflict', true) else '{}'::jsonb end
+        where id = $1 and not (coalesce(payload->'outcomeHistory', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('eventId', $3::text)))`,
       [caseId, outcome, d.eventId, now.toISOString()],
     );
     return { caseId, changed: r.rowCount > 0 };

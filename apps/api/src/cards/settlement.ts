@@ -20,7 +20,6 @@ import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import { holdKey } from './jit.ts';
-import { isDisputePayload } from './disputes.ts';
 
 export const CLEARING_EVENT = 'authorization.cleared';
 /** An authorisation with no clearing this long after it was held is released (ADR-014 decision 9). */
@@ -37,6 +36,11 @@ export interface ClearingEvent {
 }
 
 export const isClearingPayload = (payload: unknown): boolean => (payload as { type?: unknown } | undefined)?.type === CLEARING_EVENT;
+
+export const isDisputePayload = (payload: unknown): boolean => {
+  const t = (payload as { type?: unknown } | undefined)?.type;
+  return typeof t === 'string' && t.startsWith('dispute.');
+};
 
 export function parseClearingEvent(payload: unknown): ClearingEvent {
   const p = payload as { eventId?: unknown; type?: unknown; authId?: unknown; amount?: unknown } | undefined;

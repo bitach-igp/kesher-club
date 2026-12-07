@@ -113,6 +113,47 @@ describe('card disputes (TST-CRD-008)', () => {
     expect(await balance()).toBe(before.balance);
   });
 
+  it('the first outcome is immutable: lost then won keeps lost, records both and flags the conflict', async () => {
+    const authId = await purchase(700n);
+    await hook(sim.dispute('opened', { disputeId: 'dp_rev', authId, amount: ils(700n) }));
+    await hook(sim.dispute('lost', { disputeId: 'dp_rev', authId, amount: ils(700n) }));
+    await hook(sim.dispute('won', { disputeId: 'dp_rev', authId, amount: ils(700n) }));
+    const c = (await cases()).find((x) => x.payload['authId'] === authId)!;
+    expect(c.payload).toMatchObject({ outcome: 'lost', outcomeEventId: 'dsp_dp_rev_lost', outcomeConflict: true });
+    expect(c.payload['outcomeHistory']).toMatchObject([{ outcome: 'lost', eventId: 'dsp_dp_rev_lost' }, { outcome: 'won', eventId: 'dsp_dp_rev_won' }]);
+  });
+
+  it('the same outcome under a new event id adds one history entry per event id and no conflict; a replay changes nothing', async () => {
+    const authId = await purchase(650n);
+    await hook(sim.dispute('opened', { disputeId: 'dp_same', authId, amount: ils(650n) }));
+    const lost = sim.dispute('lost', { disputeId: 'dp_same', authId, amount: ils(650n) });
+    await hook(lost);
+    await hook(sim.dispute('lost', { disputeId: 'dp_same', authId, amount: ils(650n), eventId: 'dsp_dp_same_lost_2' }));
+    const after = (await cases()).find((x) => x.payload['authId'] === authId)!;
+    expect(after.payload['outcomeHistory']).toHaveLength(2);
+    expect(after.payload['outcomeConflict']).toBeUndefined();
+    expect(await hook(lost)).toMatchObject({ body: { duplicate: true } });
+    expect((await cases()).find((x) => x.payload['authId'] === authId)).toEqual(after);
+  });
+
+  it('an outcome naming another authorisation than the case is refused and stays unprocessed', async () => {
+    const authId = await purchase(310n);
+    await hook(sim.dispute('opened', { disputeId: 'dp_mismatch', authId, amount: ils(310n) }));
+    await hook(sim.dispute('won', { disputeId: 'dp_mismatch', authId: 'auth_other', amount: ils(310n) }));
+    const ev = await db.query<{ processed_at: unknown; error: string | null }>(`select processed_at, error from ops.inbound_event where provider = 'card-issuing' and event_id = 'dsp_dp_mismatch_won'`);
+    expect(ev.rows[0]).toMatchObject({ processed_at: null, error: expect.stringContaining('different authorisation') });
+    expect((await cases()).find((x) => x.payload['authId'] === authId)!.payload['outcome']).toBeUndefined();
+  });
+
+  it('a vendor id already linked to another entity rolls the open back and leaves the event unprocessed', async () => {
+    await db.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ('other_thing', $1, 'card-issuing', 'dp_clash')`, [uuidv7(NOW)]);
+    const before = (await cases()).length;
+    await hook(sim.dispute('opened', { disputeId: 'dp_clash', authId: 'auth_clash', amount: ils(100n) }));
+    const ev = await db.query<{ processed_at: unknown; error: string | null }>(`select processed_at, error from ops.inbound_event where provider = 'card-issuing' and event_id = 'dsp_dp_clash_opened'`);
+    expect(ev.rows[0]).toMatchObject({ processed_at: null, error: expect.stringContaining('already linked') });
+    expect((await cases()).length).toBe(before);
+  });
+
   it('opened with no clearing journal found: journalId is null, with the reason', async () => {
     const authId = 'auth_never_cleared';
     await hook(sim.dispute('opened', { disputeId: 'dp_nojournal', authId, amount: ils(400n) }));
