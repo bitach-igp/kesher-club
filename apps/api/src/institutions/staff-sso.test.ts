@@ -241,6 +241,22 @@ describe('staff SSO sign-in (TST-AUTH-008, T-0792)', () => {
   });
 });
 
+describe('device id hygiene (T-1129)', () => {
+  it('a deviceId with NUL or another control character answers 422 at sign-in and link start, and nothing is written', async () => {
+    await staffer('hana', OHR, 'staff');
+    const p = pair();
+    const before = await allMarkers();
+    for (const deviceId of ['web\u0000x', 'web\nx', 'web\u007Fx', '\u001F']) {
+      const r = await post(`/institutions/${OHR}/sso/start`, { deviceId, challenge: p.challenge });
+      expect(r.status, deviceId).toBe(422);
+      const l = await post(`/institutions/${OHR}/sso/link/start`, { deviceId, challenge: p.challenge }, as('hana'));
+      expect(l.status, deviceId).toBe(422);
+    }
+    expect(await allMarkers()).toBe(before);
+    expect((await startIn(OHR)).status).toBe(200);
+  });
+});
+
 describe('state rules', () => {
   it('the cookie binds the state: no cookie, a wrong cookie or another flow\'s cookie is refused WITHOUT burning the state; the right one still works', async () => {
     await staffer('hal', OHR, 'staff', 'idp-hal');
