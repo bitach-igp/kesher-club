@@ -152,3 +152,24 @@ describe('createApp mounts /hooks/simulator from the billing binding\'s mode (T-
     expect((await simHook(await build(host.registry, 'IL', db), `evt-mkt-${++n}`)).status).toBe(404);
   });
 });
+
+// T-1192 (REQ-INS-028): binding the per-diem and card adapters adds two capabilities and moves nothing the composition root reads.
+describe('createApp with the member-account and member-card bindings (T-1192, TST-INS-028)', () => {
+  const memberRegistry = (binding: 'sandbox' | 'live'): ProviderRegistry => {
+    const config = { PROVIDER_INSTITUTION_BANKING: 'sim', PROVIDER_MEMBER_ACCOUNT: 'crowded', CROWDED_BASE_URL: 'https://crowded.test/api/v1', CROWDED_API_TOKEN: new Secret('member-token-do-not-print'), CROWDED_MEMBER_HMAC_KEY: new Secret('member-hmac-key-do-not-print-0123456789'), CROWDED_BINDING: binding } as unknown as Parameters<typeof overridesFromConfig>[0];
+    return createRegistry('sandbox', systemClock(), overridesFromConfig(config, db, () => undefined)).registry;
+  };
+
+  it('the sub-account ref provider and the simulator hook route are what they were, in sandbox and in live, in both markets', async () => {
+    for (const binding of ['sandbox', 'live'] as const) {
+      for (const market of MARKETS) {
+        const registry = memberRegistry(binding);
+        for (const capability of ['member-account', 'member-card']) expect(registry.bindingFor(capability, market), `${binding} ${capability}`).toMatchObject({ provider: 'crowded', mode: binding });
+        const spy = recording(db);
+        await probe(await build(registry, market, spy.db));
+        expect(spy.lookups[0]?.[1], `${binding} ${market}`).toBe('simulator');
+        expect((await simHook(await build(registry, market, db), `evt-member-${++n}`)).status, `${binding} ${market}`).toBe(200);
+      }
+    }
+  });
+});
