@@ -34,6 +34,7 @@ import {
   StripeBillingAdapter,
   StripeFundingAdapter,
   TwilioNotifyAdapter,
+  WebAuthnPasskeyAdapter,
   verifyStripeSignature,
   type EumSmsClientLike,
   type ExpoPushOptions,
@@ -44,6 +45,7 @@ import {
 import { guarded, type Metrics, type Secret } from '@zuz/domain';
 import {
   type AdvanceableClock,
+  type AuthPort,
   type BillingPort,
   type Channel,
   type Clock,
@@ -57,12 +59,14 @@ import {
   type OrgIdPPort,
   type Market,
   type ProviderRegistry,
+  CompositeAuthPort,
   isFundingAccountPort,
   isMemberSubAccountPort,
   isMirrorPort,
   PORTS,
 } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
+import { authPasskeyConfig } from './config.ts';
 import type { SqlClient } from './db.ts';
 import { PostgresVendorKeyLedger } from './institutions/crowded-keys.ts';
 import { CROWDED_PROVIDER } from './webhooks/crowded.ts';
@@ -248,6 +252,22 @@ export interface ExpoPushOverride {
   fetch?: typeof globalThis.fetch;
 }
 
+/**
+ * The passkey leg of the `auth` port (T-1213): the WebAuthn adapter. `rpId` and `origins` are what `authPasskeyConfig` parsed, public
+ * values; the adapter checks them again at boot and refuses a bad one. The OTP leg stays the simulator, the only OTP leg that exists.
+ */
+export interface AuthPasskeyOverride {
+  provider: 'webauthn';
+  rpId: string;
+  origins: readonly string[];
+}
+
+/** The provider name of the composed `auth` binding: the simulated OTP leg plus the WebAuthn passkey leg (T-1213). */
+export const AUTH_COMPOSITE_PROVIDER = 'sim+webauthn';
+
+/** The relying-party name the passkey prompt shows; the same as the simulator's. */
+const AUTH_RP_NAME = 'Zuz';
+
 export interface RegistryOverrides {
   /** The process's `APP_ENV` (`overridesFromConfig` copies it). In `prod`, `createRegistry` refuses a retired binding (T-1149). */
   appEnv?: string;
@@ -261,6 +281,7 @@ export interface RegistryOverrides {
   insurance?: CoverGeniusInsuranceOverride;
   orgIdp?: WorkOsOrgIdpOverride;
   federatedIdp?: OidcFederatedIdpOverride;
+  authPasskey?: AuthPasskeyOverride;
 }
 
 /** The provider each overridable port runs on, for the start-up log. Never a credential. */
@@ -277,6 +298,8 @@ export type ProviderSummary = {
   'notify-sms': 'sim' | 'twilio' | 'eum-sms';
   'notify-email': 'sim' | 'postmark' | 'ses';
   'notify-push': 'sim' | 'expo';
+  /** Present (as `webauthn`) only when the passkey leg of `auth` is the WebAuthn adapter (T-1213); absent while it is the simulator. */
+  'auth-passkey'?: 'webauthn';
 };
 
 const requireHttps = (what: string, url: string): string => {
@@ -573,6 +596,17 @@ export function createRegistry(
     providers['notify-push'] = 'expo';
   }
   if (Object.keys(routes).length > 0) bindBoth('notify', 'notify-router', new NotifyChannelRouter(routes, simulators.simulators.notify));
+  const authPasskey = overrides.authPasskey;
+  if (authPasskey) {
+    const adapter = new WebAuthnPasskeyAdapter({ rpId: authPasskey.rpId, rpName: AUTH_RP_NAME, origins: authPasskey.origins, clock });
+    const composite: AuthPort = new CompositeAuthPort({ otp: simulators.simulators.auth, passkey: adapter });
+    simulators.registry.register('auth', AUTH_COMPOSITE_PROVIDER, () => composite);
+    // Mode `sim`, never `sandbox` and never through `bindBoth` (which writes `sandbox`): the OTP leg is still the simulator, whose one fixed
+    // code is accepted for every phone number, so production must keep refusing to boot on this port (T-1176, `assertAuthNotSimulated`).
+    // The mode is read from the whole port, not from the passkey leg: a real passkey leg does not make the port real.
+    for (const market of ['US', 'IL'] as const) simulators.registry.bind({ capability: 'auth', market, provider: AUTH_COMPOSITE_PROVIDER, mode: 'sim' });
+    providers['auth-passkey'] = 'webauthn';
+  }
   // T-1149: before metering wraps what resolve returns, so the check sees the bound objects themselves.
   assertNoRetiredBindings(overrides.appEnv, simulators.registry);
   if (metrics) meterResolve(simulators.registry, metrics);
@@ -669,6 +703,10 @@ export interface ProviderConfig {
   EUM_CONFIGURATION_SET?: string | undefined;
   EUM_SMS_TEMPLATES?: Record<string, Record<'en' | 'he', string>> | undefined;
   PROVIDER_NOTIFY_PUSH?: 'sim' | 'expo' | undefined;
+  /** T-1212, T-1213: the passkey leg of `auth`; `webauthn` needs AUTH_RP_ID and AUTH_ORIGINS (the config has refused it without them). */
+  PROVIDER_AUTH_PASSKEY?: 'sim' | 'webauthn' | undefined;
+  AUTH_RP_ID?: string | undefined;
+  AUTH_ORIGINS?: string | undefined;
   EXPO_ACCESS_TOKEN?: Secret | undefined;
   EXPO_TEMPLATES?: ExpoPushOptions['templates'] | undefined;
   APPLE_CLIENT_ID?: Secret | undefined;
@@ -777,11 +815,16 @@ function marketplaceOverrides(config: ProviderConfig, fetch?: typeof globalThis.
  */
 export function overridesFromConfig(config: ProviderConfig, db: SqlClient, warn?: (message: string) => void, fetch?: typeof globalThis.fetch): RegistryOverrides {
   // `fetch` is the transport for the marketplace and identity adapters (T-0042); tests inject a fake vendor, a process passes none.
-  const marketplace = marketplaceOverrides(config, fetch);
+  const passkey = authPasskeyConfig(config);
+  const marketplace: RegistryOverrides = {
+    ...marketplaceOverrides(config, fetch),
+    ...(passkey ? { authPasskey: { provider: 'webauthn', rpId: passkey.rpId, origins: passkey.origins } } : {}),
+  };
   const institutionBanking = crowdedOverride(config, db, warn);
   const memberAccount = memberOverride(config, db, institutionBanking !== undefined ? undefined : warn, fetch);
   const appEnv = config.APP_ENV ? { appEnv: config.APP_ENV } : {};
   const member = memberAccount ? { memberAccount } : {};
+
   if (!institutionBanking) {
     // T-0771 slice 2: the warning reads whether a Crowded binding was declared, not the provider's name. A live setting for a
     // vendor that is not bound binds nothing; say so rather than accept it silently. Binding the per-diem adapters is a declaration too (T-1192).
