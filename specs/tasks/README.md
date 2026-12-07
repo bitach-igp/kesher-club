@@ -583,5 +583,6 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1179](T-1179.md) | INFRA | Phase 1 builds only the IL market: a `markets` variable (default `["il"]`) in the prod and staging env roots | — | later (built, PR pending) |
 | [T-1180](T-1180.md) | ADMIN | Make `ADMIN_API_URL_US` optional so an IL-only phase 1 does not need a US API | — | later (PR open) |
 | [T-1181](T-1181.md) | OPS | Repo rename to zuzime and model routing for the autopilot (subagent definitions) | — | later (built, PR pending) |
+| [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
 | [T-1182](T-1182.md) | OPS | Create the zuz-autopilot GitHub App through the manifest flow (desktop handoff) | — | later (built, PR pending) |
 | [T-1192](T-1192.md) | INS | Bind the Crowded per-diem and card adapters in sandbox mode by config; live is config only | REQ-INS-028, REQ-INS-022, REQ-WAL-002 | later · SCOPED, build-ready after T-1161, T-1169 and T-1191 |
