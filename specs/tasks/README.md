@@ -64,7 +64,7 @@
 | [T-0063](T-0063.md) | SETUP | A JIT process: SERVICE_ROLE=jit serves only the card authorisation route and the status | — | 16 deploy |
 | [T-0064](T-0064.md) | SETUP | club_jit can run the card authorisation: the grants it needs and a real-Postgres decision test | — | 16 deploy |
 | [T-0065](T-0065.md) | BIL | Legal documents: draft and publish through the two-person flow | — | 16 deploy |
-| [T-0066](T-0066.md) | BIL | A member who has not accepted the current terms is stopped at money routes (behind a flag) | — | 16 deploy |
+| [T-0066](T-0066.md) | BIL | A member who has not accepted the current terms is stopped at money routes (behind a flag) | — | 16 deploy · built (branch `claude/t-0066-consent-gate`, PR pending) |
 | [T-0067](T-0067.md) | BIL | legal.consent.ip is nullable: a consent no longer records an address it does not collect | — | 16 deploy |
 | [T-0068](T-0068.md) | SETUP | The console's large requests pass the WAF: a roster import is not blocked at 8 KB | — | 16 deploy |
 | [T-0069](T-0069.md) | SETUP | The console-to-API hop does not record the NAT gateway as the client address | — | 16 deploy |
