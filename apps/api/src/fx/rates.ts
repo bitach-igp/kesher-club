@@ -37,6 +37,8 @@ export interface ClubRate {
   proposedBy: string;
   reason?: string;
   approvalId?: string;
+  /** The provider that fed a port rate (T-1198); absent on a manual rate and on a row written before the column. */
+  provider?: string;
   createdAt: string;
 }
 
@@ -62,6 +64,7 @@ interface Row {
   approval_id: string | null;
   proposed_by: string;
   reason: string | null;
+  provider?: string | null;
   created_at: string | Date;
 }
 
@@ -77,6 +80,7 @@ const toRate = (r: Row): ClubRate => ({
   proposedBy: r.proposed_by,
   ...(r.reason ? { reason: r.reason } : {}),
   ...(r.approval_id ? { approvalId: r.approval_id } : {}),
+  ...(r.provider ? { provider: r.provider } : {}),
   createdAt: iso(r.created_at),
 });
 
@@ -155,12 +159,12 @@ export class RateService {
 
   /**
    * The worker's path: publish the port's mid as the active rate for the next 15 minutes, superseding
-   * the previous rate. An active manual rate wins while it stands (it holds for at most 24 hours; once it
+   * the previous rate, recording the provider that priced the mid when the caller names it (T-1198; a manual rate records none). An active manual rate wins while it stands (it holds for at most 24 hours; once it
    * has lapsed the feed takes over). A mid that moves more than MAX_RATE_MOVE_BPS from the active rate is
    * REFUSED: the old rate stays (and runs out on its own, which refuses quotes: the safe failure), a case
    * is opened for ops, and the refusal is thrown so the worker reports it.
    */
-  async publishFromPort(pair: RatePair, midScaled: bigint, now: Date): Promise<ClubRate | undefined> {
+  async publishFromPort(pair: RatePair, midScaled: bigint, now: Date, provider?: string): Promise<ClubRate | undefined> {
     if (midScaled <= 0n) throw new DomainError('VALIDATION_FAILED', 'rate must be positive');
     const out = await this.db.transaction(async (tx) => {
       const active = await tx.query<Row>(`select * from ops.fx_rate where pair = $1 and status = 'active' for update`, [pair]);
@@ -175,7 +179,7 @@ export class RateService {
         // One active row per pair is a partial unique index: the old one steps down before the new one steps up.
         await tx.query(`update ops.fx_rate set status = 'superseded', superseded_at = $2 where id = $1`, [cur.id, now]);
       }
-      const row = await this.insert(tx, { pair, midScaled, source: 'port', status: 'active', validFrom: now, validUntil: new Date(now.getTime() + PORT_RATE_TTL_MS), proposedBy: 'worker' }, now);
+      const row = await this.insert(tx, { pair, midScaled, source: 'port', status: 'active', validFrom: now, validUntil: new Date(now.getTime() + PORT_RATE_TTL_MS), proposedBy: 'worker', ...(provider ? { provider } : {}) }, now);
       await tx.query(`update ops.fx_rate set activated_at = $2 where id = $1`, [row.id, now]);
       return { kind: 'published' as const, row };
     });
@@ -249,12 +253,12 @@ export class RateService {
     });
   }
 
-  private async insert(tx: SqlClient, input: { pair: RatePair; midScaled: bigint; source: RateSource; status: RateStatus; validFrom?: Date; validUntil?: Date; proposedBy: string; reason?: string }, now: Date): Promise<ClubRate> {
+  private async insert(tx: SqlClient, input: { pair: RatePair; midScaled: bigint; source: RateSource; status: RateStatus; validFrom?: Date; validUntil?: Date; proposedBy: string; reason?: string; provider?: string }, now: Date): Promise<ClubRate> {
     const next = await tx.query<{ v: number }>('select coalesce(max(version), 0) + 1 as v from ops.fx_rate where pair = $1', [input.pair]);
     const id = uuidv7(now);
     await tx.query(
-      `insert into ops.fx_rate (id, pair, version, mid_scaled, source, status, valid_from, valid_until, proposed_by, reason, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [id, input.pair, next.rows[0]!.v, input.midScaled.toString(), input.source, input.status, input.validFrom ?? null, input.validUntil ?? null, input.proposedBy, input.reason ?? null, now],
+      `insert into ops.fx_rate (id, pair, version, mid_scaled, source, status, valid_from, valid_until, proposed_by, reason, provider, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [id, input.pair, next.rows[0]!.v, input.midScaled.toString(), input.source, input.status, input.validFrom ?? null, input.validUntil ?? null, input.proposedBy, input.reason ?? null, input.provider ?? null, now],
     );
     return {
       id,
@@ -267,6 +271,7 @@ export class RateService {
       ...(input.validUntil ? { validUntil: input.validUntil.toISOString() } : {}),
       proposedBy: input.proposedBy,
       ...(input.reason ? { reason: input.reason } : {}),
+      ...(input.provider ? { provider: input.provider } : {}),
       createdAt: now.toISOString(),
     };
   }
