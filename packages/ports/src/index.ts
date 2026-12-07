@@ -35,6 +35,8 @@ export * from './payout.ts';
 export * from './payout.simulator.ts';
 export * from './esim.ts';
 export * from './esim.simulator.ts';
+export * from './document-store.ts';
+export * from './document-store.simulator.ts';
 export * from './insurance.ts';
 export * from './insurance.simulator.ts';
 export * from './concierge.ts';
