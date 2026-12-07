@@ -9,13 +9,28 @@ CodePipeline has no resource policy, so everything around it that can carry one 
 
 | Resource | Who may | Everyone else |
 |---|---|---|
-| Artifact bucket `zuz-prod-pipeline-artifacts-<account id>` | the pipeline service role and the two build roles (`zuz-prod-pipeline`, `-verify`, `-deploy`) may write and delete objects | denied `s3:PutObject`, `s3:DeleteObject*`, `s3:PutBucketPolicy`; non-TLS requests denied to all |
-| Its KMS key `alias/zuz-prod-pipeline-artifacts` (rotating) | the same three roles may `kms:Decrypt` and `kms:GenerateDataKey`; the account root administers it | no cryptographic use, administrators included |
-| Secret `zuz/prod/pipeline/github-read-token` | the verify build role may read it; `secret_admin_principal_arns` may put it | denied `GetSecretValue` / `PutSecretValue` |
+| Artifact bucket `zuz-prod-pipeline-artifacts-<account id>` | the pipeline service role and the two build roles (`zuz-prod-pipeline`, `-verify`, `-deploy`) may write and delete objects | denied `s3:PutObject`, `s3:DeleteObject*`, `s3:PutBucketPolicy`, `s3:DeleteBucketPolicy`, `s3:PutBucketVersioning`, `s3:PutLifecycleConfiguration`; non-TLS requests denied to all |
+| Its KMS key `alias/zuz-prod-pipeline-artifacts` (rotating) | the same three roles may `kms:Decrypt` and `kms:GenerateDataKey`; the account root administers it with actions listed one by one (no wildcard, no `kms:CreateGrant`, nothing cryptographic) | no statement grants anyone else cryptographic use; see "What this does not stop" |
+| Secret `zuz/prod/pipeline/github-read-token` | the verify build role may read it; `secret_admin_principal_arns` may put it | denied `GetSecretValue`; denied `PutSecretValue` and `UpdateSecret` (which can set a value too) |
 | Parameters `/zuz/prod/pipeline/terraform-vars` (String), `/zuz/prod/pipeline/pager-endpoint` (SecureString) | the deploy build role reads them (T-0084) | the owner puts the values; Terraform writes only a placeholder and ignores the value afterwards |
 | Approve action `<pipeline>/Approve/Approve` | the approver group or permission set (`approvers` output) | nobody else holds `codepipeline:PutApprovalResult` (T-0084, T-0085) |
 
-The roles are matched by `aws:PrincipalArn` on ARNs composed from their names, so this root applies before T-0084 creates them.
+The roles are matched by `aws:PrincipalArn` on ARNs composed from their names, so this root applies before T-0084 creates them. The
+composed ARNs are `arn:<partition>:iam::<account>:role/<name>`, with no path: T-0084 must create the roles with the default path `/`, or
+the bucket, key and secret would admit none of them.
+
+### What this does not stop
+
+These policies are not a wall against an account administrator; they narrow who can act, and T-0085's guard and T-0083's audit cover
+the rest:
+
+- **Key policy.** `kms:PutKeyPolicy` stays with the account root, because a key must stay recoverable. So an administrator with IAM
+  rights to it can rewrite the key policy and then grant itself `Decrypt`. T-0085's guard denies `kms:PutKeyPolicy`,
+  `ScheduleKeyDeletion` and `DisableKey` on this key to the principals it is attached to; T-0083's audit lists who could still do it.
+- **Secret resource policy.** `secretsmanager:PutResourcePolicy` and `DeleteResourcePolicy` are not denied here (denying them to all but
+  a list would let a wrong list lock the policy for good); an administrator could loosen the policy and then read or set the token.
+  T-0085's guard denies them, with `PutSecretValue` and `DeleteSecret`, to the principals it is attached to.
+- **Bucket.** S3 always lets the account's root user put or delete a bucket policy, whatever the policy says.
 
 ## Apply
 
@@ -35,8 +50,10 @@ Set exactly one of `approver_iam_group_name` and `approver_permission_set_name`;
 administrator, `secret_admin_principal_arns` takes the role's ARN with its path, for example
 `arn:aws:iam::<account id>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_AdministratorAccess_*` (a pattern is allowed).
 
-Changing the bucket policy later: `s3:PutBucketPolicy` is denied to every principal but the pipeline roles, administrators included. To
-re-apply a changed bucket policy, delete the current one first (`aws s3api delete-bucket-policy --bucket <bucket>`), then apply.
+Changing the bucket later: `s3:PutBucketPolicy`, `DeleteBucketPolicy`, `PutBucketVersioning` and `PutLifecycleConfiguration` are denied
+to every principal but the pipeline roles, administrators included, so an apply that changes any of them fails with AccessDenied. To
+change one, sign in as the account's root user (S3 always lets it put or delete a bucket policy), delete the bucket policy
+(`aws s3api delete-bucket-policy --bucket <bucket>`), then apply as the administrator: the apply puts the policy back last.
 
 ## Owner actions
 

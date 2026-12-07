@@ -33,21 +33,30 @@ locals {
 # --- Artifact store key ---------------------------------------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "key" {
-  # The account root administers the key (a key with no administrator is unrecoverable) but holds no cryptographic action, so an
-  # IAM administrator cannot read or forge an artifact through it.
+  # The account root administers the key (a key with no administrator is unrecoverable). Its actions are listed one by one: no
+  # wildcard, no kms:CreateGrant and no cryptographic action, so this statement gives no IAM principal Decrypt or GenerateDataKey.
+  # kms:PutKeyPolicy stays with the root so the key stays recoverable, which means an administrator can still rewrite this policy:
+  # T-0085's guard denies that to the principals it is attached to and T-0083's audit lists who could.
   statement {
     sid = "AccountRootAdministration"
     actions = [
-      "kms:Create*",
-      "kms:Describe*",
-      "kms:Enable*",
-      "kms:List*",
-      "kms:Put*",
-      "kms:Update*",
-      "kms:Revoke*",
-      "kms:Disable*",
-      "kms:Get*",
-      "kms:Delete*",
+      "kms:DescribeKey",
+      "kms:GetKeyPolicy",
+      "kms:GetKeyRotationStatus",
+      "kms:ListGrants",
+      "kms:ListKeyPolicies",
+      "kms:ListKeyRotations",
+      "kms:ListResourceTags",
+      "kms:PutKeyPolicy",
+      "kms:EnableKey",
+      "kms:DisableKey",
+      "kms:EnableKeyRotation",
+      "kms:DisableKeyRotation",
+      "kms:UpdateKeyDescription",
+      "kms:CreateAlias",
+      "kms:UpdateAlias",
+      "kms:DeleteAlias",
+      "kms:RevokeGrant",
       "kms:TagResource",
       "kms:UntagResource",
       "kms:ScheduleKeyDeletion",
@@ -150,13 +159,20 @@ data "aws_iam_policy_document" "bucket" {
     }
   }
 
-  # Only the pipeline service role and the two build roles may write or delete an artifact or change this policy. An administrator
-  # changing this policy later deletes it first (DeleteBucketPolicy is not denied here; T-0085's guard denies it to the principals it
-  # is attached to) and re-applies; docs/setup/prod-pipeline.md says so.
+  # Only the pipeline service role and the two build roles may write or delete an artifact, or change this policy, the versioning
+  # that keeps every artifact version, or a lifecycle rule that could expire one. S3 always lets the account's root user put or
+  # delete a bucket policy, so that is how an administrator changes this policy later (docs/setup/prod-pipeline.md).
   statement {
-    sid       = "DenyWritesExceptPipelineRoles"
-    effect    = "Deny"
-    actions   = ["s3:PutObject", "s3:DeleteObject*", "s3:PutBucketPolicy"]
+    sid    = "DenyWritesExceptPipelineRoles"
+    effect = "Deny"
+    actions = [
+      "s3:PutObject",
+      "s3:DeleteObject*",
+      "s3:PutBucketPolicy",
+      "s3:DeleteBucketPolicy",
+      "s3:PutBucketVersioning",
+      "s3:PutLifecycleConfiguration",
+    ]
     resources = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]
     principals {
       type        = "*"
@@ -174,7 +190,13 @@ resource "aws_s3_bucket_policy" "artifacts" {
   bucket = aws_s3_bucket.artifacts.id
   policy = data.aws_iam_policy_document.bucket.json
 
-  depends_on = [aws_s3_bucket_public_access_block.artifacts]
+  # After everything the policy would deny an administrator, versioning in particular.
+  depends_on = [
+    aws_s3_bucket_public_access_block.artifacts,
+    aws_s3_bucket_versioning.artifacts,
+    aws_s3_bucket_server_side_encryption_configuration.artifacts,
+    aws_s3_bucket_ownership_controls.artifacts,
+  ]
 }
 
 # --- Deploy parameters ----------------------------------------------------------------------------------------------------------
@@ -217,6 +239,8 @@ resource "aws_secretsmanager_secret" "github_token" {
   tags                    = merge(var.tags, { Name = var.github_token_secret_name })
 }
 
+# PutResourcePolicy and DeleteResourcePolicy are not denied here (a wrong admin list would lock this policy for good); T-0085's guard
+# denies them to the principals it is attached to.
 data "aws_iam_policy_document" "github_token" {
   statement {
     sid       = "DenyReadExceptVerifyRole"
@@ -237,7 +261,7 @@ data "aws_iam_policy_document" "github_token" {
   statement {
     sid       = "DenyWriteExceptAdmins"
     effect    = "Deny"
-    actions   = ["secretsmanager:PutSecretValue"]
+    actions   = ["secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret"]
     resources = ["*"]
     principals {
       type        = "*"

@@ -53,6 +53,28 @@ mock_provider "aws" {
   }
 }
 
+# The mock provider renders no policy JSON, so the policy asserts below read each document's statement blocks. Each document gets a
+# distinct json here only so the wiring asserts (which document a resource carries) cannot pass on the wrong one.
+override_data {
+  target = data.aws_iam_policy_document.key
+  values = { json = "{\"Id\":\"key\"}" }
+}
+
+override_data {
+  target = data.aws_iam_policy_document.bucket
+  values = { json = "{\"Id\":\"bucket\"}" }
+}
+
+override_data {
+  target = data.aws_iam_policy_document.github_token
+  values = { json = "{\"Id\":\"github_token\"}" }
+}
+
+override_data {
+  target = data.aws_iam_policy_document.approver
+  values = { json = "{\"Id\":\"approver\"}" }
+}
+
 variables {
   secret_admin_principal_arns = ["arn:aws:iam::111111111111:role/owner-admin"]
   approver_iam_group_name     = "zuz-prod-approvers"
@@ -99,8 +121,8 @@ run "artifact_store_is_versioned_private_and_encrypted_with_its_own_rotating_key
   }
 
   assert {
-    condition     = aws_s3_bucket_policy.artifacts.bucket == aws_s3_bucket.artifacts.id
-    error_message = "the bucket policy is on the artifact bucket"
+    condition     = aws_s3_bucket_policy.artifacts.bucket == aws_s3_bucket.artifacts.id && aws_s3_bucket_policy.artifacts.policy == "{\"Id\":\"bucket\"}"
+    error_message = "the bucket document is the policy on the artifact bucket"
   }
 }
 
@@ -124,7 +146,9 @@ run "bucket_policy_denies_non_tls_and_writes_by_any_principal_but_the_pipeline_r
   assert {
     condition = length([for s in data.aws_iam_policy_document.bucket.statement : s if(
       s.sid == "DenyWritesExceptPipelineRoles" && s.effect == "Deny" &&
-      toset(s.actions) == toset(["s3:PutObject", "s3:DeleteObject*", "s3:PutBucketPolicy"]) &&
+      toset(s.actions) == toset([
+        "s3:PutObject", "s3:DeleteObject*", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning", "s3:PutLifecycleConfiguration",
+      ]) &&
       jsonencode(one(s.principals)) == jsonencode({ type = "*", identifiers = ["*"] }) &&
       one(s.condition).test == "ArnNotEquals" && one(s.condition).variable == "aws:PrincipalArn" &&
       toset(one(s.condition).values) == toset([
@@ -133,7 +157,7 @@ run "bucket_policy_denies_non_tls_and_writes_by_any_principal_but_the_pipeline_r
         "arn:aws:iam::111111111111:role/zuz-prod-pipeline-deploy",
       ])
     )]) == 1
-    error_message = "PutObject, DeleteObject* and PutBucketPolicy are denied to every principal whose aws:PrincipalArn is not one of the three pipeline roles"
+    error_message = "object writes and deletes, the bucket policy, versioning and lifecycle are denied to every principal whose aws:PrincipalArn is not one of the three pipeline roles"
   }
 
   assert {
@@ -155,16 +179,31 @@ run "key_keeps_root_administration_and_lets_only_the_pipeline_roles_use_it" {
     condition = length([for s in data.aws_iam_policy_document.key.statement : s if(
       s.sid == "AccountRootAdministration" &&
       jsonencode(one(s.principals)) == jsonencode({ type = "AWS", identifiers = ["arn:aws:iam::111111111111:root"] }) &&
-      contains(s.actions, "kms:Put*") && contains(s.actions, "kms:ScheduleKeyDeletion") && contains(s.actions, "kms:CancelKeyDeletion")
+      contains(s.actions, "kms:PutKeyPolicy") && contains(s.actions, "kms:ScheduleKeyDeletion") && contains(s.actions, "kms:CancelKeyDeletion")
     )]) == 1
     error_message = "the account root administers the key (a key with no administrator is unrecoverable)"
   }
 
   assert {
     condition = alltrue(flatten([for s in data.aws_iam_policy_document.key.statement : [
-      for a in s.actions : !contains(["kms:*", "kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKey*", "kms:ReEncrypt*"], a)
+      for a in s.actions : !strcontains(a, "*") && !contains([
+        "kms:CreateGrant", "kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:Sign", "kms:GenerateMac",
+      ], a)
+    ] if s.sid == "AccountRootAdministration"]))
+    error_message = "the root statement lists its actions one by one: no wildcard, no kms:CreateGrant, nothing cryptographic"
+  }
+
+  assert {
+    condition = alltrue(flatten([for s in data.aws_iam_policy_document.key.statement : [
+      for a in s.actions : !strcontains(a, "*") && !contains(["kms:CreateGrant", "kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"], a)
     ] if s.sid != "PipelineRolesUse"]))
-    error_message = "no statement but the pipeline roles' grants decryption or data keys (the root statement is administration only)"
+    error_message = "no statement but the pipeline roles' grants decryption, data keys or grants"
+  }
+
+  assert {
+    condition     = length(data.aws_iam_policy_document.key.statement) == 2
+    error_message = "root administration and the pipeline roles' use, nothing else"
   }
 
   assert {
@@ -183,7 +222,7 @@ run "key_keeps_root_administration_and_lets_only_the_pipeline_roles_use_it" {
   }
 
   assert {
-    condition     = aws_kms_key.artifacts.policy == data.aws_iam_policy_document.key.json
+    condition     = aws_kms_key.artifacts.policy == "{\"Id\":\"key\"}"
     error_message = "the key carries this policy"
   }
 }
@@ -259,7 +298,7 @@ run "token_secret_is_readable_only_by_the_verify_role_and_writable_only_by_the_a
   }
 
   assert {
-    condition     = aws_secretsmanager_secret_policy.github_token.secret_arn == aws_secretsmanager_secret.github_token.arn && aws_secretsmanager_secret_policy.github_token.block_public_policy
+    condition     = aws_secretsmanager_secret_policy.github_token.secret_arn == aws_secretsmanager_secret.github_token.arn && aws_secretsmanager_secret_policy.github_token.block_public_policy && aws_secretsmanager_secret_policy.github_token.policy == "{\"Id\":\"github_token\"}"
     error_message = "the resource policy is on the token secret and blocks a public policy"
   }
 
@@ -274,12 +313,12 @@ run "token_secret_is_readable_only_by_the_verify_role_and_writable_only_by_the_a
 
   assert {
     condition = length([for s in data.aws_iam_policy_document.github_token.statement : s if(
-      s.sid == "DenyWriteExceptAdmins" && s.effect == "Deny" && toset(s.actions) == toset(["secretsmanager:PutSecretValue"]) &&
+      s.sid == "DenyWriteExceptAdmins" && s.effect == "Deny" && toset(s.actions) == toset(["secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret"]) &&
       jsonencode(one(s.principals)) == jsonencode({ type = "*", identifiers = ["*"] }) &&
       one(s.condition).variable == "aws:PrincipalArn" && one(s.condition).test == "ArnNotLike" &&
       toset(one(s.condition).values) == toset(["arn:aws:iam::111111111111:role/owner-admin"])
     )]) == 1
-    error_message = "PutSecretValue is denied to every principal but var.secret_admin_principal_arns"
+    error_message = "PutSecretValue and UpdateSecret (which can set a value too) are denied to every principal but var.secret_admin_principal_arns"
   }
 
   assert {
@@ -363,7 +402,7 @@ run "approver_policy_approves_exactly_the_approve_action_and_reads_the_pipeline_
   }
 
   assert {
-    condition     = aws_iam_group_policy_attachment.approver[0].policy_arn == aws_iam_policy.approver[0].arn && aws_iam_policy.approver[0].name == "zuz-prod-pipeline-approve"
+    condition     = aws_iam_group_policy_attachment.approver[0].policy_arn == aws_iam_policy.approver[0].arn && aws_iam_policy.approver[0].name == "zuz-prod-pipeline-approve" && aws_iam_policy.approver[0].policy == "{\"Id\":\"approver\"}"
     error_message = "the attached policy is the approver policy"
   }
 
@@ -396,7 +435,7 @@ run "a_permission_set_gets_the_policy_as_an_output_only" {
   }
 
   assert {
-    condition     = output.approver_policy_json == data.aws_iam_policy_document.approver.json && output.approver_policy_arn == null
+    condition     = output.approver_policy_json == "{\"Id\":\"approver\"}" && output.approver_policy_arn == null
     error_message = "the policy document is output for the owner to paste into the permission set"
   }
 
