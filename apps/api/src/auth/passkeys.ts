@@ -3,7 +3,7 @@
 // verifies. Passkeys are the only sign-in; the response carries the recovery entry point as a link.
 import { randomUUID } from 'node:crypto';
 import { DomainError, uuidv7 } from '@zuz/domain';
-import type { AuthPort, Clock, PasskeyAuthenticationOptions, PasskeyAuthenticationResponse, PasskeyRegistrationOptions, PasskeyRegistrationResponse } from '@zuz/ports';
+import { passkeyCredentialId, type AuthPort, type Clock, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse, type PasskeyRegistrationOptions, type PasskeyRegistrationResponse } from '@zuz/ports';
 import { sha256Url } from '../crypto/hash.ts';
 import type { Principal } from '../http.ts';
 import type { OtpService } from './otp.ts';
@@ -137,11 +137,18 @@ export class PasskeyService {
     const pending = await this.repo.takeCeremony('authentication', input.deviceId, now.toISOString());
     if (!pending || now.getTime() - Date.parse(pending.issuedAt) > CEREMONY_TTL_MS) throw new DomainError('UNAUTHENTICATED', 'Sign-in ceremony missing or expired');
 
-    const stored = await this.repo.findPasskey(input.response.credentialId);
+    // The body is untrusted: the id comes from either wire form, and anything else is an unknown passkey.
+    const credentialId = passkeyCredentialId(input.response);
+    const stored = credentialId === undefined ? undefined : await this.repo.findPasskey(credentialId);
     if (!stored) throw new DomainError('UNAUTHENTICATED', 'Unknown passkey');
     const user = await this.repo.findUser(stored.partyId);
     if (!user || user.status === 'closed') throw new DomainError('UNAUTHENTICATED', 'Account unavailable');
-    const result = await this.port.verifyAuthentication(pending.options as PasskeyAuthenticationOptions, input.response, { credentialId: stored.credentialId, publicKey: stored.publicKey, counter: stored.counter, userId: stored.partyId, createdAt: stored.createdAt });
+    let result;
+    try {
+      result = await this.port.verifyAuthentication(pending.options as PasskeyAuthenticationOptions, input.response, { credentialId: stored.credentialId, publicKey: stored.publicKey, counter: stored.counter, userId: stored.partyId, createdAt: stored.createdAt });
+    } catch {
+      throw new DomainError('UNAUTHENTICATED', 'Passkey assertion rejected');
+    }
     if (!result.verified) throw new DomainError('UNAUTHENTICATED', 'Passkey assertion rejected');
     await this.repo.updatePasskeyCounter(stored.credentialId, result.newCounter, now.toISOString());
 
