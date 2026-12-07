@@ -216,7 +216,10 @@ export class InstitutionTeam {
     await this.setOrgRole(partyId, undefined);
   }
 
-  /** The second admin's approval; the proposer cannot approve their own grant. Applies the role once approved. */
+  /**
+   * The second admin's approval; the proposer cannot approve their own grant. Applies the role once approved. A member removed meanwhile is not granted
+   * (T-1199): the answer is 409 `IDEMPOTENCY_CONFLICT`, and the grant stays `approved` in `approvals` (the decision happened; nothing was granted).
+   */
   async approve(institutionId: string, admin: string, grantId: string, now: Date): Promise<{ grant: ApprovalRequest; staff?: TeamMember }> {
     const pre = isUuidShape(grantId) ? await this.d.approvals.get(grantId) : undefined;
     const p = pre?.payload as unknown as GrantPayload | undefined;
@@ -247,7 +250,9 @@ export class InstitutionTeam {
       [partyId, institutionId, role, now],
     );
     if (!r.rowCount) throw new DomainError('IDEMPOTENCY_CONFLICT', 'Already staff of another institution');
-    if (!tx) await this.setOrgRole(partyId, role); // inside a transaction the caller settles the role after the commit (`acceptById`)
+    // Outside a transaction the role is written and looked at again (T-1199): a removal that landed since the upsert is honoured, and no grant audit line is written.
+    // Inside a transaction the caller settles the role after the commit (`acceptById`), through the same heal.
+    if (!tx) await this.healOrRefuse(partyId, 'This member was removed');
     await this.d.audit.record({ actorId: actor.partyId, actorRole: actor.role, action: 'institution.staff.grant', subject: partyId, reason, after: { institutionId, role, active: true }, payload: { institutionId, role, ...(grantId ? { grantId } : {}) } }, now, tx);
     return (await this.member(institutionId, partyId, tx))!;
   }
@@ -274,9 +279,9 @@ export class InstitutionTeam {
     return false;
   }
 
-  /** The accept path's heal: a removal that landed since the reads above is honoured (the role is taken back out) and the accept is refused. */
-  private async healOrRefuse(partyId: string): Promise<void> {
-    if (!(await this.healRole(partyId))) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This invite was already accepted');
+  /** The heal of the accept and of `apply`: a removal that landed since the reads above is honoured (the role is taken back out) and the write is refused. */
+  private async healOrRefuse(partyId: string, message = 'This invite was already accepted'): Promise<void> {
+    if (!(await this.healRole(partyId))) throw new DomainError('IDEMPOTENCY_CONFLICT', message);
   }
 
   private async ensureOrgRole(partyId: string, role: StaffRole): Promise<void> {
