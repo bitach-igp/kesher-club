@@ -3,11 +3,12 @@
 // and PGlite; the port is spied on to count and order calls. Money asserts compare bigint.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DomainError, money, uuidv7 } from '@zuz/domain';
-import { MemberAccountError, MemberAccountSimulator, type MoveInput, type MoveResult } from '@zuz/ports';
+import { MemberAccountError, MemberAccountSimulator, type MoveInput, type MoveResult, type MoveStatusView } from '@zuz/ports';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { TransferService } from '../transfers/service.ts';
+import type { TransferEvent } from '../transfers/state-machine.ts';
 import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
 import { legKey, legMemo, runPerDiemMove, stuckCaseKey, type PerDiemMoveDeps } from './per-diem-move.ts';
 
@@ -36,15 +37,18 @@ class SpySim extends MemberAccountSimulator {
     if (o) return o;
     return super.move(input, key);
   }
+  /** Answers a status read instead of the simulator. */
+  statusOverride: (() => MoveStatusView) | undefined;
   override async moveStatus(ref: string) {
     this.statusReads.push(ref);
-    return super.moveStatus(ref);
+    return this.statusOverride?.() ?? super.moveStatus(ref);
   }
   reset() {
     this.moves = [];
     this.statusReads = [];
     this.before = undefined;
     this.override = undefined;
+    this.statusOverride = undefined;
   }
 }
 const sim = new SpySim();
@@ -366,5 +370,122 @@ describe('the per-diem move workflow (T-1163)', () => {
     expect((await outcome(w)).status).toBe('settled');
     expect(sim.moves.map((m) => m.input.memo)).toEqual([legMemo(long, 'out'), legMemo(long, 'in')]);
     expect(legKey(long, 'undo').length).toBeLessThanOrEqual(128);
+  });
+
+  describe('resume, claim and replay checks (T-1163 review)', () => {
+    /** The second leg is down: `out` settled, `in` waits submitted. */
+    const outSettledInDown = async (w: World) => {
+      sim.override = (key) => (key === legKey(w.wf, 'in') ? new MemberAccountError('PROVIDER_UNAVAILABLE', 'down') : undefined);
+      expect((await code(outcome(w))).code).toBe('PROVIDER_UNAVAILABLE');
+      expect((await transfersOf(w.wf)).map((x) => [legName(x.idempotency_key), x.state])).toEqual([['in', 'submitted'], ['out', 'settled']]);
+      sim.override = undefined;
+    };
+
+    it('the flag turned off after `out` settled: the replay still finishes the move', async () => {
+      const w = await world();
+      await outSettledInDown(w);
+      w.deps.flags = new StaticFlags(undefined, { 'p2p.enabled': false, 'wallet.perDiem': false });
+      expect((await outcome(w)).status).toBe('settled');
+      expect(await bal(w.recipientAccount)).toBe(2_500n);
+      expect(sim.homeBalance(w.home).minor).toBe(0n);
+    });
+
+    it('a student withdrawn after `out` settled: the replay still finishes the move; a rejected `in` is compensated', async () => {
+      const w = await world();
+      await outSettledInDown(w);
+      await db.query(`update org.member set status = 'removed' where id in ($1, $2)`, [w.sender, w.recipient]);
+      expect((await outcome(w)).status).toBe('settled');
+      const v = await world();
+      await outSettledInDown(v);
+      await db.query(`update org.member set status = 'removed' where id = $1`, [v.sender]);
+      v.deps.flags = new StaticFlags(undefined, { 'p2p.enabled': false });
+      sim.setStatus(v.recipientAccount, 'frozen');
+      expect((await outcome(v)).status).toBe('failed');
+      expect(await bal(v.senderAccount)).toBe(10_000n);
+      expect(sim.homeBalance(v.home).minor).toBe(0n);
+    });
+
+    it('a resume that needs a ref which is gone (no home) opens the stuck case instead of stranding the money silently', async () => {
+      const w = await world();
+      await outSettledInDown(w);
+      w.deps.homeOf = async () => undefined;
+      expect((await code(outcome(w))).code).toBe('FEATURE_OFF');
+      expect(await casesOf(w.wf)).toHaveLength(1);
+      expect(sim.homeBalance(w.home).minor).toBe(2_500n);
+      w.deps.port = undefined;
+      expect((await code(outcome(w))).code).toBe('FEATURE_OFF');
+      expect(await casesOf(w.wf)).toHaveLength(1);
+    });
+
+    it('a replay with another recipient (or the same stored legs under a different kind) is IDEMPOTENCY_CONFLICT and creates no `in`', async () => {
+      const w = await world();
+      await outSettledInDown(w);
+      const other = await world();
+      const calls = sim.moves.length;
+      expect((await code(runPerDiemMove(w.deps, { ...w.input, recipientEnrolmentId: other.recipient }, NOW))).code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(sim.moves).toHaveLength(calls);
+      expect((await transfersOf(w.wf)).map((x) => legName(x.idempotency_key))).toEqual(['in', 'out']);
+      // a stored `out` of another kind is not ours
+      const k = await world();
+      await k.deps.transfers.create({ idempotencyKey: legKey(k.wf, 'out'), kind: 'load', fromPartyId: k.senderParty, amount: k.input.amount, note: `pdm1:${k.sender}:${k.recipient}` }, NOW);
+      expect((await code(outcome(k))).code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(sim.moves).toHaveLength(0);
+    });
+
+    it('a leg that stays pending at the bank is aged into the stuck case', async () => {
+      const w = await world({ stuckAfterMs: 60_000 });
+      sim.pendingPayment(legKey(w.wf, 'out'));
+      sim.statusOverride = () => ({ status: 'pending' });
+      expect((await outcome(w)).status).toBe('pending');
+      expect(await casesOf(w.wf)).toHaveLength(0);
+      expect((await outcome(w, new Date(NOW.getTime() + 120_000))).status).toBe('pending');
+      const cs = await casesOf(w.wf);
+      expect(cs).toHaveLength(1);
+      expect(cs[0]!.payload).toMatchObject({ why: 'pending_at_bank', leg: 'out' });
+      expect(sim.moves).toHaveLength(1);
+    });
+
+    it('a crash between the port answer and the settle is recovered by the stored ref: no second move', async () => {
+      const w = await world();
+      class Crashy extends TransferService {
+        crash = true;
+        override async apply(id: string, event: TransferEvent, now: Date, extra = {}) {
+          if (event === 'settle' && this.crash) {
+            this.crash = false;
+            throw new Error('process died');
+          }
+          return super.apply(id, event, now, extra);
+        }
+      }
+      const crashy = new Crashy(db);
+      w.deps.transfers = crashy;
+      await expect(outcome(w)).rejects.toThrow('process died');
+      expect(sim.moves).toHaveLength(1);
+      expect((await outcome(w)).status).toBe('settled');
+      expect(sim.moves.map((m) => m.key)).toEqual([legKey(w.wf, 'out'), legKey(w.wf, 'in')]);
+      expect(sim.statusReads).toHaveLength(1);
+      expect(await bal(w.senderAccount)).toBe(7_500n);
+      expect(await bal(w.recipientAccount)).toBe(2_500n);
+    });
+
+    it('after staff release a held compensation the replay still answers stuck with no call; once staff settle it, failed', async () => {
+      const w = await world();
+      sim.before = (key) => {
+        if (key === legKey(w.wf, 'in')) {
+          sim.setStatus(w.recipientAccount, 'frozen');
+          sim.setStatus(w.senderAccount, 'closed');
+        }
+      };
+      const r = await outcome(w);
+      expect(r.status).toBe('stuck');
+      const calls = sim.moves.length;
+      await w.deps.transfers.apply(r.transfers.undo!, 'release_hold', NOW, { reason: 'staff' });
+      expect(await outcome(w)).toEqual(r);
+      expect(sim.moves).toHaveLength(calls);
+      await w.deps.transfers.apply(r.transfers.undo!, 'settle', NOW);
+      expect((await outcome(w)).status).toBe('failed');
+      expect(sim.moves).toHaveLength(calls);
+      expect(await casesOf(w.wf)).toHaveLength(1);
+    });
   });
 });
