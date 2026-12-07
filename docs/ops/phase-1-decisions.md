@@ -7,7 +7,7 @@ Written 2026-11-30 after cards T-1101 to T-1105, T-1109, T-1110 and T-1113 were 
 The owner (founder) decided these in chat on 2026-12-07. Each is recorded in the card or cards named.
 
 Approved as recommended ("yes to all B and R"):
-- **B1** T-0066's consent gate sits behind a new flag `legal.consentRequired`, default false, turned on after T-0062 ships and the seed accepts the documents. (The T-0066 card is handled elsewhere; not edited here. The flag is not yet in `config/flags.json`.)
+- **B1** T-0066's consent gate sits behind a new flag `legal.consentRequired`, default false, turned on after T-0062 ships and the seed accepts the documents. (To be recorded in T-0066 when it is built (branch claude/t-0066-consent-gate). The flag is not yet in `config/flags.json`.)
 - **B2** A hosted card load requires both its flag and `funding.ach`. Noted in T-0714.
 - **B3** T-0771 slice 4 is closed. Nothing changes in the provider-name consumers, because the provider string is the `ops.external_ref` key. Noted in T-0771 and T-1026.
 - **R1** The custom GitHub OIDC subject template is accepted. T-0078, T-0096 and T-0098 are unblocked by this decision; T-0074 builds it.
@@ -17,15 +17,16 @@ Approved as recommended ("yes to all B and R"):
 - **R5** T-0748 is retired as written (STATUS: RETIRED 2026-12-07, superseded by the ADR-019 design). For per-diems, a rejected owner is closed and reissued. Open: whether Crowded accepts a PATCH on a Failed contact (Q63/Q74). T-0748, T-1162.
 - **R6** Each institution, and Zuz's own nonprofit, is its own master (ADR-019 decision 1). Kyle's "one sub-account per yeshiva" remains a Crowded question (K1). T-1106, T-1107.
 
-Earlier triage:
-- **T-0747** is closed (DONE, decided 2026-12-03). Row A1 above is marked decided; row A6 is updated to "Accepted in part, superseded in part by ADR-019".
+Recorded from earlier sources (not owner answers of 2026-12-07):
+- **T-0747** is closed (DONE). Recorded 2026-12-07 from the 2026-12-03 decision (phase-1-rollout-plan.md:61). Row A1 below is marked decided on the same basis.
+- **Row A6** reads "Accepted in part, superseded in part by ADR-019", per docs/adr/ADR-018.md:3.
 
 Owner answers to the open questions:
-- **O1** (T-1114 phase-1 scope): option (b). Phase 1 includes send/receive AND the per-diem wallet and card, following Crowded's structure. It depends on the Crowded answers (K1-K9). Money flags stay off until each is approved. T-1114 and `docs/ops/phase-1-rollout-plan.md` (D3).
+- **O1** (T-1114 phase-1 scope): option (b). Phase 1 includes send/receive AND the per-diem wallet and card, following Crowded's structure. It depends on Crowded's answers. Money flags stay off until each is approved. T-1114 and `docs/ops/phase-1-rollout-plan.md` (D3).
 - **O2** (T-0737 membership fee): waived for now and set to 0, so the charge is skipped. A zero fee means no charge is attempted; the card that builds it must skip, not post a zero journal. T-0737, T-1145.
 - **O3** (REQ-CRD-005 spend controls): option (ii). Controls are limited to freeze, notify and report for now; a per-member just-in-time float may come later once tested. T-1147, T-0726, T-0760, ADR-019 open questions.
 - **O4** (T-1106 b/d/e): "not every send is strictly a donation, but funding should be valid for tax-exempt purposes. We don't officially allow onboarding without an organization." Sends need not be donations, but money entering must serve a tax-exempt purpose. There is no fallback category, because a person without an organization is not onboarded. Caps were not decided. T-1106, T-1107, T-1108.
-- **O5** (T-1112 a/c): keep copies of onboarding evidence documents (not references only). A retention and deletion policy is now needed (counsel). T-1112, T-1103.
+- **O5** (T-1112 a/c): keep copies of onboarding evidence documents (not references only). Follow-on (not decided): keeping copies needs a retention and deletion policy (counsel). T-1112, T-1103.
 - **O6** (ambassador pay): NOT answered. The interim assumption B1 below (no pay) stands.
 - **O7** (T-1146): Zuz's operating account is at Crowded.
 - **O8** (T-0686 card disputes): case only. A dispute event opens and updates an `ops.case`; no money moves on the event; any correction is proposed and approved by finance from the case. T-0686 is READY.
@@ -34,12 +35,12 @@ Owner answers to the open questions:
 
 | # | Decision | Why it cannot be assumed | What it blocks | What I do meanwhile |
 |---|---|---|---|---|
-| 1 | **DECIDED 2026-12-03: the product is Zuz, the domain zuzime.com, the rename shipped (T-0747 DONE).** The product name (the rabbi's answer on "Zuzim"; ZuZ and Zuz appear in the notes and in T-0747) | The name goes into bundle ids, domains, store text and copy; once published it cannot change | T-0058 (bundle id, package name, domain), T-0059, T-0747 and every placeholder in the web site | Use no product name anywhere; placeholders stay |
+| 1 | **DECIDED 2026-12-03 (recorded 2026-12-07 from phase-1-rollout-plan.md:61): the product is Zuz, the domain zuzime.com, the rename shipped (T-0747 DONE).** The product name (the rabbi's answer on "Zuzim"; ZuZ and Zuz appear in the notes and in T-0747) | The name goes into bundle ids, domains, store text and copy; once published it cannot change | T-0058 (bundle id, package name, domain), T-0059, T-0747 and every placeholder in the web site | Use no product name anywhere; placeholders stay |
 | 2 | T-1106: the organization in the middle, donation classification, receipts (US and Israel), the fallback for a person who fits no category, the amount threshold for recipient context | Tax and charity law in two countries; ADR-018 says counsel must first answer what a nonprofit sub-account may hold (T-0758, T-0759) | T-1107 (ledger chain), T-1108 (receipts), turning on `phase1.recipientContext` | Every send stays an ordinary transfer; no donation wording anywhere |
 | 3 | T-1112: evidence by category (IDF ID, enrolment or program letter), minors, Israeli ID types, who reviews, who stores documents, which KYC provider | Compliance and partner rules; Crowded banks entities only and has not said what an Israeli resident may use | The empty evidence list in T-1103 (no decision can be recorded until it is filled), real onboarding, `phase1.qualification` | Evidence list stays empty; flag stays off |
 | 4 | T-1114: what ships in phase 1 and the launch gates (wallet, card, eSIM, insurance; bank approval; Crowded ILS timing; first cohort size) | Product and bank approvals | Every money flag turn-on | The launch checklist in the gap analysis is the draft |
 | 5 | T-1115: put the 16 new questions to Crowded and record the answers | A person must contact Crowded; an agent session must not | T-1106(c), T-1107, T-1108, T-1112(e) | Questions are written and waiting |
-| 6 | **Accepted in part, superseded in part by ADR-019 (docs/adr/ADR-018.md:3).** ADR-018 ratification (Crowded as the member funding rail, no Stripe) and the cards waiting on it: T-0041 (Stripe and notification adapters by config), T-0043 (production boots on simulators only for flags-off ports), T-0066 (consent gate flag) | The ADR is "Proposed, owner to ratify"; the billing flags still default on while the ADR drops Stripe | The production binding for funding, billing without Stripe | Nothing money-moving is wired to production |
+| 6 | **Accepted in part, superseded in part by ADR-019 (per docs/adr/ADR-018.md:3).** ADR-018 ratification (Crowded as the member funding rail, no Stripe) and the cards waiting on it: T-0041 (Stripe and notification adapters by config), T-0043 (production boots on simulators only for flags-off ports), T-0066 (consent gate flag) | The ADR is "Proposed, owner to ratify"; the billing flags still default on while the ADR drops Stripe | The production binding for funding, billing without Stripe | Nothing money-moving is wired to production |
 | 7 | Security and ops decisions raised in the SSO review: T-0072 (decided: the first Zuz admin lives only in the identity provider; no legal draft state), T-1118 (production wiring of `orgIdp.orgs` and `staffAlertEmail`), T-1125 (purge or TTL for SSO marker rows), T-1126 (link-flow hardening) | Security posture and operations | The staff SSO flag | Not touched |
 
 ## B. Assumed: I proceed on these defaults (all already built, reversible, none moves money)
