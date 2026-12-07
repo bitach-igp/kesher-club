@@ -266,7 +266,11 @@ describe('the WAF lets one route past the body-size rule and no other (T-0068)',
   it('keeps the managed rule group, and the rule is relaxed by an override of that one rule, never by removing the group', () => {
     expect(vars).toMatch(/default\s*=\s*\[\s*"AWSManagedRulesCommonRuleSet"/);
     expect(alb).toMatch(/managed_rule_group_statement\s*\{/);
-    expect(alb).not.toMatch(/excluded_rule|scope_down_statement/);
+    expect(alb).not.toMatch(/excluded_rule/);
+    // The one scope-down is the SSO rate rule's (T-1133): a managed group is never narrowed.
+    expect([...alb.matchAll(/scope_down_statement\s*\{/g)]).toHaveLength(1);
+    const managed = alb.slice(alb.indexOf('for_each = { for i, g in var.managed_rule_groups'), alb.indexOf('body-size-outside-exempt-host'));
+    expect(managed).not.toMatch(/scope_down_statement/);
     expect([...alb.matchAll(/rule_action_override\s*"?\s*\{/g)]).toHaveLength(1);
     expect([...alb.matchAll(/\bname\s*=\s*"SizeRestrictions_BODY"/g)]).toHaveLength(1);
     const override = alb.slice(alb.indexOf('dynamic "rule_action_override"'), alb.indexOf('dynamic "rule_action_override"') + 400);
@@ -324,6 +328,30 @@ describe('the WAF lets one route past the body-size rule and no other (T-0068)',
       expect(read('apps/console/src/api.ts')).toMatch(/c\.post\('\/institutions\/\{id\}\/rosters'/);
     });
   }
+});
+
+// T-1133: the edge rate rule on the public SSO paths. Without a terraform binary this is the proof; alb.tftest.hcl asserts the plan.
+describe('the WAF rate-limits the SSO paths per IP (T-1133)', () => {
+  const alb = read('infra/terraform/modules/alb/main.tf');
+  const vars = read('infra/terraform/modules/alb/variables.tf');
+  const rule = alb.slice(alb.lastIndexOf('dynamic "rule"', alb.indexOf('name     = "sso-rate-limit"')), alb.indexOf('\n  dynamic "rule"', alb.indexOf('name     = "sso-rate-limit"')));
+  const regex = new RegExp(JSON.parse(/variable "sso_path_regex"[\s\S]*?default\s*=\s*("(?:[^"\\]|\\.)*")/.exec(vars)![1]!) as string);
+
+  it('is a per-IP rate rule that blocks, scoped to the SSO paths, right after the global limit, on by default', () => {
+    expect(rule).toMatch(/for_each\s*=\s*var\.sso_rate_limit_per_5_minutes == null \? \[\] : \[var\.sso_rate_limit_per_5_minutes\]/);
+    expect(rule).toMatch(/priority\s*=\s*2\n/);
+    expect(rule).toMatch(/action\s*\{\s*block\s*\{\}/);
+    expect(rule).toMatch(/rate_based_statement\s*\{\s*limit\s*=\s*rule\.value\s*aggregate_key_type\s*=\s*"IP"\s*scope_down_statement\s*\{\s*regex_match_statement\s*\{\s*regex_string\s*=\s*var\.sso_path_regex\s*field_to_match\s*\{\s*uri_path\s*\{\}/);
+    expect(/variable "sso_rate_limit_per_5_minutes"[\s\S]*?default\s*=\s*(\d+)/.exec(vars)?.[1]).toBe('100');
+  });
+
+  it('the path regex covers every public SSO operation in routes.ts and nothing else under /v1', () => {
+    const routes = read('apps/api/src/routes.ts');
+    const sso = [...routes.matchAll(/path: '([^']*sso[^']*)'/g)].map((m) => `/v1${m[1]!.replace(/\{[^}]+\}/g, '0198f0a1-0000-7000-8000-000000000000')}`);
+    expect(sso.length).toBeGreaterThanOrEqual(4);
+    for (const p of sso) expect(regex.test(p), p).toBe(true);
+    for (const p of ['/v1/institutions/x/rosters', '/v1/institutions/x/sso', '/v1/sso', '/v1/sso/other', '/v1/auth/otp/start', '/v2/sso/callback', '/v1/institutions/x/y/sso/start']) expect(regex.test(p), p).toBe(false);
+  });
 });
 
 // T-0069: the console reaches the IL API through an internal ALB, not the NAT gateway and the public ALB, and the API's client-address rule

@@ -162,3 +162,61 @@ run "public_alb_ignores_allowed_security_groups" {
     error_message = "T-0069: a public ALB keeps its internet ingress and takes no security-group rules"
   }
 }
+
+# T-1133: the SSO paths carry their own per-IP rate rule (on by default), right after the global one; null turns it off.
+run "sso_rate_rule_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/alb"
+  }
+
+  assert {
+    condition     = length([for r in aws_wafv2_web_acl.this.rule : r if r.name == "sso-rate-limit"]) == 1
+    error_message = "T-1133: the SSO rate rule is in the web ACL by default"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in aws_wafv2_web_acl.this.rule : (
+        r.priority == 2
+        && length(r.action[0].block) == 1
+        && r.statement[0].rate_based_statement[0].limit == 100
+        && r.statement[0].rate_based_statement[0].aggregate_key_type == "IP"
+        && r.statement[0].rate_based_statement[0].scope_down_statement[0].regex_match_statement[0].regex_string == "^/v1/(institutions/[^/]+/sso(/link)?/start|sso/(callback|exchange))/?$"
+      ) if r.name == "sso-rate-limit"
+    ])
+    error_message = "T-1133: the SSO rule blocks past 100 requests per IP in 5 minutes on the SSO paths, at priority 2"
+  }
+}
+
+run "sso_rate_rule_off" {
+  command = plan
+
+  module {
+    source = "./modules/alb"
+  }
+
+  variables {
+    sso_rate_limit_per_5_minutes = null
+  }
+
+  assert {
+    condition     = length([for r in aws_wafv2_web_acl.this.rule : r if r.name == "sso-rate-limit"]) == 0
+    error_message = "T-1133: null turns the SSO rate rule off"
+  }
+}
+
+run "sso_rate_rule_below_waf_minimum" {
+  command = plan
+
+  module {
+    source = "./modules/alb"
+  }
+
+  variables {
+    sso_rate_limit_per_5_minutes = 5
+  }
+
+  expect_failures = [var.sso_rate_limit_per_5_minutes]
+}

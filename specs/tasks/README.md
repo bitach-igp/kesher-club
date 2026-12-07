@@ -488,7 +488,7 @@ Scoped 2026-11-25 from the founder's phase 1 rollout notes; see `docs/ops/phase-
 | [T-1130](T-1130.md) | AUTH | Duplicate `idp_id` order-dependence in `listDirectory`: make 'in doubt, do not remove' win in both orders (security, independent reviewer) | REQ-AUTH-008 | built, PR pending, branch claude/t-1130-workos-duplicate-idp · dark/before `auth.orgSso` is turned on |
 | [T-1131](T-1131.md) | AUTH | Lock-order deadlock between two concurrent SSO flows from one IdP subject, error mapping and lock-hold time (security, independent reviewer; real Postgres) | REQ-AUTH-008 | open · dark/before `auth.orgSso` is turned on |
 | [T-1132](T-1132.md) | AUTH | Test gap: `completeLink` can drop its `pendingInvite` call and every test still passes (tests only) | REQ-AUTH-008 | built, PR pending, branch claude/t-1132-sso-tests · dark/before `auth.orgSso` is turned on |
-| [T-1133](T-1133.md) | AUTH | Login-start flood: unauthenticated SSO starts evict a legitimate in-flight login from the adapter's state store (security, independent reviewer) | REQ-AUTH-008 | open · dark/before `auth.orgSso` is turned on |
+| [T-1133](T-1133.md) | AUTH | Login-start flood: unauthenticated SSO starts evict a legitimate in-flight login from the adapter's state store (security, independent reviewer) | REQ-AUTH-008 | built, PR pending: the edge rate rule and the refusing per-institution cap; the shared store stays open (T-1118) · dark/before `auth.orgSso` is turned on |
 | [T-1134](T-1134.md) | AUTH | WorkOS adapter clock and total read bound: a boot assertion for the clock and a total deadline over directory pages (security, independent reviewer) | REQ-AUTH-008 | built, PR pending (claude/t-1134-workos-clock) · dark/before `auth.orgSso` is turned on |
 
 ## Before `auth.orgSso` is turned on
@@ -501,7 +501,7 @@ T-0789 (link table), T-0790 (webhook), T-0791 (drift sweep), T-1120 (SSO contrac
 3. T-1118, production wiring: built (PR pending). The webhook and the sweep act once `ORG_SSO_DIRECTORIES` is set; the Terraform container for it is still owed.
 4. T-1119, the sweep index (not blocking, but it bounds the resume scan).
 5. A WorkOS account and contract, with an Organization and a Directory Sync connection per institution; the secrets `workos-client-id`, `workos-api-key` and `workos-webhook-secret` (named in `docs/setup/secrets.md`) put in the secret store and `PROVIDER_ORG_IDP=workos` set.
-6. T-1120 and T-0792 are merged (done by #421 and #422); still owed: an edge rate rule on `/v1/institutions/*/sso/start` and `/v1/sso/*` and the ALB access logs no longer recording the query string of `/v1/sso/callback` (infra follow-ups).
+6. T-1120 and T-0792 are merged (done by #421 and #422); the edge rate rule on `/v1/institutions/*/sso/start` and `/v1/sso/*` is built by T-1133 (PR pending); still owed: the ALB access logs no longer recording the query string of `/v1/sso/callback` (infra follow-ups).
    The T-0792 review's follow-ups that gate the flag:
    - T-1121, a device row and the `new_device_sign_in` event on SSO sign-in (without it an IdP-account takeover raises no new-device alert).
    - T-1122, the invite path's accept and link made atomic, and the IdP subject validated before the invite is consumed.
@@ -514,7 +514,7 @@ T-0789 (link table), T-0790 (webhook), T-0791 (drift sweep), T-1120 (SSO contrac
    - T-1130, `listDirectory` duplicate `idp_id` order-dependence: in doubt, do not remove, in both orders.
    - T-1131, the lock-order deadlock between two concurrent SSO flows from one IdP subject, the class-23 error mapping and the audit lock hold time.
    - T-1132, the `completeLink` `pendingInvite` test gap (one test).
-   - T-1133, the login-start flood: an edge rate rule, a per-institution cap and the shared store (with T-1117 and T-1118).
+   - T-1133, the login-start flood: an edge rate rule and a per-institution cap (built, PR pending) and the shared store (still open, with T-1118).
    - T-1134, the WorkOS adapter's real-clock boot assertion and a total deadline over directory pages.
    - Not gating: T-1124, the test gaps and the flaky `funding-details` test.
 7. The webhook registered in the WorkOS dashboard as `https://<api host>/hooks/workos` for `dsync.user.created`, `dsync.user.updated`, `dsync.user.deleted`.

@@ -164,6 +164,42 @@ resource "aws_wafv2_web_acl" "this" {
     }
   }
 
+  # T-1133: the edge rate rule on the public SSO paths (the sign-in and link starts, the callback, the exchange), tighter than the global limit:
+  # each start costs a WorkOS call and holds one of the institution's in-flight login slots. Per client IP; null turns it off.
+  dynamic "rule" {
+    for_each = var.sso_rate_limit_per_5_minutes == null ? [] : [var.sso_rate_limit_per_5_minutes]
+    content {
+      name     = "sso-rate-limit"
+      priority = 2
+      action {
+        block {}
+      }
+      statement {
+        rate_based_statement {
+          limit              = rule.value
+          aggregate_key_type = "IP"
+          scope_down_statement {
+            regex_match_statement {
+              regex_string = var.sso_path_regex
+              field_to_match {
+                uri_path {}
+              }
+              text_transformation {
+                priority = 0
+                type     = "URL_DECODE"
+              }
+            }
+          }
+        }
+      }
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        metric_name                = "sso-rate-limit"
+        sampled_requests_enabled   = true
+      }
+    }
+  }
+
   dynamic "rule" {
     for_each = { for i, g in var.managed_rule_groups : g => i + 10 }
     content {

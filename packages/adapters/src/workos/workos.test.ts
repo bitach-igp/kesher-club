@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { orgIdPContract } from '@zuz/ports/contracts';
 import { fakeWorkOs } from './fake-workos.ts';
-import { InMemoryWorkOsStateStore, MAX_DIRECTORY_PAGES, MAX_PENDING_SSO_STATES, normaliseEvent, REAL_CLOCK_TOLERANCE_MS, WorkOsOrgIdPAdapter, type WorkOsStateStore } from './workos.ts';
+import { InMemoryWorkOsStateStore, MAX_DIRECTORY_PAGES, MAX_PENDING_SSO_STATES_PER_ORG, normaliseEvent, REAL_CLOCK_TOLERANCE_MS, WorkOsOrgIdPAdapter, type WorkOsStateStore } from './workos.ts';
 
 const timingSafeEqualCalls = vi.hoisted(() => ({ n: 0 }));
 vi.mock('node:crypto', async (orig) => {
@@ -411,6 +411,17 @@ describe('listDirectory fails closed (T-1116, TST-AUTH-008 3 and 4)', () => {
   });
 });
 
+const bind = (st: InMemoryWorkOsStateStore): WorkOsStateStore => ({
+  putState: (...a) => st.putState(...a),
+  takeState: (...a) => st.takeState(...a),
+  markDeactivated: (...a) => st.markDeactivated(...a),
+  clearDeactivated: (...a) => st.clearDeactivated(...a),
+  isDeactivated: (...a) => st.isDeactivated(...a),
+  listDeactivated: (...a) => st.listDeactivated(...a),
+  getEvent: (...a) => st.getEvent(...a),
+  putEvent: (...a) => st.putEvent(...a),
+});
+
 describe('adapter state behind an injectable store (T-1116 5)', () => {
   const twin = (store: WorkOsStateStore) => {
     const { fake, clock } = setup();
@@ -462,21 +473,57 @@ describe('adapter state behind an injectable store (T-1116 5)', () => {
     await expect(y.handleCallback({ code: 'ok:staff1:staff1@yeshiva.example', state: 'st-lone' })).rejects.toMatchObject({ code: 'STATE_MISMATCH' });
   });
 
-  it('the in-memory store is bounded: 5000 unauthenticated starts hold at most the cap, oldest out, and expired states are swept', async () => {
+  it('the in-memory store is bounded and refuses at the bound (T-1133): 5000 starts for one organisation hold its cap, the first ones stay, and expired states are swept', async () => {
     const store = new InMemoryWorkOsStateStore();
-    for (let i = 0; i < 5000; i++) await store.putState(`s${i}`, { orgId: 'o', issuedAt: 1_000 }, 600_000);
-    expect(store.size).toBe(MAX_PENDING_SSO_STATES);
-    expect(await store.takeState('s0')).toBeUndefined();
-    expect(await store.takeState('s4999')).toEqual({ orgId: 'o', issuedAt: 1_000 });
-    expect(await store.takeState('s4999')).toBeUndefined(); // single use
-    await store.putState('late', { orgId: 'o', issuedAt: 1_000 + 600_001 }, 600_000);
-    expect(store.size).toBe(1); // everything older than the TTL went with the put
+    let accepted = 0;
+    for (let i = 0; i < 5000; i++) if (await store.putState(`s${i}`, { orgId: 'o', issuedAt: 1_000 }, 600_000)) accepted++;
+    expect(accepted).toBe(MAX_PENDING_SSO_STATES_PER_ORG);
+    expect(store.size).toBe(MAX_PENDING_SSO_STATES_PER_ORG);
+    expect(store.pendingFor('o')).toBe(MAX_PENDING_SSO_STATES_PER_ORG);
+    expect(await store.takeState(`s${MAX_PENDING_SSO_STATES_PER_ORG}`)).toBeUndefined(); // refused, never stored
+    expect(await store.takeState('s0')).toEqual({ orgId: 'o', issuedAt: 1_000 }); // the first in flight was not evicted
+    expect(await store.takeState('s0')).toBeUndefined(); // single use
+    expect(store.pendingFor('o')).toBe(MAX_PENDING_SSO_STATES_PER_ORG - 1);
+    expect(await store.putState('after-take', { orgId: 'o', issuedAt: 1_000 }, 600_000)).toBe(true); // a taken state gives its slot back
+    expect(await store.putState('full-again', { orgId: 'o', issuedAt: 1_000 }, 600_000)).toBe(false);
+    expect(await store.putState('late', { orgId: 'o', issuedAt: 1_000 + 600_001 }, 600_000)).toBe(true);
+    expect(store.size).toBe(1); // everything older than the TTL went with the put, and its slots came back
+    expect(store.pendingFor('o')).toBe(1);
     const kept = new InMemoryWorkOsStateStore();
     await kept.putState('old', { orgId: 'o', issuedAt: 1_000 }, 600_000);
     await kept.putState('new', { orgId: 'o', issuedAt: 600_999 }, 600_000);
     expect(kept.size).toBe(2); // not yet expired at 600_999 (expires at 601_000)
     await kept.putState('s', { orgId: 'o', issuedAt: 1_000 + 600_000 }, 600_000);
     expect(kept.size).toBe(2); // expired exactly at issued+ttl: `old` is gone
+  });
+
+  it('T-1133: 2000 starts for one organisation do not evict, or block, another organisation\'s login in flight', async () => {
+    const store = new InMemoryWorkOsStateStore();
+    expect(await store.putState('real', { orgId: 'victim', issuedAt: 1_000 }, 600_000)).toBe(true);
+    for (let i = 0; i < 2000; i++) await store.putState(`flood-${i}`, { orgId: 'flooder', issuedAt: 1_000 + i }, 600_000);
+    expect(store.pendingFor('flooder')).toBe(MAX_PENDING_SSO_STATES_PER_ORG);
+    expect(await store.putState('real-2', { orgId: 'victim', issuedAt: 3_000 }, 600_000)).toBe(true); // the victim can still start
+    expect(await store.takeState('real')).toEqual({ orgId: 'victim', issuedAt: 1_000 });
+    expect(await store.takeState('real-2')).toEqual({ orgId: 'victim', issuedAt: 3_000 });
+  });
+
+  it('T-1133: the total cap also refuses, never evicts; a replaced key keeps its slot; a key cannot move into a full organisation', async () => {
+    const store = new InMemoryWorkOsStateStore({ maxPendingPerOrg: 3, maxPending: 4 });
+    for (const [k, o] of [['a1', 'a'], ['a2', 'a'], ['b1', 'b'], ['c1', 'c']] as const) expect(await store.putState(k, { orgId: o, issuedAt: 1 }, 1_000)).toBe(true);
+    expect(await store.putState('d1', { orgId: 'd', issuedAt: 1 }, 1_000)).toBe(false); // the total is full
+    expect(await store.putState('a1', { orgId: 'a', issuedAt: 2 }, 1_000)).toBe(true); // the same key again replaces, no new slot
+    expect(store.size).toBe(4);
+    expect(await store.putState('a3', { orgId: 'a', issuedAt: 2 }, 1_000)).toBe(false); // total full
+    await store.takeState('c1');
+    expect(await store.putState('a3', { orgId: 'a', issuedAt: 2 }, 1_000)).toBe(true);
+    expect(store.pendingFor('a')).toBe(3);
+    expect(await store.putState('b1', { orgId: 'a', issuedAt: 2 }, 1_000)).toBe(false); // moving b1 into the full `a` is refused
+    expect(await store.takeState('b1')).toEqual({ orgId: 'b', issuedAt: 1 }); // and b1 is untouched
+    for (const k of ['a1', 'a2', 'a3']) expect(await store.takeState(k)).toBeDefined();
+    expect(store.size).toBe(0);
+    expect(store.pendingFor('a')).toBe(0);
+    expect(() => new InMemoryWorkOsStateStore({ maxPendingPerOrg: 0 })).toThrow(RangeError);
+    expect(() => new InMemoryWorkOsStateStore({ maxPending: 1.5 })).toThrow(RangeError);
   });
 
   it('deactivations are never evicted, and seen event ids are bounded', async () => {
@@ -491,12 +538,52 @@ describe('adapter state behind an injectable store (T-1116 5)', () => {
     expect(await store.isDeactivated('o', 'gone')).toBe(false);
   });
 
-  it('at the adapter, a flood of starts evicts the oldest pending state, not the newest', async () => {
-    const { adapter } = setup();
-    for (let i = 0; i < MAX_PENDING_SSO_STATES + 1; i++) await adapter.startSso('org_yeshiva_a', { state: `flood-${i}`, redirectUri });
-    await expect(adapter.handleCallback({ code: 'ok:a:a@b', state: 'flood-0' })).rejects.toMatchObject({ code: 'STATE_MISMATCH' });
-    await expect(adapter.handleCallback({ code: 'ok:a:a@b', state: `flood-${MAX_PENDING_SSO_STATES}` })).resolves.toMatchObject({ subject: 'a' });
+  it('T-1133 at the adapter: 2000 starts for one organisation evict neither its own first login nor another\'s; refused starts cost no WorkOS call', async () => {
+    const { fake, clock } = setup();
+    let calls = 0;
+    const counting: typeof fetch = async (input, init) => {
+      calls++;
+      return fake.fetch(input, init);
+    };
+    const adapter = new WorkOsOrgIdPAdapter({ clientId: 'client_test', apiKey: API_KEY, orgs: { ...ORGS, org_sem_b: { ...ORGS.org_sem_b, workosOrganizationId: 'org_workos_yeshiva' } }, webhookSecret: WEBHOOK_SECRET, fetch: counting, clock });
+    await adapter.startSso('org_sem_b', { state: 'victim', redirectUri }); // a real login of another institution, in flight
+    await adapter.startSso('org_yeshiva_a', { state: 'flood-first', redirectUri });
+    calls = 0;
+    let refused = 0;
+    for (let i = 0; i < 2000; i++) {
+      try {
+        await adapter.startSso('org_yeshiva_a', { state: `flood-${i}`, redirectUri });
+      } catch (e) {
+        expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' }); // the outage answer, never another error
+        refused++;
+      }
+    }
+    expect(refused).toBe(2000 - (MAX_PENDING_SSO_STATES_PER_ORG - 1));
+    expect(calls).toBe(MAX_PENDING_SSO_STATES_PER_ORG - 1); // one probe per accepted start; a refused start never reaches WorkOS
+    await expect(adapter.handleCallback({ code: 'ok:v:v@sem.example', state: 'victim' })).resolves.toMatchObject({ orgId: 'org_sem_b', subject: 'v' });
+    await expect(adapter.handleCallback({ code: 'ok:a:a@b', state: 'flood-first' })).resolves.toMatchObject({ orgId: 'org_yeshiva_a', subject: 'a' });
+    await expect(adapter.handleCallback({ code: 'ok:a:a@b', state: 'flood-1999' })).rejects.toMatchObject({ code: 'STATE_MISMATCH' }); // refused, never stored
+    await adapter.startSso('org_yeshiva_a', { state: 'after', redirectUri }); // the taken state freed a slot
   }, 30_000);
+
+  it('T-1133: a start whose WorkOS probe fails gives its slot back, so outages do not fill the cap', async () => {
+    const store = new InMemoryWorkOsStateStore({ maxPendingPerOrg: 1 });
+    const { fake, clock } = setup();
+    const adapter = new WorkOsOrgIdPAdapter({ clientId: 'client_test', apiKey: API_KEY, orgs: ORGS, webhookSecret: WEBHOOK_SECRET, fetch: fake.fetch, clock, store });
+    await expect(adapter.startSso('org_outage', { state: 'o1', redirectUri })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(store.pendingFor('org_outage')).toBe(0);
+    await adapter.startSso('org_yeshiva_a', { state: 'y1', redirectUri });
+    await expect(adapter.startSso('org_yeshiva_a', { state: 'y2', redirectUri })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    await expect(adapter.handleCallback({ code: 'ok:a:a@b', state: 'y1' })).resolves.toMatchObject({ subject: 'a' });
+  });
+
+  it('T-1133: a store that refuses is honoured by the adapter (a shared store keeps the same contract)', async () => {
+    const inner = new InMemoryWorkOsStateStore();
+    const refusing: WorkOsStateStore = { ...bind(inner), putState: async () => false };
+    const { fake, clock } = setup();
+    const adapter = new WorkOsOrgIdPAdapter({ clientId: 'client_test', apiKey: API_KEY, orgs: ORGS, webhookSecret: WEBHOOK_SECRET, fetch: fake.fetch, clock, store: refusing });
+    await expect(adapter.startSso('org_yeshiva_a', { state: 'r1', redirectUri })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+  });
 });
 
 
