@@ -24,7 +24,7 @@ jobs:
   # changes. A checkout that is not a merge commit runs everything; a failed diff or classifier fails the job.
   changes:
     name: changes
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -74,7 +74,7 @@ jobs:
   checks:
     name: lint · typecheck · unit · trace
     needs: changes
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -103,7 +103,7 @@ jobs:
     name: Spectral + oasdiff
     needs: changes
     if: needs.changes.outputs.openapi != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNS_ON && fromJSON('["self-hosted","linux","x64","zuz-serial"]') || 'ubuntu-latest' }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -128,7 +128,7 @@ jobs:
   semgrep:
     name: Semgrep
     # Not path-scoped (owner decision, #540 review): p/secrets scans the whole tree, docs and handoff/ included.
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -149,7 +149,7 @@ jobs:
     name: postgres 16 · roles · migrate twice
     needs: changes
     if: needs.changes.outputs.postgres != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNS_ON && fromJSON('["self-hosted","linux","x64","zuz-serial"]') || 'ubuntu-latest' }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -200,9 +200,11 @@ jobs:
             exit 1
           fi
           echo "${ATLAS_SHA256}  ${bin}" | sha256sum -c -
-          install -m 0755 "$bin" /usr/local/bin/atlas
+          # Under the job's own temp dir, not /usr/local/bin: a self-hosted runner user cannot write there (T-1203).
+          install -D -m 0755 "$bin" "$RUNNER_TEMP/bin/atlas"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           rm "$bin" "${bin}.sha256"
-          atlas version
+          "$RUNNER_TEMP/bin/atlas" version
       - name: Roles
         run: psql "$TEST_PG_URL" -v ON_ERROR_STOP=1 -f db/roles.sql
       - name: Apply every migration
@@ -265,7 +267,7 @@ jobs:
     name: tfsec (infra/terraform)
     needs: changes
     if: needs.changes.outputs.infra != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -284,7 +286,8 @@ jobs:
           expected="$(grep -E ' \*?tfsec-linux-amd64$' tfsec_checksums.txt | awk '{print $1}')"
           test -n "$expected"
           echo "${expected}  tfsec-linux-amd64" | sha256sum -c -
-          install -m 0755 tfsec-linux-amd64 /usr/local/bin/tfsec
+          install -D -m 0755 tfsec-linux-amd64 "$RUNNER_TEMP/bin/tfsec"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           rm tfsec-linux-amd64 tfsec_checksums.txt
       - run: tfsec infra/terraform
 
@@ -292,7 +295,7 @@ jobs:
     name: pnpm audit
     needs: changes
     if: needs.changes.outputs.code != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
@@ -310,7 +313,7 @@ jobs:
     name: terraform validate + test
     needs: changes
     if: needs.changes.outputs.infra != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
