@@ -74,7 +74,7 @@
 | [T-0062](T-0062.md) | BIL | The app shows the terms at sign-up and re-accept, and links them from settings | — | 16 deploy |
 | [T-0073](T-0073.md) | SETUP | Re-record the committed screenshots after the navy and sky redesign | — | 16 deploy |
 | [T-0074](T-0074.md) | SETUP | Customise the GitHub OIDC subject so the prod role trusts exactly the main-branch deploy workflow on the prod environment | — | 16 deploy |
-| [T-0075](T-0075.md) | SETUP | A pull request cannot squat a release image tag: preview and release repositories are separate, and release refuses a tag it did not push | — | 16 deploy |
+| [T-0075](T-0075.md) | SETUP | Release and preview ECR repositories as one module: `zuz/*` for releases, `zuz-preview/*` for pull requests, each pushable only by the role it names (part 1 of 4 of T-0075, rescoped 2026-12-07; after T-0070) | — | 16 deploy |
 | [T-0076](T-0076.md) | SETUP | The staging deploy record the prod gate reads cannot be written by a pull request job | — | 16 deploy |
 | [T-0077](T-0077.md) | SETUP | Port the identity and org probes of the desktop handoff results into the real-Postgres suite (split from T-0099; after T-0099) | — | 17 pipeline · built (branch `claude/t-0077-id-org-probes`, PR pending) |
 | [T-0078](T-0078.md) | SETUP | Shared-account roles for the AWS prod pipeline: the prod CI role stops trusting GitHub, and a handoff role may only start the pipeline (split from T-0096; after T-0074, T-0094, T-0096) | — | 17 pipeline |
@@ -85,12 +85,15 @@
 | [T-0083](T-0083.md) | SETUP | Audit every IAM principal in the shared prod account for reach into the prod pipeline (split from T-0096; after T-0085) | — | 17 pipeline |
 | [T-0084](T-0084.md) | SETUP | Prod pipeline IAM roles: pipeline service, verify build, deploy build and starter, each usable only by its own pipeline or project (split from T-0096; after T-0081) | — | 17 pipeline · built (branch `claude/t-0084-prod-pipeline-iam`, PR pending) |
 | [T-0085](T-0085.md) | SETUP | Prod pipeline guard: an explicit deny on the pipeline's resources for every other principal in the shared prod account, prod's deploy role included (split from T-0096; after T-0081, T-0095) | — | 17 pipeline |
+| [T-0086](T-0086.md) | SETUP | A pull request cannot push a release image: wire the repositories into club-shared, a release-only OIDC role pushes `zuz/*`, the non-prod role pushes only `zuz-preview/*` (part 2 of 4 of T-0075; after T-0075, T-0074, T-0095) | — | 16 deploy |
+| [T-0087](T-0087.md) | SETUP | Release refuses a tag of another commit, and records each image's digest in a parameter only the release role can write (part 3 of 4 of T-0075; after T-0086, T-0095) | — | 16 deploy |
+| [T-0088](T-0088.md) | SETUP | Staging and prod deploy by digest read from the release record, never by tag (part 4 of 4 of T-0075; after T-0087, T-0095) | — | 16 deploy |
 | [T-0091](T-0091.md) | SETUP | Postgres 16 in CI: roles and every migration applied twice on a real database, with a pinned Atlas | — | 17 pipeline · built (PR #516, branch `claude/t-0091-postgres-ci`) |
 | [T-0092](T-0092.md) | SETUP | Real-Postgres integration suite: ledger grants, NOT VALID constraints and two-connection races, run in CI (after T-0091) | — | 17 pipeline · built (branch `claude/t-0092-pg-integration`) |
 | [T-0093](T-0093.md) | SETUP | CI builds every service image on each pull request, and runs on the merge queue and on pushes to main (reverses T-0029; after T-0091) | — | 17 pipeline |
 | [T-0094](T-0094.md) | SETUP | Terraform plan of staging on every infra pull request, as a PR comment, with a read-only plan role | — | 17 pipeline · built (branch `claude/t-0094-terraform-plan`) |
 | [T-0095](T-0095.md) | SETUP | Release on merge: images for every push to main, and the API reports the tag it runs | — | 17 pipeline |
-| [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
+| [T-0096](T-0096.md) | SETUP | Production release pipeline in AWS: CodePipeline with a manual approval on the reviewed diff, then soak gate, plan/apply and ECS deploy under prod-only roles (after T-0074, T-0075, T-0086, T-0087, T-0088, T-0076, T-0094, T-0095, T-0081, T-0082, T-0084, T-0085) | — | 17 pipeline |
 | [T-0097](T-0097.md) | SETUP | tools/cards/graph.mjs: which cards are ready, and which can run side by side | — | 17 pipeline · built (branch `claude/t-0097-card-graph`) |
 | [T-0098](T-0098.md) | SETUP | Autopilot v2: review verdict posted as a status record, procedural REST merge gate, three lanes, per-card logs, a bot identity (after T-0091..T-0097, T-0078, T-0079) | — | 17 pipeline |
 | [T-0099](T-0099.md) | SETUP | Port the ledger, billing and addons probes of the desktop handoff results into the real-Postgres suite (split from T-0092; after T-0092) | — | 17 pipeline · built (branch `claude/t-0099-db-probes`, PR pending) |
