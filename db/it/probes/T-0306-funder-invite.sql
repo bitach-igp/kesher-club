@@ -15,4 +15,4 @@ delete from billing.funder_invite;
 -- expect: ok 1
 update billing.funder_invite set status = 'cancelled' where id = '00000000-0000-7000-8000-000000030601';
 -- expect: rows [["cancelled"]]
-select status::text from billing.funder_invite;
+select status::text from billing.funder_invite where id = '00000000-0000-7000-8000-000000030601';

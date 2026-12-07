@@ -485,6 +485,7 @@ describe('handoff probes: two sessions (real Postgres)', { skip: SKIP_REASON }, 
     await waitingOnLock(admin, pidB);
     await a.query('commit');
     const { error } = await sweep;
+    assert.equal(error?.code, '23514');
     assert.ok(error?.message.includes('is claimed, and a link that has left open never changes'), `got ${error?.code} ${error?.message}`);
     await b.query('rollback');
     assert.equal(await scalar(admin, 'select status::text as v from ops.request_link where id = $1', [link]), 'claimed');
