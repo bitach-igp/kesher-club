@@ -87,6 +87,7 @@ Snapshot of Tab 3 §2-3. Full Given/When/Then acceptance lives in the live spec;
 | REQ-FX-005 | P2 | More than one provider may stand behind the FX port; a configured mode (primary with fallback, or exclusive) picks which one prices each vendor (hedge or rate-feed) quote, and the vendor quote names it; the member quote stays the club rate |
 | REQ-FX-006 | P2 | A vendor conversion executes on the provider that issued its vendor quote; past that provider's own expiry the issuer refuses it with QUOTE_EXPIRED and no other provider is called; a replay under a filled key returns the fill |
 | REQ-FX-007 | P2 | A vendor-quote outage on the primary is answered by the next allowed provider; with none, PROVIDER_UNAVAILABLE and nothing created; once a vendor quote was issued for a conversion, every retry stays on its provider |
+| REQ-FX-008 | P2 | A club rate published from a provider feed records which provider fed it |
 | REQ-PO-001 | P2 | Payee validation and 24 h cooling-off |
 | REQ-PO-002 | P2 | Failed payout auto-reverses and notifies |
 | REQ-MKT-001 | P1 | addon_order lifecycle posts cost, price, commission |
