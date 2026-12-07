@@ -1866,6 +1866,69 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Card" }
         default: { $ref: "#/components/responses/Problem" }
+  /per-diem:
+    get:
+      operationId: listMyPerDiems
+      summary: List my per-diem accounts
+      description: REQ-CRD-004. The caller's own enrolments that hold a per-diem account, behind wallet.perDiem (FEATURE_OFF while it is off). No balance and no vendor id; hasCard says whether a card has been issued.
+      responses:
+        "200":
+          description: My per-diems
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [enrolmentId, institutionId, institutionName, hasCard]
+                      properties:
+                        enrolmentId: { type: string, format: uuid }
+                        institutionId: { type: string, format: uuid }
+                        institutionName: { type: string }
+                        hasCard: { type: boolean }
+        default: { $ref: "#/components/responses/Problem" }
+  /per-diem/{id}/card:
+    get:
+      operationId: getPerDiemCard
+      summary: Status of my per-diem card
+      description: REQ-CRD-004. The status only, never card data. Another member's enrolment, an unknown id and an enrolment with no card all answer NOT_FOUND. Behind wallet.perDiem.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Card status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PerDiemCard" }
+        default: { $ref: "#/components/responses/Problem" }
+  /per-diem/{id}/card/status:
+    post:
+      operationId: setPerDiemCardStatus
+      summary: Freeze or unfreeze my per-diem card
+      description: REQ-CRD-005. Freezing is immediate and needs no step-up; unfreezing (status active) requires a step-up token younger than 5 minutes (REQ-AUTH-006). Closing, lost and stolen are not offered here. Behind wallet.perDiem. Idempotent.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { name: X-Step-Up, in: header, required: false, description: Required for active only., schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [frozen, active] }
+      responses:
+        "200":
+          description: The card after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PerDiemCard" }
+        default: { $ref: "#/components/responses/Problem" }
   /cards/{id}/provisioning/{wallet}:
     post:
       operationId: startPushProvisioning
@@ -6384,6 +6447,11 @@ components:
         region: { type: string, maxLength: 60, description: Required for US }
         postalCode: { type: string, maxLength: 16 }
         country: { type: string, enum: [US, IL] }
+    PerDiemCard:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [active, frozen, closed, lost, stolen] }
     Card:
       type: object
       required: [id, type, status, last4, controls, lockedByFunder, tokens]
