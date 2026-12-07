@@ -4,6 +4,9 @@
 # (tools/release/ci-workflow.test.mjs).
 # Pull requests only (T-0029): a merge to main re-ran the same jobs on the tree its PR had just
 # passed, which doubled the Actions minutes. Run it on main by hand from the Actions tab when needed.
+# Path-scoped (T-1202): the `changes` job lists what a PR touches (tools/release/ci-changes.mjs) and each job runs only when
+# its inputs changed; a docs-only PR runs lint and trace alone. A change to this file, or any non-PR run, runs everything.
+# A skipped job reports `skipped`, which the merge gate (T-0098) counts as passing.
 name: ci
 on:
   pull_request:
@@ -16,8 +19,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # T-1202: which jobs this change can affect, as booleans. No third-party action: the merge commit a pull_request checkout
+  # lands on has the base tip as its first parent, so depth 2 is enough history and HEAD^1..HEAD is exactly what the PR
+  # changes. Anything unexpected (not a merge, a failed diff) falls back to running everything.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
+    permissions:
+      contents: read
+    outputs:
+      everything: ${{ steps.classify.outputs.everything }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      code: ${{ steps.classify.outputs.code }}
+      postgres: ${{ steps.classify.outputs.postgres }}
+      openapi: ${{ steps.classify.outputs.openapi }}
+      infra: ${{ steps.classify.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Classify the changed paths
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null && files="$(git diff --name-only HEAD^1 HEAD)"; then
+            echo "$files"
+            printf '%s\n' "$files" | node tools/release/ci-changes.mjs | tee -a "$GITHUB_OUTPUT"
+          else
+            node tools/release/ci-changes.mjs --all | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  # Runs on every change: a docs-only PR gets lint and trace (the card index and REQ trace), everything else the full set.
   checks:
     name: lint · typecheck · unit · trace
+    needs: changes
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
@@ -31,16 +68,22 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm typecheck
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm test
       # The console must build, not only typecheck: Next checks the proxy's static config at build, and the
       # build needs no settings, so one image serves every environment (T-0915).
-      - run: pnpm --filter @zuz/admin build
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm --filter @zuz/admin build
       - run: pnpm trace
-      - run: pnpm db:lint
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm db:lint
 
   openapi:
     name: Spectral + oasdiff
+    needs: changes
+    if: needs.changes.outputs.openapi == 'true'
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
@@ -65,6 +108,8 @@ jobs:
 
   semgrep:
     name: Semgrep
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
@@ -84,6 +129,8 @@ jobs:
   # fails the job instead of passing it.
   postgres:
     name: postgres 16 · roles · migrate twice
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
@@ -198,6 +245,8 @@ jobs:
 
   tfsec:
     name: tfsec (infra/terraform)
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
@@ -223,6 +272,8 @@ jobs:
 
   audit:
     name: pnpm audit
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
@@ -239,6 +290,8 @@ jobs:
 
   terraform:
     name: terraform validate + test
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
     runs-on: ubuntu-latest
     # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
