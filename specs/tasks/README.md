@@ -588,4 +588,5 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1185](T-1185.md) | UX | Mobile send wizard, steps 1 to 3: recipient name, type and Israel connection (EN/HE) (after T-1184) | REQ-PAY-010, REQ-PAY-009 | later · SCOPED, build-ready after T-1184 |
 | [T-1186](T-1186.md) | UX | Mobile send wizard, steps 4 and 5: qualification basis and organization, then amount and confirm (EN/HE) (after T-1185) | REQ-PAY-010 | later · SCOPED, build-ready after T-1185 |
 | [T-1197](T-1197.md) | ID | Add `camper` to the recipient category set (extends T-1101) | REQ-PAY-009 | later · SCOPED, build-ready |
+| [T-1191](T-1191.md) | CRD | Branding guard: no member-visible string names the banking provider; the card shows Zuz branding | REQ-CRD-011 | later · SCOPED, build-ready |
 | [T-1182](T-1182.md) | OPS | Create the zuz-autopilot GitHub App through the manifest flow (desktop handoff) | — | later (built, PR pending) |
