@@ -1,0 +1,50 @@
+# RUN-12 Load credit refused
+Owner: on-call engineer, with finance for any money correction · Severity: SEV2 (the case is `high`; the member's top-up is paid but not in the wallet) · Last tested: never
+Alert: an open `ops.case` of kind `load_credit_refused` (dedupe key `load-credit:{transferId}`, severity `high`); and `transfer-stuck-submitted-{market}` (CloudWatch metric `transfer.stuck`, state `submitted`, oldest transfer over 3,600 s for 3 periods of 5 minutes) for a card load that waits on a credit that answers `pending`
+Related: REQ-WAL-002, REQ-WAL-003, T-0705, T-0742 (return after release: not this runbook), T-0786, T-0709 and T-1149 (the credit path is not bound today); RUN-01, RUN-03; flag `wallet.enabled`; port `funding` (`FundingCreditPort`)
+
+Scope (ADR-019, rescoped card T-0746). The credit-before-journal step exists in code (`apps/api/src/wallet/load-credit.ts:95`) but nothing binds it yet: `LoadService` is built without `credit` (`apps/api/src/app.ts:319`), `PROVIDER_FUNDING` is `sim` or `stripe` (`apps/api/src/config.ts:354`), and the Crowded credit adapter is fake-only until Crowded answers README questions 29, 35 and 37 (`packages/adapters/src/crowded/credit.ts:1-5`; T-1149 makes it unbindable in production). Until a card binds it, this case cannot be raised and this runbook is the procedure for when it is. A load with no credit port posts the journals it always posted (`load-credit.ts:108`).
+
+## What the case means
+- A card or ACH load reached the point where the vendor says the money is `succeeded` and Zuz must credit the member's wallet account at the vendor before posting the journal (`load-credit.ts:112-123`, `apps/api/src/wallet/loads.ts:165`, `loads.ts:232`). The vendor refused, so no journal posted and the load stays `submitted` (or `pending_hold` for a held ACH).
+- The case payload holds `transferId`, `loadId`, `amount` (minor units as a string, plus currency), `reasonCode` and `attempt` (`apps/api/src/wallet/load-cases.ts:64-69`). It holds no member text and no personal data.
+- While the case is `open` or `investigating` the sweep stops: nothing is re-sent and nothing posts (`load-credit.ts:109-110`, `load-cases.ts:44-48`). A refusal is final for its key at the vendor, so a retry always takes the next key.
+
+## First five minutes
+1. Read the case payload: `reasonCode`, `attempt`, `transferId`, `amount`. Note the `reopened` entry if present: a case someone resolved or dismissed was opened again by a later refusal (`load-cases.ts:22-37`).
+2. Confirm nothing was credited under the refused key: in `ops.workflow_marker` (read only) the rows `credit_began` and `credit_outcome` for the transfer at seq `attempt` must read `refused` (`load-credit.ts:20-23`, `load-credit.ts:178-184`). A `refused` outcome means no money moved under that key (`load-credit.ts:174-177`). If the outcome is `pending`, or missing after a began marker, the vendor may hold the money: stop here, do not resolve the case, and treat it as RUN-03 (compare the vendor's load and the member's wallet account at the vendor).
+3. Do NOT re-send the credit, replay the webhook for this load or post a journal by hand. The sweep sends the next key itself once the case is decided, and the load journal is keyed `{workflowId}:settle` (or `:release`), so a hand-posted one would double the member's balance (`loads.ts:166-168`, `loads.ts:233-245`). Corrections are reversing journals with two-person approval (`ledger_correction`), never row edits.
+4. Tell `#incidents`: RUN-12, the transfer id, the `reasonCode`, who is driving.
+
+## Resolution path
+Per `reasonCode` (the codes the code can write):
+- `NO_ACCOUNT`: the member has no `funding_account` ref for this provider in `ops.external_ref` (`load-credit.ts:114-115`, `load-credit.ts:151-154`). A load paid by a funder for a member credits the MEMBER's wallet and needs the MEMBER's `funding_account` ref, which the funding gate writes only for the payer (T-0709 note of 2026-11-12). Ensure the member's funding account exists (the member goes through the funding details step), then resolve.
+- `ACCOUNT_FROZEN`, `ACCOUNT_CLOSED` and other `ACCOUNT_<STATUS>`, or `UNKNOWN_ACCOUNT`: the member's account at the vendor is no longer `open`, or the vendor does not know the stored ref (`load-credit.ts:116-118`, `load-credit.ts:157-168`). Fix it at the vendor (unfreeze, or ensure a new account and its ref); do not resolve while it is not open, or the next attempt refuses again and reopens the case.
+- `INSUFFICIENT_FUNDS`, `ACCOUNT_UNAVAILABLE`, `NOT_FOUND`, `PAYMENT_FAILED`: the vendor's refusal of the credit itself, as the adapter maps it (`packages/adapters/src/crowded/credit.ts:95`, `credit.ts:207`, `credit.ts:331-332`). For `INSUFFICIENT_FUNDS` the adapter books the credit from the chapter's checking account (`credit.ts:7-10`): top up the funding source, then resolve. See open question 1.
+- `VALIDATION_FAILED` or `UNKNOWN_LOAD`: the vendor will never accept this request as sent (`load-credit.ts:125-127`). A retry will refuse again. Do not resolve: escalate to engineering with the payload.
+- `NOT_SUCCEEDED`: the vendor read the load as not `succeeded` three times in a row for one key (`load-credit.ts:24`, `load-credit.ts:135-138`, T-0786). Check the load at the vendor; if it has since succeeded, resolve and the next key credits. Whether this is ever transient is Crowded README question 73 (open).
+- `REFUSED`, or any other code: the vendor refused without a reason we map (`load-credit.ts:134`). Read the load at the vendor, fix what it names, then resolve; else escalate.
+
+Then decide the case with a note (`POST /admin/cases/{id}/decisions`, `decideAdminCase`, ops or finance staff only: `apps/api/src/admin/cases.ts:25`, `cases.ts:173-199`). What happens next:
+- The next load sweep (`apps/worker/src/wallet/load-workflow.ts:47`, a `submitted` load idle 10 minutes, `STALE_AFTER_MS` at line 12; `loads.ts:424-432`) reads the vendor load, finds no open case, and credits with the next key `{workflowId}:credit:{n+1}`, where n is the case's `attempt` (`load-credit.ts:17`, `load-credit.ts:113`, `load-cases.ts:44-48`). On `credited` it posts the one journal and settles the load (`loads.ts:165-176`).
+- `resolved` and `dismissed` both release the load for another attempt: the sweep only checks that the case is not `open` or `investigating`. Dismissing does not stop the load; it only skips the fix.
+- If the cause is not fixed, the next refusal reopens the same case with `attempt` + 1 and keeps your decision under `payload.reopened` (`load-cases.ts:27-37`, `load-credit.ts:98-101`). That is expected, not a new incident.
+- A vendor return AFTER the wallet was credited is `load_returned_after_release` (T-0742), not this case.
+
+Stuck-submitted alert (card load in `submitted`, credit answering `pending`). The alarm is `{name}-transfer-stuck-submitted-{market}` in `infra/terraform/modules/alarms/main.tf:299-315` (threshold 3,600 s from `main.tf:61`; it pages the `pages` topic). `pending` is not a refusal and opens no case: the sweep re-sends the SAME key each cycle (`load-credit.ts:88-93`, `load-credit.ts:139`). Check that `load-sweep` is running (the `job.age_s` alarm for `load-sweep`, `main.tf:23`) and that the funding port is up (RUN-01). If the vendor holds the load without crediting, wait for the next cycles; if the load is still `submitted` after a day, escalate to engineering. See open question 3.
+
+## Member message
+"Your top-up arrived and is being added to your wallet. It is taking longer than usual; your money is safe and we are on it." · Channel: none for a refusal fixed within the hour; push when the wallet is credited after more than an hour or when the load needs the member (for example, no funding account yet)
+
+## Verify it is over
+- The case is `resolved` with a note and does not reopen on the next sweep.
+- The load is `settled`: one journal `{workflowId}:settle` (or `:release`) in `ledger.journal`, no second credit. The credit markers show the new attempt `credited`.
+- The member's wallet equals the vendor's balance for the account, and the aggregate ledger equals the vendor total (RUN-03 check, zero breaks on the next reconciliation).
+- No `transfer-stuck-submitted-{market}` alarm for the market.
+- Post-incident note within 2 business days, linked from the case.
+
+## Open questions (not answered in the repo; do not guess)
+1. Which account funds the credit now? The adapter books `from_checking`, the shared platform checking account that ADR-019 replaces with Zuz's own operating account that never carries customer money (`credit.ts:7-10`, ADR-019 decision 3, D5). The card's "top up the checking balance" for float refusals needs a new answer before the credit path binds.
+2. How does staff find and decide this case today? `load_credit_refused` is not in `OPS_CASE_KINDS` (`apps/api/src/admin/cases.ts:19`) or the OpenAPI `OpsCaseKind` enum (`contracts/openapi.yaml:5143-5145`), and the console list and read filter on that set (`cases.ts:139`, `cases.ts:150`), so `listAdminCases`, `getAdminCase` and `decideAdminCase` do not reach it. No alarm fires on an open case either. A card must add the kind, or this runbook needs another decision path.
+3. Is there a dedicated age alert for a load stuck on credit `pending`? T-0709 asked for one (note of 2026-11-12); none exists. Only the generic `transfer-stuck-submitted-{market}` alarm covers it, and its description names RUN-01 and RUN-03 only (`main.tf:301`). Its threshold and wiring belong to T-0709 and the alarms module; the "Alerts that page" table is not changed here because `apps/api/src/alarms-contract.test.ts` requires an alarm description for every row.
+4. What does the vendor do with a second key for a load it already credited, and for how long is a refused key replayed (about 48 hours is our assumption)? Crowded README question 73, open.
