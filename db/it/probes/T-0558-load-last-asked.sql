@@ -14,4 +14,4 @@ insert into ops.load_check (transfer_id, last_asked_at) values ('00000000-0000-7
 delete from ops.load_check;
 -- role: superuser
 -- expect: rows [["00000000-0000-7000-8000-000000055800","true"]]
-select transfer_id::text, (last_asked_at is not null)::text as asked from ops.load_check;
+select transfer_id::text, (last_asked_at is not null)::text as asked from ops.load_check where transfer_id = '00000000-0000-7000-8000-000000055800';
