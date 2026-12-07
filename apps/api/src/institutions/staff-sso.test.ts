@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMetrics, DomainError, uuidv7 } from '@zuz/domain';
 import { OrgIdPError, OrgIdPSimulator, SIM_OTP_CODE, SimPasskeyDevice, type OrgIdPPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
+import { InMemoryWorkOsStateStore, WorkOsOrgIdPAdapter } from '@zuz/adapters';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
@@ -1710,4 +1711,86 @@ describe('T-1141 forced IdP re-authentication on a link start, and the link alar
       expect(await links.find(OHR, 'idp-t1141-d3')).toBe(party);
     });
   });
+});
+
+describe('T-1133 a flood of unauthenticated sign-in starts cannot evict a login in flight (REQ-AUTH-008)', () => {
+  // The real WorkOS adapter and its default store shape, against a minimal WorkOS: an active connection for every organisation and a token
+  // exchange whose code is `<subject>|<workos org id>`. Starts are refused BEFORE any WorkOS call once an institution is at its cap.
+  const CAP = 20;
+  const wos = { ohr: 'org_workos_ohr', ner: 'org_workos_ner' };
+  const make = () => {
+    const calls = { connections: 0 };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/connections') {
+        calls.connections++;
+        return Response.json({ data: [{ id: 'conn', state: 'active' }] });
+      }
+      if (url.pathname === '/sso/token' && init?.method === 'POST') {
+        const [subject, org] = (new URLSearchParams(String(init.body)).get('code') ?? '').split('|');
+        return Response.json({ profile: { id: `prof_${subject}`, idp_id: subject, organization_id: org, email: `${subject}@example.com` } });
+      }
+      return new Response('', { status: 404 });
+    };
+    const store = new InMemoryWorkOsStateStore({ maxPendingPerOrg: CAP });
+    const adapter = new WorkOsOrgIdPAdapter({ clientId: 'client_test', apiKey: 'sk_test', orgs: { [OHR]: { workosOrganizationId: wos.ohr, scimBearer: 'b1' }, [NER]: { workosOrganizationId: wos.ner, scimBearer: 'b2' } }, fetch: fetchImpl, clock: { now: () => NOW }, store });
+    return { adapter, store, calls, svc: mk({ port: () => adapter }) };
+  };
+
+  it('2000 starts for one institution do not evict an in-flight login of another, which then signs in', async () => {
+    const { svc, store, calls } = make();
+    const victim = await staffer('t1133-victim', NER, 'staff', 'idp-t1133-victim');
+    const p = pair();
+    const real = await svc.startSignIn(NER, { deviceId: 'web-victim', challenge: p.challenge }, NOW);
+    const first = await svc.startSignIn(OHR, { deviceId: 'web-first', challenge: pair().challenge }, NOW); // the flooded institution's own first login
+    const probes = calls.connections;
+    const reasonsOf = () => lines.map((l) => JSON.parse(l) as { reason?: string; 'staff.sso_refused'?: number }).filter((m) => m['staff.sso_refused'] === 1).map((m) => m.reason);
+    const before = reasonsOf().length;
+    const answers = new Map<string, number>();
+    for (let i = 0; i < 2000; i++) {
+      try {
+        await svc.startSignIn(OHR, { deviceId: 'flood', challenge: pair().challenge }, NOW);
+        answers.set('ok', (answers.get('ok') ?? 0) + 1);
+      } catch (e) {
+        const k = e instanceof DomainError ? e.code : `not-a-domain-error:${String(e)}`;
+        answers.set(k, (answers.get(k) ?? 0) + 1);
+      }
+    }
+    expect(Object.fromEntries(answers)).toEqual({ ok: CAP - 1, PROVIDER_UNAVAILABLE: 2000 - (CAP - 1) });
+    expect(calls.connections - probes).toBe(CAP - 1); // a refused start costs no WorkOS call
+    // T-1133: each capacity refusal is counted under its own closed reason, never as an IdP outage.
+    expect(reasonsOf().slice(before)).toEqual(Array(2000 - (CAP - 1)).fill('sso_start_capacity'));
+    expect(store.pendingFor(NER)).toBe(1);
+    const res = await svc.callback({ code: `idp-t1133-victim|${wos.ner}`, state: real.body.state }, real.setCookie.split(';')[0], NOW);
+    const code = /#code=([^&]+)/.exec(res.location)?.[1];
+    expect(code, res.location).toBeDefined();
+    const done = await svc.exchange({ code: code!, verifier: p.verifier }, NOW);
+    expect(done.institutionId).toBe(NER);
+    expect((await app.services.tokens.verifyAccess(done.tokens.accessToken)).partyId).toBe(victim);
+    // The flooded institution's first login was not evicted either.
+    const own = await svc.callback({ code: `idp-nobody|${wos.ohr}`, state: first.body.state }, first.setCookie.split(';')[0], NOW);
+    expect(own.location).toMatch(/#error=refused$/); // not linked: the refusal comes from the link check, after the state was found
+    expect(store.pendingFor(OHR)).toBe(CAP - 1);
+  }, 120_000);
+
+  it('the cap answers the uniform start refusal (the outage answer: 503, no cookie, no state written), never a 500', async () => {
+    const { adapter } = make();
+    const sim = host.simulators['org-idp'];
+    const orig = sim.startSso.bind(sim);
+    try {
+      sim.startSso = async () => { throw new OrgIdPError('PROVIDER_UNAVAILABLE', 'down'); };
+      const outage = shape(await startIn(OHR));
+      sim.startSso = (...a) => adapter.startSso(...a);
+      for (let i = 0; i < CAP; i++) expect((await startIn(OHR)).status).toBe(200);
+      const states = await markerCount('sso_state');
+      const capped = await startIn(OHR);
+      expect(capped.status).toBe(503);
+      expect(shape(capped)).toBe(outage);
+      expect(capped.headers?.['set-cookie']).toBeUndefined();
+      expect(await markerCount('sso_state')).toBe(states);
+      expect((await startIn(NER)).status).toBe(200); // another institution still starts
+    } finally {
+      sim.startSso = orig;
+    }
+  }, 60_000);
 });

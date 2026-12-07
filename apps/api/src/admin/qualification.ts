@@ -5,6 +5,10 @@
 // The evidence kinds (`basis`) are a closed list the owner approves in T-1112. Until then the list ships EMPTY (QUALIFICATION_BASES), so
 // every decision is refused with a clear error and the feature cannot do anything. Tests inject a list of their own.
 //
+// T-1218 (owner decision O5): with `phase1.qualificationEvidence` on, a verified decision names an uploaded copy (`evidenceDocumentId`, T-1216) of
+// THAT member's, uploaded at the CURRENT pending revision; `evidenceRef` is then optional. With it off nothing changes: `evidenceRef` is required and
+// a body with `evidenceDocumentId` is refused, so the dark feature cannot be reached. Only an id is stored and audited, never content.
+//
 // `evidenceRef` is an opaque pointer (letters, digits and . _ : - only, 8 to 64 characters), never document contents, and a run of 7 or
 // more digits, or more than 6 digits in all (so a hyphen-split number fails too), is refused so an ID number cannot be typed into it. The reviewer's `note` is untrusted plain text (500 characters, required
 // for rejected and needs_more), sealed at rest, kept only in the history, never logged, never audited, never shown to the member. The
@@ -14,6 +18,7 @@
 // lock (`qualification:` prefix, one bigint key) and refuses any isolation level but READ COMMITTED, like T-1101. Every decision writes
 // one hash-chained audit entry (REQ-ADM-001) in the same transaction: ids and statuses only.
 import { DomainError, uuidv7 } from '@zuz/domain';
+import { DOCUMENT_ID_PATTERN } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { PiiCipher } from '../crypto/pii.ts';
 import type { Database, SqlClient } from '../db.ts';
@@ -21,6 +26,7 @@ import { iso } from '../dates.ts';
 import { ok, requirePrincipal, route, type Handler, type HttpRequest } from '../http.ts';
 import type { RecipientProfileService } from '../identity/recipient-profile.ts';
 import type { AuditService } from '../audit/service.ts';
+import { EVIDENCE_FLAG } from '../identity/evidence.ts';
 import { requireStaff } from './staff-token.ts';
 
 export const QUALIFICATION_FLAG = 'phase1.qualification';
@@ -42,7 +48,7 @@ const DIGIT_RUN = /[0-9]{7,}/;
 const MAX_DIGITS = 6;
 /** Control (newline aside), format (bidi, zero-width) and separator characters. */
 const BAD_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-const DECISION_KEYS = new Set(['status', 'basis', 'evidenceRef', 'reasonCode', 'note']);
+const DECISION_KEYS = new Set(['status', 'basis', 'evidenceRef', 'evidenceDocumentId', 'reasonCode', 'note']);
 const PAGE_DEFAULT = 25;
 const PAGE_MAX = 100;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -68,6 +74,7 @@ export interface QualificationDecisionInput {
   status: QualificationDecisionStatus;
   basis?: string;
   evidenceRef?: string;
+  evidenceDocumentId?: string;
   reasonCode?: QualificationReason;
   note?: string;
 }
@@ -138,7 +145,7 @@ export class QualificationService {
       if (row && row.status !== 'needs_more') return this.mine(row);
       await tx.query(
         `insert into identity.qualification (party_id, status, requested_at, updated_at) values ($1, 'pending', $2, $2)
-         on conflict (party_id) do update set status = 'pending', basis = null, evidence_ref = null, reason_code = null, reviewer_party_id = null, requested_at = excluded.requested_at, decided_at = null, updated_at = excluded.updated_at`,
+         on conflict (party_id) do update set status = 'pending', basis = null, evidence_ref = null, evidence_document_id = null, reason_code = null, reviewer_party_id = null, requested_at = excluded.requested_at, decided_at = null, updated_at = excluded.updated_at`,
         [partyId, now],
       );
       await this.history(tx, partyId, { status: 'pending' }, now);
@@ -146,22 +153,22 @@ export class QualificationService {
     });
   }
 
-  private async history(tx: SqlClient, partyId: string, h: { status: QualificationStatus; basis?: string | undefined; evidenceRef?: string | undefined; reasonCode?: string | undefined; note?: string | undefined; reviewer?: string | undefined }, now: Date): Promise<{ id: string; revision: number }> {
+  private async history(tx: SqlClient, partyId: string, h: { status: QualificationStatus; basis?: string | undefined; evidenceRef?: string | undefined; evidenceDocumentId?: string | undefined; reasonCode?: string | undefined; note?: string | undefined; reviewer?: string | undefined }, now: Date): Promise<{ id: string; revision: number }> {
     const id = uuidv7(now);
     const r = await tx.query<{ revision: number }>(
-      `insert into identity.qualification_history (id, party_id, revision, status, basis, evidence_ref, reason_code, note, reviewer_party_id, recorded_at)
-       select $1::uuid, $2::uuid, coalesce(max(revision), 0) + 1, $3::text, $4::text, $5::text, $6::text, $7::bytea, $8::uuid, $9::timestamptz from identity.qualification_history where party_id = $2
+      `insert into identity.qualification_history (id, party_id, revision, status, basis, evidence_ref, evidence_document_id, reason_code, note, reviewer_party_id, recorded_at)
+       select $1::uuid, $2::uuid, coalesce(max(revision), 0) + 1, $3::text, $4::text, $5::text, $6::text, $7::text, $8::bytea, $9::uuid, $10::timestamptz from identity.qualification_history where party_id = $2
        returning revision`,
-      [id, partyId, h.status, h.basis ?? null, h.evidenceRef ?? null, h.reasonCode ?? null, h.note === undefined ? null : this.d.pii.seal(h.note, NOTE_COL), h.reviewer ?? null, now],
+      [id, partyId, h.status, h.basis ?? null, h.evidenceRef ?? null, h.evidenceDocumentId ?? null, h.reasonCode ?? null, h.note === undefined ? null : this.d.pii.seal(h.note, NOTE_COL), h.reviewer ?? null, now],
     );
     return { id, revision: r.rows[0]!.revision };
   }
 
   /** Validates a decision body. Messages and `field` never carry what the reviewer typed. */
-  parseDecision(body: unknown): QualificationDecisionInput {
+  parseDecision(body: unknown, evidenceOn = false): QualificationDecisionInput {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new DomainError('VALIDATION_FAILED', 'send status and the fields it needs');
     const b = body as Record<string, unknown>;
-    for (const k of Object.keys(b)) if (!DECISION_KEYS.has(k)) throw bad(k.slice(0, 40), 'unknown field; send status, basis, evidenceRef, reasonCode or note');
+    for (const k of Object.keys(b)) if (!DECISION_KEYS.has(k)) throw bad(k.slice(0, 40), 'unknown field; send status, basis, evidenceRef, evidenceDocumentId, reasonCode or note');
     const status = b['status'];
     if (status !== 'verified' && status !== 'rejected' && status !== 'needs_more') throw bad('status', 'status must be verified, rejected or needs_more');
     const out: QualificationDecisionInput = { status };
@@ -175,6 +182,13 @@ export class QualificationService {
       if (DIGIT_RUN.test(e) || e.replace(/[^0-9]/g, '').length > MAX_DIGITS) throw bad('evidenceRef', 'evidenceRef must be an opaque pointer, not a number: it holds too many digits');
       out.evidenceRef = e;
     }
+    if (b['evidenceDocumentId'] !== undefined && b['evidenceDocumentId'] !== null) {
+      const d = b['evidenceDocumentId'];
+      if (!evidenceOn) throw bad('evidenceDocumentId', 'evidence documents are not available yet; send evidenceRef');
+      if (status !== 'verified') throw bad('evidenceDocumentId', `a ${status} decision carries no evidence document`);
+      if (typeof d !== 'string' || !DOCUMENT_ID_PATTERN.test(d)) throw bad('evidenceDocumentId', 'evidenceDocumentId must name an uploaded evidence document');
+      out.evidenceDocumentId = d;
+    }
     if (b['reasonCode'] !== undefined && b['reasonCode'] !== null) {
       if (typeof b['reasonCode'] !== 'string' || !(QUALIFICATION_REASONS as readonly string[]).includes(b['reasonCode'])) throw bad('reasonCode', `reasonCode must be one of ${QUALIFICATION_REASONS.join(', ')}`);
       out.reasonCode = b['reasonCode'] as QualificationReason;
@@ -187,7 +201,9 @@ export class QualificationService {
     }
     if (status === 'verified') {
       if (!out.basis) throw bad('basis', 'a verified decision needs a basis');
-      if (!out.evidenceRef) throw bad('evidenceRef', 'a verified decision needs an evidenceRef');
+      if (evidenceOn) {
+        if (!out.evidenceDocumentId) throw bad('evidenceDocumentId', 'a verified decision needs an evidenceDocumentId');
+      } else if (!out.evidenceRef) throw bad('evidenceRef', 'a verified decision needs an evidenceRef');
       if (out.reasonCode) throw bad('reasonCode', 'a verified decision has no reason category');
     } else {
       if (!out.reasonCode) throw bad('reasonCode', `a ${status} decision needs a reasonCode`);
@@ -202,22 +218,33 @@ export class QualificationService {
    */
   async decide(partyId: string, body: unknown, by: { partyId: string; role: string }, now: Date): Promise<QualificationDecisionResult> {
     if (this.bases.length === 0) throw new DomainError('VALIDATION_FAILED', 'No evidence kinds are approved yet (owner decision T-1112), so no qualification can be decided', { field: 'basis' });
-    const input = this.parseDecision(body);
-    if (!UUID.test(partyId)) throw new DomainError('NOT_FOUND', 'No qualification request for this member');
+    const uuidOk = UUID.test(partyId);
+    const evidenceOn = uuidOk && (await this.d.flags.isOn(EVIDENCE_FLAG, { partyId }));
+    const input = this.parseDecision(body, evidenceOn);
+    if (!uuidOk) throw new DomainError('NOT_FOUND', 'No qualification request for this member');
     return this.d.db.transaction(async (tx) => {
       await this.lock(tx, partyId);
       const cur = await tx.query<CurrentRow>('select status, reason_code, updated_at from identity.qualification where party_id = $1', [partyId]);
       const before = cur.rows[0];
       if (!before) throw new DomainError('NOT_FOUND', 'No qualification request for this member');
       if (before.status !== 'pending') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This request is not waiting for a decision');
+      if (input.evidenceDocumentId) {
+        // THAT member's copy, uploaded at the revision now pending (the member's latest history row, read under the same lock the upload takes).
+        const doc = await tx.query(
+          `select 1 from identity.qualification_evidence e where e.document_id = $1 and e.party_id = $2
+             and e.revision = (select max(revision) from identity.qualification_history where party_id = $2)`,
+          [input.evidenceDocumentId, partyId],
+        );
+        if (doc.rows.length === 0) throw bad('evidenceDocumentId', 'evidenceDocumentId must name a document this member uploaded for the current review');
+      }
       await tx.query(
-        `update identity.qualification set status = $2, basis = $3, evidence_ref = $4, reason_code = $5, reviewer_party_id = $6, decided_at = $7, updated_at = $7 where party_id = $1`,
-        [partyId, input.status, input.basis ?? null, input.evidenceRef ?? null, input.reasonCode ?? null, by.partyId, now],
+        `update identity.qualification set status = $2, basis = $3, evidence_ref = $4, evidence_document_id = $8, reason_code = $5, reviewer_party_id = $6, decided_at = $7, updated_at = $7 where party_id = $1`,
+        [partyId, input.status, input.basis ?? null, input.evidenceRef ?? null, input.reasonCode ?? null, by.partyId, now, input.evidenceDocumentId ?? null],
       );
       const h = await this.history(tx, partyId, { ...input, reviewer: by.partyId }, now);
-      // ids and statuses only: no note, no evidenceRef, no basis
+      // ids and statuses only: no note, no evidenceRef, no basis (a document id is an id, never content)
       await this.d.audit.record(
-        { actorId: by.partyId, actorRole: by.role, action: 'qualification.decide', subject: partyId, reason: `qualification ${input.status}${input.reasonCode ? ` (${input.reasonCode})` : ''}`, before: { status: before.status }, after: { status: input.status }, payload: { status: input.status, historyId: h.id, revision: h.revision } },
+        { actorId: by.partyId, actorRole: by.role, action: 'qualification.decide', subject: partyId, reason: `qualification ${input.status}${input.reasonCode ? ` (${input.reasonCode})` : ''}`, before: { status: before.status }, after: { status: input.status }, payload: { status: input.status, historyId: h.id, revision: h.revision, ...(input.evidenceDocumentId ? { evidenceDocumentId: input.evidenceDocumentId } : {}) } },
         now,
         inTx(tx),
       );
