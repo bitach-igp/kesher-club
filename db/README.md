@@ -37,9 +37,33 @@ the same again (it fails unless every schema reports "No migration files to exec
 each directory in `SCHEMA_ORDER` (a hand-edited `atlas.sum` fails there). The Atlas binary is the version pinned by
 `ARG ATLAS_IMAGE` in `tools/migrate/Dockerfile` (also `ATLAS_IMAGE` in `migrate.mjs`, held equal by `migrate.test.mjs`),
 downloaded from Ariga's release site and checked against its SHA-256. A migration therefore no longer needs a desktop
-handoff to prove that it applies; one is still needed for behaviour the job does not exercise (grants, constraint
-violations, races) until the integration suite (T-0092) covers it. To move Atlas, change the Dockerfile's `ARG`,
+handoff to prove that it applies; one is still needed for behaviour the job does not exercise (the per-migration probes
+of the old handoff results, until T-0099 ports them). To move Atlas, change the Dockerfile's `ARG`,
 `ATLAS_IMAGE`, and `ATLAS_VERSION` plus `ATLAS_SHA256` in `ci.yml` together.
+
+## Integration suite on a real Postgres (T-0092)
+
+After the second apply the same job runs `db/it/*.test.mjs` (`pnpm db:it`, node:test and `pg`) and the API's
+`*.pg.test.ts` suites, both with `TEST_PG_URL` set; each is followed by a guard step that fails the job when the run
+passed nothing or skipped anything.
+
+- `grants.test.mjs`: connected as `club_app`, `club_jit` and `club_readonly`, `UPDATE`, `DELETE` and `TRUNCATE` on every
+  `ledger.*` table answer 42501; `role_table_grants` and the column grants list none of them for any role but the table
+  owner; no table, sequence, schema, type or database privilege is granted to `PUBLIC`. Functions `PUBLIC` can EXECUTE must be on an
+  allowlist in the test (`org.balance_band` only; trigger functions cannot be called), and a SECURITY DEFINER one always fails.
+- `constraints.test.mjs`: every constraint a migration added `NOT VALID` (read from `db/migrations/**/*.sql`, so a new one
+  is covered without editing the test) exists and refuses a violating row (23514 or 23503, naming it). One a later
+  migration dropped is reported by name as a diagnostic.
+- `races.test.mjs`: two real connections insert one `ledger.journal.idempotency_key` and one `ops.transfer.idempotency_key`
+  (exactly one commits, the other gets 23505, no posting is left behind), and race debits of one wallet through the
+  `postNoOverdraft` lock protocol, with a no-lock control that does overdraw.
+
+To run it locally, apply `db/roles.sql` and every migration to a Postgres 16 and set `TEST_PG_URL` to a superuser URL;
+`TEST_PG_URL_APP`, `_JIT` and `_READONLY` name logins for the three roles (CI sets throwaway passwords and builds them;
+without them the suites use `SET ROLE` on the superuser connection, which makes the same privilege checks). Without
+`TEST_PG_URL` the suites skip with a message, so `pnpm test` stays green on a laptop; CI sets `DB_IT_REQUIRED=1`, which turns
+that skip into a failure. The suites serialise through a database advisory lock, and each test works in rows of its own.
+A failing grant test is a new card (a migration fix), not an edit to the test.
 
 ## Safety lint (T-0012)
 
