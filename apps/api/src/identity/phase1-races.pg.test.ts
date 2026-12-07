@@ -1,8 +1,10 @@
 // T-1204 (TST-DB-RACE): race audit of T-1101 (recipient profile), T-1103 (qualification review), T-1110 and T-1137 (referral codes and
 // rotation) and the passkey sign-up referral step, on two real connections as `club_app`. PGlite is one connection and cannot show any of
 // it. The DB probes run only when TEST_PG_URL and TEST_PG_URL_APP name a migrated Postgres 16 (CI's `postgres` job); P8 and P9 read the source and run everywhere.
-// A probe whose expected outcome does not hold is a FINDING: it is `it.fails` with the finding id in its name, and has a row in
-// docs/ops/race-audit-2026-12.md and a follow-up card. Nothing found here is fixed here.
+// A probe whose expected outcome does not hold is a FINDING, with a row in docs/ops/race-audit-2026-12.md and a follow-up card; nothing
+// found here is fixed here. Each finding is two tests: a plain `it` (`… measured`) runs the scenario, asserts every setup step and pins
+// today's wrong result, so a setup failure or a changed result fails loudly; then an `it.fails` holding ONLY the expected-outcome
+// assertion on what the measured test recorded. The fix card turns the `it.fails` into `it` and deletes the pin.
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -66,17 +68,19 @@ const wrap = (base: Database, after?: (sql: string, tx: SqlClient) => Promise<vo
     );
   },
 });
-/** A hook that, after the statement containing `marker`, signals `entered` and holds the transaction open until `gate` is released. */
-const holdAfter = (marker: string) => {
+/** A barrier: `hold()` signals `entered` and waits until `release()`. Released in a `finally` by every probe, so nothing stays blocked. */
+const barrier = () => {
   const entered = deferred();
   const gate = deferred();
-  const hook = async (sql: string): Promise<void> => {
-    if (!sql.includes(marker)) return;
-    entered.release();
-    await gate.p;
-  };
-  return { entered: entered.p, release: gate.release, hook };
+  return { entered: entered.p, release: gate.release, hold: async (): Promise<void> => (entered.release(), gate.p) };
 };
+type Barrier = ReturnType<typeof barrier>;
+/** A barrier held after the transaction statement that contains `marker`. */
+const holdAfter = (marker: string) => {
+  const b = barrier();
+  return { ...b, hook: async (sql: string): Promise<void> => (sql.includes(marker) ? b.hold() : undefined) };
+};
+const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
 
 run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)', () => {
   let app: PgDatabase;
@@ -90,6 +94,22 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     }
     throw new Error(`no backend waited on ${event} for ${like}`);
   };
+  /**
+   * Starts `first` and waits until it holds `b` (or settles), then starts `second` and waits until it is blocked on `event` in a statement
+   * containing `like`; the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
+   */
+  const race = async <A, B>(b: Barrier, first: () => Promise<A>, second: () => Promise<B>, like: string, event: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
+    const a = quiet(first());
+    let s: Promise<B> | undefined;
+    try {
+      await Promise.race([b.entered, a]);
+      s = quiet(second());
+      await waitingOn(like, event);
+    } finally {
+      b.release();
+    }
+    return (await Promise.allSettled([a, s])) as [PromiseSettledResult<A>, PromiseSettledResult<B>];
+  };
   const count = async (sql: string, params: unknown[]): Promise<number> => (await admin.query<{ n: number }>(`select count(*)::int as n from ${sql}`, params)).rows[0]!.n;
   const active = { findUser: async (partyId: string) => ({ partyId, phone: '', status: 'active' as const, roles: ['member'], createdAt: NOW.toISOString() }) };
   const qualification = (db: Database): QualificationService => new QualificationService({ db, pii, flags, audit: new AuditService(db), profiles: new RecipientProfileService({ db, pii, flags }), bases: ['idf_id'] });
@@ -100,10 +120,7 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     return party;
   };
 
-  beforeAll(() => {
-    app = createPgDatabase(appUrl!, { max: 12 });
-    admin = createPgDatabase(url!, { max: 2 });
-  });
+  beforeAll(() => void ((app = createPgDatabase(appUrl!, { max: 12 })), (admin = createPgDatabase(url!, { max: 2 }))));
   afterAll(async () => {
     await app.close();
     await admin.close();
@@ -112,13 +129,9 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
   it('P1 two first PATCHes of one recipient profile: the second waits on the advisory lock, both land, revisions 1 and 2, the row holds both', async () => {
     const party = uuidv7();
     const h = holdAfter("'recipient-profile:'");
-    const a = new RecipientProfileService({ db: wrap(app, h.hook), pii, flags }).set(party, { category: 'soldier' }, NOW);
-    await h.entered;
     const plain = new RecipientProfileService({ db: wrap(app), pii, flags });
-    const b = plain.set(party, { israelConnection: 'Lone soldier in Givati' }, later(1));
-    await waitingOn('recipient-profile:', 'advisory');
-    h.release();
-    await Promise.all([a, b]);
+    const out = await race(h, () => new RecipientProfileService({ db: wrap(app, h.hook), pii, flags }).set(party, { category: 'soldier' }, NOW), () => plain.set(party, { israelConnection: 'Lone soldier in Givati' }, later(1)), 'recipient-profile:', 'advisory');
+    expect(out.map((o) => o.status)).toEqual(['fulfilled', 'fulfilled']);
     expect(await plain.get(party)).toMatchObject({ category: 'soldier', israelConnection: 'Lone soldier in Givati' });
     const hist = await admin.query<{ revision: number; category: string }>('select revision, category from identity.recipient_profile_history where party_id = $1 order by revision', [party]);
     expect(hist.rows).toEqual([{ revision: 1, category: 'soldier' }, { revision: 2, category: 'soldier' }]);
@@ -139,31 +152,28 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
   it('P3 two staff decisions on one pending member: one lands, the other is 409 IDEMPOTENCY_CONFLICT; one decision row, one audit entry', async () => {
     const party = await pendingMember();
     const h = holdAfter("'qualification:'");
-    const a = qualification(wrap(app, h.hook)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(1));
-    await h.entered;
-    const b = qualification(wrap(app)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(2));
-    await waitingOn('qualification:', 'advisory');
-    h.release();
-    const out = await Promise.allSettled([a, b]);
+    const out = await race(h, () => qualification(wrap(app, h.hook)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(1)), () => qualification(wrap(app)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(2)), 'qualification:', 'advisory');
     expect(out[0]).toMatchObject({ status: 'fulfilled', value: { revision: 2 } });
     expect(out[1]).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
     expect(await count(`identity.qualification_history where party_id = $1 and status <> 'pending'`, [party])).toBe(1);
     expect(await count(`audit.entry where action = 'qualification.decide' and subject = $1`, [party])).toBe(1);
   });
 
-  it.fails('P3-F1 (FINDING, T-1237) a decision read from the queue at revision 1, racing the member re-requesting after needs_more, must answer 409, not land on revision 3', async () => {
+  let p3f1: PromiseSettledResult<unknown> | undefined;
+  it('P3-F1 measured: a decision read from the queue at revision 1, racing the member re-requesting after needs_more, lands on the re-request (pinned)', async () => {
     const party = await pendingMember();
     const reviewerB = qualification(wrap(app));
     expect((await reviewerB.queue(undefined, 100)).items.map((i) => i.partyId)).toContain(party); // B reads the queue: revision 1
     await qualification(wrap(app)).decide(party, NEEDS_MORE, { partyId: uuidv7(), role: 'compliance' }, later(1)); // reviewer A: revision 2
     const h = holdAfter("'qualification:'");
-    const member = qualification(wrap(app, h.hook)).request(party, later(2)); // the member asks again: revision 3, pending
-    await h.entered;
-    const decision = reviewerB.decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(3));
-    await waitingOn('qualification:', 'advisory');
-    h.release();
-    await member;
-    await expect(decision).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    // The member asks again (revision 3, pending) holding the lock; B's decision waits on it.
+    const [member, decision] = await race(h, () => qualification(wrap(app, h.hook)).request(party, later(2)), () => reviewerB.decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(3)), 'qualification:', 'advisory');
+    expect(member).toMatchObject({ status: 'fulfilled', value: { status: 'pending' } });
+    p3f1 = decision;
+    expect(decision).toMatchObject({ status: 'fulfilled', value: { status: 'verified', revision: 4 } }); // pinned: today's wrong result
+  });
+  it.fails('P3-F1 (FINDING, T-1237) that decision must answer 409 IDEMPOTENCY_CONFLICT, not land on revision 3', () => {
+    expect(p3f1).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
   });
 
   it('P4 (ACCEPTED) an attribution that starts while a rotation holds the lock and has written its revocation credits the old code once, to the same ambassador; one after the commit credits nothing', async () => {
@@ -222,16 +232,23 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
       tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
     });
 
-    it.fails('P5-F1 (FINDING, T-1238) a failure in addPasskey after createUser must leave no account, so the member can sign up again', async () => {
+    let p5f1: { user: string | undefined; attributions: number; passkeys: number; retry: string } | undefined;
+    it('P5-F1 measured: a failure in addPasskey after createUser strands the member (pinned)', async () => {
       const { amb, code } = await ambassador();
       const p = phone();
       const flaky = Object.assign(Object.create(repo) as PostgresIdentityRepository, { addPasskey: async () => Promise.reject(new Error('injected')) });
       await expect(signUp(service(flaky), await session(p), code)).rejects.toThrow('injected');
-      // Measured today: the account is active with the attribution and no passkey, and the retry answers IDEMPOTENCY_CONFLICT.
       const stranded = await repo.findUserByPhone(p);
-      const state = { user: stranded?.status, attributions: await attributions(amb), passkeys: stranded ? (await repo.listPasskeys(stranded.partyId)).length : 0 };
-      expect(state).toEqual({ user: undefined, attributions: 0, passkeys: 0 });
-      await expect(signUp(service(repo), await session(p), code)).resolves.toMatchObject({ tokens: expect.anything() });
+      const retrySession = await session(p);
+      const retry = await signUp(service(repo), retrySession, code).then(
+        () => 'fulfilled',
+        (e: unknown) => String((e as { code?: unknown }).code),
+      );
+      p5f1 = { user: stranded?.status, attributions: await attributions(amb), passkeys: stranded ? (await repo.listPasskeys(stranded.partyId)).length : 0, retry };
+      expect(p5f1).toEqual({ user: 'active', attributions: 1, passkeys: 0, retry: 'IDEMPOTENCY_CONFLICT' }); // pinned: today's wrong result
+    });
+    it.fails('P5-F1 (FINDING, T-1238) that failure must leave no account and no attribution, so the member signs up again', () => {
+      expect(p5f1).toEqual({ user: undefined, attributions: 0, passkeys: 0, retry: 'fulfilled' });
     });
 
     it('P5 a member stranded without a passkey recovers by OTP recovery alone, no staff, under the 24-hour hold', async () => {
@@ -253,6 +270,8 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
       const p = phone();
       let arrived = 0;
       const both = deferred();
+      // Both sign-ups pass the phone check before either creates the account; the barrier opens on the second arrival, or after 5 s.
+      const opened = setTimeout(both.release, 5_000);
       const racing = Object.assign(Object.create(repo) as PostgresIdentityRepository, {
         findUserByPhone: async (x: string) => {
           const found = await repo.findUserByPhone(x);
@@ -263,7 +282,14 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
       });
       const svc = service(racing);
       const [s1, s2] = [await session(p), await session(p)];
-      const out = await Promise.allSettled([signUp(svc, s1, code), signUp(svc, s2, code)]);
+      let out: PromiseSettledResult<unknown>[];
+      try {
+        out = await Promise.allSettled([signUp(svc, s1, code), signUp(svc, s2, code)]);
+      } finally {
+        clearTimeout(opened);
+        both.release();
+      }
+      expect(arrived).toBe(2);
       expect(out.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
       // The loser's error is the raw unique violation on the phone index (no DomainError): the HTTP layer answers it 500 INTERNAL, not 409.
       expect(out.find((o) => o.status === 'rejected')).toMatchObject({ reason: { code: '23505', constraint: 'user_account_phone_index_key' } });
@@ -272,28 +298,30 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     });
   });
 
-  it.fails('P6-F1 (FINDING, T-1239) two issues of one member generation with the lock bypassed: the loser must not redraw 8 times and throw a plain Error', async () => {
+  let p6f1: { draws: number; code: string } | undefined;
+  it('P6-F1 measured: two issues of one member generation with the lock bypassed; the loser redraws 8 times and throws a plain Error (pinned)', async () => {
     const party = uuidv7();
     const draws = { a: 0, b: 0 };
     const svc = (k: 'a' | 'b') => new ReferralService({ db: app, identity: active, flags, random: (n) => ((draws[k] += 1), randomBytes(n)) });
     type Issue = (tx: SqlClient, partyId: string, after: number | undefined, now: Date) => Promise<string>;
     const issue = (s: ReferralService): Issue => (s as unknown as { issue: Issue }).issue.bind(s);
-    const entered = deferred();
-    const gate = deferred();
-    const a = app.transaction(async (tx) => {
-      const code = await issue(svc('a'))(tx, party, undefined, NOW);
-      entered.release();
-      await gate.p;
-      return code;
-    });
-    await entered.p;
-    const b = app.transaction((tx) => issue(svc('b'))(tx, party, undefined, NOW));
-    await waitingOn('insert into identity.referral_code ', 'transactionid');
-    gate.release();
-    const out = await Promise.allSettled([a, b]);
-    expect(out[0].status).toBe('fulfilled');
-    // Measured today: b draws 8 codes and rejects with Error('could not allocate a referral code'), a 500. With `on conflict (code)` it is one draw and a 23505.
-    expect({ draws: draws.b, reason: out[1].status === 'rejected' ? String((out[1].reason as { code?: string }).code) : 'fulfilled' }).toEqual({ draws: 1, reason: '23505' });
+    const b = barrier();
+    const [a, loser] = await race(
+      b,
+      () => app.transaction(async (tx) => (await issue(svc('a'))(tx, party, undefined, NOW).then(async (c) => (await b.hold(), c)))),
+      () => app.transaction((tx) => issue(svc('b'))(tx, party, undefined, NOW)),
+      'insert into identity.referral_code ',
+      'transactionid',
+    );
+    expect(a.status).toBe('fulfilled');
+    expect(draws.a).toBe(1);
+    expect(loser.status).toBe('rejected');
+    const reason = (loser as PromiseRejectedResult).reason as { code?: unknown; message?: unknown };
+    p6f1 = { draws: draws.b, code: String(reason.code) };
+    expect({ ...p6f1, message: reason.message }).toEqual({ draws: 8, code: 'undefined', message: 'could not allocate a referral code' }); // pinned: today's wrong result
+  });
+  it.fails('P6-F1 (FINDING, T-1239) the loser must draw once and surface the generation conflict (23505), not 8 draws and a plain Error', () => {
+    expect(p6f1).toEqual({ draws: 1, code: '23505' });
   });
 
   it('P6 two first getOrCreate calls through the public path (lock held) end with one code', async () => {
