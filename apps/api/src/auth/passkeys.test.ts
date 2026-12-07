@@ -3,8 +3,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Secret } from '@zuz/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock } from '@zuz/ports';
+import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse, type PasskeyRegistrationOptions, type PasskeyRegistrationResponse } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
+import { createApp, type App } from '../app.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
+import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresIdentityRepository } from './pg-repository.ts';
 import { InMemoryIdentityRepository } from './repository.ts';
@@ -240,5 +243,84 @@ describe('PasskeyService registration ceremony key (REQ-AUTH-001)', () => {
     await s.passkeys.register({ recoveryFor: 'a|b', deviceId: 'x', deviceName: 'x' });
     expect(keys).toEqual([keyOf('a|b'), keyOf('x|a|b')]);
     expect(keys[0]).not.toBe(keys[1]);
+  });
+});
+
+// T-1210: the response is a union of the simulator form and WebAuthn JSON, and the body is untrusted.
+const webAuthnAssertion = (id: string): PasskeyAuthenticationResponse => ({ id, rawId: id, type: 'public-key', response: { clientDataJSON: 'e30', authenticatorData: 'AAAA', signature: 'MEUC' }, clientExtensionResults: {} });
+const webAuthnRegistration = (id: string): PasskeyRegistrationResponse => ({ id, rawId: id, type: 'public-key', response: { clientDataJSON: 'e30', attestationObject: 'o2NmbXRkbm9uZQ' }, clientExtensionResults: {} });
+const garbage: unknown[] = ['x', 7, true, [], {}, { credentialId: 5 }, { credentialId: 'A'.repeat(1_000_000) }, { id: 'A'.repeat(1_000_000), rawId: 'x', type: 'public-key', response: {}, clientExtensionResults: {} }];
+
+describe('PasskeyService with WebAuthn JSON responses (T-1210, REQ-AUTH-002)', () => {
+  it('finds the stored passkey by the WebAuthn id, hands the assertion to the port, and the simulator refuses it', async () => {
+    const s = await setup();
+    const { credentialId } = await registerUser(s);
+    const step1 = await s.passkeys.authenticate({ deviceId: 'iphone-1' });
+    let seen: PasskeyAuthenticationResponse | undefined;
+    const real = s.port.verifyAuthentication.bind(s.port);
+    s.port.verifyAuthentication = async (o, r, stored) => {
+      seen = r;
+      return real(o, r, stored);
+    };
+    await expect(s.passkeys.authenticate({ deviceId: 'iphone-1', response: webAuthnAssertion(credentialId) })).rejects.toMatchObject({ code: 'UNAUTHENTICATED', message: 'Passkey assertion rejected' });
+    expect(seen).toMatchObject({ id: credentialId });
+    expect(step1.options).toBeDefined();
+  });
+
+  it('a WebAuthn assertion naming an unknown credential is an unknown passkey, and a registration in that form is refused', async () => {
+    const s = await setup();
+    await registerUser(s);
+    await s.passkeys.authenticate({ deviceId: 'iphone-1' });
+    await expect(s.passkeys.authenticate({ deviceId: 'iphone-1', response: webAuthnAssertion('nope') })).rejects.toMatchObject({ message: 'Unknown passkey' });
+    const { otpId } = await s.otp.start({ phone: '+972501234568', locale: 'en' });
+    const v = await s.otp.verify({ otpId, code: SIM_OTP_CODE, purpose: 'register' });
+    await s.passkeys.register({ otpSessionToken: v.otpSessionToken!, deviceId: 'd2', deviceName: 'd2' });
+    await expect(s.passkeys.register({ otpSessionToken: v.otpSessionToken!, deviceId: 'd2', deviceName: 'd2', response: webAuthnRegistration('abc') })).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect(await s.repo.findUserByPhone('+972501234568')).toBeUndefined();
+  });
+
+  it.each(garbage.map((g, i) => [i, g] as const))('a malformed sign-in body #%i is UNAUTHENTICATED, never a crash', async (_i, body) => {
+    const s = await setup();
+    await registerUser(s);
+    await s.passkeys.authenticate({ deviceId: 'iphone-1' });
+    await expect(s.passkeys.authenticate({ deviceId: 'iphone-1', response: body as PasskeyAuthenticationResponse })).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
+});
+
+describe('registerPasskey and authenticatePasskey over dispatch with untrusted bodies (T-1210)', () => {
+  let db: TestDatabase;
+  let app: App;
+  const call = (url: string, body: unknown, headers: Record<string, string> = {}) => dispatch(app, { method: 'POST', url, headers, rawBody: JSON.stringify(body) });
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    app = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example' });
+  }, 60_000);
+  afterAll(async () => db.close());
+
+  it('answers 401 UNAUTHENTICATED to a malformed or WebAuthn-form registration and sign-in, and still signs in with the simulator form', async () => {
+    const { otpId } = (await call('/v1/auth/otp', { phone: '+972501234567' })).body as { otpId: string };
+    const { otpSessionToken } = (await call('/v1/auth/otp/verify', { otpId, code: SIM_OTP_CODE })).body as { otpSessionToken: string };
+    const auth = { authorization: `Bearer ${otpSessionToken}` };
+    const bodies = [...garbage, webAuthnRegistration('abc')];
+    for (const response of bodies) {
+      await call('/v1/auth/passkeys/register', { deviceId: 'd1', deviceName: 'Noa' }, auth);
+      const r = await call('/v1/auth/passkeys/register', { deviceId: 'd1', deviceName: 'Noa', response }, auth);
+      expect(r.status).toBe(401);
+      expect((r.body as { code: string }).code).toBe('UNAUTHENTICATED');
+    }
+    const device = new SimPasskeyDevice();
+    const o = (await call('/v1/auth/passkeys/register', { deviceId: 'd1', deviceName: 'Noa' }, auth)).body as { options: PasskeyRegistrationOptions };
+    const done = await call('/v1/auth/passkeys/register', { deviceId: 'd1', deviceName: 'Noa', response: await device.register(o.options) }, auth);
+    expect(done.status).toBe(200);
+
+    for (const response of [...garbage, webAuthnAssertion(device.credentialId)]) {
+      await call('/v1/auth/passkeys/authenticate', { deviceId: 'd1' });
+      const r = await call('/v1/auth/passkeys/authenticate', { deviceId: 'd1', response });
+      expect(r.status).toBe(401);
+      expect((r.body as { code: string }).code).toBe('UNAUTHENTICATED');
+    }
+    const a1 = (await call('/v1/auth/passkeys/authenticate', { deviceId: 'd1' })).body as { options: PasskeyAuthenticationOptions };
+    const a2 = await call('/v1/auth/passkeys/authenticate', { deviceId: 'd1', response: await device.authenticate(a1.options) });
+    expect(a2.status).toBe(200);
   });
 });
