@@ -8,7 +8,7 @@
 // what another issued, and a quote is spent once.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { money, uuidv7 } from '@zuz/domain';
-import { fixedClock, FxError, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FxPort } from '@zuz/ports';
+import { fixedClock, FxError, FxRouter, FxSimulator, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FxPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -426,5 +426,290 @@ describe('T-0522: quotes are rows, so any API instance converts them (TST-FX-001
     expect(await app.services.transfers.byKey('fx-t0522-twice')).toBeUndefined();
     expect(await purse('USD')).toBe(usd);
     expect((await db.query(`select spent_key from ops.fx_quote where id = $1`, [q.quoteId])).rows).toEqual([{ spent_key: 'fx-t0522-once' }]);
+  });
+});
+
+describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
+  type Call = { op: 'quote' | 'convert'; provider?: string | undefined; quoteId?: string; key?: string };
+  /** A member of its own with a big purse; finance holds the club rate four days on. */
+  let trader = '';
+  const t0 = new Date(NOW.getTime() + 4 * 86_400_000);
+  const at = (ms: number) => new Date(t0.getTime() + ms);
+  const usd10 = { from: { minor: '1000', currency: 'USD' }, to: 'ILS' };
+  beforeAll(async () => {
+    await holdManual(t0);
+    const s = app.services;
+    trader = uuidv7(NOW);
+    await s.accounts.provisionMember(trader);
+    await s.ledger.post({
+      idempotencyKey: `fund:t1196:${trader}`,
+      kind: 'load',
+      postings: [
+        { accountId: await s.accounts.systemAccount('partner_settlement', 'USD'), currency: 'USD', amountMinor: 100_000_000n },
+        { accountId: await s.accounts.memberAccount(trader, 'wallet', 'USD'), currency: 'USD', amountMinor: -100_000_000n },
+      ],
+    });
+  });
+  let envSeq = 0;
+
+  /** Two simulators behind a router, each wrapped in a call log; their own clock (10 s vendor lifetime) so a test expires a vendor quote while the member's 30 s quote lives. */
+  const env = (mode: 'primary_fallback' | 'exclusive' = 'primary_fallback') => {
+    const clock = fixedClock(NOW.toISOString()) as AdvanceableClock;
+    const log: Record<'a' | 'b', Call[]> = { a: [], b: [] };
+    const hooks = { beforeConvert: undefined as undefined | ((call: Call) => void | Promise<void>), afterConvertStart: undefined as undefined | (() => Promise<void>) };
+    const wrap = (sim: FxSimulator, calls: Call[]): FxPort => ({
+      provider: sim.provider,
+      quoteTtlMs: sim.quoteTtlMs,
+      quote: async (input) => {
+        calls.push({ op: 'quote', provider: input.provider });
+        return sim.quote(input);
+      },
+      convert: async (quoteId, key) => {
+        const call: Call = { op: 'convert', quoteId, key };
+        calls.push(call);
+        await hooks.beforeConvert?.(call);
+        const r = sim.convert(quoteId, key);
+        if (hooks.afterConvertStart) await hooks.afterConvertStart();
+        return r;
+      },
+    });
+    const a = new FxSimulator(clock, { provider: `prov-a-${++envSeq}`, quoteTtlMs: 10_000 });
+    const b = new FxSimulator(clock, { provider: `prov-b-${envSeq}`, quoteTtlMs: 10_000 });
+    const port = new FxRouter([wrap(a, log.a), wrap(b, log.b)], { mode });
+    const s = app.services;
+    const service = () => new FxService({ db, port, rates: s.rates, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, plans: s.plans, flags: s.flags });
+    const filled = (sim: FxSimulator) => (sim as unknown as { filled: Map<string, unknown> }).filled.size;
+    return { clock, a, b, log, hooks, service, svc: service(), filled };
+  };
+  /** The simulators' provider names carry a per-environment suffix (their vendor quote ids restart at 1, and ops.external_ref is unique per provider and id); tests compare the plain names. */
+  const plain = (s: string) => s.replace(/-\d+(?=:|$)/, '');
+  const attempts = async (key: string) => (await db.query<{ attempt: number; provider: string; external_id: string }>(`select a.attempt, a.provider, r.external_id from ops.fx_hedge_attempt a join ops.transfer t on t.id = a.transfer_id join ops.external_ref r on r.entity_type = 'fx_hedge_attempt' and r.entity_id = a.id where t.idempotency_key = $1 order by a.attempt`, [key])).rows.map((r) => ({ ...r, provider: plain(r.provider), external_id: plain(r.external_id) }));
+  const meta = async (key: string) => (await db.query<{ metadata: Record<string, unknown> }>(`select metadata from ledger.journal where idempotency_key = $1`, [settleKey(key)])).rows[0]?.metadata;
+  const metaOf = async (key: string) => {
+    const m = await meta(key);
+    return m && { ...m, fx_provider: plain(String(m['fx_provider'])) };
+  };
+  const journalCount = async (key: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [settleKey(key)])).rows[0]!.n;
+  const unreserved = async (key: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [`${key}:unreserve`])).rows[0]!.n;
+  const state = async (key: string) => (await app.services.transfers.byKey(key))!.state;
+
+  it('an outage after the fill on A: the retry calls only A, replays its fill, and one journal names A, attempt 1', async () => {
+    const e = env();
+    e.a.setOutage({ convert: 'after-fill' });
+    const q = await e.svc.quote(trader, usd10, 'h-rev-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-rev', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await state('h-rev')).toBe('submitted');
+    expect(await attempts('h-rev')).toEqual([{ attempt: 1, provider: 'prov-a', external_id: expect.stringMatching(/^prov-a:/) }]);
+    e.a.setOutage({ convert: false });
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-rev', at(5_000))).toMatchObject({ status: 'settled' });
+    expect(e.log.b).toEqual([]);
+    expect(e.log.a.filter((c) => c.op === 'quote')).toHaveLength(1);
+    expect(e.log.a.filter((c) => c.op === 'convert').map((c) => c.key)).toEqual(['h-rev', 'h-rev']);
+    expect(await journalCount('h-rev')).toBe(1);
+    expect(await metaOf('h-rev')).toMatchObject({ fx_provider: 'prov-a', fx_hedge_attempt: 1 });
+    expect(e.filled(e.a)).toBe(1);
+    expect(e.filled(e.b)).toBe(0);
+  });
+
+  it('A down at quote and convert on the retry: PROVIDER_UNAVAILABLE, B untouched, nothing journals; past the member lock the retry voids and returns the reserve once', async () => {
+    const e = env();
+    e.a.setOutage({ convert: 'after-fill' });
+    const q = await e.svc.quote(trader, usd10, 'h-down-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-down', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    e.a.setOutage({ quote: true });
+    e.hooks.beforeConvert = () => {
+      throw new FxError('PROVIDER_UNAVAILABLE', 'A is still down'); // a down provider answers no replay either
+    };
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-down', at(5_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(e.log.b).toEqual([]);
+    expect(await journalCount('h-down')).toBe(0);
+    expect(await state('h-down')).toBe('submitted');
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-down', at(31_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
+    expect(await state('h-down')).toBe('failed');
+    expect(await unreserved('h-down')).toBe(1);
+    expect((await e.svc.voidStale(at(STALE_CONVERSION_MS + 60_000))).map((t) => t.idempotencyKey)).not.toContain('h-down');
+    expect(await unreserved('h-down')).toBe(1);
+    expect(e.log.b).toEqual([]);
+  });
+
+  it('A down at quote time on attempt 1: the vendor quote comes from B, attempt 1 names B, and the retry stays on B after A is back', async () => {
+    const e = env();
+    e.a.setOutage({ quote: true });
+    e.b.setOutage({ convert: true });
+    const q = await e.svc.quote(trader, usd10, 'h-bq-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-bq', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect((await attempts('h-bq')).map((r) => [r.attempt, r.provider])).toEqual([[1, 'prov-b']]);
+    e.a.setOutage({ quote: false });
+    e.b.setOutage({ convert: false });
+    const aBefore = e.log.a.length;
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-bq', at(5_000))).toMatchObject({ status: 'settled' });
+    expect(e.log.a).toHaveLength(aBefore);
+    expect(await metaOf('h-bq')).toMatchObject({ fx_provider: 'prov-b', fx_hedge_attempt: 1 });
+    expect(e.filled(e.a)).toBe(0);
+    expect(e.filled(e.b)).toBe(1);
+  });
+
+  it('persist before call: the attempt row exists when convert is called and stays after a transport error', async () => {
+    const e = env();
+    let seen: unknown[] = [];
+    e.hooks.beforeConvert = async () => {
+      seen = (await attempts('h-persist')).map((r) => r.attempt);
+      throw new Error('socket hang up');
+    };
+    const q = await e.svc.quote(trader, usd10, 'h-persist-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-persist', t0)).rejects.toThrow('socket hang up');
+    expect(seen).toEqual([1]);
+    expect(await attempts('h-persist')).toHaveLength(1);
+    expect(await state('h-persist')).toBe('submitted');
+    e.hooks.beforeConvert = undefined;
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-persist', at(1_000))).toMatchObject({ status: 'settled' });
+    expect(await attempts('h-persist')).toHaveLength(1);
+  });
+
+  it('two retries of one key on two service instances record one attempt-1 row and one vendor conversion', async () => {
+    const e = env();
+    const [x, y] = [e.service(), e.service()];
+    const q = await x.quote(trader, usd10, 'h-conc-q', t0);
+    const [r1, r2] = await Promise.all([x.convert(trader, { quoteId: q.quoteId }, 'h-conc', t0), y.convert(trader, { quoteId: q.quoteId }, 'h-conc', t0)]);
+    expect(r1).toEqual(r2);
+    expect(await attempts('h-conc')).toHaveLength(1);
+    expect(e.filled(e.a)).toBe(1);
+    expect(await journalCount('h-conc')).toBe(1);
+    expect(await state('h-conc')).toBe('settled');
+  });
+
+  it('an overlapping retry replays attempt 1 while it is in flight: no attempt 2, one conversion, one journal', async () => {
+    const e = env();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let first = true;
+    let entered!: () => void;
+    const started = new Promise<void>((r) => (entered = r));
+    e.hooks.afterConvertStart = async () => {
+      if (!first) return;
+      first = false;
+      entered();
+      await gate; // the first convert is held in flight at the vendor
+    };
+    const q = await e.svc.quote(trader, usd10, 'h-over-q', t0);
+    const p1 = e.service().convert(trader, { quoteId: q.quoteId }, 'h-over', t0);
+    await started;
+    const r2 = await e.service().convert(trader, { quoteId: q.quoteId }, 'h-over', at(1_000)).then((v) => v, (err: unknown) => err);
+    release();
+    const r1 = await p1;
+    expect(r1).toMatchObject({ status: 'settled' });
+    if (r2 instanceof Error) expect(r2).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    else expect(r2).toEqual(r1);
+    expect(await attempts('h-over')).toHaveLength(1);
+    expect(e.filled(e.a)).toBe(1);
+    expect(await journalCount('h-over')).toBe(1);
+    expect(e.log.b).toEqual([]);
+  });
+
+  it('UNKNOWN_QUOTE from the issuer on attempt 1 leaves the conversion submitted and reserved; the next retry replays attempt 1 under the conversion key', async () => {
+    const e = env();
+    let thrown = false;
+    e.hooks.beforeConvert = () => {
+      if (!thrown) {
+        thrown = true;
+        throw new FxError('UNKNOWN_QUOTE', 'the vendor lost it');
+      }
+    };
+    const q = await e.svc.quote(trader, usd10, 'h-unk-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-unk', t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await state('h-unk')).toBe('submitted');
+    expect(await unreserved('h-unk')).toBe(0);
+    expect(await attempts('h-unk')).toHaveLength(1);
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-unk', at(1_000))).toMatchObject({ status: 'settled' });
+    const converts = e.log.a.filter((c) => c.op === 'convert');
+    expect(converts.map((c) => c.key)).toEqual(['h-unk', 'h-unk']);
+    expect(converts[1]!.quoteId).toBe(converts[0]!.quoteId);
+    expect(e.log.a.filter((c) => c.op === 'quote')).toHaveLength(1);
+  });
+
+  it('a QUOTE_EXPIRED on attempt 1 asks one pinned re-quote on the same provider, converts it under {key}:hedge:2 and settles with attempt 2', async () => {
+    const e = env();
+    let n = 0;
+    e.hooks.beforeConvert = () => {
+      if (n++ === 0) e.clock.advance(11_000); // the vendor's 10 s lifetime passes between quote and convert; the member's 30 s lock lives
+    };
+    const q = await e.svc.quote(trader, usd10, 'h-exp-q', t0);
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-exp', at(11_000))).toMatchObject({ status: 'settled' });
+    expect(e.log.a.filter((c) => c.op === 'quote').map((c) => c.provider && plain(c.provider))).toEqual([undefined, 'prov-a']);
+    expect(e.log.a.filter((c) => c.op === 'convert').map((c) => c.key)).toEqual(['h-exp', 'h-exp:hedge:2']);
+    expect(e.log.b).toEqual([]);
+    expect((await attempts('h-exp')).map((r) => [r.attempt, r.provider])).toEqual([[1, 'prov-a'], [2, 'prov-a']]);
+    expect(await metaOf('h-exp')).toMatchObject({ fx_provider: 'prov-a', fx_hedge_attempt: 2 });
+    expect(e.filled(e.a)).toBe(1);
+  });
+
+  it('a second QUOTE_EXPIRED voids with no third vendor quote and returns the reserve once', async () => {
+    const e = env();
+    e.hooks.beforeConvert = () => e.clock.advance(11_000);
+    const q = await e.svc.quote(trader, usd10, 'h-exp2-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-exp2', at(1_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
+    expect(e.log.a.filter((c) => c.op === 'quote')).toHaveLength(2);
+    expect(await attempts('h-exp2')).toHaveLength(2);
+    expect(await state('h-exp2')).toBe('failed');
+    expect(await unreserved('h-exp2')).toBe(1);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-exp2', at(2_000))).rejects.toMatchObject({ code: 'QUOTE_EXPIRED' });
+    expect(e.log.a.filter((c) => c.op === 'quote')).toHaveLength(2);
+    expect(e.log.b).toEqual([]);
+  });
+
+  it('a pinned re-quote whose provider is down leaves the conversion submitted; B is never called, and the retry replays the same attempt', async () => {
+    const e = env();
+    let n = 0;
+    e.hooks.beforeConvert = () => {
+      if (n++ === 0) {
+        e.clock.advance(11_000);
+        e.a.setOutage({ quote: true });
+      }
+    };
+    const q = await e.svc.quote(trader, usd10, 'h-pin-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-pin', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await state('h-pin')).toBe('submitted');
+    expect(await attempts('h-pin')).toHaveLength(1);
+    expect(e.log.b).toEqual([]);
+    e.a.setOutage({ quote: false });
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-pin', at(2_000))).toMatchObject({ status: 'settled' });
+    expect(e.log.b).toEqual([]);
+    expect(await metaOf('h-pin')).toMatchObject({ fx_provider: 'prov-a', fx_hedge_attempt: 2 });
+  });
+
+  it('with attempts 1 and 2 recorded and attempt 2 failing PROVIDER_UNAVAILABLE, the retry replays attempt 2 under {key}:hedge:2 and never attempt 1 again', async () => {
+    const e = env();
+    let n = 0;
+    e.hooks.beforeConvert = (call) => {
+      if (n++ === 0) e.clock.advance(11_000);
+      else if (call.key === 'h-high:hedge:2' && n === 2) throw new FxError('PROVIDER_UNAVAILABLE', 'attempt 2 outage');
+    };
+    const q = await e.svc.quote(trader, usd10, 'h-high-q', t0);
+    await expect(e.svc.convert(trader, { quoteId: q.quoteId }, 'h-high', at(1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect((await attempts('h-high')).map((r) => r.attempt)).toEqual([1, 2]);
+    expect(await e.svc.convert(trader, { quoteId: q.quoteId }, 'h-high', at(2_000))).toMatchObject({ status: 'settled' });
+    expect(e.log.a.filter((c) => c.op === 'convert').map((c) => c.key)).toEqual(['h-high', 'h-high:hedge:2', 'h-high:hedge:2']);
+    expect(e.log.a.filter((c) => c.op === 'quote')).toHaveLength(2);
+    expect(await metaOf('h-high')).toMatchObject({ fx_hedge_attempt: 2 });
+  });
+
+  it('every provider down and no valid club rate: the member quote is still refused PROVIDER_UNAVAILABLE (REQ-FX-004)', async () => {
+    const e = env();
+    e.a.setOutage({ quote: true });
+    e.b.setOutage({ quote: true });
+    await expect(e.svc.quote(trader, usd10, 'h-norate-q', new Date(t0.getTime() + 3 * 86_400_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(e.log.a).toEqual([]);
+    expect(e.log.b).toEqual([]);
+  });
+
+  it('grants: club_app may select and insert on ops.fx_hedge_attempt, is refused update and delete, and a second attempt 1 for one transfer is refused', async () => {
+    const transfer = (await app.services.transfers.byKey('h-rev'))!;
+    const id = uuidv7(t0);
+    expect((await db.asRole('club_app', (c) => c.query(`select id from ops.fx_hedge_attempt where transfer_id = $1`, [transfer.id]))).rowCount).toBe(1);
+    await expect(db.asRole('club_app', (c) => c.query(`insert into ops.fx_hedge_attempt (id, transfer_id, attempt, provider, created_at) values ($1, $2, 1, 'prov-a', now())`, [id, transfer.id]))).rejects.toMatchObject({ code: '23505' });
+    await db.asRole('club_app', (c) => c.query(`insert into ops.fx_hedge_attempt (id, transfer_id, attempt, provider, created_at) values ($1, $2, 2, 'prov-a', now())`, [id, transfer.id]));
+    await expect(db.asRole('club_app', (c) => c.query(`insert into ops.fx_hedge_attempt (id, transfer_id, attempt, provider, created_at) values ($1, $2, 3, 'prov-a', now())`, [uuidv7(t0), transfer.id]))).rejects.toMatchObject({ code: '23514' });
+    await expect(db.asRole('club_app', (c) => c.query(`update ops.fx_hedge_attempt set provider = 'x' where id = $1`, [id]))).rejects.toMatchObject({ code: '42501' });
+    await expect(db.asRole('club_app', (c) => c.query(`delete from ops.fx_hedge_attempt where id = $1`, [id]))).rejects.toMatchObject({ code: '42501' });
   });
 });
