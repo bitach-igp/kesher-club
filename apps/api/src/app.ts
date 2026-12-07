@@ -7,6 +7,7 @@ import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, Fede
 import { isMemberCardPort } from '@zuz/ports';
 import { ok, requireIdempotencyKey, requirePrincipal, requireRole, route, type Handler, type HttpRequest } from './http.ts';
 import { authHandlers, bearerMiddleware } from './auth/handlers.ts';
+import { CeremonyRateLimiter } from './auth/rate-limit.ts';
 import { adminHandlers } from './admin/handlers.ts';
 import { fxAdminHandlers } from './fx/admin.ts';
 import { PriceRules, priceRuleHandlers } from './addons/price-rules.ts';
@@ -160,6 +161,8 @@ export interface AppOptions {
   requestLinkWebOrigin?: string;
   /** Distinct senders one phone may be texted for in a rolling 7 days (T-1135). Unset: INVITES_PER_PHONE (3). main.ts passes the validated INVITES_PER_PHONE config. */
   invitesPerPhone?: number;
+  /** Calls a minute per source address across registerPasskey, authenticatePasskey and stepUp (T-1229). Unset: 30. main.ts passes the validated AUTH_CEREMONY_RATE_PER_MINUTE config. */
+  authCeremonyRatePerMinute?: number;
   /** The evidence kinds the owner approved for qualification review (T-1103, T-1112). Unset: the shipped list, which is empty, so no decision can be recorded. Tests inject one. */
   qualificationBases?: readonly string[];
   /** Per currency, the send amount (minor units) from which `recipientContext` is required while `phase1.recipientContext` is on (T-1105). Unset: always optional. */
@@ -223,6 +226,7 @@ function buildServices(o: AppOptions) {
   const flags: FeatureFlags = o.flags ?? new FlagService(o.db, approvals, audit, simulatorFlipGuard(o));
   const referral = new ReferralService({ db: o.db, identity, flags });
   const pii = o.pii ?? createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+  const ceremonyRate = new CeremonyRateLimiter({ repo: identity, index: (v, c) => pii.index(v, c), limitPerMinute: o.authCeremonyRatePerMinute ?? 30 });
   const socialLinks = new SocialLinks({ identity, pii, clock });
   const social = new SocialSignIn({ db: o.db, flags, port: () => o.registry.resolve<FederatedIdPPort>('federated-idp', o.market), identity, tokens, clock, events: passkeys.events });
   const orders = new AddonOrderService(o.db, ledger, accounts, new CreditService(entitlements), o.market);
@@ -362,7 +366,7 @@ function buildServices(o: AppOptions) {
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
-  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
@@ -391,7 +395,7 @@ export function createApp(o: AppOptions): App {
   const accountBinding = o.registry.bindingFor('member-account', o.market);
   const perDiemReport = new PerDiemReportService({ db: o.db, flags: s.flags, port: accountBinding ? o.registry.resolve<unknown>('member-account', o.market) : undefined, provider: accountBinding?.provider ?? 'none', ...(o.clock ? { now: o.clock } : {}) });
   const handlers: HandlerTable = {
-    ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp }),
+    ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp, ceremonyRate: s.ceremonyRate }),
     ...socialHandlers(s.social),
     getCapabilities: capabilitiesHandler({ flags: s.flags, memberships: s.memberships, entitlements: s.entitlements }),
     getStatus: statusHandler({ flags: s.flags, registry: o.registry, market: o.market }),

@@ -147,6 +147,14 @@ export interface IdentityRepository {
   /** Hands the ceremony to exactly one caller: a second take, here or on another instance, finds nothing. Expiry is the caller's check. */
   takeCeremony(kind: CeremonyKind, key: string, at: string): Promise<Ceremony | undefined>;
 
+  /**
+   * Counts one call of the passkey ceremony routes for a source address in a fixed minute window (T-1229) and returns the count
+   * including this call (1 for the first). One atomic upsert-increment, so concurrent hits, here or on another instance, each get
+   * a distinct number. The address arrives only as its 32-byte blind index. A hit that opens the window (returns 1) also deletes
+   * every row, any key, whose window started before `staleBefore`.
+   */
+  hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string): Promise<number>;
+
   /** One step-up token per session; a new one replaces the old. Rows expired before `now` are dropped. */
   putStepUp(r: StepUpRecord, now: string): Promise<void>;
   findStepUp(sessionId: string): Promise<StepUpRecord | undefined>;
@@ -175,6 +183,7 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   private readonly sessions = new Map<string, SessionFamily>();
   private readonly restrictions = new Map<string, Restriction>();
   private readonly ceremonies = new Map<string, Ceremony & { consumed?: true }>();
+  private readonly authRate = new Map<string, { windowStart: string; hits: number }>();
   private readonly stepUps = new Map<string, StepUpRecord>();
   private readonly federatedLinks = new Map<string, string>(); // `${partyId}|${provider}` -> subject
   private readonly federatedTokens = new Map<string, Uint8Array>();
@@ -294,6 +303,14 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     if (!c || c.consumed) return undefined;
     this.ceremonies.set(k, { ...c, consumed: true });
     return c;
+  }
+
+  async hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string) {
+    const k = `${Buffer.from(addressIndex).toString('hex')}|${windowStart}`;
+    const hits = (this.authRate.get(k)?.hits ?? 0) + 1;
+    this.authRate.set(k, { windowStart, hits });
+    if (hits === 1) for (const [key, v] of this.authRate) if (v.windowStart < staleBefore) this.authRate.delete(key);
+    return hits;
   }
 
   async putStepUp(r: StepUpRecord, now: string) {

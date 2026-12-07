@@ -513,6 +513,13 @@ const shared = {
     .regex(/^([1-9]|1\d|20)$/, 'must be a whole number from 1 to 20')
     .transform(Number)
     .optional(),
+  /** Calls a minute per source address across the passkey ceremony routes (T-1229): a whole number from 5 to 10000. Tuning, not a feature: always on, and the bounds keep a typo from turning it off. */
+  AUTH_CEREMONY_RATE_PER_MINUTE: z.coerce
+    .number({ message: 'must be a whole number from 5 to 10000' })
+    .int('must be a whole number from 5 to 10000')
+    .min(5, 'must be a whole number from 5 to 10000')
+    .max(10000, 'must be a whole number from 5 to 10000')
+    .default(30),
   MARKET: z.enum(['US', 'IL']),
   /** Directory sync for institution staff (T-1118): the per-institution WorkOS record as secret JSON (see `parseOrgSsoDirectories`). Unset: no institution has a directory. */
   ORG_SSO_DIRECTORIES: secret()

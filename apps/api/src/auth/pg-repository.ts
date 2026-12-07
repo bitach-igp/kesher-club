@@ -240,6 +240,19 @@ export class PostgresIdentityRepository implements IdentityRepository {
     );
   }
 
+  async hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string): Promise<number> {
+    // One statement: concurrent hits, on any instance, each get a distinct count.
+    const r = await this.db.query<{ hits: number }>(
+      `insert into identity.auth_rate_bucket (address_index, window_start, hits) values ($1, $2, 1)
+       on conflict (address_index, window_start) do update set hits = identity.auth_rate_bucket.hits + 1 returning hits`,
+      [Buffer.from(addressIndex), windowStart],
+    );
+    const hits = Number(r.rows[0]!.hits);
+    // The call that opens a minute sweeps the expired rows: once per address per minute, so the work stays bounded under attack.
+    if (hits === 1) await this.db.query(`delete from identity.auth_rate_bucket where window_start < $1`, [staleBefore]);
+    return hits;
+  }
+
   async takeCeremony(kind: CeremonyKind, key: string, at: string): Promise<Ceremony | undefined> {
     // One statement: of two instances taking the same ceremony, exactly one gets the row back.
     const r = await this.db.query<{ ceremony_id: string; party_id: string; options: unknown; issued_at: Date }>(
