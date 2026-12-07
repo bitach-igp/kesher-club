@@ -301,7 +301,7 @@ function buildServices(o: AppOptions) {
   let deprovision: StaffDeprovisioner | undefined;
   if (o.registry.bindingFor('org-idp', o.market)) {
     deprovision = new StaffDeprovisioner({
-      db: o.db, audit, links: new StaffIdpLinks({ db: o.db, audit }), team, tokens, flags, notify: notifyPort, metrics: stdoutMetrics, now: clock.now,
+      db: o.db, audit, links: new StaffIdpLinks({ db: o.db, audit }), team, tokens, sessions: identity, flags, notify: notifyPort, metrics: stdoutMetrics, now: clock.now,
       port: () => o.registry.resolve<OrgIdPPort>('org-idp', o.market), mode: () => o.registry.bindingFor('org-idp', o.market)?.mode,
       directories: directoryResolver(o.orgIdp?.orgs), institutions: directoryInstitutions(o.orgIdp?.orgs), alertTo: o.orgIdp?.staffAlertEmail,
     });

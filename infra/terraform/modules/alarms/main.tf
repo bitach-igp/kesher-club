@@ -437,6 +437,107 @@ resource "aws_cloudwatch_metric_alarm" "sso_invite_accepted" {
   tags                = var.tags
 }
 
+# ---- RUN-10: the WorkOS staff removal path (T-0790, T-0791, T-1117) ---------------------------------------------------------------
+# Nothing is emitted while auth.orgSso is off, so these cost nothing until then; missing data is quiet because no refusal is the normal state.
+# staff.drift_refused has no institution dimension: "the same institution on a second day" is read from the audit row
+# institution.staff.drift_refused (once a day per institution, by UTC day) in RUN-10. The standing alarm pages when guard_half is seen in each
+# of two consecutive trailing 24-hour periods (CloudWatch periods, not calendar days), from any institution.
+
+resource "aws_cloudwatch_metric_alarm" "staff_deprovision_refused" {
+  for_each            = toset(["unknown_org", "scim_unauthorized"])
+  alarm_name          = "${var.name}-staff-deprovision-refused-${replace(each.key, "_", "-")}"
+  alarm_description   = "Staff removal refused: a signed WorkOS directory event was refused with ${each.key} (1 or more in 5 minutes); WorkOS and orgIdp.orgs disagree and real removals are being dropped. Runbook RUN-10 (Staff removal)."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = local.namespace
+  metric_name         = "staff.deprovision_refused"
+  statistic           = "Sum"
+  period              = 300
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.pages_arn]
+  tags                = var.tags
+
+  dimensions = {
+    reason = each.key
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "staff_drift_guard_ticket" {
+  alarm_name          = "${var.name}-staff-drift-guard-ticket"
+  alarm_description   = "Staff drift guard refused (ticket): the drift sweep refused to remove more than half of an institution's linked staff in the last hour. Runbook RUN-10 (Staff removal)."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = local.namespace
+  metric_name         = "staff.drift_refused"
+  statistic           = "Sum"
+  period              = 3600
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.tickets_arn]
+  tags                = var.tags
+
+  dimensions = {
+    reason = "guard_half"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "staff_drift_guard_standing" {
+  alarm_name          = "${var.name}-staff-drift-guard-standing"
+  alarm_description   = "Staff drift guard standing: the drift sweep refused a mass removal (guard_half) in each of two consecutive 24-hour periods; a real removal may be waiting behind the guard. Runbook RUN-10 (Staff removal)."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  namespace           = local.namespace
+  metric_name         = "staff.drift_refused"
+  statistic           = "Sum"
+  period              = 86400
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.pages_arn]
+  tags                = var.tags
+
+  dimensions = {
+    reason = "guard_half"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "staff_drift_finish_abandoned" {
+  alarm_name          = "${var.name}-staff-drift-finish-abandoned"
+  alarm_description   = "Staff removal abandoned: a drift removal's role and session step failed 20 times and is no longer retried (1 or more in 5 minutes); the person may still hold a live session. Runbook RUN-10 (Staff removal)."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = local.namespace
+  metric_name         = "staff.drift_finish_abandoned"
+  statistic           = "Sum"
+  period              = 300
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.pages_arn]
+  tags                = var.tags
+}
+
+# The metric is emitted only when a removal ran later than the 15-minute promise of REQ-AUTH-008, and by then the removal has happened in that
+# same request: a ticket, not a page (the drift sweep pages for what a lost webhook leaves behind).
+resource "aws_cloudwatch_metric_alarm" "staff_deprovision_lag" {
+  alarm_name          = "${var.name}-staff-deprovision-lag"
+  alarm_description   = "Staff removal late (ticket): a WorkOS removal ran more than 15 minutes after the directory event. Runbook RUN-10 (Staff removal)."
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = local.namespace
+  metric_name         = "staff.deprovision_lag_s"
+  statistic           = "Maximum"
+  period              = 300
+  threshold           = 900
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.tickets_arn]
+  tags                = var.tags
+}
+
 # ---- RUN-02: the database ----------------------------------------------------------------------------------------------
 
 resource "aws_cloudwatch_metric_alarm" "rds_cpu" {

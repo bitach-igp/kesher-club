@@ -117,6 +117,11 @@ describe('runbook alert table and alarms (T-0054)', () => {
       us_banking_errors: ['provider.error', ['port']],
       sso_link_written: ['staff.sso_link_written', []],
       sso_invite_accepted: ['staff.sso_invite_accepted', []],
+      staff_deprovision_refused: ['staff.deprovision_refused', ['reason']],
+      staff_drift_guard_ticket: ['staff.drift_refused', ['reason']],
+      staff_drift_guard_standing: ['staff.drift_refused', ['reason']],
+      staff_drift_finish_abandoned: ['staff.drift_finish_abandoned', []],
+      staff_deprovision_lag: ['staff.deprovision_lag_s', []],
     };
     for (const [resource, [metric, dims]] of Object.entries(expected)) {
       const body = new RegExp(`resource "aws_cloudwatch_metric_alarm" "${resource}" \\{([\\s\\S]*?)\\n\\}`).exec(src)?.[1];
@@ -126,6 +131,24 @@ describe('runbook alert table and alarms (T-0054)', () => {
       expect([...set.matchAll(/^\s*([A-Za-z]+)\s*=/gm)].map((m) => m[1]).sort(), resource).toEqual([...dims].sort());
       expect([...METRIC_DEFS[metric].dimensions].sort(), `${resource} matches METRIC_DEFS`).toEqual([...dims].sort());
     }
+  });
+
+  it('the WorkOS removal path pages through RUN-10, and only where a real removal can be waiting (T-1117)', () => {
+    // Exactly three paging rows name RUN-10 (refused, standing guard, abandoned); the lag and the first-day guard refusal are tickets.
+    const rows = alertRows().filter((r) => r.runs.includes('RUN-10'));
+    expect(rows.map((r) => r.alert).sort()).toEqual(['Staff drift guard standing', 'Staff removal abandoned', 'Staff removal refused']);
+    const found = descriptions();
+    for (const r of rows) expect(found.filter((d) => d.includes(r.alert) && d.includes('RUN-10')), r.alert).toHaveLength(1);
+    const src = moduleSource();
+    const body = (resource: string): string => new RegExp(`resource "aws_cloudwatch_metric_alarm" "${resource}" \\{([\\s\\S]*?)\\n\\}`).exec(src)?.[1] ?? '';
+    // A refusal pages for these two reasons only: config drift between WorkOS and orgIdp.orgs (T-1118 closes the cause).
+    expect(body('staff_deprovision_refused')).toContain('for_each            = toset(["unknown_org", "scim_unauthorized"])');
+    for (const r of ['staff_deprovision_refused', 'staff_drift_guard_standing', 'staff_drift_finish_abandoned']) expect(body(r), r).toContain('alarm_actions       = [local.pages_arn]');
+    for (const r of ['staff_drift_guard_ticket', 'staff_deprovision_lag']) {
+      expect(body(r), r).toContain('alarm_actions       = [local.tickets_arn]');
+      expect(body(r), r).toMatch(/alarm_description\s*=\s*".*\(ticket\).*RUN-10/);
+    }
+    for (const r of ['staff_drift_guard_ticket', 'staff_drift_guard_standing']) expect(body(r), r).toContain('reason = "guard_half"');
   });
 
   it('provider.error splits by provider only as a second dimension set, and webhook.rejected has no alarm (T-0689)', () => {
