@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { orgIdPContract } from '@zuz/ports/contracts';
 import { fakeWorkOs } from './fake-workos.ts';
-import { InMemoryWorkOsStateStore, MAX_DIRECTORY_PAGES, MAX_PENDING_SSO_STATES, normaliseEvent, WorkOsOrgIdPAdapter, type WorkOsStateStore } from './workos.ts';
+import { InMemoryWorkOsStateStore, MAX_DIRECTORY_PAGES, MAX_PENDING_SSO_STATES, normaliseEvent, REAL_CLOCK_TOLERANCE_MS, WorkOsOrgIdPAdapter, type WorkOsStateStore } from './workos.ts';
 
 const timingSafeEqualCalls = vi.hoisted(() => ({ n: 0 }));
 vi.mock('node:crypto', async (orig) => {
@@ -282,7 +282,7 @@ describe('listDirectory fails closed (T-1116, TST-AUTH-008 3 and 4)', () => {
   const ORG = 'org_yeshiva_a';
   const user = (i: number, state: unknown = 'active') => ({ id: `du_${i}`, idp_id: `u${i}`, organization_id: 'org_workos_yeshiva', emails: [{ primary: true, value: `u${i}@x` }], state });
   /** A fetch whose directory pages come from `page(n, after)`; the connection probe is not needed for reads. */
-  const reading = (page: (n: number, after: string | null) => Response | Promise<Response>, over: { requestTimeoutMs?: number } = {}) => {
+  const reading = (page: (n: number, after: string | null) => Response | Promise<Response>, over: { requestTimeoutMs?: number; directoryDeadlineMs?: number } = {}) => {
     let n = 0;
     const calls: (string | null)[] = [];
     const fetchStub: typeof fetch = async (input) => {
@@ -349,6 +349,18 @@ describe('listDirectory fails closed (T-1116, TST-AUTH-008 3 and 4)', () => {
     const a = new WorkOsOrgIdPAdapter({ clientId: 'c', apiKey: API_KEY, orgs: ORGS, requestTimeoutMs: 15, fetch: async (_i, init) => { signal = init?.signal ?? undefined; return never; } });
     await expect(a.listDirectory(ORG)).rejects.toMatchObject(unavailable);
     expect(signal?.aborted).toBe(true);
+  });
+
+  it('T-1134: a slow but never-failing chain of pages is cut off by the total deadline, not read to the page bound; nothing is returned', async () => {
+    // Each page takes 12 ms against a 1000 ms per-request budget, so only the 60 ms TOTAL deadline can trip; 100 pages would run ~1.2 s.
+    const slow = reading(async (n) => { await new Promise((r) => setTimeout(r, 12)); return ok([user(n)], `c${n}`); }, { requestTimeoutMs: 1000, directoryDeadlineMs: 60 });
+    await expect(slow.adapter.listDirectory(ORG)).rejects.toMatchObject({ ...unavailable, message: expect.stringContaining('total deadline') });
+    expect(slow.calls.length).toBeGreaterThan(1);
+    expect(slow.calls.length).toBeLessThan(MAX_DIRECTORY_PAGES);
+    // the deadline is not consumed by a later call: a fresh read gets a fresh budget
+    const quick = reading(() => ok([user(1)]), { directoryDeadlineMs: 60 });
+    expect(await quick.adapter.listDirectory(ORG)).toHaveLength(1);
+    expect(await quick.adapter.listDirectory(ORG)).toHaveLength(1);
   });
 
   it('a fast read is not cut off by the budget', async () => {
@@ -487,3 +499,19 @@ describe('adapter state behind an injectable store (T-1116 5)', () => {
   }, 30_000);
 });
 
+
+describe('T-1134: the clock is real outside tests', () => {
+  const base = { clientId: 'c', apiKey: API_KEY, orgs: ORGS };
+  const wall = (offsetMs = 0) => ({ now: () => new Date(Date.now() + offsetMs) });
+  it('requireRealClock refuses a missing clock, a fixed clock, and a clock more than 5 minutes off the wall clock', () => {
+    expect(() => new WorkOsOrgIdPAdapter({ ...base, requireRealClock: true })).toThrow(/real clock/);
+    expect(() => new WorkOsOrgIdPAdapter({ ...base, requireRealClock: true, clock: fixedClock() })).toThrow(/not the wall clock/);
+    expect(() => new WorkOsOrgIdPAdapter({ ...base, requireRealClock: true, clock: wall(REAL_CLOCK_TOLERANCE_MS + 1_000) })).toThrow(/not the wall clock/);
+    expect(() => new WorkOsOrgIdPAdapter({ ...base, requireRealClock: true, clock: wall(-REAL_CLOCK_TOLERANCE_MS - 1_000) })).toThrow(/not the wall clock/);
+  });
+  it('a wall clock is accepted with the assertion on; without it a fixed clock still works (tests)', () => {
+    expect(() => new WorkOsOrgIdPAdapter({ ...base, requireRealClock: true, clock: wall() })).not.toThrow();
+    expect(() => new WorkOsOrgIdPAdapter({ ...base, requireRealClock: false, clock: fixedClock() })).not.toThrow();
+    expect(() => new WorkOsOrgIdPAdapter(base)).not.toThrow();
+  });
+});
