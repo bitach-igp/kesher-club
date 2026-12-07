@@ -1,0 +1,396 @@
+// The card graph (tools/cards/graph.mjs): which cards are ready and which may run side by side.
+// Fixture cards are written to a temp directory; only the final smoke test reads the real specs/tasks (read-only).
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { analyse, doneFromLog, filesOverlap, loadCards, parseCard } from './cards/graph.mjs';
+
+const REAL_TASKS = fileURLToPath(new URL('../specs/tasks', import.meta.url));
+
+const GRAPH = fileURLToPath(new URL('./cards/graph.mjs', import.meta.url));
+
+function card(id, { head = '[P] [API]', req = '— (enabling)', status = 'open (sliced)', files = 'a.ts' } = {}) {
+  const lines = [`# ${id} ${head} Title of ${id}`, `REQ: ${req} · Sprint: 1`, status === null ? '' : `STATUS${status.startsWith('(') ? ' ' : ': '}${status}`];
+  if (files !== null) lines.push(`Files: ${files}`);
+  lines.push('Done when: it works.');
+  return lines.join('\n') + '\n';
+}
+
+function fixture(cards) {
+  const dir = mkdtempSync(join(tmpdir(), 'cards-graph-'));
+  for (const [id, text] of Object.entries(cards)) writeFileSync(join(dir, `${id}.md`), text);
+  writeFileSync(join(dir, 'README.md'), '| not a card |\n');
+  return dir;
+}
+
+test('parseCard reads the header, every after form, the Files list and both STATUS forms', () => {
+  const c = parseCard(
+    '# T-0098 [P] [SETUP] Autopilot v2: three lanes\n' +
+      'REQ: — (enabling; owner decision; after T-0091..T-0093, T-0078 and T-0079) · Sprint: 17\n' +
+      'STATUS (2026-11-18, ADR-018 option 2): BLOCKED on D2\n' +
+      'Files: tools/a.mjs, `packages/x/**`, apps/api/src/routes.ts (shared), db/migrations/ledger/0001_x.sql (new), src/*.ts (tabs)\n',
+  );
+  assert.equal(c.id, 'T-0098');
+  assert.equal(c.parallel, true);
+  assert.equal(c.module, 'SETUP');
+  assert.equal(c.title, 'Autopilot v2: three lanes');
+  assert.deepEqual(c.after, ['T-0078', 'T-0079', 'T-0091', 'T-0092', 'T-0093']);
+  assert.deepEqual(c.files, ['tools/a.mjs', 'packages/x/**', 'apps/api/src/routes.ts', 'db/migrations/ledger/0001_x.sql', 'src/*.ts']);
+  assert.match(c.status, /^BLOCKED on D2/);
+
+  const plain = parseCard('# T-0002 [DB] Plain\nREQ: REQ-1 after T-0001 · Sprint: 1\nSTATUS: DONE 2026-11-22\nFiles: x.ts\n');
+  assert.equal(plain.parallel, false);
+  assert.equal(plain.module, 'DB');
+  assert.deepEqual(plain.after, ['T-0001']);
+  assert.match(plain.status, /^DONE/);
+
+  const none = parseCard('# T-0003 [DB] No files\nREQ: — · Sprint: 1\n');
+  assert.equal(none.files, null);
+  assert.equal(none.status, '');
+  assert.deepEqual(none.after, []);
+});
+
+test('loadCards reads only T-NNNN.md files', () => {
+  const dir = fixture({ 'T-0001': card('T-0001'), 'T-0002': card('T-0002') });
+  try {
+    assert.deepEqual(loadCards(dir).map((c) => c.id), ['T-0001', 'T-0002']);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('doneFromLog accepts a trailing [T-NNNN] with an optional (#N), and nothing looser', () => {
+  const done = doneFromLog(
+    [
+      'feat(a): one [T-0001] (#12)',
+      'feat(b): two [T-0002]',
+      'docs: slice [T-0091..T-0098] (#496)',
+      'feat(c): mentions [T-0003] in the middle (and more)',
+      'feat(d): three [T-0004] extra',
+    ].join('\n'),
+  );
+  assert.deepEqual([...done].sort(), ['T-0001', 'T-0002']);
+});
+
+test('ready: done by log or STATUS, held statuses, unmet after, and in-flight are excluded', () => {
+  const dir = fixture({
+    'T-0001': card('T-0001'),
+    'T-0002': card('T-0002', { req: 'REQ-1 after T-0001' }),
+    'T-0003': card('T-0003', { status: 'DONE 2026-11-22' }),
+    'T-0004': card('T-0004', { status: 'RETIRED 2026-12-02 by ADR-019' }),
+    'T-0005': card('T-0005', { status: 'DECIDED 2026-11-23' }),
+    'T-0006': card('T-0006', { status: 'SCOPING CARD, NOT BUILD-READY' }),
+    'T-0007': card('T-0007', { status: '(2026-11-18, ADR-018 option 2): BLOCKED on D2' }),
+    'T-0008': card('T-0008', { status: 'needs the OWNER DECISIONS below' }),
+    'T-0009': card('T-0009', { status: 'RETIRE UNLESS fund holding is re-opened' }),
+    'T-0010': card('T-0010', { status: 'open; needs-human' }),
+    'T-0011': card('T-0011', { req: '— (after T-0003, T-0004)' }),
+    'T-0012': card('T-0012', { req: '— (after T-0001)' }),
+    'T-0013': card('T-0013'),
+  });
+  try {
+    const cards = loadCards(dir);
+    const first = analyse(cards, { log: '' });
+    assert.deepEqual(first.ready.map((c) => c.id), ['T-0001', 'T-0011', 'T-0013']);
+    const reasons = Object.fromEntries(first.blocked.map((b) => [b.id, b.reason]));
+    assert.match(reasons['T-0002'], /after T-0001/);
+    assert.match(reasons['T-0006'], /SCOPING/);
+    assert.match(reasons['T-0007'], /BLOCKED/);
+    assert.match(reasons['T-0008'], /OWNER DECISION/);
+    assert.match(reasons['T-0009'], /RETIRE UNLESS/);
+    assert.match(reasons['T-0010'], /needs-human/);
+    assert.equal(reasons['T-0003'], undefined, 'a done card is not blocked');
+
+    const merged = analyse(cards, { log: 'feat(x): y [T-0001] (#5)\n' });
+    assert.deepEqual(merged.ready.map((c) => c.id), ['T-0002', 'T-0011', 'T-0012', 'T-0013']);
+
+    const flying = analyse(cards, { log: '', inFlight: ['T-0013'] });
+    assert.deepEqual(flying.ready.map((c) => c.id), ['T-0001', 'T-0011']);
+    assert.match(flying.blocked.find((b) => b.id === 'T-0013').reason, /in flight/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('filesOverlap: equal paths, globs against paths and globs, directories', () => {
+  assert.equal(filesOverlap('a/b.ts', 'a/b.ts'), true);
+  assert.equal(filesOverlap('a/b.ts', 'a/c.ts'), false);
+  assert.equal(filesOverlap('packages/x/**', 'packages/x/src/a.ts'), true);
+  assert.equal(filesOverlap('packages/x/**', 'packages/y/src/a.ts'), false);
+  assert.equal(filesOverlap('packages/x/**', 'packages/x/src/**'), true);
+  assert.equal(filesOverlap('packages/x/src/*.ts', 'packages/y/src/*.ts'), false);
+  assert.equal(filesOverlap('packages/x/', 'packages/x/a.ts'), true);
+  assert.equal(filesOverlap('packages/xy/a.ts', 'packages/x/**'), false);
+});
+
+test('lanes: greedy in id order, at most max, no shared file, glob or shared plumbing', () => {
+  const dir = fixture({
+    'T-0001': card('T-0001', { files: 'packages/x/**, specs/tasks/T-0001.md, specs/tasks/README.md' }),
+    'T-0002': card('T-0002', { files: 'packages/x/src/a.ts' }),
+    'T-0003': card('T-0003', { files: 'db/migrations/ledger/0001_a.sql, specs/tasks/README.md' }),
+    'T-0004': card('T-0004', { files: 'db/migrations/ops/0002_b.sql' }),
+    'T-0005': card('T-0005', { files: 'apps/web/a.ts, docs/ops/autopilot-log.md' }),
+    'T-0006': card('T-0006', { files: 'apps/mobile/a.ts, docs/ops/autopilot-log.md' }),
+    'T-0007': card('T-0007', { files: 'apps/admin/a.ts' }),
+    'T-0008': card('T-0008', { files: 'apps/other/a.ts' }),
+    'T-0009': card('T-0009', { files: null }),
+  });
+  try {
+    const cards = loadCards(dir);
+    const r = analyse(cards, { log: '', max: 3 });
+    assert.equal(r.ready.length, 9, 'a card without Files is ready, only never laned');
+    // T-0001 (x), T-0002 clashes with T-0001, T-0003 (migration), T-0004 clashes with T-0003, T-0005 (log).
+    assert.deepEqual(r.lanes.map((c) => c.id), ['T-0001', 'T-0003', 'T-0005']);
+    assert.deepEqual(analyse(cards, { log: '', max: 2 }).lanes.map((c) => c.id), ['T-0001', 'T-0003']);
+    assert.deepEqual(analyse(cards, { log: '', max: 5 }).lanes.map((c) => c.id), ['T-0001', 'T-0003', 'T-0005', 'T-0007', 'T-0008']);
+    assert.ok(!analyse(cards, { log: '', max: 9 }).lanes.some((c) => c.id === 'T-0009'));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('shared plumbing: the same routes.ts, openapi.yaml, app.ts, client.ts conflict', () => {
+  for (const f of ['contracts/openapi.yaml', 'apps/api/src/routes.ts', 'apps/api/src/app.ts', 'packages/sdk/src/client.ts']) {
+    const dir = fixture({ 'T-0001': card('T-0001', { files: `a/one.ts, ${f}` }), 'T-0002': card('T-0002', { files: `b/two.ts, ${f}` }), 'T-0003': card('T-0003', { files: 'c/three.ts' }) });
+    try {
+      assert.deepEqual(analyse(loadCards(dir), { log: '' }).lanes.map((c) => c.id), ['T-0001', 'T-0003'], f);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  }
+});
+
+test('a dependency cycle is an error naming the cards', () => {
+  const dir = fixture({
+    'T-0001': card('T-0001', { req: '— (after T-0003)' }),
+    'T-0002': card('T-0002', { req: '— (after T-0001)' }),
+    'T-0003': card('T-0003', { req: '— (after T-0002)' }),
+    'T-0004': card('T-0004'),
+  });
+  try {
+    assert.throws(() => analyse(loadCards(dir), { log: '' }), (e) => /cycle/i.test(e.message) && ['T-0001', 'T-0002', 'T-0003'].every((id) => e.message.includes(id)) && !e.message.includes('T-0004'));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('the CLI: ready, lanes --json, --git-log file and --in-flight', () => {
+  const dir = fixture({
+    'T-0001': card('T-0001', { files: 'a.ts' }),
+    'T-0002': card('T-0002', { req: '— (after T-0001)', files: 'b.ts' }),
+    'T-0003': card('T-0003', { files: 'c.ts' }),
+  });
+  const log = join(dir, 'log.txt');
+  writeFileSync(log, 'feat(a): done [T-0001] (#3)\n');
+  try {
+    const run = (...args) => spawnSync(process.execPath, [GRAPH, ...args, '--tasks', dir], { encoding: 'utf8' });
+    const text = run('ready', '--git-log', log);
+    assert.equal(text.status, 0, text.stderr);
+    assert.match(text.stdout, /T-0002/);
+    assert.match(text.stdout, /T-0003/);
+    assert.doesNotMatch(text.stdout, /T-0001 /);
+
+    const json = run('lanes', '--max', '3', '--json', '--git-log', log, '--in-flight', 'T-0003');
+    assert.equal(json.status, 0, json.stderr);
+    const out = JSON.parse(json.stdout);
+    assert.deepEqual(out.ready.map((c) => c.id), ['T-0002']);
+    assert.deepEqual(out.lanes.map((c) => c.id), ['T-0002']);
+    assert.ok(out.blocked.some((b) => b.id === 'T-0003' && /in flight/.test(b.reason)));
+
+    const bad = spawnSync(process.execPath, [GRAPH, 'nope', '--tasks', dir], { encoding: 'utf8' });
+    assert.notEqual(bad.status, 0);
+    const noValue = spawnSync(process.execPath, [GRAPH, 'ready', '--tasks'], { encoding: 'utf8' });
+    assert.notEqual(noValue.status, 0);
+    assert.match(noValue.stderr, /--tasks needs a value/);
+    const badId = spawnSync(process.execPath, [GRAPH, 'ready', '--tasks', dir, '--git-log', log, '--in-flight', 'T-0003x'], { encoding: 'utf8' });
+    assert.notEqual(badId.status, 0);
+    assert.match(badId.stderr, /card ids/);
+    const assumed = run('ready', '--git-log', log, '--assume-done', 'T-0003');
+    assert.equal(assumed.status, 0, assumed.stderr);
+    assert.doesNotMatch(assumed.stdout, /T-0003 /);
+    assert.match(text.stderr, /only 1 subject/, 'a log with almost no [T-NNNN] subjects is called out');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a T-T- header parses, and the doubled prefix is dropped', () => {
+  const c = parseCard('# T-T-1102 [UX] Doubled\nREQ: — · Sprint: 1\nFiles: a.ts\n');
+  assert.equal(c.id, 'T-1102');
+  assert.equal(c.title, 'Doubled');
+});
+
+test('parseAfter stops at an opening parenthesis too', () => {
+  const c = parseCard('# T-0009 [X] t\nREQ: — (after T-0001 (not T-0002), T-0003) · Sprint: 1\n');
+  assert.deepEqual(c.after, ['T-0001']);
+});
+
+test('a prose Files entry keeps only its path-like tokens and warns about the rest', () => {
+  const warnings = [];
+  const c = parseCard('# T-0009 [X] t\nREQ: — · Sprint: 1\nFiles: a.ts, apps/x/a.ts  and   apps/x/b.ts\n', (m) => warnings.push(m));
+  assert.deepEqual(c.files, ['a.ts', 'apps/x/a.ts', 'apps/x/b.ts']);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /T-0009.*whitespace/);
+  const prose = [];
+  const d = parseCard('# T-0010 [X] t\nREQ: — · Sprint: 1\nFiles: specs/tasks/README.md; added with the passkey decision : apps/m/index.tsx, handoff/done/x-*.png, none\n', (m) => prose.push(m));
+  assert.deepEqual(d.files, ['specs/tasks/README.md', 'apps/m/index.tsx', 'handoff/done/x-*.png', 'none']);
+  assert.equal(prose.length, 1);
+  assert.match(prose[0], /ignored added with the passkey decision/);
+});
+
+test('a card after itself is a cycle; a cycle among done cards is history, one touching an open card is an error', () => {
+  const self = [parseCard(card('T-0001', { req: '— (after T-0001)' }))];
+  assert.throws(() => analyse(self, { log: '' }), /cycle.*T-0001/i);
+
+  const loop = (extra) => [
+    parseCard(card('T-0001', { req: '— (after T-0002)', status: 'DONE 2026-11-01' })),
+    parseCard(card('T-0002', { req: '— (after T-0001)', status: 'DONE 2026-11-01' })),
+    parseCard(card('T-0003', { req: `— (after T-0001${extra})`, files: 'z.ts' })),
+  ];
+  const r = analyse(loop(''), { log: '' });
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0003']);
+
+  const mixed = [
+    parseCard(card('T-0001', { req: '— (after T-0002)', status: 'DONE 2026-11-01' })),
+    parseCard(card('T-0002', { req: '— (after T-0001)' })),
+  ];
+  assert.throws(() => analyse(mixed, { log: '' }), (e) => /cycle/i.test(e.message) && e.message.includes('T-0002'));
+});
+
+test('in-flight cards reserve their files and shared plumbing against new lanes', () => {
+  const cards = [
+    parseCard(card('T-0001', { files: 'packages/x/src/a.ts' })),
+    parseCard(card('T-0002', { files: 'packages/x/src/b.ts, apps/api/src/routes.ts' })),
+    parseCard(card('T-0003', { files: 'apps/api/src/routes.ts, other/c.ts' })),
+    parseCard(card('T-0004', { files: 'packages/x/**' })),
+    parseCard(card('T-0005', { files: 'elsewhere/e.ts' })),
+  ];
+  const r = analyse(cards, { log: '', inFlight: ['T-0001', 'T-0002'], max: 3 });
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0003', 'T-0004', 'T-0005']);
+  assert.deepEqual(r.lanes.map((c) => c.id), ['T-0005'], 'T-0003 shares routes.ts, T-0004 overlaps T-0001');
+  assert.deepEqual(analyse(cards, { log: '', max: 3 }).lanes.map((c) => c.id), ['T-0001', 'T-0002', 'T-0005']);
+});
+
+test('STATUS built, PR open or PR pending counts as in flight: not ready, and its files are reserved', () => {
+  for (const status of ['built 2026-12-07 (branch x)', 'PR open', 'PR pending #5']) {
+    const cards = [parseCard(card('T-0001', { status, files: 'a/one.ts' })), parseCard(card('T-0002', { files: 'a/one.ts' })), parseCard(card('T-0003', { files: 'b/two.ts' }))];
+    const r = analyse(cards, { log: '' });
+    assert.deepEqual(r.ready.map((c) => c.id), ['T-0002', 'T-0003'], status);
+    assert.match(r.blocked.find((b) => b.id === 'T-0001').reason, /in flight/);
+    assert.deepEqual(r.lanes.map((c) => c.id), ['T-0003'], status);
+  }
+  const merged = analyse([parseCard(card('T-0001', { status: 'built 2026-12-07' }))], { log: 'feat(a): b [T-0001] (#9)' });
+  assert.deepEqual(merged.ready, []);
+  assert.deepEqual(merged.blocked, []);
+});
+
+test('a directory without a trailing slash, and a directory glob, overlap what is under them', () => {
+  assert.equal(filesOverlap('packages/x', 'packages/x/a.ts'), true);
+  assert.equal(filesOverlap('packages/x/a.ts', 'packages/x'), true);
+  assert.equal(filesOverlap('packages/x', 'packages/xy/a.ts'), false);
+  assert.equal(filesOverlap('packages/x', 'packages/x/**'), true);
+  assert.equal(filesOverlap('db/migrations/*', 'db/migrations/ledger'), true);
+  assert.equal(filesOverlap('db/migrations/*', 'apps/a.ts'), false);
+  assert.equal(filesOverlap('a/*.ts', 'a/b.md'), false);
+  assert.equal(filesOverlap('a/*.ts', 'a/b.ts'), true);
+  assert.equal(filesOverlap('a/*.ts', 'a'), true, 'a may be the directory holding the .ts files');
+  assert.equal(filesOverlap('a/*.ts', 'a/b/c.ts'), false);
+
+  const cards = [
+    parseCard(card('T-0001', { files: 'db/migrations/*' })),
+    parseCard(card('T-0002', { files: 'db/migrations' })),
+    parseCard(card('T-0003', { files: 'apps/api/src' })),
+    parseCard(card('T-0004', { files: 'apps/api/src/routes.ts' })),
+    parseCard(card('T-0005', { files: 'q/q.ts' })),
+  ];
+  assert.deepEqual(analyse(cards, { log: '', max: 5 }).lanes.map((c) => c.id), ['T-0001', 'T-0003', 'T-0005']);
+});
+
+test('closure: a card after a done card is done too, listed as inferred; --assume-done adds more', () => {
+  const cards = [
+    parseCard(card('T-0001')),
+    parseCard(card('T-0002', { req: '— (after T-0001)' })),
+    parseCard(card('T-0003', { req: '— (after T-0002)' })),
+    parseCard(card('T-0004', { req: '— (after T-0003, T-0001)' })),
+    parseCard(card('T-0005', { req: '— (after T-0009)' })),
+    parseCard(card('T-0009')),
+  ];
+  const r = analyse(cards, { log: 'feat(a): b [T-0004] (#1)\n' });
+  assert.deepEqual(r.inferredDone, ['T-0001', 'T-0002', 'T-0003']);
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0009']);
+  const warnings = [];
+  const a = analyse(cards, { log: '', assumeDone: ['T-0009', 'T-0099'], warn: (m) => warnings.push(m) });
+  assert.ok(a.ready.some((c) => c.id === 'T-0005'));
+  assert.match(warnings.join('\n'), /T-0099/);
+});
+
+test('the CLI refuses a shallow clone without --git-log unless --allow-shallow, and warns', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cards-graph-git-'));
+  const run = (cwd, args) => spawnSync(args[0], args.slice(1), { cwd, encoding: 'utf8' });
+  try {
+    const origin = join(root, 'origin');
+    mkdirSync(origin);
+    const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
+    run(origin, ['git', 'init', '-q', '-b', 'main']);
+    writeFileSync(join(origin, 'f'), '1');
+    run(origin, ['git', 'add', '.']);
+    run(origin, ['git', ...id, 'commit', '-q', '-m', 'one [T-0001]']);
+    writeFileSync(join(origin, 'f'), '2');
+    run(origin, ['git', ...id, 'commit', '-q', '-am', 'two [T-0002]']);
+    const shallow = join(root, 'shallow');
+    run(root, ['git', 'clone', '-q', '--depth', '1', `file://${origin}`, shallow]);
+    const dir = fixture({ 'T-0001': card('T-0001'), 'T-0002': card('T-0002') });
+    try {
+      const refused = run(shallow, [process.execPath, GRAPH, 'ready', '--tasks', dir]);
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /shallow/);
+      const allowed = run(shallow, [process.execPath, GRAPH, 'ready', '--tasks', dir, '--allow-shallow']);
+      assert.equal(allowed.status, 0, allowed.stderr);
+      assert.match(allowed.stderr, /WARNING: shallow/);
+      assert.match(allowed.stdout, /T-0001/);
+      assert.doesNotMatch(allowed.stdout, /T-0002 /);
+      const full = run(origin, [process.execPath, GRAPH, 'ready', '--tasks', dir]);
+      assert.equal(full.status, 0, full.stderr);
+      assert.doesNotMatch(full.stdout, /T-000[12] /);
+      const outside = run(root, [process.execPath, GRAPH, 'ready', '--tasks', dir]);
+      assert.equal(outside.status, 0, outside.stderr);
+      assert.match(outside.stderr, /not inside a git repository/);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('smoke: the real specs/tasks parses, finishes and has a sane shape', () => {
+  const warnings = [];
+  const cards = loadCards(REAL_TASKS, (m) => warnings.push(m));
+  assert.ok(cards.length > 400);
+  const r = analyse(cards, { log: '', max: 3 });
+  assert.ok(r.ready.length > 0 && r.ready.length + r.blocked.length <= cards.length);
+  assert.ok(r.lanes.length <= 3);
+  for (const l of r.lanes) assert.ok(r.ready.includes(l));
+  const ids = new Set(cards.map((c) => c.id));
+  assert.equal(ids.size, cards.length, 'ids are unique');
+  const t98 = cards.find((c) => c.id === 'T-0098');
+  assert.ok(t98.after.includes('T-0097'), 'T-0097 has its dependant');
+});
+
+test('closure is seeded only from built cards: a RETIRED or DECIDED card after X leaves X not done', () => {
+  const cards = [
+    parseCard(card('T-0001')),
+    parseCard(card('T-0002', { req: '— (after T-0001)', status: 'RETIRED 2026-12-02' })),
+    parseCard(card('T-0003')),
+    parseCard(card('T-0004', { req: '— (after T-0003)', status: 'DECIDED 2026-11-23' })),
+    parseCard(card('T-0005')),
+    parseCard(card('T-0006', { req: '— (after T-0005)', status: 'DONE 2026-11-23' })),
+  ];
+  const r = analyse(cards, { log: '' });
+  assert.deepEqual(r.inferredDone, ['T-0005']);
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0001', 'T-0003']);
+});
