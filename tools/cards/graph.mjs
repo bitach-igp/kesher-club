@@ -110,14 +110,38 @@ export function loadCards(dir, warn = () => {}) {
     .map((f) => parseCard(readFileSync(join(dir, f), 'utf8'), warn));
 }
 
-/** Cards whose merge subject ends with [T-NNNN] or [T-NNNN] (#N). */
+const TAG_RUN = /((?:\s*\[T-\d{4}\])+)(?:\s*\(#\d+\))?\s*$/;
+// A merge that only writes, scopes or slices cards builds nothing: its tags must not mark the cards done.
+const SPEC_TYPE = /^spec(?:\([^)]*\))?!?:/i;
+const SPEC_DOCS = /^docs\((?:specs?|tasks|cards|plan)\)!?:/i;
+const SPEC_DESCRIPTION = /^(?:scope|slice|record the deferred scope)\s/i;
+
+/** The cards named by the run of [T-NNNN] tags that ends a merge subject, or null. A range [T-0091..T-0098] is no tag. */
+function trailingTags(subject) {
+  const m = TAG_RUN.exec(subject);
+  return m ? [...m[1].matchAll(/T-\d{4}/g)].map((x) => x[0]) : null;
+}
+
+/** Is this a spec, scoping or slicing subject (so it proves no card was built)? */
+function isSpecSubject(subject) {
+  if (SPEC_TYPE.test(subject) || SPEC_DOCS.test(subject)) return true;
+  const description = /^[A-Za-z]+(?:\([^)]*\))?!?:\s*(.*)$/.exec(subject)?.[1] ?? subject;
+  return SPEC_DESCRIPTION.test(description);
+}
+
+/** Cards cited by the trailing [T-NNNN] tags of a merge subject (optionally followed by (#N)), minus spec merges. */
 export function doneFromLog(log) {
   const done = new Set();
   for (const line of String(log ?? '').split(/\r?\n/)) {
-    const m = /\[(T-\d{4})\](?:\s*\(#\d+\))?\s*$/.exec(line);
-    if (m) done.add(m[1]);
+    const ids = trailingTags(line);
+    if (ids && !isSpecSubject(line)) for (const id of ids) done.add(id);
   }
   return done;
+}
+
+/** How many subjects end in a [T-NNNN] tag run (spec merges included): a measure of how much history the log holds. */
+export function taggedSubjects(log) {
+  return String(log ?? '').split(/\r?\n/).filter((l) => trailingTags(l) !== null).length;
 }
 
 function globToRegExp(glob) {
@@ -357,7 +381,7 @@ export function readLog(opts, warn) {
     log = git(['log', '--format=%s', git(['rev-parse', '--verify', '-q', 'origin/main']) === null ? 'HEAD' : 'origin/main']) ?? '';
   }
   if (shallow === 'true') warn('WARNING: shallow clone: merged cards are hidden and `ready` is inflated.');
-  const tagged = String(log).split(/\r?\n/).filter((l) => /\[T-\d{4}\]/.test(l)).length;
+  const tagged = taggedSubjects(log);
   if (tagged < 10) warn(`WARNING: the git log has only ${tagged} subject(s) ending in [T-NNNN]; merged cards are probably missing and \`ready\` is inflated.`);
   return log;
 }
