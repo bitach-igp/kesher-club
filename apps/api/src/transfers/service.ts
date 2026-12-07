@@ -115,12 +115,16 @@ export class TransferService {
    * Applies one event. Optional fields land with the state: the journal for settle, the release time
    * for hold, a failure code for fail, the reversal journal for reverse. Idempotent for an already
    * applied event when `expectFrom` is omitted and the row is already in the target state.
+   * `extra.guard` (T-1232) runs in the same transaction right after the row lock and before `next()` and any write, with the
+   * locked row: a throw rolls everything back (no state change, event or outbox row) and reaches the caller unchanged, and any
+   * other transaction locking this row is serialised with it. A guard must not call a vendor.
    */
-  async apply(id: string, event: TransferEvent, now: Date, extra: { journalId?: string; reversalJournalId?: string; holdReleasesAt?: Date; failureCode?: string; reason?: string } = {}): Promise<Transfer> {
+  async apply(id: string, event: TransferEvent, now: Date, extra: { journalId?: string; reversalJournalId?: string; holdReleasesAt?: Date; failureCode?: string; reason?: string; guard?: (tx: SqlClient, current: Transfer) => Promise<void> } = {}): Promise<Transfer> {
     return this.db.transaction(async (tx) => {
       const row = await tx.query<Row>('select * from ops.transfer where id = $1 for update', [id]);
       const t = row.rows[0];
       if (!t) throw new DomainError('NOT_FOUND', 'Transfer not found');
+      if (extra.guard) await extra.guard(tx, toTransfer(t));
       const to = next(t.state, event);
       await tx.query(
         `update ops.transfer set state = $2, journal_id = coalesce($3, journal_id), reversal_journal_id = coalesce($4, reversal_journal_id),
