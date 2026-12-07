@@ -2,12 +2,14 @@
 // Fixture cards are written to a temp directory; nothing here reads the real specs/tasks.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { analyse, doneFromLog, filesOverlap, loadCards, parseCard } from './cards/graph.mjs';
+
+const REAL_TASKS = fileURLToPath(new URL('../specs/tasks', import.meta.url));
 
 const GRAPH = fileURLToPath(new URL('./cards/graph.mjs', import.meta.url));
 
@@ -201,7 +203,172 @@ test('the CLI: ready, lanes --json, --git-log file and --in-flight', () => {
 
     const bad = spawnSync(process.execPath, [GRAPH, 'nope', '--tasks', dir], { encoding: 'utf8' });
     assert.notEqual(bad.status, 0);
+    const noValue = spawnSync(process.execPath, [GRAPH, 'ready', '--tasks'], { encoding: 'utf8' });
+    assert.notEqual(noValue.status, 0);
+    assert.match(noValue.stderr, /--tasks needs a value/);
+    const badId = spawnSync(process.execPath, [GRAPH, 'ready', '--tasks', dir, '--git-log', log, '--in-flight', 'T-0003x'], { encoding: 'utf8' });
+    assert.notEqual(badId.status, 0);
+    assert.match(badId.stderr, /card ids/);
+    const assumed = run('ready', '--git-log', log, '--assume-done', 'T-0003');
+    assert.equal(assumed.status, 0, assumed.stderr);
+    assert.doesNotMatch(assumed.stdout, /T-0003 /);
+    assert.match(text.stderr, /only 1 subject/, 'a log with almost no [T-NNNN] subjects is called out');
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test('a T-T- header parses, and the doubled prefix is dropped', () => {
+  const c = parseCard('# T-T-1102 [UX] Doubled\nREQ: — · Sprint: 1\nFiles: a.ts\n');
+  assert.equal(c.id, 'T-1102');
+  assert.equal(c.title, 'Doubled');
+});
+
+test('parseAfter stops at an opening parenthesis too', () => {
+  const c = parseCard('# T-0009 [X] t\nREQ: — (after T-0001 (not T-0002), T-0003) · Sprint: 1\n');
+  assert.deepEqual(c.after, ['T-0001']);
+});
+
+test('a Files entry with whitespace is kept in a normalized form and warned about', () => {
+  const warnings = [];
+  const c = parseCard('# T-0009 [X] t\nREQ: — · Sprint: 1\nFiles: a.ts, apps/x/a.ts  and   apps/x/b.ts\n', (m) => warnings.push(m));
+  assert.deepEqual(c.files, ['a.ts', 'apps/x/a.ts and apps/x/b.ts']);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /T-0009.*whitespace/);
+});
+
+test('a card after itself is a cycle; a cycle among done cards is history, one touching an open card is an error', () => {
+  const self = [parseCard(card('T-0001', { req: '— (after T-0001)' }))];
+  assert.throws(() => analyse(self, { log: '' }), /cycle.*T-0001/i);
+
+  const loop = (extra) => [
+    parseCard(card('T-0001', { req: '— (after T-0002)', status: 'DONE 2026-11-01' })),
+    parseCard(card('T-0002', { req: '— (after T-0001)', status: 'DONE 2026-11-01' })),
+    parseCard(card('T-0003', { req: `— (after T-0001${extra})`, files: 'z.ts' })),
+  ];
+  const r = analyse(loop(''), { log: '' });
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0003']);
+
+  const mixed = [
+    parseCard(card('T-0001', { req: '— (after T-0002)', status: 'DONE 2026-11-01' })),
+    parseCard(card('T-0002', { req: '— (after T-0001)' })),
+  ];
+  assert.throws(() => analyse(mixed, { log: '' }), (e) => /cycle/i.test(e.message) && e.message.includes('T-0002'));
+});
+
+test('in-flight cards reserve their files and shared plumbing against new lanes', () => {
+  const cards = [
+    parseCard(card('T-0001', { files: 'packages/x/src/a.ts' })),
+    parseCard(card('T-0002', { files: 'packages/x/src/b.ts, apps/api/src/routes.ts' })),
+    parseCard(card('T-0003', { files: 'apps/api/src/routes.ts, other/c.ts' })),
+    parseCard(card('T-0004', { files: 'packages/x/**' })),
+    parseCard(card('T-0005', { files: 'elsewhere/e.ts' })),
+  ];
+  const r = analyse(cards, { log: '', inFlight: ['T-0001', 'T-0002'], max: 3 });
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0003', 'T-0004', 'T-0005']);
+  assert.deepEqual(r.lanes.map((c) => c.id), ['T-0005'], 'T-0003 shares routes.ts, T-0004 overlaps T-0001');
+  assert.deepEqual(analyse(cards, { log: '', max: 3 }).lanes.map((c) => c.id), ['T-0001', 'T-0002', 'T-0005']);
+});
+
+test('STATUS built, PR open or PR pending counts as in flight: not ready, and its files are reserved', () => {
+  for (const status of ['built 2026-12-07 (branch x)', 'PR open', 'PR pending #5']) {
+    const cards = [parseCard(card('T-0001', { status, files: 'a/one.ts' })), parseCard(card('T-0002', { files: 'a/one.ts' })), parseCard(card('T-0003', { files: 'b/two.ts' }))];
+    const r = analyse(cards, { log: '' });
+    assert.deepEqual(r.ready.map((c) => c.id), ['T-0002', 'T-0003'], status);
+    assert.match(r.blocked.find((b) => b.id === 'T-0001').reason, /in flight/);
+    assert.deepEqual(r.lanes.map((c) => c.id), ['T-0003'], status);
+  }
+  const merged = analyse([parseCard(card('T-0001', { status: 'built 2026-12-07' }))], { log: 'feat(a): b [T-0001] (#9)' });
+  assert.deepEqual(merged.ready, []);
+  assert.deepEqual(merged.blocked, []);
+});
+
+test('a directory without a trailing slash, and a directory glob, overlap what is under them', () => {
+  assert.equal(filesOverlap('packages/x', 'packages/x/a.ts'), true);
+  assert.equal(filesOverlap('packages/x/a.ts', 'packages/x'), true);
+  assert.equal(filesOverlap('packages/x', 'packages/xy/a.ts'), false);
+  assert.equal(filesOverlap('packages/x', 'packages/x/**'), true);
+  assert.equal(filesOverlap('db/migrations/*', 'db/migrations/ledger'), true);
+  assert.equal(filesOverlap('db/migrations/*', 'apps/a.ts'), false);
+
+  const cards = [
+    parseCard(card('T-0001', { files: 'db/migrations/*' })),
+    parseCard(card('T-0002', { files: 'db/migrations' })),
+    parseCard(card('T-0003', { files: 'apps/api/src' })),
+    parseCard(card('T-0004', { files: 'apps/api/src/routes.ts' })),
+    parseCard(card('T-0005', { files: 'q/q.ts' })),
+  ];
+  assert.deepEqual(analyse(cards, { log: '', max: 5 }).lanes.map((c) => c.id), ['T-0001', 'T-0003', 'T-0005']);
+});
+
+test('closure: a card after a done card is done too, listed as inferred; --assume-done adds more', () => {
+  const cards = [
+    parseCard(card('T-0001')),
+    parseCard(card('T-0002', { req: '— (after T-0001)' })),
+    parseCard(card('T-0003', { req: '— (after T-0002)' })),
+    parseCard(card('T-0004', { req: '— (after T-0003, T-0001)' })),
+    parseCard(card('T-0005', { req: '— (after T-0009)' })),
+    parseCard(card('T-0009')),
+  ];
+  const r = analyse(cards, { log: 'feat(a): b [T-0004] (#1)\n' });
+  assert.deepEqual(r.inferredDone, ['T-0001', 'T-0002', 'T-0003']);
+  assert.deepEqual(r.ready.map((c) => c.id), ['T-0009']);
+  const warnings = [];
+  const a = analyse(cards, { log: '', assumeDone: ['T-0009', 'T-0099'], warn: (m) => warnings.push(m) });
+  assert.ok(a.ready.some((c) => c.id === 'T-0005'));
+  assert.match(warnings.join('\n'), /T-0099/);
+});
+
+test('the CLI refuses a shallow clone without --git-log unless --allow-shallow, and warns', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cards-graph-git-'));
+  const run = (cwd, args) => spawnSync(args[0], args.slice(1), { cwd, encoding: 'utf8' });
+  try {
+    const origin = join(root, 'origin');
+    mkdirSync(origin);
+    const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
+    run(origin, ['git', 'init', '-q', '-b', 'main']);
+    writeFileSync(join(origin, 'f'), '1');
+    run(origin, ['git', 'add', '.']);
+    run(origin, ['git', ...id, 'commit', '-q', '-m', 'one [T-0001]']);
+    writeFileSync(join(origin, 'f'), '2');
+    run(origin, ['git', ...id, 'commit', '-q', '-am', 'two [T-0002]']);
+    const shallow = join(root, 'shallow');
+    run(root, ['git', 'clone', '-q', '--depth', '1', `file://${origin}`, shallow]);
+    const dir = fixture({ 'T-0001': card('T-0001'), 'T-0002': card('T-0002') });
+    try {
+      const refused = run(shallow, [process.execPath, GRAPH, 'ready', '--tasks', dir]);
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /shallow/);
+      const allowed = run(shallow, [process.execPath, GRAPH, 'ready', '--tasks', dir, '--allow-shallow']);
+      assert.equal(allowed.status, 0, allowed.stderr);
+      assert.match(allowed.stderr, /WARNING: shallow/);
+      assert.match(allowed.stdout, /T-0001/);
+      assert.doesNotMatch(allowed.stdout, /T-0002 /);
+      const full = run(origin, [process.execPath, GRAPH, 'ready', '--tasks', dir]);
+      assert.equal(full.status, 0, full.stderr);
+      assert.doesNotMatch(full.stdout, /T-000[12] /);
+      const outside = run(root, [process.execPath, GRAPH, 'ready', '--tasks', dir]);
+      assert.equal(outside.status, 0, outside.stderr);
+      assert.match(outside.stderr, /not inside a git repository/);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('smoke: the real specs/tasks parses, finishes and has a sane shape', () => {
+  const warnings = [];
+  const cards = loadCards(REAL_TASKS, (m) => warnings.push(m));
+  assert.ok(cards.length > 400);
+  const r = analyse(cards, { log: '', max: 3 });
+  assert.ok(r.ready.length > 0 && r.ready.length + r.blocked.length <= cards.length);
+  assert.ok(r.lanes.length <= 3);
+  for (const l of r.lanes) assert.ok(r.ready.includes(l));
+  const ids = new Set(cards.map((c) => c.id));
+  assert.equal(ids.size, cards.length, 'ids are unique');
+  const t98 = cards.find((c) => c.id === 'T-0098');
+  assert.ok(t98.after.includes('T-0097'), 'T-0097 has its dependant');
+  assert.ok(r.blocked.some((b) => b.id === 'T-0098'));
 });

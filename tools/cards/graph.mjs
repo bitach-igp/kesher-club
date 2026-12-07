@@ -6,11 +6,12 @@
 //
 // Pass `git log --format=%s origin/main` as --git-log; without it only a card's own STATUS can mark it done.
 // The `[P]` marker is reported but never trusted: lanes are decided by the Files: lists.
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ID = /T-\d{4}/;
+const ID = /^T-\d{4}$/;
 const HELD = [
   ['SCOPING', /SCOPING/],
   ['BLOCKED', /BLOCKED/],
@@ -19,6 +20,8 @@ const HELD = [
   ['needs-human', /needs-human/i],
 ];
 const DONE_STATUS = /^(DONE|RETIRED|DECIDED)\b/;
+// A card whose work is already on a branch or in a PR: its files are taken, and it is not ready again.
+const BUILT_STATUS = /^(built|PR open|PR pending)\b/i;
 
 const SHARED_PREFIXES = ['db/migrations/'];
 const SHARED_FILES = ['contracts/openapi.yaml', 'apps/api/src/routes.ts', 'apps/api/src/app.ts', 'packages/sdk/src/client.ts', 'docs/ops/autopilot-log.md'];
@@ -49,7 +52,7 @@ function splitTop(text) {
 
 function parseAfter(reqLine) {
   const found = new Set();
-  const re = /\bafter\s+([^;)·]*)/g;
+  const re = /\bafter\s+([^;()·]*)/g;
   let m;
   while ((m = re.exec(reqLine)) !== null) {
     const seg = m[1];
@@ -64,7 +67,7 @@ function parseAfter(reqLine) {
   return [...found].sort();
 }
 
-export function parseCard(text) {
+export function parseCard(text, warn = () => {}) {
   const lines = text.split(/\r?\n/);
   const head = /^#\s+(?:T-)?(T-\d{4})\s+((?:\[[^\]]*\]\s*)*)(.*)$/.exec(lines[0] ?? '');
   if (!head) throw new Error(`not a card: ${(lines[0] ?? '').slice(0, 60)}`);
@@ -78,7 +81,13 @@ export function parseCard(text) {
   if (filesLine) {
     files = splitTop(filesLine.slice('Files:'.length))
       .map((e) => e.replace(/\([^)]*\)/g, '').replace(/`/g, '').trim().replace(/[.;]$/, ''))
-      .filter((e) => e !== '' && !/\s/.test(e));
+      .filter((e) => e !== '')
+      .map((e) => {
+        if (!/\s/.test(e)) return e;
+        const flat = e.replace(/\s+/g, ' ');
+        warn(`${head[1]}: Files entry "${flat}" has whitespace; kept as written, check the card`);
+        return flat;
+      });
   }
   return {
     id: head[1],
@@ -91,11 +100,11 @@ export function parseCard(text) {
   };
 }
 
-export function loadCards(dir) {
+export function loadCards(dir, warn = () => {}) {
   return readdirSync(dir)
     .filter((f) => /^T-\d{4}\.md$/.test(f))
     .sort()
-    .map((f) => parseCard(readFileSync(join(dir, f), 'utf8')));
+    .map((f) => parseCard(readFileSync(join(dir, f), 'utf8'), warn));
 }
 
 /** Cards whose merge subject ends with [T-NNNN] or [T-NNNN] (#N). */
@@ -131,15 +140,23 @@ function normal(p) {
   return q.endsWith('/') ? `${q}**` : q;
 }
 
+function globVsPath(glob, path) {
+  if (globToRegExp(glob).test(path)) return true;
+  const prefix = glob.slice(0, glob.search(/[*?]/));
+  // The path read as a directory: some file under it may match the glob.
+  return prefix !== '' && (prefix.startsWith(`${path}/`) || `${path}/`.startsWith(prefix));
+}
+
 export function filesOverlap(a, b) {
   const x = normal(a);
   const y = normal(b);
   if (x === y) return true;
   const gx = /[*?]/.test(x);
   const gy = /[*?]/.test(y);
-  if (!gx && !gy) return false;
-  if (gx && !gy) return globToRegExp(x).test(y);
-  if (gy && !gx) return globToRegExp(y).test(x);
+  // A path without a glob may name a directory: `packages/x` covers `packages/x/a.ts`.
+  if (!gx && !gy) return y.startsWith(`${x}/`) || x.startsWith(`${y}/`);
+  if (gx && !gy) return globVsPath(x, y);
+  if (gy && !gx) return globVsPath(y, x);
   // Two globs: overlap unless their literal directory prefixes diverge (conservative).
   const px = x.slice(0, x.search(/[*?]/));
   const py = y.slice(0, y.search(/[*?]/));
@@ -150,7 +167,7 @@ function sharedKey(p) {
   const q = normal(p);
   const literal = q.search(/[*?]/) < 0 ? q : q.slice(0, q.search(/[*?]/));
   for (const pre of SHARED_PREFIXES) if (literal.startsWith(pre) || (literal !== '' && pre.startsWith(literal))) return pre;
-  return SHARED_FILES.find((f) => f === q || (/[*?]/.test(q) && globToRegExp(q).test(f))) ?? null;
+  return SHARED_FILES.find((f) => f === q || f.startsWith(`${q}/`) || (/[*?]/.test(q) && globVsPath(q, f))) ?? null;
 }
 
 function lanePaths(card) {
@@ -167,41 +184,80 @@ function conflict(a, b) {
   return null;
 }
 
-function findCycle(cards) {
+/** Strongly connected groups that are a real cycle (two or more cards, or a card after itself). */
+function cycles(cards) {
   const byId = new Map(cards.map((c) => [c.id, c]));
-  const state = new Map();
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
   const stack = [];
+  const found = [];
+  let counter = 0;
   const visit = (id) => {
-    state.set(id, 1);
+    index.set(id, counter);
+    low.set(id, counter);
+    counter += 1;
     stack.push(id);
-    for (const next of byId.get(id)?.after ?? []) {
+    onStack.add(id);
+    for (const next of byId.get(id).after) {
       if (!byId.has(next)) continue;
-      if (state.get(next) === 1) return stack.slice(stack.indexOf(next));
-      if (!state.has(next)) {
-        const c = visit(next);
-        if (c) return c;
-      }
+      if (!index.has(next)) {
+        visit(next);
+        low.set(id, Math.min(low.get(id), low.get(next)));
+      } else if (onStack.has(next)) low.set(id, Math.min(low.get(id), index.get(next)));
     }
-    stack.pop();
-    state.set(id, 2);
-    return null;
+    if (low.get(id) === index.get(id)) {
+      const group = [];
+      let top;
+      do {
+        top = stack.pop();
+        onStack.delete(top);
+        group.push(top);
+      } while (top !== id);
+      if (group.length > 1 || byId.get(id).after.includes(id)) found.push(group.sort());
+    }
   };
-  for (const c of cards) if (!state.has(c.id)) {
-    const cyc = visit(c.id);
-    if (cyc) return cyc;
-  }
-  return null;
+  for (const c of cards) if (!index.has(c.id)) visit(c.id);
+  return found;
 }
 
-export function analyse(cards, { log = '', inFlight = [], max = 3 } = {}) {
-  const cycle = findCycle(cards);
-  if (cycle) throw new Error(`dependency cycle: ${[...cycle, cycle[0]].join(' -> ')}`);
-
-  const merged = doneFromLog(log);
+export function analyse(cards, { log = '', inFlight = [], assumeDone = [], max = 3, warn = () => {} } = {}) {
   const known = new Set(cards.map((c) => c.id));
-  const isDone = (c) => merged.has(c.id) || DONE_STATUS.test(c.status);
-  const done = new Set(cards.filter(isDone).map((c) => c.id));
-  const flying = new Set(inFlight);
+  const merged = doneFromLog(log);
+  const explicit = new Set(cards.filter((c) => merged.has(c.id) || DONE_STATUS.test(c.status)).map((c) => c.id));
+  for (const id of assumeDone) {
+    if (known.has(id)) explicit.add(id);
+    else warn(`--assume-done ${id}: no such card`);
+  }
+
+  // A cycle fully inside done cards is history; one that touches an open card is an error.
+  for (const group of cycles(cards)) {
+    if (group.some((id) => !explicit.has(id))) throw new Error(`dependency cycle: ${group.join(' -> ')} -> ${group[0]}`);
+  }
+
+  // Closure: a done card that is `after X` means X was done, whatever its subject said.
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const done = new Set(explicit);
+  const inferredDone = [];
+  const queue = [...explicit];
+  while (queue.length > 0) {
+    for (const a of byId.get(queue.pop())?.after ?? []) {
+      if (known.has(a) && !done.has(a)) {
+        done.add(a);
+        inferredDone.push(a);
+        queue.push(a);
+      }
+    }
+  }
+  inferredDone.sort();
+
+  const flying = new Set();
+  for (const id of inFlight) {
+    if (known.has(id)) flying.add(id);
+    else warn(`--in-flight ${id}: no such card`);
+  }
+  const built = new Set(cards.filter((c) => !done.has(c.id) && BUILT_STATUS.test(c.status)).map((c) => c.id));
+  const running = cards.filter((c) => (flying.has(c.id) || built.has(c.id)) && !done.has(c.id));
 
   const ready = [];
   const blocked = [];
@@ -212,53 +268,103 @@ export function analyse(cards, { log = '', inFlight = [], max = 3 } = {}) {
     let reason = null;
     if (held) reason = `STATUS says ${held[0]}`;
     else if (flying.has(c.id)) reason = 'in flight';
+    else if (built.has(c.id)) reason = 'in flight (STATUS says built or PR open)';
     else if (open.length > 0) reason = `after ${open.map((a) => (known.has(a) ? a : `${a} (no such card)`)).join(', ')} not done`;
     if (reason) blocked.push({ id: c.id, reason });
     else ready.push(c);
   }
 
+  // Running cards hold their files: a new lane may not collide with them.
   const lanes = [];
   for (const c of ready) {
     if (lanes.length >= max) break;
     if (c.files === null || c.files.length === 0) continue;
-    if (lanes.every((l) => conflict(l, c) === null)) lanes.push(c);
+    if (running.every((r) => conflict(r, c) === null) && lanes.every((l) => conflict(l, c) === null)) lanes.push(c);
   }
-  return { ready, lanes, blocked };
+  return { ready, lanes, blocked, inferredDone };
 }
 
 function brief(c) {
   return { id: c.id, parallel: c.parallel, module: c.module, title: c.title, files: c.files };
 }
 
+const USAGE = 'usage: graph.mjs ready|lanes [--tasks dir] [--git-log file|-] [--allow-shallow] [--in-flight T-NNNN...] [--assume-done T-NNNN...] [--max n] [--json]';
+
 function parseArgs(argv) {
-  const opts = { command: argv[0], tasks: 'specs/tasks', gitLog: null, inFlight: [], max: 3, json: false };
+  const opts = { command: argv[0], tasks: 'specs/tasks', gitLog: null, allowShallow: false, inFlight: [], assumeDone: [], max: 3, json: false };
+  const value = (i, flag) => {
+    const v = argv[i + 1];
+    if (v === undefined || (v.startsWith('--') && v !== '-')) throw new Error(`${flag} needs a value`);
+    return v;
+  };
+  const ids = (i, flag, into) => {
+    let n = 0;
+    while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+      for (const id of argv[i + 1].split(/[,\s]+/).filter(Boolean)) {
+        if (!ID.test(id)) throw new Error(`${flag} wants card ids like T-0001, got ${id}`);
+        into.push(id);
+      }
+      i += 1;
+      n += 1;
+    }
+    if (n === 0) throw new Error(`${flag} needs at least one card id`);
+    return i;
+  };
   for (let i = 1; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--json') opts.json = true;
-    else if (a === '--tasks') opts.tasks = argv[++i];
-    else if (a === '--git-log') opts.gitLog = argv[++i];
-    else if (a === '--max') opts.max = Number(argv[++i]);
-    else if (a === '--in-flight') {
-      while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) opts.inFlight.push(...argv[++i].split(/[,\s]+/).filter(Boolean));
-    } else throw new Error(`unknown argument ${a}`);
+    else if (a === '--allow-shallow') opts.allowShallow = true;
+    else if (a === '--tasks') opts.tasks = value(i++, a);
+    else if (a === '--git-log') opts.gitLog = value(i++, a);
+    else if (a === '--max') opts.max = Number(value(i++, a));
+    else if (a === '--in-flight') i = ids(i, a, opts.inFlight);
+    else if (a === '--assume-done') i = ids(i, a, opts.assumeDone);
+    else throw new Error(`unknown argument ${a}\n${USAGE}`);
   }
-  if (!['ready', 'lanes'].includes(opts.command)) throw new Error('usage: graph.mjs ready|lanes [--tasks dir] [--git-log file|-] [--in-flight T-NNNN...] [--max n] [--json]');
+  if (!['ready', 'lanes'].includes(opts.command)) throw new Error(USAGE);
   if (!Number.isInteger(opts.max) || opts.max < 1) throw new Error('--max must be a positive integer');
-  for (const id of opts.inFlight) if (!ID.test(id)) throw new Error(`--in-flight wants card ids, got ${id}`);
   return opts;
 }
 
-export function main(argv) {
+function git(args) {
+  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+/** The merge subjects to judge "done" by, with loud warnings when they cannot be trusted. */
+export function readLog(opts, warn) {
+  const shallow = git(['rev-parse', '--is-shallow-repository'])?.trim();
+  let log;
+  if (opts.gitLog !== null) {
+    log = readFileSync(opts.gitLog === '-' ? 0 : opts.gitLog, 'utf8');
+  } else if (shallow === undefined) {
+    warn('WARNING: no --git-log and not inside a git repository: only STATUS lines mark cards done, so `ready` is inflated. Pass `git log --format=%s origin/main`.');
+    return '';
+  } else {
+    if (shallow === 'true' && !opts.allowShallow) {
+      throw new Error('this repository is a shallow clone, so merged cards are hidden and `ready` would be wrong. Run `git fetch --unshallow`, pass --git-log, or pass --allow-shallow.');
+    }
+    log = git(['log', '--format=%s', git(['rev-parse', '--verify', '-q', 'origin/main']) === null ? 'HEAD' : 'origin/main']) ?? '';
+  }
+  if (shallow === 'true') warn('WARNING: shallow clone: merged cards are hidden and `ready` is inflated.');
+  const tagged = String(log).split(/\r?\n/).filter((l) => /\[T-\d{4}\]/.test(l)).length;
+  if (tagged < 10) warn(`WARNING: the git log has only ${tagged} subject(s) ending in [T-NNNN]; merged cards are probably missing and \`ready\` is inflated.`);
+  return log;
+}
+
+export function main(argv, warn = (m) => process.stderr.write(`graph: ${m}\n`)) {
   const opts = parseArgs(argv);
-  const log = opts.gitLog === null ? '' : readFileSync(opts.gitLog === '-' ? 0 : opts.gitLog, 'utf8');
-  const result = analyse(loadCards(opts.tasks), { log, inFlight: opts.inFlight, max: opts.max });
+  const log = readLog(opts, warn);
+  const cards = loadCards(opts.tasks, warn);
+  const result = analyse(cards, { log, inFlight: opts.inFlight, assumeDone: opts.assumeDone, max: opts.max, warn });
   if (opts.json) {
-    return JSON.stringify({ ready: result.ready.map(brief), lanes: result.lanes.map(brief), blocked: result.blocked }, null, 2);
+    return JSON.stringify({ ready: result.ready.map(brief), lanes: result.lanes.map(brief), blocked: result.blocked, inferredDone: result.inferredDone }, null, 2);
   }
   const row = (c) => `${c.id}${c.parallel ? ' [P]' : '    '} ${c.module.padEnd(7)} ${c.title}`;
   const out = [`ready (${result.ready.length}):`, ...result.ready.map(row)];
   if (opts.command === 'lanes') out.push('', `lanes (max ${opts.max}):`, ...result.lanes.map(row));
   out.push('', `blocked: ${result.blocked.length}`);
+  out.push(`inferred done (${result.inferredDone.length}): ${result.inferredDone.join(' ')}`);
   return out.join('\n');
 }
 
