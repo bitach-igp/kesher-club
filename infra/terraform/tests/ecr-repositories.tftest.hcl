@@ -468,12 +468,18 @@ run "describe_pattern_that_is_a_preview_pull_pattern_refused" {
     source = "./modules/ecr-repositories"
   }
 
+  # One exact role (no wildcard) that is a release pull pattern and also a preview pull pattern: the format and the release-pull
+  # validations pass, so only the "not a preview pull pattern" validation can refuse it.
   variables {
     release_pull_principal_patterns = [
       "arn:aws:iam::222222222222:role/zuz-staging-*-execution",
-      "arn:aws:iam::222222222222:role/zuz-preview-*-execution",
+      "arn:aws:iam::222222222222:role/zuz-staging-shared-execution",
     ]
-    release_describe_principal_patterns = ["arn:aws:iam::222222222222:role/zuz-preview-*-execution"]
+    preview_pull_principal_patterns = [
+      "arn:aws:iam::222222222222:role/zuz-preview-*-execution",
+      "arn:aws:iam::222222222222:role/zuz-staging-shared-execution",
+    ]
+    release_describe_principal_patterns = ["arn:aws:iam::222222222222:role/zuz-staging-shared-execution"]
   }
 
   expect_failures = [var.release_describe_principal_patterns]
