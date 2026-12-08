@@ -132,7 +132,7 @@ describe('T-1104 inviting someone with no account', () => {
   });
 
   it('refuses a bad phone, your own number, a bad hint and a category outside the closed set', async () => {
-    expect(INVITE_CATEGORIES).toEqual(['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'volunteer', 'program_participant', 'other']);
+    expect(INVITE_CATEGORIES).toEqual(['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'camper', 'volunteer', 'program_participant', 'other']);
     const bad: unknown[] = [
       {},
       { phone: '0501234567' },
@@ -148,6 +148,13 @@ describe('T-1104 inviting someone with no account', () => {
     for (const body of bad) expect((await invite(SENDER, body)).status).toBe(422);
     expect(texts('+972501110003')).toHaveLength(0);
     for (const category of INVITE_CATEGORIES) expect((await invite(CAT, { phone: `+97250111${String(4000 + INVITE_CATEGORIES.indexOf(category))}`, category })).status).toBe(201);
+  });
+
+  it('T-1197: an invite naming a camper is accepted and stored; the check in the database holds the ten', async () => {
+    const r = await invite(SENDER, { phone: '+972501110099', category: 'camper' });
+    expect(r).toMatchObject({ status: 201, body: { category: 'camper' } });
+    expect((await db.query<{ category: string }>('select category from ops.recipient_invite where id = $1', [(r.body as RecipientInviteView).id])).rows).toEqual([{ category: 'camper' }]);
+    expect((await invite(SENDER, { phone: '+972501110098', category: 'astronaut' })).status).toBe(422);
   });
 
   it('needs a bearer and a sender who has passed T1', async () => {

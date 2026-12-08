@@ -6461,7 +6461,7 @@ components:
     RecipientCategory:
       type: string
       description: What the member is to Israel. `other` is allowed here; whether such a person may receive is an owner decision (T-1106).
-      enum: [soldier, lone_soldier, yeshiva_student, seminary_student, university_student, rabbi, volunteer, program_participant, other]
+      enum: [soldier, lone_soldier, yeshiva_student, seminary_student, university_student, rabbi, camper, volunteer, program_participant, other]
     RecipientProfile:
       type: object
       description: The member's own answer. Personal data, readable only by its owner. Every field is `null` until set.

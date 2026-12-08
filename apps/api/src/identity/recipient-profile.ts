@@ -13,7 +13,7 @@ import type { Database } from '../db.ts';
 import { ok, requirePrincipal, route, type Handler } from '../http.ts';
 
 export const RECIPIENT_PROFILE_FLAG = 'phase1.recipientProfile';
-export const RECIPIENT_CATEGORIES = ['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'volunteer', 'program_participant', 'other'] as const;
+export const RECIPIENT_CATEGORIES = ['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'camper', 'volunteer', 'program_participant', 'other'] as const;
 export type RecipientCategory = (typeof RECIPIENT_CATEGORIES)[number];
 export const PROGRAM_MAX = 80;
 export const CONNECTION_MAX = 280;
