@@ -241,9 +241,11 @@ test('T-0095: the summary still prints the tag and exposes it as a job output', 
 
 // T-0086: release.yml runs as its own role, zuz-github-release, the only role that may push to the release repositories (zuz/*); the
 // non-prod role, which every pull-request preview job assumes, no longer pushes a release image.
-test('T-0086: every role-to-assume in release.yml is AWS_RELEASE_ROLE_ARN, and AWS_CI_ROLE_ARN appears nowhere in the file', () => {
+test('T-0086: every role-to-assume outside the handoff job is AWS_RELEASE_ROLE_ARN, and AWS_CI_ROLE_ARN appears nowhere in the file', () => {
   const yml = releaseYml();
-  const roles = [...yml.matchAll(/role-to-assume: (.*)$/gm)].map((m) => m[1]);
+  // T-0079: the handoff job is the one other place a role is assumed (its own test below); every other job is the release role.
+  const rest = yml.slice(0, yml.indexOf('\n  handoff:\n'));
+  const roles = [...rest.matchAll(/role-to-assume: (.*)$/gm)].map((m) => m[1]);
   assert.ok(roles.length > 0, 'release.yml assumes a role');
   for (const r of roles) assert.equal(r, '${{ vars.AWS_RELEASE_ROLE_ARN }}');
   assert.doesNotMatch(yml, /AWS_CI_ROLE_ARN/);
@@ -616,4 +618,106 @@ maybe("T-0087: the summary's print step lists each app with its digest", () => {
     for (const [app, d] of Object.entries(fiveDigests)) assert.ok(text.includes(`${app}: \`${d}\``), `${app} in the summary`);
     assert.match(text, /image_tag=sha-0123456789ab/);
   });
+});
+
+// T-0079: staging deploys on every release, then the tag is proposed to the AWS prod pipeline.
+test('T-0079: deploy-staging calls deploy.yml with the release tag once the images, their record and the summary succeeded', () => {
+  const job = jobText('deploy-staging');
+  assert.match(job, /^ {4}needs: \[resolve, summary\]$/m);
+  assert.match(job, /^ {4}uses: \.\/\.github\/workflows\/deploy\.yml$/m);
+  assert.match(job, /^ {6}image_tag: \$\{\{ needs\.resolve\.outputs\.tag \}\}$/m);
+  assert.doesNotMatch(job, /environment:|secrets:/);
+});
+
+test('T-0079: handoff needs deploy-staging, has no environment, exactly contents read and id-token write, and no prod credential but the two roles', () => {
+  const yml = releaseYml();
+  const job = jobText('handoff');
+  assert.match(job, /^ {4}needs: \[resolve, deploy-staging\]$/m);
+  assert.doesNotMatch(yml.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'), /^\s+environment:/m, 'no job of release.yml declares an environment');
+  assert.deepEqual(yamlBlock(job, 'permissions:', 4).map((l) => l.trim()).sort(), ['contents: read', 'id-token: write']);
+  assert.deepEqual(yamlBlock(yml, 'permissions:', 0).map((l) => l.trim()).sort(), ['contents: read', 'id-token: write']);
+  const roles = [...job.matchAll(/role-to-assume: (.*)$/gm)].map((m) => m[1]);
+  assert.deepEqual(roles, ['${{ vars.AWS_PROD_HANDOFF_ROLE_ARN }}', '${{ vars.AWS_PROD_PIPELINE_STARTER_ROLE_ARN }}']);
+  assert.match(releaseStep(job, "Chain to the pipeline's starter role"), /role-chaining: true/);
+  // Its only AWS calls start and read one pipeline execution; nothing of Terraform, ECS or SSM.
+  const code = job.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  const calls = [...code.matchAll(/\baws ([a-z0-9-]+ [a-z0-9-]+)/g)].map((m) => m[1]);
+  assert.deepEqual(calls, ['codepipeline start-pipeline-execution', 'codepipeline get-pipeline-execution']);
+  assert.doesNotMatch(code, /terraform|aws ecs|put-parameter|AWS_PROD_ACCOUNT_ID|#\{variables/);
+  assert.doesNotMatch(yml, /#\{variables\./);
+  assert.doesNotMatch(job, /uses: actions\/checkout/);
+});
+
+test('T-0079: handoff starts the pipeline at the release commit and records the tag and the staging run', () => {
+  const start = releaseStep(jobText('handoff'), 'Start the prod pipeline for this commit');
+  assert.match(start, /PIPELINE: \$\{\{ vars\.PROD_PIPELINE_NAME \}\}/);
+  assert.match(start, /SHA: \$\{\{ needs\.resolve\.outputs\.sha \}\}/);
+  assert.match(start, /RUN_URL: \$\{\{ github\.server_url \}\}\/\$\{\{ github\.repository \}\}\/actions\/runs\/\$\{\{ github\.run_id \}\}/);
+  assert.match(start, /start-pipeline-execution --name "\$PIPELINE" --source-revisions "actionName=Source,revisionType=COMMIT_ID,revisionValue=\$\{SHA\}"/);
+  assert.match(start, /--variables "name=IMAGE_TAG,value=\$\{TAG\}" "name=STAGING_RUN_URL,value=\$\{RUN_URL\}"/);
+  assert.match(start, /get-pipeline-execution --pipeline-name "\$PIPELINE" --pipeline-execution-id/);
+  // Expressions reach the script only through env.
+  assert.doesNotMatch(runOf(start), /\$\{\{/);
+});
+
+function handoffCheck(extra) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'));
+  try {
+    const out = path.join(dir, 'out');
+    const summary = path.join(dir, 'summary');
+    fs.writeFileSync(out, '');
+    fs.writeFileSync(summary, '');
+    const r = spawnSync('bash', ['-e', '-c', runOf(releaseStep(jobText('handoff'), 'Check the handoff variables'))], {
+      env: { PATH: process.env['PATH'], GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary, HANDOFF_ROLE: 'arn:h', STARTER_ROLE: 'arn:s', PIPELINE: 'p', REGION: 'r', ...extra },
+      encoding: 'utf8',
+    });
+    return { ...r, out: fs.readFileSync(out, 'utf8'), summary: fs.readFileSync(summary, 'utf8') };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+maybe('T-0079: with all the variables set the handoff proceeds', () => {
+  const r = handoffCheck({});
+  assert.equal(r.status, 0);
+  assert.equal(r.out.trim(), 'ready=true');
+});
+
+maybe('T-0079: with any handoff variable unset the job ends green with a warning and says no prod release was proposed; every later step is skipped', () => {
+  for (const name of ['HANDOFF_ROLE', 'STARTER_ROLE', 'PIPELINE']) {
+    const r = handoffCheck({ [name]: '' });
+    assert.equal(r.status, 0, name);
+    assert.match(r.stdout, /^::warning::/m, name);
+    assert.equal(r.out.trim(), 'ready=false', name);
+    assert.match(r.summary, /No prod release was proposed/, name);
+  }
+  const job = jobText('handoff');
+  for (const name of ['Assume the handoff role (OIDC)', 'Chain to the pipeline\'s starter role', 'Start the prod pipeline for this commit']) {
+    assert.match(releaseStep(job, name), /if: \$\{\{ steps\.check\.outputs\.ready == 'true' \}\}/, name);
+  }
+});
+
+maybe('T-0079: the start step passes the commit, tag and run URL to a stub aws and refuses a tag that is not the commit\'s', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-start-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'aws'), `#!/usr/bin/env bash\necho "$*" >> "${dir}/calls"\ncase "$2" in start-pipeline-execution) echo exec-1 ;; *) echo InProgress ;; esac\n`, { mode: 0o755 });
+    const summary = path.join(dir, 'summary');
+    fs.writeFileSync(summary, '');
+    const script = runOf(releaseStep(jobText('handoff'), 'Start the prod pipeline for this commit'));
+    const run = (extra) =>
+      spawnSync('bash', ['-e', '-c', script], {
+        env: { PATH: `${dir}${path.delimiter}${process.env['PATH']}`, GITHUB_STEP_SUMMARY: summary, PIPELINE: 'prod-pipe', SHA, TAG: RTAG, RUN_URL: 'https://github.com/o/r/actions/runs/9', ...extra },
+        encoding: 'utf8',
+      });
+    assert.equal(run({}).status, 0);
+    const calls = fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0], `codepipeline start-pipeline-execution --name prod-pipe --source-revisions actionName=Source,revisionType=COMMIT_ID,revisionValue=${SHA} --variables name=IMAGE_TAG,value=${RTAG} name=STAGING_RUN_URL,value=https://github.com/o/r/actions/runs/9 --query pipelineExecutionId --output text`);
+    assert.match(calls[1], /^codepipeline get-pipeline-execution --pipeline-name prod-pipe --pipeline-execution-id exec-1 /);
+    assert.match(fs.readFileSync(summary, 'utf8'), /Proposed sha-0123456789ab/);
+    assert.equal(run({ TAG: 'sha-fedcba987654' }).status, 1);
+    assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').length, 2, 'no call for a mismatched tag');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -8,7 +8,10 @@
 # artifact and an OCI referrer on the ECR image, and the release FAILS on a critical finding that has a fix
 # (Amazon Inspector enhanced scanning) unless .github/security/image-scan-ignore.json excuses it. When every image passed, the record
 # job writes the five digests once to the SSM parameter /zuz/release/images/<tag>, which only the release role may write (T-0087).
-# Deploying is not this workflow's job. One-time setup and the exception process: docs/setup/release.md.
+# T-0079: when the record job passed, `deploy-staging` calls deploy.yml with the tag (deploy, migrate, smoke on staging), then the `handoff`
+# job proposes the same commit to the AWS prod pipeline (assume the handoff role, chain to the pipeline's starter role, start one
+# execution). Prod is deployed and approved in AWS; nothing here waits for the soak (the pipeline's deploy build does), holds a prod
+# credential or touches prod. One-time setup and the exception process: docs/setup/release.md.
 name: release
 on:
   # Every merge that can change an image (T-0095). Docs-only pushes build nothing.
@@ -460,4 +463,83 @@ jobs:
             echo "Digests, recorded in SSM as \`/zuz/release/images/${TAG}\`:"
             echo
             jq -r '.images | to_entries[] | "- \(.key): `\(.value)`"' <<<"$DIGESTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # T-0079: staging deploys and is smoked on every release. deploy.yml is a reusable workflow; its jobs run as the staging-deploy role on
+  # environment:staging (its own checks, concurrency group deploy-staging, never cancelled).
+  deploy-staging:
+    name: deploy the tag to staging
+    needs: [resolve, summary]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      image_tag: ${{ needs.resolve.outputs.tag }}
+
+  # T-0079: staging is green with this tag; propose the commit to the AWS prod pipeline, whose approval and deploy happen in AWS. No
+  # environment (the handoff role trusts this file on main as a job without one, T-0078), and the only permissions the OIDC exchange needs.
+  # Two roles: the handoff role, which may only assume the pipeline's starter role, which may only start and read executions of that
+  # one pipeline (T-0084). This job has no Terraform and no ECS or SSM call of its own. With any of the three variables unset it ends
+  # green and says no prod release was proposed (prod is proposed once the owner sets them: docs/setup/prod-pipeline.md).
+  handoff:
+    name: propose the tag to the prod pipeline
+    needs: [resolve, deploy-staging]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check the handoff variables
+        id: check
+        env:
+          HANDOFF_ROLE: ${{ vars.AWS_PROD_HANDOFF_ROLE_ARN }}
+          STARTER_ROLE: ${{ vars.AWS_PROD_PIPELINE_STARTER_ROLE_ARN }}
+          PIPELINE: ${{ vars.PROD_PIPELINE_NAME }}
+          REGION: ${{ vars.AWS_REGION }}
+        run: |
+          if [ -z "$HANDOFF_ROLE" ] || [ -z "$STARTER_ROLE" ] || [ -z "$PIPELINE" ] || [ -z "$REGION" ]; then
+            echo "::warning::AWS_PROD_HANDOFF_ROLE_ARN, AWS_PROD_PIPELINE_STARTER_ROLE_ARN, PROD_PIPELINE_NAME or AWS_REGION is not set, so no prod release was proposed; see docs/setup/prod-pipeline.md."
+            echo "### No prod release was proposed" >> "$GITHUB_STEP_SUMMARY"
+            echo "One of the repository variables AWS_PROD_HANDOFF_ROLE_ARN, AWS_PROD_PIPELINE_STARTER_ROLE_ARN, PROD_PIPELINE_NAME and AWS_REGION is not set. Staging deployed this tag; prod was not offered it." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assume the handoff role (OIDC)
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_HANDOFF_ROLE_ARN }}
+          role-session-name: prod-handoff-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Chain to the pipeline's starter role
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_PIPELINE_STARTER_ROLE_ARN }}
+          role-chaining: true
+          role-session-name: prod-start-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The source revision is the release commit: what runs in the pipeline is that revision, and Verify derives the tag from it. The two
+      # variables are for the execution's record only (no action reads them).
+      - name: Start the prod pipeline for this commit
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        env:
+          PIPELINE: ${{ vars.PROD_PIPELINE_NAME }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$TAG" != "sha-${SHA:0:12}" ]; then
+            echo "::error::Unexpected commit or tag (${SHA}, ${TAG})."
+            exit 1
+          fi
+          id="$(aws codepipeline start-pipeline-execution --name "$PIPELINE" --source-revisions "actionName=Source,revisionType=COMMIT_ID,revisionValue=${SHA}" --variables "name=IMAGE_TAG,value=${TAG}" "name=STAGING_RUN_URL,value=${RUN_URL}" --query pipelineExecutionId --output text)"
+          status="$(aws codepipeline get-pipeline-execution --pipeline-name "$PIPELINE" --pipeline-execution-id "$id" --query pipelineExecution.status --output text)"
+          {
+            echo "### Proposed ${TAG} to the prod pipeline"
+            echo
+            echo "Execution \`${id}\` of \`${PIPELINE}\` is ${status}. Staging ran this tag: ${RUN_URL}. The pipeline verifies the commit, waits for the soak and for its approver, then deploys; approve it in AWS."
           } >> "$GITHUB_STEP_SUMMARY"

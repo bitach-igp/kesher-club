@@ -27,13 +27,14 @@ const EXCEPTIONS = {
   'preview.yml:deploy': 'mints an AWS OIDC token (non-prod CI role) and builds and pushes preview images',
   'preview.yml:destroy': 'mints an AWS OIDC token (non-prod CI role) and destroys the preview',
   'terraform-plan.yml:plan': 'mints an AWS OIDC token (the plan role) and reads staging state',
-  'deploy.yml:verify': 'first job of the prod deploy chain: its result gates the job that assumes the prod CI role',
-  'deploy.yml:deploy': 'assumes the prod CI role (OIDC subject environment:prod) behind the prod environment approval',
-  'deploy-web.yml:deploy': 'assumes the prod CI role (environment:prod) and publishes the prod web site',
+  'deploy.yml:verify': 'first job of the staging deploy chain: its result gates the job that assumes the staging-deploy role',
+  'deploy.yml:deploy': 'assumes the staging-deploy role (OIDC subject environment:staging) and applies Terraform to staging',
+  'deploy-web.yml:deploy': 'assumes the non-prod CI role and its staging deploy role and publishes the staging web site',
   'release.yml:resolve': 'decides which commit becomes a release image; a tampered host could hand the build a commit not on main',
   'release.yml:image': 'builds and pushes the images prod runs; a shared Docker daemon and layer cache could poison them',
   'release.yml:record': 'mints an AWS OIDC token (the release role) and writes the release record of digests deploys trust (T-0087)',
   'release.yml:summary': 'part of the release chain; kept with it so release.yml is one trust domain',
+  'release.yml:handoff': 'mints an AWS OIDC token (the prod handoff role, then the pipeline starter role) to start the prod pipeline (T-0079)',
   'mobile-build.yml:build': 'reads the mobile-prod environment EXPO_TOKEN and submits store builds',
 };
 
@@ -63,22 +64,26 @@ function jobsOf(text) {
     if (isContent(l) && indentOf(l) === 0) break;
     const job = /^ {2}([A-Za-z][\w-]*):\s*$/.exec(l);
     if (job) {
-      current = jobs[job[1]] = { runsOn: [], lines: [], permissions: workflowPermissions };
+      current = jobs[job[1]] = { runsOn: [], lines: [], permissions: workflowPermissions, calls: false };
       continue;
     }
     if (!current) continue;
     current.lines.push(l);
     const runsOn = /^ {4}runs-on:\s*(.*?)\s*$/.exec(l);
     if (runsOn) current.runsOn.push(runsOn[1]);
+    if (/^ {4}uses: \.\/\.github\/workflows\//.test(l)) current.calls = true;
     if (/^ {4}permissions:/.test(l)) current.permissions = permissionsAt(lines, i, 4);
   }
   return jobs;
 }
 
 const workflows = fs.readdirSync(workflowsDir).filter((f) => /\.ya?ml$/.test(f)).sort();
-const all = workflows.flatMap((f) =>
+const everyJob = workflows.flatMap((f) =>
   Object.entries(jobsOf(fs.readFileSync(path.join(workflowsDir, f), 'utf8'))).map(([job, j]) => ({ key: `${f}:${job}`, values: j.runsOn, ...j })),
 );
+// A job that calls a reusable workflow of this repository (`uses: ./.github/workflows/...`, T-0079) has no runner of its own: the called
+// workflow's jobs are in the list under their own file, and are held to these rules there.
+const all = everyJob.filter((j) => !j.calls);
 
 test('the workflows were read and every job has exactly one runs-on', () => {
   assert.ok(workflows.includes('ci.yml'));
@@ -102,6 +107,15 @@ test('no job that may run self-hosted can mint an OIDC token, assume an AWS role
     const body = lines.filter(isContent).join('\n');
     assert.doesNotMatch(body, /configure-aws-credentials|amazon-ecr-login/, `${key} may run self-hosted, so it must not assume an AWS role`);
     assert.doesNotMatch(body, /\/usr\/local\/bin/, `${key} may run self-hosted, where the runner user cannot write /usr/local/bin`);
+  }
+});
+
+test('a job that calls a reusable workflow declares no runner, no permissions of its own and no AWS step', () => {
+  const callers = everyJob.filter((j) => j.calls);
+  assert.deepEqual(callers.map((j) => j.key), ['release.yml:deploy-staging']);
+  for (const { key, values, lines } of callers) {
+    assert.equal(values.length, 0, `${key} calls a workflow, so it has no runs-on`);
+    assert.doesNotMatch(lines.filter(isContent).join('\n'), /configure-aws-credentials|runs-on|steps:/, key);
   }
 });
 

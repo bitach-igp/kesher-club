@@ -63,13 +63,14 @@ Stays on `ubuntu-latest` (a fresh VM per run, never shared with pull-request cod
 | `preview.yml:deploy` | mints an AWS OIDC token (non-prod CI role) and builds and pushes preview images |
 | `preview.yml:destroy` | mints an AWS OIDC token (non-prod CI role) and destroys the preview |
 | `terraform-plan.yml:plan` | mints an AWS OIDC token (the plan role) and reads staging state |
-| `deploy.yml:verify` | first job of the prod deploy chain; its result gates the job that assumes the prod CI role |
-| `deploy.yml:deploy` | assumes the prod CI role (OIDC subject `environment:prod`) behind the prod approval |
-| `deploy-web.yml:deploy` | assumes the prod CI role and publishes the prod web site |
+| `deploy.yml:verify` | first job of the staging deploy chain; its result gates the job that assumes the staging-deploy role |
+| `deploy.yml:deploy` | assumes the staging-deploy role (OIDC subject `environment:staging`) and applies Terraform to staging |
+| `deploy-web.yml:deploy` | assumes the non-prod CI role and its staging deploy role and publishes the staging web site |
 | `release.yml:resolve` | decides which commit becomes a release image; a tampered host could hand the build a commit not on `main` |
 | `release.yml:image` | builds and pushes the images prod runs; a shared Docker daemon and layer cache could poison them |
 | `release.yml:record` | mints an AWS OIDC token (the release role) and writes the release record of digests deploys trust (T-0087) |
 | `release.yml:summary` | part of the release chain; kept with it so `release.yml` is one trust domain |
+| `release.yml:handoff` | mints an AWS OIDC token (the prod handoff role, then the pipeline's starter role) to start the prod pipeline (T-0079) |
 | `mobile-build.yml:build` | reads the `mobile-prod` environment's `EXPO_TOKEN` and submits store builds |
 
 Why: the machine is persistent and shared. A pull request, or a malicious package pulled in by `pnpm install`, can leave something
