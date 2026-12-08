@@ -9,22 +9,30 @@ gh workflow run deploy.yml --repo bitach-igp/zuzime --ref main -f environment=st
 `image_tag` is the tag `release.yml` printed (`sha-` and 12 lowercase hex characters); anything else is refused before AWS is touched. The infrastructure code
 that is applied is `main`'s, the images are the tag's: deploying an older tag runs old images on today's Terraform, which is what a rollback is.
 
+**A deploy and a rollback take a tag; the images come from that tag's release record (T-0088).** The tag names the release, never the
+image: `verify` reads `/zuz/release/images/<tag>` (club-shared, written once by `release.yml`'s record job as the release role, never
+overwritten, T-0087, `docs/setup/release.md`, "The release record") and every image runs as `<ecr_registry>/zuz/<repo>@<digest>` from it:
+Terraform's `image_digests` (keyed by repository: `api`, `worker`, `admin`, `console`, `migrate`; the jit service runs `zuz/api` by the
+`api` digest), the migrate check and the service check. The tag still goes to Terraform as `image_tag` for `IMAGE_TAG` (the API reports
+it, T-0095), the smoke's `--expected-tag` and the `/zuz/<env>/deployed-image-tag` records, which therefore stay tag-based: a tag resolves to
+digests only through its record, so "staging ran this tag" means "staging ran these digests".
+
 ## What a run does
 
 The decisions are small scripts in `tools/release/deploy/` that the workflow calls and `tools/release/deploy-workflow.test.mjs` runs against a stub `aws`.
 
 | # | Job / step | What |
 |---|---|---|
-| 1 | `verify` | The tag is valid, the run is from `main`, and `zuz/{api,worker,admin,console,migrate}:<tag>` all exist in club-shared's ECR. One missing image fails the run. |
+| 1 | `verify` | The tag is valid, the run is from `main`; the release record `/zuz/release/images/<tag>` is read as the non-prod CI role (`zuz-github-ci`, the only grant it needs: `ReleaseRecordRead`, T-0087). The record must name this tag and exactly the five repositories, each `sha256:<64 hex>`, and each digest must exist (`aws ecr describe-images --repository-name zuz/<app> --image-ids imageDigest=<digest>`). No record: "Run release.yml for that commit first" (but see "Roll-out gate" below). The compact `images` JSON is the job output `digests`. |
 | 2 | `deploy` starts | Runs on the GitHub environment `staging` or `prod`. For prod, GitHub holds the job until the environment's required reviewers approve and its wait timer ends. |
 | 3 | prod gate (prod only, `prod-gate.sh`) | Runs once the reviewers approved, before anything changes (the `verify` job's role cannot reach prod, so the gate no longer runs there: a tag that has not soaked now fails after the approval, not before it). The tag must be one staging has run, **alone**, for an hour: staging has no `/zuz/staging/deploy-in-progress` marker, `/zuz/staging/deployed-image-tag` names this tag, and that parameter was last written at least 3600 seconds ago (its own `LastModifiedDate`). Staging's record is read through the staging deploy role, prod's own history through the prod deploy role; any read error other than "no such parameter" (AccessDenied...) fails the gate. One exception, for rollback: a tag in the history of prod's own `deployed-image-tag` (written only after a deploy passed its smoke suite) needs no staging soak. |
 | 4 | credentials | The environment's CI role through GitHub OIDC, no access key anywhere (T-0070): `AWS_CI_ROLE_PROD_ARN` for prod (since T-0074 it trusts no GitHub OIDC subject in any shape, whatever the repository's subject template, so the prod path fails here: `docs/setup/release.md`, "OIDC subject"; prod deploys go through the AWS pipeline, T-0096), `AWS_CI_ROLE_ARN` for staging and for `verify` (which has no environment; that role reaches no prod role and, since T-0074, trusts only named workflows: here `deploy.yml` run from `main`; the subject shapes are inferred and verified by the owner before any apply). Terraform's providers then assume `zuz-deploy` in the environment's account. The AWS CLI steps use a profile chained to the same deploy role (`--profile deploy`). |
-| 5 | checks | Secrets and variables are present (`PAGER_ENDPOINT` must be an `https://` URL on **both** environments: the roots take `pager_endpoint` with no default and `modules/alarms` requires https). `check-account.sh` then proves that Terraform's account (`account_id` and `shared_account_id` in `TERRAFORM_VARS`), the CLI's `deploy` profile (built from `AWS_*_ACCOUNT_ID`) and the repository variables all name the same accounts, before anything changes. |
+| 5 | checks | Before any AWS call, `needs.verify.outputs.digests` is checked again (the same shape) and written to `digests.auto.tfvars.json` (`{"image_digests": …}`) in the root; both plans below still pass `-var image_tag=<tag>`. Secrets and variables are present (`PAGER_ENDPOINT` must be an `https://` URL on **both** environments: the roots take `pager_endpoint` with no default and `modules/alarms` requires https). `check-account.sh` then proves that Terraform's account (`account_id` and `shared_account_id` in `TERRAFORM_VARS`), the CLI's `deploy` profile (built from `AWS_*_ACCOUNT_ID`) and the repository variables all name the same accounts, before anything changes. |
 | 6 | previous tag, in-progress mark | `/zuz/<env>/deployed-image-tag` is read (`none` on a first deploy), then `/zuz/<env>/deploy-in-progress` is set to the tag. The mark stays if the deploy dies and is cleared only by the success record, so a record left by an earlier success is not trusted while a later deploy is unsettled. |
 | 7 | `terraform init`, migrate plan | A plan limited to `module.migrate` (`-target`), written to the job summary. `check-plan.sh` reads it as JSON and fails if it changes anything outside the module. |
-| 8 | migrate apply and run | The targeted plan is applied (a new revision of the migrate task definition, running `zuz/migrate:<tag>`), then `run-migrate.sh` verifies that revision runs the tag, starts it with `aws ecs run-task` and the network configuration from `terraform output migrate_task`, and waits (30 minutes at most). It **fails the deploy unless the container exits 0**. A failed `describe-tasks` is retried five times; if the script ends for any reason before the task stopped (polling gave up, the deadline, a cancelled run) it stops the task, so a re-run never starts a second migration beside a first. No service has been touched yet. |
+| 8 | migrate apply and run | The targeted plan is applied (a new revision of the migrate task definition, running `zuz/migrate@<record's migrate digest>`), then `run-migrate.sh` verifies that revision runs exactly that digest (a tag or another digest is refused), starts it with `aws ecs run-task` and the network configuration from `terraform output migrate_task`, and waits (30 minutes at most). It **fails the deploy unless the container exits 0**. A failed `describe-tasks` is retried five times; if the script ends for any reason before the task stopped (polling gave up, the deadline, a cancelled run) it stops the task, so a re-run never starts a second migration beside a first. No service has been touched yet. |
 | 9 | whole-root plan and apply | Planned after step 8, so the saved plan is not stale; shown in the job summary; the saved plan (`-out`) is what is applied, with no `-auto-approve`. This is the step that rolls the services. |
-| 10 | stability | `check-services.sh`: `aws ecs wait services-stable` for each service in `terraform output ecs_service_names` (api, jit and worker per market, admin, console), then each service must have a single `COMPLETED` deployment whose task definition runs only images ending in the tag. The wait alone is not enough: the circuit breaker in `modules/ecs-service` rolls a failed task set back, and a rolled-back service is "stable" too. |
+| 10 | stability | `check-services.sh`: `aws ecs wait services-stable` for each service in `terraform output ecs_service_names` (api, jit and worker per market, admin, console), then each service must have a single `COMPLETED` deployment whose task definition runs only images `…/zuz/<repo>@<digest>` with the digest the record holds for `<repo>`, the repository parsed from the image, never the service name (the jit service is `zuz/api@<api digest>`); a tag, another repository's digest or a repository outside the five fails. The wait alone is not enough: the circuit breaker in `modules/ecs-service` rolls a failed task set back, and a rolled-back service is "stable" too. |
 | 11 | smoke | `tools/smoke/index.mjs` for each market (the non-strict command in the next section; admin and the portal once, with the IL market), with `--expected-tag`; then once more against `https://api.<domain>` (`terraform output hosts`, key `api`; T-1174: the public API host of the apps and the token issuer, an alias of the IL API in phase 1; its record is created by the apply in step 9), API only. On failure the run fails and the message names the previous tag (or says there is none to roll back to). |
 | 12 | record | Only when everything above passed: `aws ssm put-parameter --overwrite` writes `/zuz/<env>/deployed-image-tag` (the tag) and `/zuz/<env>/deployed-at` (UTC time), then the in-progress mark is deleted. |
 
@@ -44,7 +52,7 @@ resources of one apply. Two applies are needed, and the first must be unable to 
   apply is otherwise how a service could roll early, so the check is what makes the order a guarantee. If it trips (for example, a change to the secrets or network
   that the migrate module depends on is waiting on `main`), apply that change by hand first (`infra/terraform/README.md`), then run the workflow again.
 - The whole-root plan is made after the targeted apply, because a plan saved before it would be stale and Terraform would refuse it.
-- The migrate task runs the exact task definition revision it just verified (`zuz/migrate:<tag>`), not "the latest".
+- The migrate task runs the exact task definition revision it just verified (`zuz/migrate@<digest>`, T-0088), not "the latest".
 - If the migration fails, no service has rolled; the schema may be partly ahead, which is safe: the steps are idempotent and re-runnable (`docs/setup/database.md`), and
   migrations are expand-only (`db/README.md`), so the running (old) services keep working on it.
 - If a later step fails, the newer schema stays. Old and new images both run on it for the same reason.
@@ -54,7 +62,8 @@ This workflow needs the environment to exist, including the `migrate_task` and `
 
 ## Roll back
 
-Rolling back is the same workflow with the previous tag: environment `<env>`, `image_tag` = the tag the failed run printed (or read it:
+Rolling back is the same workflow with the previous tag: environment `<env>`, `image_tag` = the tag the failed run printed. That tag's release record still exists
+(records are never overwritten or deleted, and release images are kept), so the rollback runs the digests it recorded (T-0088). Read the tag:
 `aws ssm get-parameter --name /zuz/<env>/deployed-image-tag`; older values: `aws ssm get-parameter-history --name /zuz/<env>/deployed-image-tag`).
 The migrate task runs again (nothing to do, it is idempotent), the services roll back to the old images, smoke runs. Migrations are expand-only, so the old
 image runs on the newer schema; a **contract** migration ships one release after the code stopped reading the old shape, which is what keeps this true. Prod accepts the
@@ -72,7 +81,7 @@ These need an owner or admin; the workflow cannot do them. Nothing was verified 
    **`AWS_PROD_ACCOUNT_ID`**, new: `terraform output -json member_account_ids | jq -r .prod` in `envs/shared`.
 3. **Environment variable `TERRAFORM_VARS`** on each GitHub environment: the root's required Terraform variables as HCL, one per line, no secrets
    (`account_id`, `shared_account_id`, `hosted_zone_id`, `ecr_registry`, `locked_backup_vault_arn`, `temporal_address`, `temporal_namespace`, `admin_oidc_issuer`,
-   `admin_oidc_client_id`, `admin_oidc_jwks_url`, and any default you override, such as `domain`). The workflow writes it to `deploy.auto.tfvars`; `image_tag` is passed on the command line and wins.
+   `admin_oidc_client_id`, `admin_oidc_jwks_url`, and any default you override, such as `domain`). The workflow writes it to `deploy.auto.tfvars`; `image_tag` is passed on the command line and wins. Never put `image_digests` in it: the workflow writes that from the release record (`digests.auto.tfvars.json`, which loads after `deploy.auto.tfvars` and wins).
 4. **Environment secret `PAGER_ENDPOINT`** on **both** `staging` and `prod`: the pager integration's `https://` URL (both roots take `pager_endpoint` with no default and `modules/alarms` requires https). The workflow passes it as `TF_VAR_pager_endpoint` and refuses to start without it.
 5. **Deploy roles.** `zuz-deploy` exists in each member account once the root was applied by hand (it is `PowerUserAccess` plus IAM on `zuz-*` roles, so it already may
    `ssm:PutParameter` on `/zuz/<env>/*`, run ECS tasks and pass the migrate execution role). **Who may assume them (T-0070):** prod's `zuz-deploy` trusts only
@@ -85,10 +94,32 @@ These need an owner or admin; the workflow cannot do them. Nothing was verified 
    and the reviewers are the only gate (T-0076). `docs/setup/release.md`, "Two CI roles", lists these with the roll-out (it needs an AWS admin and a fixed order).
 6. Actions minutes (a run with none fails every job at once).
 
+## Roll-out gate: `RELEASE_RECORD_REQUIRED` (T-0088)
+
+The workflow change and the Terraform change ship together (the roots require `image_digests`, the workflow writes it), so no deploy plans
+without digests. Two things can still be missing on the first runs after the merge, and neither should make a deploy fail that would have
+passed before: a tag released before T-0087 has no record (and cannot get one: a rerun of `release.yml` refuses an image without a revision
+label), and `envs/shared` may not yet be re-applied with T-0087's `ReleaseRecordRead` (an `AccessDenied`).
+
+So while the repository variable **`RELEASE_RECORD_REQUIRED`** is not `true`, `verify` treats exactly those two answers (`ParameterNotFound`,
+`AccessDenied`) as "no record yet": it warns, resolves each image's digest from the tag once (`describe-images --image-ids imageTag=<tag>`,
+what the old check already read), and the rest of the run deploys those digests exactly as if they came from a record. Any other error
+fails, and a record that exists is always used and checked. The fallback is no weaker than the deploy it replaces: the repositories are
+`IMMUTABLE` and only the release role may push to `zuz/*` (T-0086), and the digests are pinned once, in `verify`, for the whole run.
+
+**Owner, once:** after `envs/shared` is applied with T-0087's grants and every tag you may still roll back to has a record (one deploy of a
+post-T-0087 release to each environment is enough), set `RELEASE_RECORD_REQUIRED=true` (Settings, Secrets and variables, Actions,
+Variables). From then on a missing or unreadable record fails the run with "Run release.yml for that commit first".
+
+Prod: `zuz-github-ci-prod` trusts no GitHub subject (T-0074), so `deploy.yml`'s prod path stops at its credentials step, as before.
+Prod's own path to the digests is the AWS pipeline's deploy build (T-0096): it reads `/zuz/release/images/<IMAGE_TAG>` after assuming
+`zuz-github-ci-prod`, which lives in club-shared next to the record and already holds `ReleaseRecordRead` (T-0087), so no cross-account
+parameter sharing (which Standard-tier parameters do not support) is needed.
+
 ## Not covered
 
-- The workflow checks that the images exist, not that the release's scan gate passed (the image tags are immutable and a failed gate leaves its image in ECR).
-  Deploy only a tag whose `release.yml` run is green.
+- The workflow checks that the record's images exist, not that the release's scan gate passed (a failed gate leaves its image in ECR, though the
+  record is written only after every gate passed, so a record's digests passed it). Deploy only a tag whose `release.yml` run is green.
 - Blue/green traffic shifting. Services roll in place (min 100 percent, max 200 percent) behind the circuit breaker.
 - `--strict` smoke: see the next section.
 - A stale `deploy-in-progress` mark (a deploy that died) blocks the prod gate on staging until a staging deploy succeeds; delete the parameter only after checking what state staging is in.

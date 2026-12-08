@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Runs the migrate task (T-0044) and waits for exit code 0; anything else fails. Usage: run-migrate.sh <migrate_task.json>, the file being
-# `terraform output -json migrate_task`. Env: TAG, GITHUB_RUN_ID. Optional: POLL_SECONDS (15), RETRY_SECONDS (5), DEADLINE_SECONDS (1800),
-# GITHUB_STEP_SUMMARY.
+# `terraform output -json migrate_task`. Env: TAG, DIGESTS (the release record's images JSON, T-0088), GITHUB_RUN_ID. Optional:
+# POLL_SECONDS (15), RETRY_SECONDS (5), DEADLINE_SECONDS (1800), GITHUB_STEP_SUMMARY.
+# T-0088: the task definition must run exactly zuz/migrate@<DIGESTS.migrate>, the digest the release record holds for TAG; an image on a
+# tag, or on any other digest, is refused before anything runs.
 # Whatever ends this script before the task has stopped (a failed poll, the deadline, a cancelled run) stops the task too, so a re-run never
 # starts a second migration beside a first that is still going.
 set -euo pipefail
+if ! migrate_digest="$(jq -er '.migrate | select(type == "string" and length == 71 and test("^sha256:[0-9a-f]{64}$"))' <<<"${DIGESTS:-}" 2>/dev/null)"; then
+  echo "::error::DIGESTS has no migrate digest (sha256:<64 hex>); the verify job hands over the release record's images."
+  exit 1
+fi
 cfg="$(cat "$1")"
 poll="${POLL_SECONDS:-15}"
 retry="${RETRY_SECONDS:-5}"
@@ -34,9 +40,9 @@ definition="$(aws ecs describe-task-definition --profile deploy --task-definitio
 definition_arn="$(jq -r '.taskDefinitionArn' <<<"$definition")"
 image="$(jq -r --arg name "$container" '.containerDefinitions[] | select(.name == $name) | .image' <<<"$definition")"
 case "$image" in
-  */zuz/migrate:"${TAG}") echo "Running ${definition_arn} (${image})." ;;
+  */zuz/migrate@"${migrate_digest}") echo "Running ${definition_arn} (${image}, release ${TAG})." ;;
   *)
-    echo "::error::The latest migrate task definition runs ${image}, not zuz/migrate:${TAG}; refusing to migrate with another image."
+    echo "::error::The latest migrate task definition runs ${image}, not zuz/migrate@${migrate_digest} (the release record of ${TAG}); refusing to migrate with another image."
     exit 1
     ;;
 esac

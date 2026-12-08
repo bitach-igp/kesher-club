@@ -145,6 +145,8 @@ test('credentials come from OIDC; every aws call names a deploy-role profile', (
     for (const l of src.split('\n')) {
       const t = l.trim();
       if (t.startsWith('#') || t.startsWith('echo') || !/\baws (ssm|ecs|logs|sts)\b/.test(t)) continue;
+      // T-0088: the one exception, verify's read of the release record in club-shared as the non-prod CI role itself.
+      if (name === 'Read the release record and check every digest is in ECR' && /aws ssm get-parameter --name "\$name"/.test(t)) continue;
       assert.match(t, /--profile (deploy|staging|"\$profile")/, `${name}: ${t}`);
     }
   }
@@ -393,6 +395,13 @@ const withSandbox = (body, fn) => {
 };
 const TAG = 'sha-0123456789ab';
 const OTHER = 'sha-fedcba987654';
+// T-0088: the release record's digests, keyed by repository.
+const APPS = ['admin', 'api', 'console', 'migrate', 'worker'];
+const hex = (c) => `sha256:${c.repeat(64)}`;
+const DIG = { admin: hex('c'), api: hex('a'), console: hex('d'), migrate: hex('e'), worker: hex('b') };
+const DIGESTS = JSON.stringify(DIG);
+const RECORD = (over = {}) => JSON.stringify({ commit: '0123456789ab'.padEnd(40, '0'), images: DIG, tag: TAG, ...over });
+const REG = '111111111111.dkr.ecr.us-east-1.amazonaws.com';
 
 maybe('the input check refuses a bad tag, a ref that is not main and an unknown environment', () => {
   const step = verify.steps[stepIndex(verify, /Check the inputs/)];
@@ -550,7 +559,7 @@ maybe('configure-profiles writes a deploy and a staging profile and refuses a ba
 
 // -- run-migrate.sh --
 const CFG = JSON.stringify({ cluster: 'zuz-staging', task_definition: 'zuz-staging-migrate', container: 'migrate', network_configuration: { subnets: ['subnet-a'], security_groups: ['sg-1'], assign_public_ip: false } });
-const migrateStub = (image = `111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/migrate:${TAG}`) => `
+const migrateStub = (image = `${REG}/zuz/migrate@${DIG.migrate}`) => `
 case "$2" in
   describe-task-definition) echo '{"taskDefinitionArn":"arn:td/migrate:9","containerDefinitions":[{"name":"migrate","image":"${image}"}]}' ;;
   run-task) echo '{"tasks":[{"taskArn":"arn:task/1"}],"failures":[]}' ;;
@@ -571,7 +580,7 @@ function migrate(files, extra = {}, image) {
   return withSandbox(migrateStub(image), (sb) => {
     sb.write('cfg.json', CFG);
     for (const [k, v] of Object.entries(files)) sb.write(k, v);
-    const r = sb.run('run-migrate.sh', [path.join(sb.dir, 'cfg.json')], { TAG, GITHUB_RUN_ID: '42', POLL_SECONDS: '0', RETRY_SECONDS: '0', ...extra });
+    const r = sb.run('run-migrate.sh', [path.join(sb.dir, 'cfg.json')], { TAG, DIGESTS, GITHUB_RUN_ID: '42', POLL_SECONDS: '0', RETRY_SECONDS: '0', ...extra });
     return { ...r, calls: sb.calls() };
   });
 }
@@ -594,10 +603,19 @@ maybe('run-migrate: exit 0 passes; any other exit code, or none, fails; the task
   assert.match(none.stdout, /exited with none/);
 });
 
-maybe('run-migrate: refuses a task definition that is not the new tag, before running anything', () => {
-  const r = migrate({ describe_last: stopped(0) }, {}, `111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/migrate:${OTHER}`);
-  assert.equal(r.status, 1);
-  assert.doesNotMatch(r.calls, /run-task/);
+maybe('run-migrate: refuses a task definition that is not the record\'s migrate digest, before running anything (T-0088)', () => {
+  for (const image of [`${REG}/zuz/migrate:${OTHER}`, `${REG}/zuz/migrate:${TAG}`, `${REG}/zuz/migrate@${hex('f')}`, `${REG}/zuz/api@${DIG.migrate}`, `${REG}/zuz/migrate@${DIG.migrate}:${TAG}`]) {
+    const r = migrate({ describe_last: stopped(0) }, {}, image);
+    assert.equal(r.status, 1, image);
+    assert.match(r.stdout, /refusing to migrate with another image/, image);
+    assert.doesNotMatch(r.calls, /run-task/, image);
+  }
+  // DIGESTS missing or malformed: nothing runs.
+  for (const digests of ['', '{}', JSON.stringify({ ...DIG, migrate: TAG })]) {
+    const r = migrate({ describe_last: stopped(0) }, { DIGESTS: digests });
+    assert.equal(r.status, 1, digests);
+    assert.doesNotMatch(r.calls, /run-task/, digests);
+  }
 });
 
 maybe('run-migrate: transient describe-tasks failures are retried; persistent ones stop the task', () => {
@@ -621,7 +639,7 @@ maybe('run-migrate: a cancelled run (SIGTERM) stops the task', async () => {
   try {
     sb.write('cfg.json', CFG);
     sb.write('describe_last', running);
-    const child = spawn('bash', [path.join(scriptDir, 'run-migrate.sh'), path.join(sb.dir, 'cfg.json')], { env: sb.env({ TAG, GITHUB_RUN_ID: '42', POLL_SECONDS: '1', RETRY_SECONDS: '0' }) });
+    const child = spawn('bash', [path.join(scriptDir, 'run-migrate.sh'), path.join(sb.dir, 'cfg.json')], { env: sb.env({ TAG, DIGESTS, GITHUB_RUN_ID: '42', POLL_SECONDS: '1', RETRY_SECONDS: '0' }) });
     const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
     for (let i = 0; i < 100 && !/describe-tasks/.test(sb.calls()); i += 1) await sleep(50);
     assert.match(sb.calls(), /describe-tasks/, 'the script reached its wait loop');
@@ -646,21 +664,22 @@ esac
 const svc = (deployments) => JSON.stringify({ services: [{ deployments }] });
 const dep = (status, rolloutState, taskDefinition) => ({ status, rolloutState, taskDefinition });
 const td = (...images) => JSON.stringify({ taskDefinition: { containerDefinitions: images.map((image) => ({ image })) } });
-const REPO = '111111111111.dkr.ecr.us-east-1.amazonaws.com/zuz/api';
+const REPO = `${REG}/zuz/api`;
+const API = `${REPO}@${DIG.api}`;
 
-function services(files, names = { 'api-il': 'zuz-staging-api-il' }) {
+function services(files, names = { 'api-il': 'zuz-staging-api-il' }, digests = DIGESTS) {
   return withSandbox(servicesStub, (sb) => {
     sb.write('names.json', JSON.stringify(names));
     for (const [k, v] of Object.entries(files)) sb.write(k, v);
-    return sb.run('check-services.sh', ['zuz-staging', path.join(sb.dir, 'names.json')], { TAG });
+    return sb.run('check-services.sh', ['zuz-staging', path.join(sb.dir, 'names.json')], { TAG, DIGESTS: digests });
   });
 }
 
-maybe('check-services: one COMPLETED deployment on the tag passes; a rollback, a wrong image or two deployments fail', () => {
+maybe('check-services: one COMPLETED deployment on the record\'s digests passes; a rollback, a wrong image or two deployments fail', () => {
   const svcFile = 'svc_zuz-staging-api-il';
   const newTd = 'td_arn_td_api_2';
   const oldTd = 'td_arn_td_api_1';
-  const good = services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td(`${REPO}:${TAG}`) });
+  const good = services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td(API) });
   assert.equal(good.status, 0, good.stdout + good.stderr);
 
   // the circuit breaker rolled back: stable, one COMPLETED deployment, but on the old task definition
@@ -668,14 +687,14 @@ maybe('check-services: one COMPLETED deployment on the tag passes; a rollback, a
   assert.equal(rolledBack.status, 1);
   assert.match(rolledBack.stdout, /circuit breaker may have rolled it back/);
 
-  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td(`${REPO}:${TAG}`, `${REPO}-sidecar:${OTHER}`) }).status, 1, 'one container on another image');
-  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2'), dep('ACTIVE', 'COMPLETED', 'arn:td/api:1')]), [newTd]: td(`${REPO}:${TAG}`) }).status, 1, 'two deployments');
-  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'IN_PROGRESS', 'arn:td/api:2')]), [newTd]: td(`${REPO}:${TAG}`) }).status, 1, 'still rolling');
-  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'FAILED', 'arn:td/api:2')]), [newTd]: td(`${REPO}:${TAG}`) }).status, 1, 'failed rollout');
+  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td(API, `${REPO}-sidecar:${OTHER}`) }).status, 1, 'one container on another image');
+  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2'), dep('ACTIVE', 'COMPLETED', 'arn:td/api:1')]), [newTd]: td(API) }).status, 1, 'two deployments');
+  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'IN_PROGRESS', 'arn:td/api:2')]), [newTd]: td(API) }).status, 1, 'still rolling');
+  assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'FAILED', 'arn:td/api:2')]), [newTd]: td(API) }).status, 1, 'failed rollout');
   assert.equal(services({ [svcFile]: svc([]) }).status, 1, 'no deployment');
   assert.equal(services({ [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td() }).status, 1, 'no containers');
   assert.equal(services({}, {}).status, 1, 'no services listed');
-  assert.equal(services({ wait_fails: '1', [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td(`${REPO}:${TAG}`) }).status, 255, 'the stability wait times out (the CLI waiter failed)');
+  assert.equal(services({ wait_fails: '1', [svcFile]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]), [newTd]: td(API) }).status, 255, 'the stability wait times out (the CLI waiter failed)');
 });
 
 maybe('check-services: every service must pass, not only the first', () => {
@@ -683,7 +702,7 @@ maybe('check-services: every service must pass, not only the first', () => {
   const r = services(
     {
       'svc_zuz-staging-api-il': svc([dep('PRIMARY', 'COMPLETED', 'arn:td/api:2')]),
-      td_arn_td_api_2: td(`${REPO}:${TAG}`),
+      td_arn_td_api_2: td(API),
       'svc_zuz-staging-worker': svc([dep('PRIMARY', 'COMPLETED', 'arn:td/worker:1')]),
       td_arn_td_worker_1: td(`${REPO}:${OTHER}`),
     },
@@ -692,6 +711,206 @@ maybe('check-services: every service must pass, not only the first', () => {
   assert.equal(r.status, 1);
   assert.match(r.stdout, /zuz-staging-worker/);
   assert.match(r.stdout, /zuz-staging-api-il: stable on/);
+});
+
+maybe('check-services (T-0088): containers are keyed by the repository in the image, not the service name', () => {
+  const one = (image, name = 'zuz-staging-jit-il', digests = DIGESTS) =>
+    services({ [`svc_${name}`]: svc([dep('PRIMARY', 'COMPLETED', 'arn:td/x:1')]), td_arn_td_x_1: td(...[image].flat()) }, { s: name }, digests).status;
+  // the jit service runs the api image by the api digest: stable
+  assert.equal(one(API), 0);
+  assert.equal(one([`${REG}/zuz/worker@${DIG.worker}`], 'zuz-staging-worker-il'), 0);
+  assert.equal(one([`${REG}/zuz/admin@${DIG.admin}`, `${REG}/zuz/console@${DIG.console}`], 'zuz-staging-admin'), 0, 'each container by its own repository');
+  // wrong: a tag, another repository's digest, a repository not among the five, a digest plus a tag, a preview repository
+  assert.equal(one(`${REPO}:${TAG}`), 1, 'on the tag');
+  assert.equal(one(`${REPO}@${DIG.worker}`), 1, 'the api repository on the worker digest');
+  assert.equal(one(`${REG}/zuz/jit@${DIG.api}`), 1, 'a jit repository is not one of the five keys');
+  assert.equal(one(`${REG}/zuz/api@${hex('f')}`), 1, 'another digest');
+  assert.equal(one(`${REG}/zuz-preview/api@${DIG.api}`), 1, 'a preview repository');
+  assert.equal(one(`${API}:${TAG}`), 1, 'trailing text after the digest');
+  assert.equal(one([API, `${REPO}:${TAG}`]), 1, 'one good container does not excuse another');
+  // DIGESTS missing or malformed fails before anything is judged stable
+  for (const digests of ['', '{}', JSON.stringify({ ...DIG, jit: DIG.api })]) assert.equal(one(API, 'zuz-staging-jit-il', digests), 1, digests);
+});
+
+// ---- T-0088: deploy by the digests of the release record, never by tag ---------------------------------------------------------
+
+const recordStep = () => verify.steps[stepIndex(verify, /Read the release record and check every digest is in ECR/)];
+
+// A stub `aws` for the verify step: `ssm get-parameter` answers from $STUB/record (NOTFOUND, DENIED or the value); `ecr describe-images`
+// by digest answers when the digest is listed in $STUB/ecr_digests, by tag from $STUB/ecr_tag_<app>.
+const VERIFY_STUB = `
+if [ "$1" = ssm ]; then
+  c="$(cat "$STUB/record" 2>/dev/null || echo NOTFOUND)"
+  case "$c" in
+    NOTFOUND) echo "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2; exit 254 ;;
+    DENIED) echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; exit 254 ;;
+    THROTTLED) echo "An error occurred (ThrottlingException)" >&2; exit 254 ;;
+  esac
+  printf '%s\\n' "$c"; exit 0
+fi
+if [ "$1" = ecr ]; then
+  repo=""; ids=""
+  while [ $# -gt 0 ]; do case "$1" in --repository-name) repo="$2" ;; --image-ids) ids="$2" ;; esac; shift; done
+  app="\${repo#zuz/}"
+  case "$ids" in
+    imageDigest=*) d="\${ids#imageDigest=}"
+      if grep -qxF "$d" "$STUB/ecr_digests" 2>/dev/null; then echo "$d"; exit 0; fi ;;
+    imageTag=*) if [ -f "$STUB/ecr_tag_$app" ]; then cat "$STUB/ecr_tag_$app"; exit 0; fi ;;
+  esac
+  echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2; exit 254
+fi
+echo "unexpected: $*" >&2; exit 2
+`;
+
+function verifyRecord({ record, ecr = Object.values(DIG), tags = {}, required = 'true' } = {}) {
+  return withSandbox(VERIFY_STUB, (sb) => {
+    if (record !== undefined) sb.write('record', record);
+    sb.write('ecr_digests', `${ecr.join('\n')}\n`);
+    for (const [app, d] of Object.entries(tags)) if (d !== undefined) sb.write(`ecr_tag_${app}`, d);
+    sb.write('out', '');
+    sb.write('summary', '');
+    const r = spawnSync('bash', ['-e', '-c', recordStep().props['run']], {
+      env: sb.env({ TAG, REGISTRY_ID: '111111111111', REQUIRE_RECORD: required, GITHUB_OUTPUT: path.join(sb.dir, 'out'), GITHUB_STEP_SUMMARY: path.join(sb.dir, 'summary') }),
+      encoding: 'utf8',
+    });
+    const out = Object.fromEntries(fs.readFileSync(path.join(sb.dir, 'out'), 'utf8').split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
+    return { ...r, out, calls: sb.calls() };
+  });
+}
+
+test('T-0088: verify reads the record with the non-prod CI role and hands the digests to deploy as a job output', () => {
+  const step = recordStep();
+  assert.equal(step.props['id'], 'record');
+  assert.match(step.props['run'], /name="\/zuz\/release\/images\/\$\{TAG\}"/);
+  assert.match(step.text, /REQUIRE_RECORD: \$\{\{ vars\.RELEASE_RECORD_REQUIRED \}\}/);
+  assert.match(verify.lines.join('\n'), /^ {4}outputs:\n {6}digests: \$\{\{ steps\.record\.outputs\.digests \}\}$/m);
+  assert.ok(stepIndex(verify, /Assume the CI role/) < stepIndex(verify, /Read the release record/));
+  // The old "every image exists for the tag" check is gone: the record's digests are what is checked, and what is deployed.
+  assert.equal(verify.steps.findIndex((s) => /Every image exists in ECR for the tag/.test(s.name)), -1);
+});
+
+maybe('T-0088 verify: a good record passes; its compact images JSON is the job output; each digest is looked up in zuz/<app>', () => {
+  const r = verifyRecord({ record: RECORD() });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.out.digests, JSON.stringify(Object.fromEntries(APPS.map((a) => [a, DIG[a]]))));
+  assert.match(r.calls, new RegExp(`ssm get-parameter --name /zuz/release/images/${TAG} --query Parameter\\.Value --output text`));
+  for (const app of APPS) assert.match(r.calls, new RegExp(`ecr describe-images --registry-id 111111111111 --repository-name zuz/${app} --image-ids imageDigest=${DIG[app]}`));
+  assert.doesNotMatch(r.calls, /imageTag=/, 'no image is looked up by tag');
+});
+
+maybe('T-0088 verify: no record fails with "Run release.yml for that commit first"', () => {
+  const r = verifyRecord({ record: 'NOTFOUND' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /Run release\.yml for that commit first/);
+  assert.equal(r.out.digests, undefined);
+});
+
+maybe('T-0088 verify: a record of another tag, with other keys, or with a malformed digest fails', () => {
+  const bad = [
+    RECORD({ tag: OTHER }),
+    RECORD({ images: { ...DIG, jit: DIG.api } }),
+    RECORD({ images: Object.fromEntries(Object.entries(DIG).filter(([k]) => k !== 'console')) }),
+    RECORD({ images: { ...DIG, api: 'sha256:ABC' } }),
+    RECORD({ images: { ...DIG, api: hex('A') } }),
+    RECORD({ images: { ...DIG, api: `${hex('a')}\n` } }),
+    RECORD({ images: { ...DIG, api: TAG } }),
+    RECORD({ images: { ...DIG, worker: 7 } }),
+    RECORD({ images: [] }),
+    'not json',
+    '"just a string"',
+  ];
+  for (const record of bad) {
+    const r = verifyRecord({ record });
+    assert.equal(r.status, 1, record);
+    assert.equal(r.out.digests, undefined, record);
+    assert.doesNotMatch(r.calls, /ecr describe-images/, `${record}: refused before any image lookup`);
+  }
+});
+
+maybe('T-0088 verify: every recorded digest must exist in its repository', () => {
+  const r = verifyRecord({ record: RECORD(), ecr: Object.values(DIG).filter((d) => d !== DIG.worker) });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, new RegExp(`zuz/worker@${DIG.worker}`));
+  assert.equal(r.out.digests, undefined);
+});
+
+maybe('T-0088 verify: an AccessDenied or any other error reading the record fails when the record is required', () => {
+  for (const record of ['DENIED', 'THROTTLED']) {
+    const r = verifyRecord({ record });
+    assert.equal(r.status, 1, record);
+    assert.equal(r.out.digests, undefined);
+  }
+});
+
+// The roll-out gate (docs/setup/deploy.md): until the owner sets RELEASE_RECORD_REQUIRED=true, a tag released before T-0087 (no record) or
+// a club-shared not yet re-applied (AccessDenied) still deploys, by the digests its tag resolves to NOW, once, in verify. A record that
+// exists is always used and always checked, gate or not.
+maybe('T-0088 verify, gate unset: a missing or unreadable record falls back to the tag\'s digests, resolved once, with a warning', () => {
+  const tags = Object.fromEntries(APPS.map((a) => [a, DIG[a]]));
+  for (const record of ['NOTFOUND', 'DENIED']) {
+    const r = verifyRecord({ record, tags, required: '' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /::warning::/);
+    assert.equal(r.out.digests, JSON.stringify(Object.fromEntries(APPS.map((a) => [a, DIG[a]]))));
+    for (const app of APPS) assert.match(r.calls, new RegExp(`--repository-name zuz/${app} --image-ids imageTag=${TAG}`));
+  }
+  // a tag that is not in ECR still fails, as before
+  const missing = verifyRecord({ record: 'NOTFOUND', tags: { ...tags, admin: undefined }, required: '' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /zuz\/admin:sha-0123456789ab is not in ECR/);
+  // another error is never a reason to fall back
+  assert.equal(verifyRecord({ record: 'THROTTLED', tags, required: '' }).status, 1);
+  // a record that exists is checked whatever the gate says
+  assert.equal(verifyRecord({ record: RECORD({ tag: OTHER }), tags, required: '' }).status, 1);
+  const ok = verifyRecord({ record: RECORD(), tags: {}, required: '' });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.doesNotMatch(ok.calls, /imageTag=/);
+});
+
+const digestsStep = () => deploy.steps[stepIndex(deploy, /Check the release digests and write them for Terraform/)];
+
+test('T-0088 deploy: the digests are checked again before any AWS call and written for Terraform before both plans', () => {
+  assert.match(deploy.lines.join('\n'), /^ {6}DIGESTS: \$\{\{ needs\.verify\.outputs\.digests \}\}$/m);
+  const at = stepIndex(deploy, /Check the release digests and write them for Terraform/);
+  const firstAws = deploy.steps.findIndex((s) => (s.props['uses'] ?? '').startsWith('aws-actions/configure-aws-credentials'));
+  assert.ok(at < firstAws, 'before the first role is assumed');
+  assert.ok(at < stepIndex(deploy, /Plan the migrate task definition only/));
+  assert.ok(at < stepIndex(deploy, /Plan the whole root/));
+  assert.match(digestsStep().props['run'], /> digests\.auto\.tfvars\.json/);
+  // Both plans still pass the tag (it names the release); no image is chosen by tag.
+  for (const re of [/Plan the migrate task definition only/, /Plan the whole root/]) {
+    const run = deploy.steps[stepIndex(deploy, re)].props['run'];
+    assert.match(run, /-var "image_tag=\$\{TAG\}"/);
+    assert.doesNotMatch(run, /image_digests|imageTag/);
+  }
+  assert.doesNotMatch(runSteps(deploy).map((s) => s.props['run']).join('\n'), /imageTag=|zuz\/[a-z]+:\$\{TAG\}/);
+});
+
+maybe('T-0088 deploy: digests.auto.tfvars.json holds {"image_digests": …}; anything else is refused', () => {
+  const run = (digests) =>
+    withSandbox('', (sb) => {
+      const r = spawnSync('bash', ['-e', '-c', digestsStep().props['run']], { cwd: sb.dir, env: sb.env({ DIGESTS: digests }), encoding: 'utf8' });
+      const f = path.join(sb.dir, 'digests.auto.tfvars.json');
+      return { ...r, file: fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : undefined };
+    });
+  const ok = run(DIGESTS);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.deepEqual(ok.file, { image_digests: DIG });
+  for (const bad of ['', '{}', 'null', JSON.stringify({ ...DIG, jit: DIG.api }), JSON.stringify({ ...DIG, api: 'sha256:x' }), JSON.stringify({ ...DIG, api: TAG }), '[]', 'not json']) {
+    const r = run(bad);
+    assert.equal(r.status, 1, bad);
+    assert.equal(r.file, undefined, bad);
+  }
+});
+
+test('T-0088: the six image lines of both roots run zuz/<repo>@image_digests[<repo>], the jit service on the api digest', () => {
+  for (const env of ['staging', 'prod']) {
+    const main = tf(`envs/${env}/main.tf`);
+    const images = [...main.matchAll(/^\s+image\s+= "(.*)"$/gm)].map((m) => m[1]);
+    assert.deepEqual(images, ['migrate', 'api', 'api', 'worker', 'admin', 'console'].map((r) => `\${var.ecr_registry}/zuz/${r}@\${var.image_digests["${r}"]}`), env);
+    assert.match(main, /IMAGE_TAG = var\.image_tag/, `${env}: the tag still names the release (T-0095)`);
+    assert.doesNotMatch(main, /:\$\{var\.image_tag\}/, env);
+  }
 });
 
 // ---- previews push only to the preview repositories (T-0086) ------------------------------------------------------------------
