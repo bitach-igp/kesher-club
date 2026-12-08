@@ -1114,6 +1114,10 @@ maybe('guard.sh: a policy attached to or written on a guarded role under any res
     ['the role by arn with a path', rc('aws_iam_role', 'copy', ['update'], { after: { name: 'x', arn: 'arn:aws:iam::123456789012:role/p/zuz-break-glass' } })],
     ['a break-glass trust change', rc('aws_iam_role', 'break_glass', ['update'], { module: undefined, index: '[0]', before: { name: 'zuz-break-glass', assume_role_policy: '{"a":1}' }, after: { name: 'zuz-break-glass', assume_role_policy: '{"a":2}' } })],
     ['inside a module', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { module: 'module.m', after: { role: 'zuz-deploy', policy_arn: admin } })],
+    ['a mixed-case role name (IAM role names are case-insensitive)', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { after: { role: 'ZUZ-Deploy', policy_arn: admin } })],
+    ['a mixed-case name in roles', rc('aws_iam_policy_attachment', 'many', ['create'], { after: { roles: ['Zuz-Break-Glass'], policy_arn: admin } })],
+    ['a role arn given in role', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { after: { role: 'arn:aws:iam::123456789012:role/zuz-deploy', policy_arn: admin } })],
+    ['a mixed-case role arn given in role_name', rc('aws_iam_role_policies_exclusive', 'x', ['update'], { after: { role_name: 'arn:aws:iam::123456789012:role/ZUZ-BREAK-GLASS', policy_names: [] } })],
   ];
   for (const [label, change] of cases) {
     const res = runGuard([change]);

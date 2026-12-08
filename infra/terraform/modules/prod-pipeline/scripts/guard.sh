@@ -48,8 +48,9 @@ changed="$(jq -r --argjson guarded "$list" --argjson roles "$role_list" '
     | (if ((.previous_address // .address) != .address) or real then
         ([(.address, .previous_address) | select(. != null) | typename | select(. as $x | $guarded | index($x) != null)] | unique | map("\($rc.address): guarded resource " + .)),
         (if (.type | startswith("aws_iam_")) and real then
-           (if (names(.change.before) + names(.change.after) | any(. as $n | $roles | index($n) != null))
-               or (arns(.change.before) + arns(.change.after) | any(. as $a | $roles | any(. as $r | $a | endswith("role/" + $r) or endswith("/" + $r))))
+           (if (names(.change.before) + names(.change.after) + arns(.change.before) + arns(.change.after)
+                | map(ascii_downcase)
+                | any(. as $v | $roles | any(ascii_downcase as $r | $v == $r or ($v | endswith("role/" + $r)) or ($v | endswith("/" + $r)))))
             then ["\($rc.address): changes something that names a guarded role"] else [] end),
            (if unk(.change.after_unknown) then ["\($rc.address): which role it applies to is unknown until apply"] else [] end)
          else [] end)
