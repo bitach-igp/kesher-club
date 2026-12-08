@@ -78,8 +78,10 @@ STORE_PHONE=<phone> STORE_OTP_CODE=<code> node tools/screenshots/store.mjs --bas
   bar), and a phone number that can receive the one-time code. The code is read from `STORE_OTP_CODE` and the phone from
   `STORE_PHONE`: never arguments, never printed. The code is single use, so a run signs up one fresh account, makes its
   passkey with Chromium's virtual authenticator (CDP `WebAuthn`), and reuses that passkey for the Hebrew pass.
-- `--base` and `--api` must be an `https` URL that is not production (`zuzime.com`, `api.zuzime.com`), or
-  `http://localhost`. It writes only under `--out` (never `handoff/done`) and never commits.
+- `--base` and `--api` must be an `https` URL that is not on `zuzime.com` (the apex, `api`, `www`, `app` and every
+  other subdomain are refused), except `staging.zuzime.com` and its subdomains (`app.staging...`, `api-il.staging...`),
+  or `http://localhost`. `--api` is validated for safety only: the script never contacts it (the web build already
+  knows its API); it is there so a production API URL cannot be passed by mistake. It writes only under `--out` (never `handoff/done`) and never commits.
 - Sizes (`store-lib.mjs`, the one place to change them): iPhone 6.9-inch 1320x2868 (CSS 440x956 at 3x), 6.5-inch
   1242x2688 (414x896 at 3x), Android phone 1080x1920 (360x640 at 3x). No iPad size: `supportsTablet` is false in
   `apps/mobile/app.json`. The sizes each console requires are to be verified before upload.
@@ -88,7 +90,9 @@ STORE_PHONE=<phone> STORE_OTP_CODE=<code> node tools/screenshots/store.mjs --bas
   out; the other screens by an in-app route change after sign-in.
 - Before every shot the page is refused if its text or DOM has the development persona bar, a seeded persona's name
   (read from `apps/demo/src/personas.ts`), "simulator", "sandbox", "demo", "test environment", a staging label or host,
-  a token-shaped string or a 13 to 19 digit run. A shot of the wrong pixel size is refused too.
+  a token-shaped string, a 13 to 19 digit run, or the run's own `STORE_PHONE` (also digits only). Everything but
+  the staging label is checked in the page text and in the DOM too (aria-label, title, alt, hidden elements; scripts and
+  styles are stripped first). The staging label is text only, because a staging build's DOM names its host in links. A shot of the wrong pixel size is refused too.
 - The committed set lives under `apps/mobile/store/screenshots/` and comes only from the staging run (T-1264), which
   turns manifest entries from `planned` to `recorded`. `store.test.mjs` (part of `pnpm test`) checks that every recorded
   entry has its file at the exact pixel size and that no other png is there.

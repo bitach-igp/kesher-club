@@ -25,9 +25,6 @@ export const SIZES = [
 ];
 const SIZE_IDS = SIZES.map((s) => s.id);
 
-/** The production hosts a run must never touch. */
-export const PRODUCTION_HOSTS = ['zuzime.com', 'api.zuzime.com'];
-
 export const loadStoreManifest = (file = STORE_MANIFEST_PATH) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 /** `{locale}/{size}/{nn}-{screen}.png`, relative to the output directory. */
@@ -61,31 +58,63 @@ export function personaNames(file = PERSONAS_PATH) {
   return [...src.matchAll(/\{\s*key:\s*'[a-z]+',\s*name:\s*'([^']+)'/g)].map((m) => m[1]);
 }
 
+const STAGING = /staging/i;
 const LABELS = [
   [/simulator/i, 'the word "simulator"'],
   [/sandbox/i, 'the word "sandbox"'],
   [/\bdemo\b/i, 'the word "demo"'],
   [/test environment/i, 'the words "test environment"'],
-  [/staging/i, 'a staging host or label'],
+  [STAGING, 'a staging host or label'],
 ];
 
 /**
- * Why a page must not be shot, as sentences (empty means it may be). `text` is the page's visible text, `html` its DOM.
- * A matched token or number is never echoed back.
+ * What a reader or a screen reader can get from the DOM: the text between tags plus the values of the attributes that
+ * carry words (aria-label, title, alt, placeholder, value), with <script> and <style> removed. Hidden elements stay.
+ * Other attributes (SVG path data, inline styles) are left out, because their digit runs are not copy.
  */
-export function guardProblems({ text, html }, { names }) {
+export function domWords(html) {
+  const bare = (html ?? '').replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+  const attrs = [...bare.matchAll(/\b(?:aria-label|title|alt|placeholder|value)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((m) => m[1] ?? m[2]);
+  const text = bare.replace(/<[^>]*>/g, ' ');
+  return [text, ...attrs].join('\n');
+}
+
+/**
+ * Why a page must not be shot, as sentences (empty means it may be). `text` is the page's visible text, `html` its DOM.
+ * The label words, tokens, digit runs, seeded names and the run's own phone number are checked in the text and in the DOM
+ * (`domWords`: aria-label, title, alt and hidden elements count). "staging" is checked in the text only: the DOM of a
+ * staging build names its own host in links and asset URLs, which are not on the picture. A matched token, number or
+ * phone is never echoed back.
+ */
+export function guardProblems({ text, html }, { names, phone }) {
   const out = [];
   const dom = html ?? '';
   const seen = text ?? '';
+  const both = [seen, domWords(dom)];
   if (/dev-persona-bar/.test(dom)) out.push('the development persona bar is on the page');
-  for (const n of names) if (seen.includes(n) || dom.includes(n)) out.push(`a seeded persona name is on the page: ${n}`);
-  for (const [re, what] of LABELS) if (re.test(seen)) out.push(`the page shows ${what}`);
-  if (/eyJ[\w-]{10,}\.[\w-]{10,}\./.test(seen)) out.push('the page shows a token-shaped string');
-  if (/\b(?:\d[ -]?){13,19}\b/.test(seen)) out.push('the page shows a run of 13 to 19 digits');
+  for (const n of names) if (both.some((t) => t.includes(n))) out.push(`a seeded persona name is on the page: ${n}`);
+  for (const [re, what] of LABELS) {
+    if (re === STAGING ? re.test(seen) : both.some((t) => re.test(t))) out.push(`the page shows ${what}`);
+  }
+  if (both.some((t) => /eyJ[\w-]{10,}\.[\w-]{10,}\./.test(t))) out.push('the page shows a token-shaped string');
+  if (both.some((t) => /\b(?:\d[ -]?){13,19}\b/.test(t))) out.push('the page shows a run of 13 to 19 digits');
+  if (phone) {
+    const digits = phone.replace(/\D/g, '');
+    const hit = both.some((t) => t.includes(phone) || (digits.length >= 4 && t.replace(/\D/g, '').includes(digits)));
+    if (hit) out.push("the page shows the run's own phone number");
+  }
   return out;
 }
 
-/** Why a `--base` or `--api` value is refused, as sentences: https and not production, or http://localhost. */
+const STAGING_ROOT = 'staging.zuzime.com';
+const LAUNCH_ROOT = 'zuzime.com';
+
+/**
+ * Why a `--base` or `--api` value is refused, as sentences: https and not on zuzime.com, or http://localhost. The
+ * one exception is the staging allowlist, `staging.zuzime.com` and its subdomains (STAGING_DOMAIN in
+ * apps/mobile/src/config.ts; docs/setup/deploy.md names app.staging, api-il.staging and the like). Production
+ * (the apex, api, www, app, anything else under zuzime.com) is refused, so a new subdomain cannot slip through.
+ */
 export function targetProblems(value, flag) {
   if (typeof value !== 'string' || !value) return [`${flag} is required`];
   let url;
@@ -96,7 +125,8 @@ export function targetProblems(value, flag) {
   }
   if (url.username || url.password) return [`${flag} must not carry credentials`];
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
-  if (PRODUCTION_HOSTS.includes(host)) return [`${flag} is the production host; the store screenshots never run against production`];
+  const onStaging = host === STAGING_ROOT || host.endsWith(`.${STAGING_ROOT}`);
+  if ((host === LAUNCH_ROOT || host.endsWith(`.${LAUNCH_ROOT}`)) && !onStaging) return [`${flag} is a zuzime.com host that is not staging; the store screenshots never run against production`];
   if (url.protocol === 'http:' && host === 'localhost') return [];
   if (url.protocol === 'https:') return [];
   return [`${flag} must be an https URL, or http://localhost`];

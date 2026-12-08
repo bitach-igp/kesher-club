@@ -166,3 +166,46 @@ test('a planned entry that already has a file is reported, so a stale picture ca
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the label guard reads the DOM too: aria-label, title, alt, hidden elements; scripts and styles are ignored', () => {
+  const names = personaNames();
+  const refused = (html, text = 'Welcome') => guardProblems({ text, html }, { names });
+  for (const word of ['Simulator', 'sandbox', 'Demo', 'Test environment']) {
+    assert.equal(refused(`<button aria-label="${word} mode">x</button>`).length, 1, `aria-label ${word}`);
+    assert.equal(refused(`<div title='${word}'></div>`).length, 1, `title ${word}`);
+    assert.equal(refused(`<img alt="${word}">`).length, 1, `alt ${word}`);
+    assert.equal(refused(`<div hidden style="display:none">${word}</div>`).length, 1, `hidden ${word}`);
+  }
+  assert.equal(refused('<span aria-label="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig"></span>').length, 1);
+  assert.equal(refused('<div hidden>4111 1111 1111 1111</div>').length, 1);
+  assert.equal(refused('<img alt="1234567890123">').length, 1);
+  assert.equal(refused('<span aria-label="Dana Example"></span>').length, 1);
+  assert.equal(refused('<script>var mode="simulator"; var n=1234567890123456;</script><style>.demo{}</style><p>ok</p>').length, 0);
+  assert.equal(refused('<svg><path d="M 0 0 10 10 20 20 30 30 40 40 50 50 60 60"/></svg>').length, 0);
+});
+
+test('"staging" is checked in the text only, so a staging build\'s own host in the DOM does not refuse it', () => {
+  const names = [];
+  assert.equal(guardProblems({ text: 'Welcome', html: '<a href="https://app.staging.zuzime.com/x">Welcome</a>' }, { names }).length, 0);
+  assert.equal(guardProblems({ text: 'app.staging.zuzime.com', html: '' }, { names }).length, 1);
+});
+
+test('the run\'s own phone number is refused in text and DOM, in any form with the same digits, and not echoed', () => {
+  const phone = '+972 54-123-4567';
+  const refused = (page) => guardProblems({ text: 'Welcome', html: '', ...page }, { names: [], phone });
+  assert.equal(refused({ text: `Code sent to ${phone}` }).length, 1);
+  assert.equal(refused({ text: 'Code sent to 972541234567' }).length, 1);
+  assert.equal(refused({ html: '<span aria-label="+972541234567"></span>' }).length, 1);
+  assert.equal(refused({ html: '<p>972-54-123-4567</p>' }).length, 1);
+  assert.equal(refused({ text: 'Call 0541112222' }).length, 0);
+  const said = guardProblems({ text: `x ${phone}`, html: '' }, { names: [], phone }).join(' ');
+  assert.ok(!said.includes('4567') && !said.includes('972'));
+});
+
+test('the target guard refuses zuzime.com and every subdomain except the staging ones', () => {
+  const bads = ['https://www.zuzime.com', 'https://app.zuzime.com', 'https://api-il.zuzime.com', 'https://xstaging.zuzime.com', 'https://zuzime.com.'];
+  for (const bad of bads) assert.ok(targetProblems(bad, '--base').length > 0, bad);
+  for (const ok of ['https://staging.zuzime.com', 'https://app.staging.zuzime.com', 'https://api-il.staging.zuzime.com']) {
+    assert.deepEqual(targetProblems(ok, '--api'), [], ok);
+  }
+});

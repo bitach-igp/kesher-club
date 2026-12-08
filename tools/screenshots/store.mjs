@@ -2,7 +2,7 @@
 // "Store screenshots"). Run it by hand against a staging or local web build; it never runs against production and
 // contacts no store. Playwright is the pre-installed one (`require('playwright')`).
 //
-//   STORE_PHONE=<phone> STORE_OTP_CODE=<code> node tools/screenshots/store.mjs --base <web build URL> --api <API URL> --out <dir>
+//   STORE_PHONE=<phone> STORE_OTP_CODE=<code> node tools/screenshots/store.mjs --base <web build URL> --api <API URL, checked for safety only, not contacted> --out <dir>
 //
 // The one-time code and the phone number come from the environment, never an argument, and are never printed. The
 // sizes, the label guard and the target guard are in store-lib.mjs, which store.test.mjs covers.
@@ -57,7 +57,7 @@ async function openContext(browser, locale, size) {
     colorScheme: 'light',
   });
   const page = await context.newPage();
-  page.on('pageerror', (err) => log(`  page error: ${err.message.slice(0, 200)}`));
+  page.on('pageerror', (err) => log(`  page error (${err.name || 'Error'})`));
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
@@ -107,7 +107,7 @@ async function shoot(page, entry, size) {
   await settle(page);
   const text = await page.evaluate(() => document.body.innerText);
   const html = await page.evaluate(() => document.documentElement.outerHTML);
-  const refused = guardProblems({ text, html }, { names });
+  const refused = guardProblems({ text, html }, { names, phone });
   const file = fileOf(entry, size.id);
   if (refused.length) throw new Error(`${file}: not taking it: ${refused.join('; ')}`);
   const buffer = await page.screenshot({ animations: 'disabled' });
