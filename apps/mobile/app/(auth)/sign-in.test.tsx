@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
 // Screen smoke test through react-native-web: the passkey button is the primary action and no OTP
 // field is on the first screen (REQ-AUTH-002). Behaviour lives in signin.model.test.ts.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
-import { fakeAuthenticator } from '../../src/passkeys.ts';
-import { memoryRouter } from '../../src/navigation.ts';
-import { memorySession } from '../../src/session.ts';
-import type { AuthApi } from '../../src/api.ts';
+import { AuthenticatorProvider, fakeAuthenticator } from '../../src/passkeys.ts';
+import { RouterProvider, memoryRouter } from '../../src/navigation.ts';
+import { SessionProvider, memorySession } from '../../src/session.ts';
+import { ApiProvider, type Api, type AuthApi } from '../../src/api.ts';
+import { ConsentGateProvider, createConsentGate } from '../../src/consent.ts';
+import { DeviceProvider, fakeDevice } from '../../src/device.ts';
+import type * as signinModel from './signin.model.ts';
 import { createSignInModel } from './signin.model.ts';
-import { SignInView } from './sign-in.tsx';
+import { SignInView, useSignInModel } from './sign-in.tsx';
+
+// Spy on the factory (the real one still runs) to see what the screen's hook hands the model.
+vi.mock('./signin.model.ts', async (orig) => {
+  const real = await orig<typeof signinModel>();
+  return { ...real, createSignInModel: vi.fn(real.createSignInModel) };
+});
 
 const api: AuthApi = {
   startOtp: async () => ({ otpId: 'o', expiresAt: '2030-01-01T00:00:00Z', attemptsAllowed: 5 }),
@@ -36,5 +45,37 @@ describe('M03 screen', () => {
     expect((screen.getByTestId('signin-referral') as HTMLInputElement).value).toBe('ABCD2345');
     await act(async () => model.cantUsePasskey());
     expect(screen.queryByTestId('signin-referral')).toBeNull();
+  });
+});
+
+describe('the device name on the sign-in model (T-1254)', () => {
+  function mount(device: ReturnType<typeof fakeDevice>) {
+    vi.mocked(createSignInModel).mockClear();
+    const Probe = () => (useSignInModel(), null);
+    render(
+      <DeviceProvider value={device}>
+        <ApiProvider value={{ auth: api, legal: {}, recipientProfile: {} } as unknown as Api}>
+          <AuthenticatorProvider value={fakeAuthenticator()}>
+            <SessionProvider value={memorySession('test-install')}>
+              <RouterProvider value={memoryRouter()}>
+                <ConsentGateProvider value={createConsentGate()}>
+                  <Probe />
+                </ConsentGateProvider>
+              </RouterProvider>
+            </SessionProvider>
+          </AuthenticatorProvider>
+        </ApiProvider>
+      </DeviceProvider>,
+    );
+    return vi.mocked(createSignInModel).mock.calls.at(-1)![0];
+  }
+
+  it('on a phone the model receives the model name as deviceName', () => {
+    expect(mount(fakeDevice({ platform: 'android', model: 'Pixel 8' })).deviceName).toBe('Pixel 8');
+  });
+
+  it('on web there is no model name, so the model gets no deviceName key at all', () => {
+    const deps = mount(fakeDevice({ platform: 'web', osVersion: '0', esimCapable: false }));
+    expect('deviceName' in deps).toBe(false);
   });
 });

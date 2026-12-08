@@ -89,6 +89,23 @@ Android Credential Manager. It imports only types from the library; `native-bind
 - `chooseAuthenticator` picks it when native bindings are present and the build is not `development`; web keeps the browser's WebAuthn.
   The step-up signs with whichever is chosen. The web bundle contains none of the library's code.
 
+## Native device facts (T-1254)
+
+`src/native-device.ts` is the phone's `Device` over `expo-device` 58.0.5, `expo-location` 58.0.22 and `expo-clipboard` 58.0.4 (pinned
+exactly). It imports only types from them and takes each module as an argument; `native-bindings.native.ts` is the one file that imports
+the code (`device` in `NativeBindings`), and `createRootDeps` uses it instead of `webDevice` when native bindings are present.
+
+- `info`: `platform` from `Platform.OS`, `osVersion` and `model` from `Device.osVersion` and `Device.modelName`. Never `Device.deviceName`
+  (the owner's own name for the phone). `esimCapable` is true only for `DeviceType.PHONE` (a tablet, an unknown type or no answer is false).
+  The model name is the passkey's device label (`registerPasskey({ deviceName })`); web sends none.
+- `location.requestOnce()`: foreground permission, services check, one high-accuracy fix with a 15 s limit. Denied is `denied`; services
+  off, a timeout, an error or a fix without an accuracy is `unavailable`. Nothing is cached, and there is no background permission,
+  watch or last-known read. `app.json` switches off the plugin's background, always, motion, full-accuracy and foreground-service defaults.
+- `clipboard.copy(text)` writes the text and never reads the clipboard; a module error rejects.
+- Camera and contacts stay absent (M19, M13), so no new permission prompt appears.
+- `ua-parser-js` (a dependency of `expo-device`) is pinned to 0.7.41 by `pnpm.overrides` in the root `package.json`, because 0.7.42 was
+  younger than 14 days when this was added; drop the override once 0.7.42 is older or `expo-device` moves on.
+
 ## Restoring and refreshing the session (T-1251)
 
 `src/session-refresh.ts` (`createSessionRefresher`) is wired by `createRootDeps` when the native secure store is present; web keeps
