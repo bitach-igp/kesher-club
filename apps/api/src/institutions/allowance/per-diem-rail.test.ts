@@ -283,7 +283,7 @@ describe('payMember on the per-diem rail (TST-INS-029)', () => {
     const ghost = uuidv7(NOW);
     sim.moves = [];
     await acts.recordRun({ workflowId: s.wf, scheduleId: s.scheduleId, runDate: DATE, memberCount: 1, total: usd(2_500n), members: [{ memberPartyId: ghost }], requiresSecondApproval: false }, 'running');
-    await expect(acts.payMember(s.wf, transferKey(s.wf, ghost), ghost, usd(2_500n))).rejects.toMatchObject({ name: 'PaymentRejected', reason: 'not_enrolled' });
+    await expect(acts.payMember(s.wf, transferKey(s.wf, ghost), ghost, usd(2_500n), 0)).rejects.toMatchObject({ name: 'PaymentRejected', reason: 'not_enrolled' });
     expect(movesFor(s)).toHaveLength(0);
     expect(await payment(s, a)).toMatchObject({ status: 'paid' });
   });
@@ -297,7 +297,7 @@ describe('payMember on the per-diem rail (TST-INS-029)', () => {
     sim.moves = [];
     await db.query('delete from org.member where id = $1', [a.enrolment]);
     // The preview lists no one now, so the payment is asked for directly, as the workflow would.
-    await expect(acts.payMember(s.wf, keyOf(s, a), a.party, usd(2_500n))).resolves.toEqual({ status: 'pending' });
+    await expect(acts.payMember(s.wf, keyOf(s, a), a.party, usd(2_500n), 0)).resolves.toEqual({ status: 'pending' });
     expect(movesFor(s)).toHaveLength(0);
     expect(await payment(s, a)).toMatchObject({ status: 'pending', error: null });
   });

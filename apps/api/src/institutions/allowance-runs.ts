@@ -18,7 +18,9 @@ import type { FeatureFlags } from '../billing/capabilities.ts';
 import { isPgError, PG, type Database } from '../db.ts';
 import { sha256Url } from '../crypto/hash.ts';
 import { ok, requireIdempotencyKey, requireRole, route, type Handler, type HttpRequest } from '../http.ts';
-import { preview, run, type AllowanceActivities } from './allowance/workflow.ts';
+import type { AllowanceRail } from './allowance/activities.ts';
+import { preview, run, type AllowanceActivities, type Preview } from './allowance/workflow.ts';
+import { perDiemAccountOf } from '../wallet/member-accounts.ts';
 import { owedByRun, type InstitutionCredit } from './credit.ts';
 
 export const INSTITUTIONS_MONEY_FLAG = 'institutions.money';
@@ -43,7 +45,10 @@ function parse(body: unknown): RunRequest {
 }
 
 export interface AllowanceRunDeps {
-  activities: AllowanceActivities;
+  /** `railFor` (T-1287) is on the Postgres activities; without it every run is on the ledger rail. */
+  activities: AllowanceActivities & { railFor?(p: Preview): Promise<AllowanceRail> };
+  /** The ops.external_ref provider of the per-diem binding, for the preview's `hasPerDiem` (T-1288); without it the rows carry none. */
+  perDiemProvider?: string;
   /** The early answer for a run the institution cannot cover; the authoritative check runs when the run starts. */
   credit: Pick<InstitutionCredit, 'requireHeadroom'>;
   flags: FeatureFlags;
@@ -151,6 +156,19 @@ function scheduleView(x: ScheduleRow, today: string) {
   return { id: x.id, name: x.name, amount: { minor: x.amount_minor, currency: x.currency }, cadence: x.cadence, cohort: { kind: x.member_filter.length === 0 ? ('all' as const) : ('listed' as const), memberCount: x.member_count }, ...(next ? { nextDate: next } : {}) };
 }
 
+/** Which of the parties has a stored per-diem account: the enrolment `payMember` would use (an active or verified one first), then its stored ref. */
+async function perDiemRows(d: AllowanceRunDeps, institutionId: string, parties: string[]): Promise<Map<string, boolean> | undefined> {
+  if (d.perDiemProvider === undefined) return undefined;
+  const r = await d.db.query<{ id: string; member_party_id: string }>(
+    `select distinct on (member_party_id) id, member_party_id from org.member where institution_id = $1 and member_party_id = any($2::uuid[])
+      order by member_party_id, (status in ('verified', 'active')) desc, id`,
+    [institutionId, parties],
+  );
+  const out = new Map<string, boolean>();
+  for (const x of r.rows) out.set(x.member_party_id, (await perDiemAccountOf(d.db, x.id, d.perDiemProvider)) !== undefined);
+  return out;
+}
+
 export function allowanceRunHandlers(d: AllowanceRunDeps): Record<'runAllowance' | 'listAllowanceSchedules' | 'createAllowanceSchedule' | 'listAllowanceRuns', Handler> {
   return {
     listAllowanceSchedules: route(async (req) => {
@@ -204,12 +222,16 @@ export function allowanceRunHandlers(d: AllowanceRunDeps): Record<'runAllowance'
 
     listAllowanceRuns: route(async (req) => {
       const { institutionId, partyId: me } = await ownInstitution(d, req);
-      const r = await d.db.query<{ workflow_id: string; schedule_id: string; name: string; run_date: string | Date; status: RunStatus; member_count: number; total_minor: string; currency: Currency; started_at: string | Date | null; completed_at: string | Date | null; paid: number; failed: number; paid_minor: string; requested_by: string | null; approvers: string[] | null }>(
+      const r = await d.db.query<{ workflow_id: string; schedule_id: string; name: string; run_date: string | Date; status: RunStatus; member_count: number; total_minor: string; currency: Currency; started_at: string | Date | null; completed_at: string | Date | null; paid: number; failed: number; pending: number; paid_minor: string; requested_by: string | null; approvers: string[] | null }>(
         `select r.workflow_id, r.schedule_id, s.name, r.run_date, r.status, r.member_count, r.total_minor::text, r.currency, r.started_at, r.completed_at,
                 (select count(*)::int from org.allowance_payment ap where ap.workflow_id = r.workflow_id and ap.status = 'paid') as paid,
                 (select count(*)::int from org.allowance_payment ap where ap.workflow_id = r.workflow_id and ap.status = 'failed') as failed,
-                (select coalesce(sum(p.amount_minor), 0)::text from org.allowance_payment ap join ledger.posting p on p.journal_id = ap.journal_id
-                  where ap.workflow_id = r.workflow_id and ap.status = 'paid' and p.amount_minor > 0) as paid_minor,
+                (select count(*)::int from org.allowance_payment ap where ap.workflow_id = r.workflow_id and ap.status = 'pending') as pending,
+                -- A ledger payment is its journal's debit; a per-diem payment has no journal, so it is the amount of its transfer.
+                ((select coalesce(sum(p.amount_minor), 0) from org.allowance_payment ap join ledger.posting p on p.journal_id = ap.journal_id
+                   where ap.workflow_id = r.workflow_id and ap.status = 'paid' and p.amount_minor > 0)
+                 + (select coalesce(sum(t.amount_minor), 0) from org.allowance_payment ap join ops.transfer t on t.idempotency_key = ap.transfer_key
+                   where ap.workflow_id = r.workflow_id and ap.status = 'paid' and ap.journal_id is null))::text as paid_minor,
                 a.requested_by,
                 (select array_agg(dd.decided_by order by dd.at) from ops.approval_decision dd where dd.request_id = a.id and dd.decision = 'approve') as approvers
            from org.allowance_run r
@@ -232,6 +254,7 @@ export function allowanceRunHandlers(d: AllowanceRunDeps): Record<'runAllowance'
           paidTotal: { minor: x.paid_minor, currency: x.currency },
           paid: x.paid,
           failed: x.failed,
+          pending: x.pending,
           ...(x.requested_by ? { requestedBy: names.get(x.requested_by)! } : {}),
           // The console offers Approve only to someone other than the requester (REQ-INS-004).
           requestedByMe: x.requested_by === me,
@@ -256,18 +279,27 @@ export function allowanceRunHandlers(d: AllowanceRunDeps): Record<'runAllowance'
       if (!b.dryRun) await requireStepUp(d.stepUp, req);
 
       const planned = await preview(d.activities, b.scheduleId, b.date);
-      // A preview, or a first request, the account cannot cover is refused before any approval is asked for (REQ-INS-008).
-      await d.credit.requireHeadroom(institutionId, await owedByRun(d.db, planned), planned.workflowId);
-      const view = { workflowId: planned.workflowId, memberCount: planned.memberCount, total: toWire(planned.total) };
+      const rail = await d.activities.railFor?.(planned);
+      if (rail === 'per_diem') {
+        // The bank holds the money, not the ledger: no headroom refusal (REQ-INS-029). A schedule the rail cannot pay is refused here, before
+        // any approval is asked for; `startRun` refuses it too, as the backstop.
+        if (schedule.amount.currency !== 'USD') throw new DomainError('VALIDATION_FAILED', 'per-diem allowances are in USD');
+      } else {
+        // A preview, or a first request, the account cannot cover is refused before any approval is asked for (REQ-INS-008).
+        await d.credit.requireHeadroom(institutionId, await owedByRun(d.db, planned), planned.workflowId);
+      }
+      const view = { workflowId: planned.workflowId, memberCount: planned.memberCount, total: toWire(planned.total), ...(rail ? { rail } : {}) };
       if (b.dryRun) {
         // One row per member the run would pay, by roster name (staff-entered, untrusted text).
         const names = await d.db.query<{ member_party_id: string; member_name: string }>('select member_party_id, member_name from org.member where institution_id = $1 and member_party_id = any($2::uuid[])', [institutionId, planned.members.map((m) => m.memberPartyId)]);
         const byParty = new Map(names.rows.map((x) => [x.member_party_id, x.member_name]));
-        return ok({ ...view, status: 'preview', rows: planned.members.map((m) => ({ memberName: byParty.get(m.memberPartyId) ?? '', amount: toWire(schedule.amount) })) });
+        // On the per-diem rail each row says whether the student has a stored per-diem account (no vendor call), so finance sees who would fail.
+        const has = rail === 'per_diem' ? await perDiemRows(d, institutionId, planned.members.map((m) => m.memberPartyId)) : undefined;
+        return ok({ ...view, status: 'preview', rows: planned.members.map((m) => ({ memberName: byParty.get(m.memberPartyId) ?? '', amount: toWire(schedule.amount), ...(has ? { hasPerDiem: has.get(m.memberPartyId) === true } : {}) })) });
       }
       try {
         const done = await run(d.activities, b.scheduleId, b.date, p.partyId);
-        return ok({ ...view, status: done.status, total: toWire(done.total), failures: done.failures });
+        return ok({ ...view, status: done.status, total: toWire(done.total), failures: done.failures, ...(done.status === 'running' ? { pending: done.pending } : {}) });
       } catch (e) {
         if (e instanceof DomainError && e.code === 'FORBIDDEN' && e.extra['workflowId'] === planned.workflowId) return ok({ ...view, status: 'awaiting_second_approval' });
         throw e;
