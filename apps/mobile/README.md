@@ -67,7 +67,10 @@ On iOS and Android the token pair and the install id live in the platform secure
 - The pair is one JSON value under `zuz.session`; the install id is `zuz.installId` and survives sign-out. Every write is
   `WHEN_UNLOCKED_THIS_DEVICE_ONLY` (no iCloud keychain sync, no restore onto another phone). Nothing is passed to `console` or an error message.
 - Android: `app.json` adds the `expo-secure-store` plugin with `configureAndroidBackup: true`, whose backup rules keep the secure store out
-  of Auto Backup. `src/config.test.ts` fails if that entry goes.
+  of Auto Backup, and `faceIDPermission: false` so no `NSFaceIDUsageDescription` is declared (nothing uses biometrics).
+  `src/config.test.ts` fails if either option goes.
+- Known narrow race: `signOut` and the bad-pair delete at start are async, so one that lands after a quick synchronous `signIn` write
+  could remove the new pair. T-1251 should serialize the store operations.
 - A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone: restoring it is T-1251.
 
 ## Tests

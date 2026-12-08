@@ -289,9 +289,14 @@ describe('Android backup never carries a token or the install id (T-1250)', () =
   });
 
   it('the plugin option is one the installed version offers', () => {
-    expect(entry?.[1]).toEqual({ configureAndroidBackup: true });
+    expect(entry?.[1]).toEqual({ configureAndroidBackup: true, faceIDPermission: false });
     const declared = read('../node_modules/expo-secure-store/plugin/build/withSecureStore.d.ts');
     expect(declared).toContain('configureAndroidBackup?: boolean');
+    expect(declared).toContain('faceIDPermission?: string | false');
+  });
+
+  it('declares no Face ID usage string: nothing here uses biometrics (mobile-release.md)', () => {
+    expect(entry?.[1]['faceIDPermission']).toBe(false);
   });
 
   it('expo-secure-store is pinned exactly, with no range', () => {
