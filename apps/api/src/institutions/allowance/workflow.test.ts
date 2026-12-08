@@ -268,6 +268,28 @@ describe('allowance workflow: pending and finally rejected payments (T-1286, REQ
     expect([...m.payments.values()][0]).toMatchObject({ status: 'failed', attempts: 3, error: 'processor timeout' });
   });
 
+  it('PaymentRejected with an empty reason is still recorded failed and fails the run', async () => {
+    const m = memory(2, async (_wf, _key, memberPartyId) => {
+      if (memberPartyId === m.members[0]!.memberPartyId) throw new PaymentRejected('');
+      return { status: 'paid' };
+    });
+    const r = await run(m.fake, 's', '2026-12-18', 'f');
+    expect(r).toMatchObject({ status: 'failed', paid: 1, failures: 1 });
+    expect(m.payments.get(m.members[0]!.memberPartyId)).toMatchObject({ status: 'failed', attempts: 1, error: 'rejected' });
+  });
+
+  it('a plain throw with an empty message three times is recorded failed', async () => {
+    let calls = 0;
+    const m = memory(1, async () => {
+      calls += 1;
+      throw new Error('');
+    });
+    const r = await run(m.fake, 's', '2026-12-19', 'f');
+    expect(calls).toBe(3);
+    expect(r).toMatchObject({ status: 'failed', paid: 0, failures: 1 });
+    expect([...m.payments.values()][0]).toMatchObject({ status: 'failed', attempts: 3, error: 'error' });
+  });
+
   it('a paid answer with no journal is recorded paid with a null journal', async () => {
     const m = memory(1, async () => ({ status: 'paid' }));
     const r = await run(m.fake, 's', '2026-12-15', 'f');

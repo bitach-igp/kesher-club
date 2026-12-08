@@ -95,6 +95,7 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
     for (let m = queue.shift(); m; m = queue.shift()) {
       const key = transferKey(p.workflowId, m.memberPartyId);
       let attempts = 0;
+      let failed = false;
       let lastError = '';
       while (attempts < CHILD_RETRIES) {
         attempts += 1;
@@ -107,15 +108,18 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
             await a.recordPayment(p.workflowId, m.memberPartyId, key, 'paid', attempts, answer.journalId);
             paid += 1;
           }
+          failed = false;
           lastError = '';
           break;
         } catch (e) {
-          lastError = e instanceof PaymentRejected ? e.reason : (e as Error).message;
+          failed = true;
+          // An empty reason or message must still fail the payment, so it gets a fallback.
+          lastError = (e instanceof PaymentRejected ? e.reason : (e as Error).message) || (e instanceof PaymentRejected ? 'rejected' : 'error');
           // A rejection is final for its key: do not ask again.
           if (e instanceof PaymentRejected) break;
         }
       }
-      if (lastError) {
+      if (failed) {
         failures += 1;
         await a.recordPayment(p.workflowId, m.memberPartyId, key, 'failed', attempts, undefined, lastError);
       }
