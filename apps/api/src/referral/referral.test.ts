@@ -8,7 +8,7 @@ import { uuidv7 } from '@zuz/domain';
 import { SimulatorHost } from '@zuz/simulators';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
 import { createApp, type App } from '../app.ts';
-import type { Database } from '../db.ts';
+import type { Database, SqlClient } from '../db.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { dispatch } from '../server.ts';
@@ -184,6 +184,25 @@ describe('T-1110: making and reading a code', () => {
     const stuck = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags, random: fixed([2, 3, 4, 5, 6, 7, 8, 9]) });
     await expect(stuck.getOrCreate(z, T0)).rejects.toThrow();
     expect(await codeRows(z)).toEqual([]);
+  });
+
+  it('T-1239: a code collision redraws, but a conflict on the member\'s own generation draws once and answers IDEMPOTENCY_CONFLICT', async () => {
+    const mk = async () => {
+      const partyId = uuidv7(T0);
+      await app.services.identity.createUser({ partyId, phone: nextPhone(), status: 'active', roles: ['member'], createdAt: T0.toISOString() });
+      return partyId;
+    };
+    type Issue = (tx: SqlClient, partyId: string, after: number | undefined, now: Date) => Promise<string>;
+    let draws = 0;
+    const svc = new ReferralService({ db, identity: app.services.identity, flags: app.services.flags, random: (n) => ((draws += 1), Uint8Array.from({ length: n }, (_, i) => 11 * draws + i)) });
+    const issue = (s: ReferralService): Issue => (s as unknown as { issue: Issue }).issue.bind(s);
+    const party = await mk();
+    const first = await db.transaction((tx) => issue(svc)(tx, party, undefined, T0));
+    expect(first).toMatch(/^[A-Z2-9]{8}$/);
+    const before = draws;
+    await expect(db.transaction((tx) => issue(svc)(tx, party, undefined, T0))).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(draws - before).toBe(1);
+    expect(await codeRows(party)).toEqual([{ code: first }]);
   });
 });
 
