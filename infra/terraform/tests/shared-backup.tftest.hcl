@@ -205,7 +205,7 @@ run "locked_vault_region_outside_allowed_regions" {
   }
 
   variables {
-    locked_vault_region = "us-west-2"
+    locked_vault_region = "ap-southeast-1"
   }
 
   expect_failures = [aws_backup_vault.locked]
