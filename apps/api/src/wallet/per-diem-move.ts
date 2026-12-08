@@ -99,8 +99,16 @@ interface Side {
   homeRef: string | undefined;
 }
 
-const NOTE_PREFIX = 'pdm1:';
+export const NOTE_PREFIX = 'pdm1:';
 const HOME_TAG = ':h=';
+const MOVE_NOTE = /^pdm1:([^:]+):([^:]+):h=([0-9a-f]{16})$/;
+
+/** The one reader of a move note (T-1321): the two internal enrolment ids and the home tag, or `undefined` when the note is not a move's. */
+export function parseMoveNote(note: string | null | undefined): { senderEnrolmentId: string; recipientEnrolmentId: string; homeTag: string } | undefined {
+  const m = MOVE_NOTE.exec(note ?? '');
+  return m ? { senderEnrolmentId: m[1]!, recipientEnrolmentId: m[2]!, homeTag: m[3]! } : undefined;
+}
+
 /** A digest of the home ref: the note holds no vendor id. */
 const homeTag = (home: string | undefined): string => createHash('sha256').update(home ?? 'none').digest('hex').slice(0, 16);
 
@@ -130,9 +138,9 @@ export async function runPerDiemMove(deps: PerDiemMoveDeps, input: PerDiemMoveIn
     run = new Runner(deps, port, workflowId, amount, `${base}${HOME_TAG}${homeTag(sender.homeRef)}`, now);
   } else {
     // A running workflow resumes from what is stored: no flag, status, account or home guard (a missing ref is found only if a call needs it).
-    const m = /^(pdm1:[^:]+:[^:]+):h=([0-9a-f]{16})$/.exec(existing.note ?? '');
-    if (!m || m[1] !== base) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This workflow id was used with different input');
-    storedHome = m[2];
+    const m = parseMoveNote(existing.note);
+    if (!m || `${NOTE_PREFIX}${m.senderEnrolmentId}:${m.recipientEnrolmentId}` !== base) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This workflow id was used with different input');
+    storedHome = m.homeTag;
     run = new Runner(deps, port, workflowId, amount, existing.note ?? '', now);
     try {
       sender = await resolve(deps, input.senderEnrolmentId, false);
