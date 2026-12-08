@@ -3,6 +3,7 @@
 // receives another currency, the sheet shows what they receive from the server's preview, and the sent
 // sheet shows both amounts from the transfer itself (T-0516). T-0530: the sheet names the recipient as the API
 // resolved them ("Avi E.", or "a Zuz member"), never by id. T-1185: the context block is left out when the wizard's `who` step collected it.
+// T-1186: with the wizard on the old context card never shows (the `who` screen asks all five), the sheet gives a one-line summary of the steps, and a conflict on the key shows a calm notice.
 import { useEffect } from 'react';
 import { Banner, Button, Card, ListRow, Screen, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';
@@ -22,13 +23,15 @@ export function ConfirmView({ model }: { model: PayModel }) {
     model.openConfirm();
     void model.resolveRecipient();
     void model.previewSend();
-    void model.loadContext();
+    void model.loadContext().then(() => model.loadOrganizations());
     return () => model.closeConfirm();
   }, [model]);
   const parsed = parseAmount(s.amountText, s.currency);
   const amount = 'amount' in parsed ? formatMoney(parsed.amount, locale) : s.amountText;
   const held = s.result?.state === 'pending_hold';
   const done = s.result !== undefined && !held;
+  const orgName = s.who.organizations.items.find((o) => o.id === s.who.organizationId)?.name;
+  const summary = s.who.enabled && s.who.collected && s.context.category !== undefined && s.who.basis !== undefined ? t('pay.confirm.summary', locale, { name: s.who.name.trim(), category: t(`profile.category.${s.context.category}`, locale), basis: t(`pay.basis.${s.who.basis}`, locale), org: orgName ?? '', amount }).replace(' ·  · ', ' · ') : undefined;
   const willReceive = done ? undefined : convertedTo(s.preview);
   const received = done ? convertedTo(s.result) : undefined;
   return (
@@ -41,7 +44,12 @@ export function ConfirmView({ model }: { model: PayModel }) {
       {s.needsStepUp ? <Banner tone="info" body={t('pay.confirm.stepUp', locale)} testID="confirm-stepup" /> : null}
       {s.error ? <Banner tone="danger" body={t(s.error.key, locale, s.error.vars)} testID="confirm-error" /> : null}
       {s.error?.key === 'pay.who.refused' ? <Button label={t('pay.who.back', locale)} variant="secondary" onPress={model.backToWho} testID="confirm-back-to-who" /> : null}
-      {s.notice ? <Banner tone="success" body={t(s.notice.key, locale, s.notice.vars)} testID="confirm-notice" /> : null}
+      {summary && !done && !held ? (
+        <Txt variant="caption" tone="secondary" testID="confirm-summary">
+          {summary}
+        </Txt>
+      ) : null}
+      {s.notice ? <Banner tone={s.notice.key === 'pay.send.restart' ? 'info' : 'success'} body={t(s.notice.key, locale, s.notice.vars)} testID="confirm-notice" /> : null}
       {held && s.result?.holdReleasesAt ? <Banner tone="warning" body={t('pay.hold.banner', locale, { until: new Date(s.result.holdReleasesAt).toLocaleString(locale === 'he' ? 'he-IL' : 'en-US') })} testID="confirm-hold" /> : null}
       {willReceive ? (
         <Card testID="confirm-receives">
@@ -65,7 +73,7 @@ export function ConfirmView({ model }: { model: PayModel }) {
           <Txt variant="headline">{formatMoney(received, locale)}</Txt>
         </Card>
       ) : null}
-      {s.context.enabled && !s.who.collected && !done && !held ? (
+      {s.context.enabled && !s.who.enabled && !done && !held ? (
         <Card testID="confirm-context">
           <Txt variant="headline">{t('pay.context.title', locale)}</Txt>
           <Txt variant="caption" tone="secondary">
