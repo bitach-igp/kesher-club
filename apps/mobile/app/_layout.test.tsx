@@ -10,11 +10,27 @@ import type * as ReactNative from 'react-native';
 import { COPY } from '../src/i18n.ts';
 import { memoryRouter } from '../src/navigation.ts';
 import { memorySession } from '../src/session.ts';
+import type { NativeBindings } from '../src/native-bindings.ts';
+import type { SecureKeyStore } from '../src/secure-session.ts';
 
 // The phone's light or dark setting, which react-native-web reads once at load: a test sets it here instead.
 const phone = vi.hoisted(() => ({ scheme: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async (orig) => ({ ...(await orig<typeof ReactNative>()), useColorScheme: () => phone.scheme }));
 vi.mock('expo-router', () => ({ Slot: () => null, useRouter: () => ({}), useSegments: () => [], useGlobalSearchParams: () => ({}), useRootNavigationState: () => ({ key: 'root' }) }));
+
+/** The slice of the browser's Storage the layout reads and writes, in memory. */
+class MemoryStorage {
+  private items = new Map<string, string>();
+  get length() {
+    return this.items.size;
+  }
+  getItem(key: string) {
+    return this.items.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.items.set(key, value);
+  }
+}
 
 const COPY_EN = COPY.en;
 const config = { apiUrl: 'http://localhost:3000', appEnv: 'development' as const };
@@ -232,6 +248,59 @@ describe('the authenticator follows the build, never the API', () => {
     expect(deps.personas!.current()).toBeUndefined();
     await act(async () => void fireEvent.click(dana));
     expect(deps.personas!.current()).toBe('dana');
+  });
+});
+
+describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', () => {
+  /** A fake of expo-secure-store's shape that keeps its items. */
+  function fakeNative(initial: Record<string, string> = {}) {
+    const items = new Map(Object.entries(initial));
+    const secureStore: SecureKeyStore = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => void items.set(key, value),
+      deleteItemAsync: async (key) => void items.delete(key),
+    };
+    return { items, native: { secureStore } satisfies NativeBindings };
+  }
+  const tokens = { accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: '2026-12-08T10:00:00.000Z' };
+
+  it('with native bindings the session is the secure one and the install id lives in the secure store, surviving sign-out', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const { items, native } = fakeNative();
+    const deps = createRootDeps(config, { native });
+    const id = deps.session.deviceId();
+    expect(items.get('zuz.installId')).toBe(id);
+    deps.session.signIn(tokens);
+    expect(JSON.parse(items.get('zuz.session')!)).toEqual(tokens);
+    deps.session.signOut();
+    expect(deps.session.accessToken()).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(items.has('zuz.session')).toBe(false);
+    expect(createRootDeps(config, { native }).session.deviceId()).toBe(id);
+  });
+
+  it('with native bindings the browser storage is not used', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const storage = new MemoryStorage();
+    createRootDeps(config, { native: fakeNative().native, storage: storage as unknown as Storage });
+    expect(storage.length).toBe(0);
+  });
+
+  it('with none (web, tests) the session is the in-memory one over localStorage exactly as before', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const storage = new MemoryStorage();
+    const deps = createRootDeps(config, { storage: storage as unknown as Storage });
+    expect(storage.getItem('zuz.installId')).toBe(deps.session.deviceId());
+    deps.session.signIn(tokens);
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-1');
+    expect(storage.length).toBe(1); // the install id alone: no token is ever written to the browser's storage
+    expect(createRootDeps(config, { storage: storage as unknown as Storage }).session.deviceId()).toBe(deps.session.deviceId());
+  });
+
+  it('the web and test build of the seam answers no native bindings', async () => {
+    const { nativeBindings } = await import('../src/native-bindings.ts');
+    expect(nativeBindings()).toBeUndefined();
   });
 });
 
