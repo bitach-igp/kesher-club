@@ -3072,7 +3072,7 @@ export interface paths {
         readonly post: operations["registerPushToken"];
         /**
          * Remove the push token of the signed-in device
-         * @description T-1257. Access token only; no step-up, no Idempotency-Key. Clears the token of the device the access token names and no other; answers 204 also when none was set, and 404 when the device has no row.
+         * @description T-1257. Access token only; no step-up, no Idempotency-Key. Clears the token of the device the access token names, and, as registering does, also clears the push tokens of other members' rows on the same install id; it leaves this member's other devices alone. Answers 204 also when none was set, and 404 when the device has no row.
          */
         readonly delete: operations["removePushToken"];
         readonly options?: never;

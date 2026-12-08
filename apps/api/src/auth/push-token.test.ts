@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Secret, uuidv7 } from '@zuz/domain';
+import { SIM_OTP_CODE } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { createApp, type App } from '../app.ts';
@@ -62,7 +63,12 @@ describe('T-1257: push token of the signed-in device', () => {
   it('(c) refuses no, expired and OTP-session tokens 401; a bad body token 422; a device with no row 404, creating none', async () => {
     expect((await call('POST', undefined, { pushToken: T1 })).status).toBe(401);
     expect((await call('DELETE', undefined)).status).toBe(401);
-    expect((await call('POST', 'otps_0123456789abcdef', { pushToken: T1 })).status).toBe(401);
+    // A real OTP-session token (what verifyOtp hands a new account), not a made-up string.
+    const { otpId } = await app.services.otp.start({ phone: '+972501234567', locale: 'en' });
+    const otpSessionToken = (await app.services.otp.verify({ otpId, code: SIM_OTP_CODE, purpose: 'register' })).otpSessionToken;
+    expect(otpSessionToken).toBeTruthy();
+    expect((await call('POST', otpSessionToken, { pushToken: T1 })).status).toBe(401);
+    expect((await call('DELETE', otpSessionToken)).status).toBe(401);
     const bearer = await access(avi, 'ios-1');
     for (const bad of [{}, { pushToken: 7 }, { pushToken: '' }, { pushToken: 'plain-token' }, { pushToken: 'ExponentPushToken[]x' }, { pushToken: `ExponentPushToken[${'a'.repeat(200)}]` }]) {
       expect(await call('POST', bearer, bad), JSON.stringify(bad)).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED' } });
@@ -71,9 +77,13 @@ describe('T-1257: push token of the signed-in device', () => {
     expect(await call('POST', ghost, { pushToken: T1 })).toMatchObject({ status: 404 });
     expect((await call('DELETE', ghost)).status).toBe(404);
     expect((await app.services.identity.listDevices(avi)).some((d) => d.deviceId === 'no-such-device')).toBe(false);
-    now = new Date(now.getTime() + 2 * 3_600_000);
-    expect((await call('POST', bearer, { pushToken: T1 })).status).toBe(401);
-    now = new Date(now.getTime() - 2 * 3_600_000);
+    const before = now;
+    try {
+      now = new Date(before.getTime() + 2 * 3_600_000);
+      expect((await call('POST', bearer, { pushToken: T1 })).status).toBe(401);
+    } finally {
+      now = before;
+    }
   });
 
   it('(d) stores the token sealed, and it appears in no log line or problem body', async () => {
