@@ -51,9 +51,12 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    ```
    Creates the Organization, the staging and prod accounts (root e-mails in `member_accounts`),
    the SCP, ECR, the hosted zone, the two CI roles, CloudTrail, Security Hub and the locked vault.
-   Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn`, `ci_prod_role_arn` and the account ids into
-   the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_CI_ROLE_PROD_ARN`, `AWS_SHARED_ACCOUNT_ID`,
-   `AWS_STAGING_ACCOUNT_ID`.
+   Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn`, `prod_handoff_role_arn` and the account ids into
+   the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_PROD_HANDOFF_ROLE_ARN`, `AWS_SHARED_ACCOUNT_ID`,
+   `AWS_STAGING_ACCOUNT_ID` (the full list is in `docs/setup/release.md`). `AWS_CI_ROLE_PROD_ARN` is retired (T-0078): delete it once
+   T-0079 has merged. The prod pipeline's handoff also needs `AWS_PROD_PIPELINE_STARTER_ROLE_ARN` (`envs/prod-pipeline` output
+   `starter_role_arn`, T-0084) and `PROD_PIPELINE_NAME` (T-0096's pipeline). Keep `prod_pipeline_cutover` false until
+   `envs/prod-pipeline` with T-1302 is applied (`docs/setup/release.md`, "Prod pipeline roles").
 4. `envs/staging`, then `envs/prod`. The first apply in each member account assumes the
    Organizations-created role, because the `zuz-deploy` role is created by that apply:
    ```
@@ -112,8 +115,9 @@ a WAF rule that blocks `/webhooks/*` from anything else.
 ## How CI deploys
 
 `aws-actions/configure-aws-credentials` assumes a CI role in club-shared via GitHub OIDC: `zuz-github-ci`
-for `repo:<owner/repo>:ref:refs/heads/main`, `pull_request` and `environment:staging`, and `zuz-github-ci-prod`
-for `environment:prod` alone (T-0070; the non-prod role has no path to a prod role). Terraform's
+for named workflows on `main`, staging and pull requests (T-0074). No GitHub job reaches prod: `zuz-github-ci-prod` trusts no GitHub
+subject (T-0074) and, after T-0078's cut-over, only the AWS prod pipeline's deploy build; GitHub's `release.yml` can only start that
+pipeline, through `zuz-github-prod-handoff` and the pipeline's starter role (T-0078). Terraform's
 providers then assume `zuz-deploy` in the target account; the backend and Route 53 use the CI
 role directly. No access key exists anywhere.
 

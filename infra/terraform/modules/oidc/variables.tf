@@ -10,7 +10,7 @@ variable "role_name" {
 }
 
 variable "prod_role_name" {
-  description = "The prod CI role: it trusts no GitHub OIDC subject and no other principal (an Allow for the account root alone, overridden by a Deny of every principal, fixed in the module; T-0074), whatever the repository's subject template; T-0078 re-trusts it to the AWS prod pipeline's deploy build."
+  description = "The prod CI role: no longer a GitHub role. It trusts no GitHub OIDC subject; after prod_pipeline_cutover only prod_pipeline_deploy_role_arn (sts:AssumeRole), before it nobody (T-0074, T-0078). Kept under its old name so the deploy roles that trust it by ARN need no change."
   type        = string
   default     = "zuz-github-ci-prod"
 }
@@ -147,9 +147,16 @@ variable "state_object_keys" {
 }
 
 variable "prod_state_object_keys" {
-  description = "Terraform state object keys the prod role may read and write."
+  description = "Terraform state object keys the prod role may read and write: prod's root alone."
   type        = list(string)
   default     = ["envs/prod.tfstate"]
+
+  # Never envs/prod-pipeline.tfstate (T-0081): the deploy build works through this role, and must not rewrite the pipeline that
+  # approves it. Each key is also used as `<key>*`, so only the one exact key is accepted.
+  validation {
+    condition     = var.prod_state_object_keys == tolist(["envs/prod.tfstate"])
+    error_message = "prod_state_object_keys is exactly [\"envs/prod.tfstate\"]: the prod role reaches prod's state and nothing else, never the pipeline's own (T-0078)."
+  }
 }
 
 variable "hosted_zone_arns" {
@@ -276,5 +283,51 @@ variable "release_record_parameter_arn" {
   validation {
     condition     = can(regex("^arn:[a-z-]+:ssm:[a-z0-9-]+:[0-9]{12}:parameter/zuz/release/images/\\*$", var.release_record_parameter_arn))
     error_message = "release_record_parameter_arn must be arn:<partition>:ssm:<region>:<12-digit account>:parameter/zuz/release/images/* exactly (T-0087)."
+  }
+}
+
+# ---- the prod pipeline (T-0078) --------------------------------------------------------------------------------------
+# Both roles are T-0084's, in prod's account, named zuz-prod-pipeline-* (the prefix T-0085's guard protects). envs/shared composes them
+# from prod's account id; the module refuses either in the shared account (a precondition on the prod role) or outside prod's account.
+
+variable "handoff_role_name" {
+  description = "The handoff role: assumable only by release.yml on main (subject fixed in the module); may only assume prod_pipeline_starter_role_arn. Must differ from every other role name and start with zuz-."
+  type        = string
+  default     = "zuz-github-prod-handoff"
+}
+
+variable "prod_pipeline_cutover" {
+  description = <<-EOT
+    Transitional (T-0078). false: the prod CI role keeps T-0074's closed trust (nobody may assume it); the handoff role exists, so
+    envs/prod-pipeline's starter role, which trusts it by ARN, can be created. true: the prod CI role trusts the prod pipeline's deploy
+    build role alone. IAM refuses a trust naming a role that does not exist, so set true only once envs/prod-pipeline (with T-1302's
+    deploy body) is applied; false is the back-out.
+  EOT
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "prod_pipeline_deploy_role_arn" {
+  description = "The prod pipeline's deploy build role (T-0084, default zuz-prod-pipeline-deploy): the only principal the prod CI role trusts."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/zuz-prod-pipeline-[A-Za-z0-9-]+$", var.prod_pipeline_deploy_role_arn)) && split(":", var.prod_pipeline_deploy_role_arn)[4] == split(":", var.prod_deploy_role_arn)[4]
+    error_message = "prod_pipeline_deploy_role_arn must be one exact zuz-prod-pipeline-* role ARN (no wildcard) in prod's account, the account of prod_deploy_role_arn (T-0078)."
+  }
+}
+
+variable "prod_pipeline_starter_role_arn" {
+  description = "The prod pipeline's starter role (T-0084, default zuz-prod-pipeline-start): the only role the handoff role may assume."
+  type        = string
+
+  validation {
+    condition = (
+      can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/zuz-prod-pipeline-[A-Za-z0-9-]+$", var.prod_pipeline_starter_role_arn)) &&
+      split(":", var.prod_pipeline_starter_role_arn)[4] == split(":", var.prod_deploy_role_arn)[4] &&
+      var.prod_pipeline_starter_role_arn != var.prod_pipeline_deploy_role_arn
+    )
+    error_message = "prod_pipeline_starter_role_arn must be one exact zuz-prod-pipeline-* role ARN in prod's account, and not the deploy build role (T-0078)."
   }
 }
