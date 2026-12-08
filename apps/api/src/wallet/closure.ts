@@ -55,11 +55,13 @@ export interface PerDiemBlock {
  * (`ops.transfer`, `ops.case`) only, so a bank outage cannot hide it. A SQL client in (T-1335 passes its transaction), a boolean out; no
  * enrolment, no query. Two-party ledger sends are never per-diem legs: a move's first leg has no `to_party_id`, a credit has no `from_party_id`.
  *  - A MOVE (a first leg whose note `parseMoveNote` reads, naming one of the enrolments as sender or recipient) ends only when its `in` leg or
- *    its `undo` leg settled, or its `out` leg failed (a recorded bank rejection, or T-1336's refusal: the sender's money never left). Siblings
- *    match as T-1321 matches them: the same note and the sides of the leg; a foreign row under a sibling key is not a leg. Everything else is
- *    unresolved (held, cancelled, reversed and a missing sibling included); a resolved case does not end it.
+ *    its `undo` leg settled with the `out` leg settled, or its `out` leg failed (a recorded bank rejection, or T-1336's refusal: the sender's
+ *    money never left), and no leg of it reads `reversed` (a staff reversal after the move settled reopens it). Siblings match as T-1321
+ *    matches them: the same note and the sides of the leg; a foreign row under a sibling key is not a leg. Everything else is unresolved
+ *    (held, cancelled, reversed and a missing sibling included); a resolved case does not end it.
  *  - A CREDIT (kind `allowance`, to the member, a `PER_DIEM_NOTE` note naming one of the enrolments) ends only when `settled` or `failed`.
  *  - An open or investigating case on a move (stuck, resume-blocked) or on a credit (stuck, rail conflict) blocks even when the leg reads ended.
+ *    The rail arm reads every `allowance` to the member, whatever its note: `railConflict` opens its case on the ledger-made row under the key.
  */
 export async function unresolvedPerDiemMoney(db: Pick<SqlClient, 'query'>, partyId: string, enrolmentIds: readonly string[]): Promise<boolean> {
   if (enrolmentIds.length === 0) return false;
