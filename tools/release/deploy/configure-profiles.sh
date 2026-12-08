@@ -11,7 +11,12 @@
 # role's container credentials (credential_source = EcsContainer), and chains `deploy` and `staging` from it with source_profile = ci, so the
 # CLI refreshes every session by itself over a long build. Terraform's backend and aws providers read the same profile through
 # AWS_PROFILE=ci in the build (the coder of T-1302 confirms; otherwise deploy.sh re-assumes between its phases in that mode).
-# Env: ENVIRONMENT (staging|prod), STAGING_ACCOUNT, PROD_ACCOUNT (prod only), AWS_REGION, GITHUB_RUN_ID, WITH_RECORD_PROFILE (1 or unset,
+# T-1309: two regions. Every profile that reaches an environment's own records (`deploy`, `staging`, `record`) is written with the WORKLOAD
+# region (AWS_WORKLOAD_REGION: where staging's services and /zuz/staging/* live); the `ci` profile (--codebuild only), which Terraform's
+# state backend and the club-shared reads ride on, gets club-shared's region (AWS_SHARED_REGION). There is no club-shared profile outside
+# --codebuild: the GitHub jobs call club-shared with the ambient credentials and an explicit --region.
+# Env: ENVIRONMENT (staging|prod), STAGING_ACCOUNT, PROD_ACCOUNT (prod only), AWS_WORKLOAD_REGION (required; outside --codebuild it has no
+# fallback), AWS_SHARED_REGION (--codebuild only; both default to AWS_REGION there, for a pipeline that names one region), GITHUB_RUN_ID, WITH_RECORD_PROFILE (1 or unset,
 # staging only), PROD_CI_ROLE_ARN (--codebuild only). In --codebuild mode STAGING_ACCOUNT_ID and PROD_ACCOUNT_ID name the accounts when the
 # other names are unset, and CODEBUILD_BUILD_NUMBER stands in for GITHUB_RUN_ID. AWS_CONFIG_FILE overrides the target.
 set -euo pipefail
@@ -28,6 +33,8 @@ if [ -n "$codebuild" ]; then
   STAGING_ACCOUNT="${STAGING_ACCOUNT:-${STAGING_ACCOUNT_ID:-}}"
   PROD_ACCOUNT="${PROD_ACCOUNT:-${PROD_ACCOUNT_ID:-}}"
   GITHUB_RUN_ID="${GITHUB_RUN_ID:-${CODEBUILD_BUILD_NUMBER:-0}}"
+  AWS_WORKLOAD_REGION="${AWS_WORKLOAD_REGION:-${AWS_REGION:-}}"
+  AWS_SHARED_REGION="${AWS_SHARED_REGION:-${AWS_REGION:-}}"
   ci_role="${PROD_CI_ROLE_ARN:-}"
   if ! [[ "$ci_role" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]; then
     echo "::error::PROD_CI_ROLE_ARN must be an IAM role ARN."
@@ -36,6 +43,24 @@ if [ -n "$codebuild" ]; then
   source_line="source_profile = ci"
 else
   source_line="credential_source = Environment"
+fi
+region_ok='^[a-z]{2}(-[a-z]+)+-[0-9]+$'
+workload_region="${AWS_WORKLOAD_REGION:-}"
+if [ -z "$workload_region" ]; then
+  echo "::error::Set AWS_WORKLOAD_REGION (staging's region; the repository variable of that name)."
+  exit 1
+fi
+if ! [[ "$workload_region" =~ $region_ok ]]; then
+  echo "::error::AWS_WORKLOAD_REGION is not an AWS region name."
+  exit 1
+fi
+shared_region=""
+if [ -n "$codebuild" ]; then
+  shared_region="${AWS_SHARED_REGION:-}"
+  if ! [[ "$shared_region" =~ $region_ok ]]; then
+    echo "::error::AWS_SHARED_REGION (club-shared's region) is not an AWS region name."
+    exit 1
+  fi
 fi
 with_record="${WITH_RECORD_PROFILE:-}"
 case "$with_record" in
@@ -73,26 +98,26 @@ mkdir -p "$(dirname "$config")"
     echo "role_arn = ${ci_role}"
     echo "credential_source = EcsContainer"
     echo "role_session_name = deploy-ci-${GITHUB_RUN_ID}"
-    echo "region = ${AWS_REGION}"
+    echo "region = ${shared_region}"
     echo
   fi
   echo "[profile deploy]"
   echo "role_arn = arn:aws:iam::${account}:role/zuz-deploy"
   echo "$source_line"
   echo "role_session_name = deploy-${ENVIRONMENT}-${GITHUB_RUN_ID}"
-  echo "region = ${AWS_REGION}"
+  echo "region = ${workload_region}"
   echo
   echo "[profile staging]"
   echo "role_arn = arn:aws:iam::${STAGING_ACCOUNT}:role/zuz-deploy"
   echo "$source_line"
   echo "role_session_name = deploy-read-staging-${GITHUB_RUN_ID}"
-  echo "region = ${AWS_REGION}"
+  echo "region = ${workload_region}"
   if [ "$with_record" = "1" ]; then
     echo
     echo "[profile record]"
     echo "role_arn = arn:aws:iam::${STAGING_ACCOUNT}:role/zuz-deploy-record"
     echo "$source_line"
     echo "role_session_name = deploy-record-staging-${GITHUB_RUN_ID}"
-    echo "region = ${AWS_REGION}"
+    echo "region = ${workload_region}"
   fi
 } > "$config"

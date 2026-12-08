@@ -15,7 +15,9 @@
 # plan prints the previously deployed tag: rolling back is this same workflow with that tag (migrations are expand-only, so the old image
 # runs on the newer schema). Each deploy marks itself in progress in SSM from its start and clears the mark when it succeeds. The logic of
 # the steps that matter lives in tools/release/deploy/*.sh, which tools/release/deploy-workflow.test.mjs runs against a stub `aws`. The
-# reasoning for each choice is in docs/setup/deploy.md.
+# reasoning for each choice is in docs/setup/deploy.md. T-1309: the release record and ECR are in club-shared's region (AWS_REGION);
+# staging's calls (ECS, its deploy record) are in AWS_WORKLOAD_REGION, and before anything rolls `verify` waits for every digest in the
+# replica there (T-1319).
 name: deploy
 on:
   # Called by release.yml (T-0079) with the release tag. The OIDC subject a called job carries names this file (job_workflow_ref) and the
@@ -50,7 +52,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # T-1309: two regions. AWS_REGION is club-shared's (ECR, the release record, the state backend); AWS_WORKLOAD_REGION is staging's (its
+  # services, its deploy record, the replica of the release repositories). Neither is written in this file.
   AWS_REGION: ${{ vars.AWS_REGION }}
+  AWS_WORKLOAD_REGION: ${{ vars.AWS_WORKLOAD_REGION }}
   TERRAFORM_VERSION: "1.9.8"
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "0"
@@ -88,6 +93,14 @@ jobs:
             echo "::error::Set the repository variables AWS_CI_ROLE_ARN, AWS_SHARED_ACCOUNT_ID, AWS_STAGING_ACCOUNT_ID and AWS_REGION first; see docs/setup/release.md."
             exit 1
           fi
+          if [ -z "$AWS_WORKLOAD_REGION" ]; then
+            echo "::error::Set the repository variable AWS_WORKLOAD_REGION (staging's region, envs/staging's region) first; see docs/setup/release.md."
+            exit 1
+          fi
+          if ! [[ "$AWS_WORKLOAD_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+            echo "::error::AWS_WORKLOAD_REGION is not an AWS region name."
+            exit 1
+          fi
 
       # The non-prod role: this job has no environment, so its subject is the branch. It only reads ECR; nothing here touches a prod role.
       - name: Assume the CI role (OIDC)
@@ -113,7 +126,7 @@ jobs:
           name="/zuz/release/images/${TAG}"
           err="$(mktemp)"
           rc=0
-          record="$(aws ssm get-parameter --name "$name" --query Parameter.Value --output text 2>"$err")" || rc=$?
+          record="$(aws ssm get-parameter --name "$name" --query Parameter.Value --output text --region "$AWS_REGION" 2>"$err")" || rc=$?
           if [ "$rc" -eq 0 ]; then
             if ! digests="$(jq -ce --arg tag "$TAG" --argjson apps "$apps" "if (type == \"object\") and (.tag == \$tag) and (.images | ${valid}) then .images else error(\"bad\") end" <<<"$record" 2>/dev/null)"; then
               echo "::error::The release record ${name} is not a record of ${TAG} with exactly the digests of admin, api, console, migrate and worker (sha256:<64 hex>). Refusing to deploy."
@@ -131,7 +144,7 @@ jobs:
           missing=0
           for app in $(jq -r '.[]' <<<"$apps"); do
             digest="$(jq -r --arg app "$app" '.[$app]' <<<"$digests")"
-            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageDigest=${digest}" --query 'imageDetails[0].imageDigest' --output text 2>&1)" && [ "$out" = "$digest" ]; then
+            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageDigest=${digest}" --region "$AWS_REGION" --query 'imageDetails[0].imageDigest' --output text 2>&1)" && [ "$out" = "$digest" ]; then
               echo "zuz/${app}@${digest} is in ECR."
             elif grep -q ImageNotFoundException <<<"$out"; then
               echo "::error::zuz/${app}@${digest} (recorded in ${name} for ${TAG}) is not in ECR."
@@ -150,6 +163,49 @@ jobs:
             echo "Deploying ${TAG} by digest (from ${name}):"
             jq -r 'to_entries[] | "- zuz/\(.key)@\(.value)"' <<<"$digests"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # T-1309 (T-1319): staging pulls the release images from the replica of club-shared's repositories in AWS_WORKLOAD_REGION, and
+      # replication is asynchronous. Before anything rolls, wait (bounded) until every digest of the record is there; a digest still
+      # missing at the bound fails the job and names it, so no service starts a pull that cannot succeed. The registry is club-shared's
+      # (REGISTRY_ID, the same account in the other region). The bound is attempts x interval seconds (40 x 15 = ten minutes).
+      - name: Wait for every digest to reach the replica
+        env:
+          DIGESTS: ${{ steps.record.outputs.digests }}
+        run: |
+          set -euo pipefail
+          attempts="${REPLICA_WAIT_ATTEMPTS:-40}"
+          interval="${REPLICA_WAIT_INTERVAL:-15}"
+          pending="$(jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$DIGESTS")"
+          n=0
+          while :; do
+            n=$((n + 1))
+            still=""
+            while read -r app digest; do
+              [ -n "$app" ] || continue
+              if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageDigest=${digest}" --region "$AWS_WORKLOAD_REGION" --query 'imageDetails[0].imageDigest' --output text 2>&1)" && [ "$out" = "$digest" ]; then
+                echo "zuz/${app}@${digest} is in the replica."
+              elif grep -q ImageNotFoundException <<<"$out"; then
+                still+="${app} ${digest}"$'\n'
+              else
+                echo "$out"
+                exit 1
+              fi
+            done <<<"$pending"
+            pending="$still"
+            if [ -z "$pending" ]; then
+              break
+            fi
+            if [ "$n" -ge "$attempts" ]; then
+              while read -r app digest; do
+                [ -n "$app" ] || continue
+                echo "::error::zuz/${app}@${digest} did not reach the replica in ${AWS_WORKLOAD_REGION} after ${n} checks. Replication may be late or off (docs/setup/release.md, \"Replica\"); nothing was rolled."
+              done <<<"$pending"
+              exit 1
+            fi
+            echo "Waiting for the replica: $(grep -c . <<<"$pending") digest(s) not there yet (check ${n} of ${attempts})."
+            sleep "$interval"
+          done
+          echo "Every digest of ${TAG} is in the replica in ${AWS_WORKLOAD_REGION}." >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
     name: deploy to staging
@@ -203,6 +259,14 @@ jobs:
             echo "::error::Set the repository variables AWS_CI_ROLE_ARN, AWS_SHARED_ACCOUNT_ID, AWS_STAGING_ACCOUNT_ID and AWS_REGION; see docs/setup/release.md."
             exit 1
           fi
+          if [ -z "$AWS_WORKLOAD_REGION" ]; then
+            echo "::error::Set the repository variable AWS_WORKLOAD_REGION (staging's region, envs/staging's region); see docs/setup/release.md."
+            exit 1
+          fi
+          if ! [[ "$AWS_WORKLOAD_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+            echo "::error::AWS_WORKLOAD_REGION is not an AWS region name."
+            exit 1
+          fi
           # T-0090: setting this variable is the last step of the cut-over roll-out (docs/setup/release.md); until then every staging
           # deploy stops here, before any AWS call.
           if [ -z "$STAGING_DEPLOY_ROLE" ] || [ "$STAGING_DEPLOY_ROLE" = "$CI_ROLE" ]; then
@@ -248,7 +312,7 @@ jobs:
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-staging-${{ github.run_id }}
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: ${{ env.AWS_WORKLOAD_REGION }}
 
       # The AWS CLI steps work as the environment's deploy role (and `staging` is the same role for the profile that reads staging's record):
       # one profile each, chained from the CI role's credentials in the environment. Every CLI call below names its profile, because an
@@ -316,7 +380,7 @@ jobs:
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-${{ env.ENVIRONMENT }}-${{ github.run_id }}-b
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: ${{ env.AWS_WORKLOAD_REGION }}
 
       - name: Run the migrate task and wait for exit 0
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" migrate-run
@@ -326,7 +390,7 @@ jobs:
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-${{ env.ENVIRONMENT }}-${{ github.run_id }}-c
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: ${{ env.AWS_WORKLOAD_REGION }}
 
       - name: Plan the whole root
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" plan
@@ -340,7 +404,7 @@ jobs:
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-${{ env.ENVIRONMENT }}-${{ github.run_id }}-d
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: ${{ env.AWS_WORKLOAD_REGION }}
 
       - name: Wait for every ECS service to be stable on the release's digests
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" services
