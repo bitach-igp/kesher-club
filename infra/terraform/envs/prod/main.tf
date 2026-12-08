@@ -437,7 +437,7 @@ module "migrate" {
   vpc_id                = module.network.vpc_id
   subnet_ids            = module.network.private_subnet_ids
   vpc_cidr              = module.network.vpc_cidr
-  image                 = "${var.ecr_registry}/zuz/migrate:${var.image_tag}"
+  image                 = "${var.ecr_registry}/zuz/migrate@${var.image_digests["migrate"]}"
   rds_security_group_id = module.rds.security_group_id
   rds_address           = module.rds.address
   rds_port              = module.rds.port
@@ -570,7 +570,7 @@ module "api" {
   cluster_name               = aws_ecs_cluster.this.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  image                      = "${var.ecr_registry}/zuz/api:${var.image_tag}"
+  image                      = "${var.ecr_registry}/zuz/api@${var.image_digests["api"]}"
   cpu                        = 1024
   memory                     = 2048
   desired_count              = 2
@@ -645,6 +645,8 @@ resource "aws_lb_listener_rule" "webhooks" {
   }
 }
 
+# The jit service runs the api image with the jit entrypoint, so its image is zuz/api by the api digest (T-0088: image_digests is keyed
+# by repository, never by service).
 module "jit" {
   source        = "../../modules/ecs-service"
   for_each      = local.markets
@@ -653,7 +655,7 @@ module "jit" {
   cluster_name  = aws_ecs_cluster.this.name
   vpc_id        = module.network.vpc_id
   subnet_ids    = module.network.private_subnet_ids
-  image         = "${var.ecr_registry}/zuz/api:${var.image_tag}"
+  image         = "${var.ecr_registry}/zuz/api@${var.image_digests["api"]}"
   cpu           = 1024
   memory        = 2048
   desired_count = 2
@@ -682,7 +684,7 @@ module "worker" {
   cluster_name               = aws_ecs_cluster.this.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  image                      = "${var.ecr_registry}/zuz/worker:${var.image_tag}"
+  image                      = "${var.ecr_registry}/zuz/worker@${var.image_digests["worker"]}"
   cpu                        = 512
   memory                     = 1024
   desired_count              = 2
@@ -703,7 +705,7 @@ module "admin" {
   cluster_name  = aws_ecs_cluster.this.name
   vpc_id        = module.network.vpc_id
   subnet_ids    = module.network.private_subnet_ids
-  image         = "${var.ecr_registry}/zuz/admin:${var.image_tag}"
+  image         = "${var.ecr_registry}/zuz/admin@${var.image_digests["admin"]}"
   cpu           = 512
   memory        = 1024
   desired_count = 1
@@ -751,7 +753,7 @@ module "console" {
   cluster_name  = aws_ecs_cluster.this.name
   vpc_id        = module.network.vpc_id
   subnet_ids    = module.network.private_subnet_ids
-  image         = "${var.ecr_registry}/zuz/console:${var.image_tag}"
+  image         = "${var.ecr_registry}/zuz/console@${var.image_digests["console"]}"
   cpu           = 512
   memory        = 1024
   desired_count = 2

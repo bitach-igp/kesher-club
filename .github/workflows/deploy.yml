@@ -1,11 +1,13 @@
 # Deploy (T-0050): rolls one release tag (built by release.yml, `sha-<12 characters>`) onto staging or prod. Run by hand from the
-# Actions tab, from main. In order: (1) verify the five images exist in club-shared's ECR; (2) the job runs on the GitHub
+# Actions tab, from main. In order: (1) read the tag's release record (/zuz/release/images/<tag>, T-0087) and verify each of its five
+# digests exists in club-shared's ECR: every image is deployed by that digest, never by the tag (T-0088); the tag still names the
+# release (IMAGE_TAG, the smoke, the deploy records); (2) the job runs on the GitHub
 # environment `staging` or `prod` (prod has required reviewers and a wait timer, set in GitHub: docs/setup/deploy.md); (3) assume
 # the environment's CI role through OIDC, then work as the environment's deploy role (no static keys). T-0070: prod's CI role
 # (AWS_CI_ROLE_PROD_ARN) trusts only the OIDC subject `environment:prod`, so AWS issues it only to a job that passed the GitHub
 # approval; the verify job (no environment) and every other workflow hold the non-prod role, which has no path to a prod role; (4) apply ONLY the migrate task definition
-# for the new tag, run the migrate task and wait for exit 0, BEFORE any service rolls; (5) plan the whole root, show the plan in the
-# job summary and apply that saved plan, which rolls the services; (6) wait for every ECS service to be stable and running the tag;
+# for the new release (by digest), run the migrate task and wait for exit 0, BEFORE any service rolls; (5) plan the whole root, show the plan in the
+# job summary and apply that saved plan, which rolls the services; (6) wait for every ECS service to be stable and running the record's digests;
 # (7) run the smoke suite; (8) record the tag in SSM. A failure after the plan prints the previously deployed tag: rolling back is
 # this same workflow with that tag (migrations are expand-only, so the old image runs on the newer schema). Prod takes a tag only
 # when staging has run it for an hour, checked once the reviewers approved and before anything changes (it reads prod's own record,
@@ -50,6 +52,8 @@ jobs:
     name: verify the images
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      digests: ${{ steps.record.outputs.digests }}
     env:
       ENVIRONMENT: ${{ inputs.environment }}
       TAG: ${{ inputs.image_tag }}
@@ -95,16 +99,44 @@ jobs:
           role-session-name: deploy-verify-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # All five images or none: the migrate task runs zuz/migrate:<tag> and the services run the other four.
-      - name: Every image exists in ECR for the tag
+      # T-0088: every image is deployed by the digest the release record holds for the tag, never by the tag. The record is
+      # /zuz/release/images/<tag> in club-shared, written once by release.yml's record job as the release role (T-0087); this job's
+      # non-prod CI role may only read it. The record must be of this tag, with exactly the five repositories, each sha256:<64 hex>,
+      # and each digest must exist in zuz/<app>. Its compact images JSON is the job output `digests`, which the deploy job checks again
+      # and hands to Terraform (image_digests) and to run-migrate.sh and check-services.sh (DIGESTS).
+      # No record, no deploy: a missing record (the release has not finished, or failed a gate before its record job) and an
+      # unreadable one (AccessDenied) fail here, as does any other error. There is no fallback to the tag.
+      - name: Read the release record and check every digest is in ECR
+        id: record
         run: |
           set -euo pipefail
+          apps='["admin","api","console","migrate","worker"]'
+          valid='(type == "object") and (keys == $apps) and all(.[]; type == "string" and length == 71 and test("^sha256:[0-9a-f]{64}$"))'
+          name="/zuz/release/images/${TAG}"
+          err="$(mktemp)"
+          rc=0
+          record="$(aws ssm get-parameter --name "$name" --query Parameter.Value --output text 2>"$err")" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            if ! digests="$(jq -ce --arg tag "$TAG" --argjson apps "$apps" "if (type == \"object\") and (.tag == \$tag) and (.images | ${valid}) then .images else error(\"bad\") end" <<<"$record" 2>/dev/null)"; then
+              echo "::error::The release record ${name} is not a record of ${TAG} with exactly the digests of admin, api, console, migrate and worker (sha256:<64 hex>). Refusing to deploy."
+              exit 1
+            fi
+          elif grep -q ParameterNotFound "$err"; then
+            echo "::error::There is no release record ${name} for ${TAG}. Run release.yml for that commit first (its record job writes it once every image passed its gates); a tag is never deployed without one."
+            exit 1
+          else
+            cat "$err"
+            echo "::error::Could not read the release record ${name} for ${TAG}; check zuz-github-ci's ReleaseRecordRead grant (apply envs/shared, docs/setup/release.md). A tag is never deployed without its record."
+            exit 1
+          fi
+          # Each digest must exist in its repository: the image the record names is the image the deploy runs.
           missing=0
-          for app in api worker admin console migrate; do
-            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageTag=${TAG}" --query 'imageDetails[0].imageDigest' --output text 2>&1)"; then
-              echo "zuz/${app}:${TAG} is in ECR (${out})"
+          for app in $(jq -r '.[]' <<<"$apps"); do
+            digest="$(jq -r --arg app "$app" '.[$app]' <<<"$digests")"
+            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageDigest=${digest}" --query 'imageDetails[0].imageDigest' --output text 2>&1)" && [ "$out" = "$digest" ]; then
+              echo "zuz/${app}@${digest} is in ECR."
             elif grep -q ImageNotFoundException <<<"$out"; then
-              echo "::error::zuz/${app}:${TAG} is not in ECR. Run release.yml for that commit first."
+              echo "::error::zuz/${app}@${digest} (recorded in ${name} for ${TAG}) is not in ECR."
               missing=$((missing + 1))
             else
               echo "$out"
@@ -114,7 +146,12 @@ jobs:
           if [ "$missing" -gt 0 ]; then
             exit 1
           fi
-          echo "All five images exist for ${TAG}." >> "$GITHUB_STEP_SUMMARY"
+          digests="$(jq -cS . <<<"$digests")"
+          echo "digests=${digests}" >> "$GITHUB_OUTPUT"
+          {
+            echo "Deploying ${TAG} by digest (from ${name}):"
+            jq -r 'to_entries[] | "- zuz/\(.key)@\(.value)"' <<<"$digests"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
     name: deploy to ${{ inputs.environment }}
@@ -127,6 +164,8 @@ jobs:
       ENVIRONMENT: ${{ inputs.environment }}
       TAG: ${{ inputs.image_tag }}
       TF_VAR_pager_endpoint: ${{ secrets.PAGER_ENDPOINT }}
+      # T-0088: the release record's digests from verify, keyed by repository; checked again below before any AWS call.
+      DIGESTS: ${{ needs.verify.outputs.digests }}
       STAGING_ACCOUNT: ${{ vars.AWS_STAGING_ACCOUNT_ID }}
       PROD_ACCOUNT: ${{ vars.AWS_PROD_ACCOUNT_ID }}
       # T-0070: prod's CI role trusts only the subject `environment:prod`; every other environment uses the non-prod role, which can
@@ -180,6 +219,17 @@ jobs:
             echo "::error::Set the secret PAGER_ENDPOINT on the GitHub environment ${ENVIRONMENT} to the pager integration's https:// URL (envs/${ENVIRONMENT} takes pager_endpoint, no default); see docs/setup/deploy.md."
             exit 1
           fi
+
+      # T-0088: no AWS call yet. Terraform takes the images ONLY from this file (image_digests); the tag still names the release
+      # (-var image_tag). It sorts after deploy.auto.tfvars, so a stray image_digests in TERRAFORM_VARS cannot win.
+      - name: Check the release digests and write them for Terraform
+        run: |
+          set -euo pipefail
+          if ! jq -e '(type == "object") and (keys == ["admin", "api", "console", "migrate", "worker"]) and all(.[]; type == "string" and length == 71 and test("^sha256:[0-9a-f]{64}$"))' <<<"$DIGESTS" >/dev/null 2>&1; then
+            echo "::error::The verify job handed over no valid release digests (exactly admin, api, console, migrate and worker, each sha256:<64 hex>)."
+            exit 1
+          fi
+          jq -c '{image_digests: .}' <<<"$DIGESTS" > digests.auto.tfvars.json
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -330,8 +380,9 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       # The circuit breaker rolls a failed task set back, and a rolled-back service is "stable" again, so stable is not enough:
-      # check-services.sh also requires one COMPLETED deployment per service whose task definition runs the tag.
-      - name: Wait for every ECS service to be stable on the tag
+      # check-services.sh also requires one COMPLETED deployment per service whose task definition runs the record's digests (DIGESTS,
+      # keyed by the repository in each image, T-0088).
+      - name: Wait for every ECS service to be stable on the release's digests
         run: |
           set -euo pipefail
           cluster="$(terraform output -raw cluster_name)"

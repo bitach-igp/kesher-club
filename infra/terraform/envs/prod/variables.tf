@@ -41,8 +41,26 @@ variable "ecr_registry" {
 }
 
 variable "image_tag" {
-  description = "Image tag deployed to every service (CI passes the commit SHA)."
+  description = "The release tag (sha-<12 hex>) being deployed. It names the release, not the image: IMAGE_TAG (the API reports it), the smoke check and the deploy records use it, and every image is chosen by image_digests (T-0088)."
   type        = string
+}
+
+# T-0088: every image runs by digest, read by deploy.yml from the release record /zuz/release/images/<image_tag> (T-0087, written once
+# by the release role), never by tag. Keyed by the image's REPOSITORY (zuz/<key>), not the service: the jit service runs the api image,
+# so there is never a "jit" key.
+variable "image_digests" {
+  description = "The release's image digests, keyed by repository: exactly api, worker, admin, console and migrate, each sha256:<64 lowercase hex> (the release record's images, T-0087/T-0088)."
+  type        = map(string)
+
+  validation {
+    condition     = toset(keys(var.image_digests)) == toset(["api", "worker", "admin", "console", "migrate"])
+    error_message = "image_digests must have exactly the keys api, worker, admin, console and migrate (repositories, not services: no jit key)."
+  }
+
+  validation {
+    condition     = alltrue([for d in values(var.image_digests) : can(regex("^sha256:[0-9a-f]{64}$", d))])
+    error_message = "every image_digests value must be sha256: and 64 lowercase hex characters, as the release record holds it."
+  }
 }
 
 variable "locked_backup_vault_arn" {
