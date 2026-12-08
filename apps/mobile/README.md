@@ -16,8 +16,7 @@ Expo app: member mode and funder mode. Screens M01-M34 and P01-P18 (Tab 2).
 - `src/i18n.ts` — en + he screen copy; `{placeholders}` are filled as text, never interpreted.
 - Seams the root layout (`app/_layout.tsx`, T-0033) binds: `navigation.ts` (expo-router), `passkeys.ts`
   (WebAuthn on web, seeded passkeys in a development build; expo-passkeys on native later), `linking.ts`
-  (Linking), `session.ts` (install id in localStorage on web; secure store on native later). Still to
-  bind with the native build: `device.ts` (expo-device, expo-location, clipboard) and `support.ts`
+  (Linking), `session.ts` (install id in localStorage on web). Still to bind with the native build: `device.ts` (expo-device, expo-location, clipboard) and `support.ts`
   (public contact numbers).
 
 ## Screens built
@@ -56,6 +55,23 @@ On Windows PowerShell, set `$env:EXPO_PUBLIC_API_URL` and `$env:EXPO_PUBLIC_APP_
   - Expo Router warns that each `*.model.ts` under `app/` lacks a default export, because it takes every
     file there for a route. Moving the view models out of `app/` silences it.
   - React Native Web logs "Invalid style property of direction" from a dependency.
+
+## Native session store (T-1250)
+
+On iOS and Android the token pair and the install id live in the platform secure store (`expo-secure-store`, pinned 58.0.3), through
+`src/secure-session.ts` behind the same `Session` and `InstallIdStore` seams the web build uses.
+
+- `src/native-bindings.native.ts` is the only file that imports a native module. Metro picks it on iOS and Android; Vitest and the web
+  bundle resolve `src/native-bindings.ts`, which answers `undefined`, so `createRootDeps` keeps the in-memory session over `localStorage`.
+  Import the seam without an extension (`../src/native-bindings`) or Metro cannot choose. Later native cards add their module to the same object.
+- The pair is one JSON value under `zuz.session`; the install id is `zuz.installId` and survives sign-out. Every write is
+  `WHEN_UNLOCKED_THIS_DEVICE_ONLY` (no iCloud keychain sync, no restore onto another phone). Nothing is passed to `console` or an error message.
+- Android: `app.json` adds the `expo-secure-store` plugin with `configureAndroidBackup: true`, whose backup rules keep the secure store out
+  of Auto Backup, and `faceIDPermission: false` so no `NSFaceIDUsageDescription` is declared (nothing uses biometrics).
+  `src/config.test.ts` fails if either option goes.
+- Known narrow race: `signOut` and the bad-pair delete at start are async, so one that lands after a quick synchronous `signIn` write
+  could remove the new pair. T-1251 should serialize the store operations.
+- A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone: restoring it is T-1251.
 
 ## Deep links (T-1256)
 
