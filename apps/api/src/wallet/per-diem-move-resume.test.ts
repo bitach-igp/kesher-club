@@ -609,8 +609,14 @@ describe('resumePerDiemMoves (T-1324)', () => {
     sim.reset();
     const realQuery = db.query.bind(db);
     const flaky = Object.create(db) as TestDatabase;
+    // a and b tie on created_at, so either may come first: fail whichever held insert runs FIRST, so a loop that stopped after a throw would leave the other without its case
+    const heldKeys = [resumeBlockedKey(a.wf, ''), resumeBlockedKey(b.wf, '')];
+    let failed: unknown;
     flaky.query = ((sql: string, params?: unknown[]) => {
-      if (/insert into ops\.case/.test(sql) && params?.[2] === resumeBlockedKey(a.wf, '')) return Promise.reject(new Error('db down'));
+      if (failed === undefined && /insert into ops\.case/.test(sql) && heldKeys.includes(params?.[2] as string)) {
+        failed = params?.[2];
+        return Promise.reject(new Error('db down'));
+      }
       return realQuery(sql, params);
     }) as TestDatabase['query'];
     const r = await resumePerDiemMoves({ ...a.deps, db: flaky }, at(6 * MIN), { limit: 2 });
@@ -618,7 +624,9 @@ describe('resumePerDiemMoves (T-1324)', () => {
     expect(r.fault).toBeInstanceOf(Error);
     expect((r.fault as Error).message).toBe('db down');
     expect(r.next).toBeDefined();
-    expect((await cases()).map((c) => [c.dedupe_key, c.status])).toEqual([[resumeBlockedKey(b.wf, ''), 'open']]);
+    expect(failed).toBeDefined();
+    const other = heldKeys.find((k) => k !== failed);
+    expect((await cases()).map((c) => [c.dedupe_key, c.status])).toEqual([[other, 'open']]);
   });
 
   it('writes no hold release time and no leg state of its own', async () => {
