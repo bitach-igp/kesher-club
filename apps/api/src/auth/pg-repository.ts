@@ -7,7 +7,7 @@
 // statement here, so two API instances cannot interleave inside it.
 import { sha256Url } from '../crypto/hash.ts';
 import type { PiiCipher } from '../crypto/pii.ts';
-import type { Database } from '../db.ts';
+import type { Database, SqlClient } from '../db.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';
 import type { Ceremony, CeremonyKind, Device, FederatedLinkInput, FederatedLinkProvider, FederatedLinkResult, IdentityRepository, OtpRecord, OtpSession, Restriction, SessionFamily, StepUpRecord, StoredPasskey, UserAccount, UserStatus } from './repository.ts';
 
@@ -313,6 +313,18 @@ export class PostgresIdentityRepository implements IdentityRepository {
     return (await this.db.query(`delete from identity.federated_token where party_id = $1 and provider = $2`, [partyId, provider])).rowCount > 0;
   }
 
+  // ---- one transaction (T-1238) ----
+
+  async withTransaction<T>(fn: (repo: IdentityRepository, sql: SqlClient | undefined) => Promise<T>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      // Derived from `this`, not a fresh instance, so a caller's overrides stay in place; only the client changes. A method that opens a
+      // transaction of its own (createSession, linkFederated) runs in a savepoint of this one instead.
+      const bound = Object.create(this) as this;
+      Object.defineProperty(bound, 'db', { value: nested(tx) });
+      return fn(bound, tx);
+    });
+  }
+
   // ---- rows to the contract's shapes ----
 
   private user(row: UserRow): UserAccount {
@@ -331,6 +343,24 @@ export class PostgresIdentityRepository implements IdentityRepository {
       ...(row.last_used_at ? { lastUsedAt: iso(row.last_used_at) } : {}),
     };
   }
+}
+
+/** A `Database` on an open transaction: its `transaction` is a savepoint, so an inner failure undoes only its own writes and is re-thrown. */
+function nested(tx: SqlClient): Database {
+  return {
+    query: (text, params) => tx.query(text, params),
+    async transaction<T>(fn: (inner: SqlClient) => Promise<T>): Promise<T> {
+      await tx.query('savepoint identity_nested');
+      try {
+        const out = await fn(tx);
+        await tx.query('release savepoint identity_nested');
+        return out;
+      } catch (e) {
+        await tx.query('rollback to savepoint identity_nested');
+        throw e;
+      }
+    },
+  };
 }
 
 function session(row: SessionRow): SessionFamily {

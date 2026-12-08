@@ -92,6 +92,35 @@ data "aws_iam_policy_document" "scp" {
       values   = var.allowed_regions
     }
   }
+
+  # T-0089 (T-0076 decision (c)): staging's deploy record, which the prod soak gate reads, may be written only by staging's
+  # zuz-deploy-record, whatever any other principal's IAM policies say (OrganizationAccountAccessRole and zuz-deploy included). The
+  # exemption names the staging member account's id, so a role of that name in another account is not exempt. An SCP does not bind
+  # service-linked roles (nor this management account). A stale deploy-in-progress marker is therefore cleared only by a successful
+  # staging deploy, or by the audited recovery in docs/setup/deploy.md (T-0090): relax this statement by reviewed pull request, delete
+  # the marker, revert.
+  # CUT-OVER: present only when var.staging_deploy_cutover is true (T-0090 flips it): before that deploy.yml still writes the record as
+  # staging's zuz-deploy, which this statement would refuse.
+  dynamic "statement" {
+    for_each = var.staging_deploy_cutover ? ["ProtectStagingDeployRecord"] : []
+    content {
+      sid    = statement.value
+      effect = "Deny"
+      actions = [
+        "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
+      ]
+      resources = [
+        "arn:${data.aws_partition.current.partition}:ssm:*:*:parameter/zuz/staging/deployed-*",
+        "arn:${data.aws_partition.current.partition}:ssm:*:*:parameter/zuz/staging/deploy-in-progress*",
+      ]
+      condition {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = [local.staging_record_role_arn]
+      }
+    }
+  }
 }
 
 resource "aws_organizations_policy" "guardrails" {
@@ -326,7 +355,9 @@ module "oidc" {
   # deploy.yml still runs its staging job as zuz-github-ci, so applying this root now breaks no staging deploy. T-0090 moves deploy.yml
   # to zuz-github-staging-deploy and sets this to true in the same pull request; until then a pull-request job can still reach
   # staging's state through zuz-github-ci, as before T-0076 (the record itself is guarded by T-0089's zuz-deploy-record).
-  staging_deploy_cutover = false
+  # T-0089: one switch for this root (var.staging_deploy_cutover also gates the SCP statement ProtectStagingDeployRecord), so the
+  # role cut-over and the record deny cannot be flipped apart. T-0090 sets the variable's default to true.
+  staging_deploy_cutover = var.staging_deploy_cutover
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------

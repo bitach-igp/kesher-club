@@ -88,3 +88,9 @@ variable "allowed_regions" {
   type        = list(string)
   default     = ["us-east-1", "us-west-2"]
 }
+
+variable "staging_deploy_cutover" {
+  description = "TRANSITIONAL (T-0076, T-0089). false: zuz-github-ci keeps deploy.yml on environment:staging and staging's state (module.oidc), and the SCP zuz-guardrails carries no ProtectStagingDeployRecord, because deploy.yml still writes the staging deploy record as staging's zuz-deploy. T-0090 sets the default to true in the pull request that moves deploy.yml to zuz-github-staging-deploy and the record writes to zuz-deploy-record, together with envs/staging's variable of the same name."
+  type        = bool
+  default     = false
+}
