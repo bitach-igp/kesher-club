@@ -46,6 +46,20 @@ mock_provider "aws" {
   }
 }
 
+# T-1317: envs/shared's aws.vault provider (zuz-locked's region), mocked so it never looks for real credentials.
+mock_provider "aws" {
+  alias = "vault"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111", arn = "arn:aws:sts::111111111111:assumed-role/admin/test" }
+  }
+}
+
 override_resource {
   target = aws_organizations_organization.this
   values = { id = "o-test000000", roots = [{ id = "r-test", arn = "arn:aws:organizations::111111111111:root/o-test000000/r-test", name = "Root", policy_types = [] }] }

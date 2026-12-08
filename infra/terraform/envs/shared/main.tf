@@ -13,6 +13,21 @@ provider "aws" {
   }
 }
 
+# T-1317: the locked backup vault and its key live in var.locked_vault_region (eu-central-1), not club-shared's region. Every other
+# resource of this root stays in var.region.
+provider "aws" {
+  alias               = "vault"
+  region              = var.locked_vault_region
+  allowed_account_ids = [var.shared_account_id]
+  default_tags {
+    tags = {
+      Project     = "zuz"
+      Environment = "shared"
+      ManagedBy   = "terraform"
+    }
+  }
+}
+
 data "aws_partition" "current" {}
 
 locals {
@@ -382,6 +397,10 @@ module "kms_backup" {
   name              = "zuz-shared-backup"
   description       = "Cross-account backup copies in the locked vault"
   cross_account_ids = local.member_ids
+
+  # T-1317: in the locked vault's region, so a copy made in that region can be encrypted with it. The key policy names the member
+  # accounts (the same set as the vault policy); the AWS docs do not say whether the source's backup role or its root is needed (T-1317 PR).
+  providers = { aws = aws.vault }
 }
 
 # ---- ECR ---------------------------------------------------------------------------------------
@@ -755,12 +774,32 @@ resource "aws_securityhub_standards_subscription" "fsbp" {
 
 # ---- Locked backup vault (DR destination) ------------------------------------------------------
 
+# T-1317: AWS Backup copies between accounts only when cross-account backup is on in the management account (this one); prod's
+# copy_action to the locked vault does nothing without it. The setting is organization-wide (UpdateGlobalSettings, once).
+resource "aws_backup_global_settings" "this" {
+  global_settings = {
+    isCrossAccountBackupEnabled = "true"
+  }
+}
+
+# T-1317: zuz-locked, its lock, policy and key are in var.locked_vault_region (aws.vault); prod's copy from eu-west-1 is one cross-Region,
+# cross-account action (RDS supports both in a single copy action). envs/shared was never applied, so nothing is moved in state: no
+# `moved` block is needed.
 resource "aws_backup_vault" "locked" {
+  provider    = aws.vault
   name        = "zuz-locked"
   kms_key_arn = module.kms_backup.key_arn
+
+  lifecycle {
+    precondition {
+      condition     = contains(var.allowed_regions, var.locked_vault_region)
+      error_message = "locked_vault_region must be one of allowed_regions."
+    }
+  }
 }
 
 resource "aws_backup_vault_lock_configuration" "locked" {
+  provider            = aws.vault
   backup_vault_name   = aws_backup_vault.locked.name
   changeable_for_days = 3
   min_retention_days  = 35
@@ -780,6 +819,7 @@ data "aws_iam_policy_document" "vault" {
 }
 
 resource "aws_backup_vault_policy" "locked" {
+  provider          = aws.vault
   backup_vault_name = aws_backup_vault.locked.name
   policy            = data.aws_iam_policy_document.vault.json
 }

@@ -113,6 +113,20 @@ mock_provider "aws" {
   }
 }
 
+# T-1317: envs/shared's aws.vault provider (zuz-locked's region), mocked so it never looks for real credentials.
+mock_provider "aws" {
+  alias = "vault"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111", arn = "arn:aws:sts::111111111111:assumed-role/admin/test" }
+  }
+}
+
 # T-1307: the roots' aws.edge provider (CloudFront, us-east-1), mocked so it never looks for real credentials.
 mock_provider "aws" {
   alias = "edge"
@@ -2123,6 +2137,7 @@ run "shared_first_apply_keeps_the_prod_trust_closed_and_names_no_pipeline_role" 
   variables {
     region                = "il-central-1"
     allowed_regions       = ["il-central-1"] # T-1306: region must be an allowed region
+    locked_vault_region   = "il-central-1"   # T-1317: must be allowed too
     shared_account_id     = "111111111111"
     dmarc_report_address  = "dmarc@zuz.test"
     root_domain           = "zuz.test"
@@ -2167,6 +2182,7 @@ run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
   variables {
     region               = "il-central-1"
     allowed_regions      = ["il-central-1"] # T-1306: region must be an allowed region
+    locked_vault_region  = "il-central-1"   # T-1317: must be allowed too
     shared_account_id    = "111111111111"
     dmarc_report_address = "dmarc@zuz.test"
     root_domain          = "zuz.test"
