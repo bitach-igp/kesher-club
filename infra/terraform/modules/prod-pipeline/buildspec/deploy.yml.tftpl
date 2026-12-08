@@ -4,7 +4,7 @@ version: 0.2
 # runs record.sh, which refuses unless the release record equals the digests Verify resolved. Both are embedded here, never read from the
 # revision, and run before any file of the revision is executed or sourced. Only then does the build install Terraform (a pinned zip,
 # checked against its SHA256 before it is unpacked), write Terraform's inputs and run the phases of tools/release/deploy/deploy.sh in
-# T-0079's order, with the guarded-set check between `init` and `mark`. No phase continues on failure. Everything but the failure summary
+# T-0079's order, with the guarded-set check (guard.sh, embedded like the gate) between `init` and `mark`. No phase continues on failure. Everything but the failure summary
 # is in the build phase, because CodeBuild runs post_build even after a failed build; the summary runs only after a failure.
 env:
   shell: bash
@@ -54,9 +54,11 @@ phases:
       - |
         (
         set -euo pipefail
-        terraform plan -no-color -lock-timeout=10m -var "image_tag=$TAG" -out=guard.tfplan > guard-plan.txt
-        terraform show -json guard.tfplan > guard-plan.json
-        bash "$CODEBUILD_SRC_DIR/tools/release/deploy/check-plan.sh" --refuse-guarded guard-plan.json
+        dir="$(mktemp -d /tmp/zuz-guard.XXXXXX)"
+        terraform plan -no-color -lock-timeout=10m -var "image_tag=$TAG" -out="$dir/guard.tfplan" > "$dir/guard-plan.txt"
+        terraform show -json "$dir/guard.tfplan" > "$dir/guard-plan.json"
+        set -- "$dir/guard-plan.json"
+        ${indent(8, guard_sh)}
         )
       - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" mark
       - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" migrate-plan

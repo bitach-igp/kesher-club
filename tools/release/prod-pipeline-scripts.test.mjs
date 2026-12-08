@@ -1013,3 +1013,66 @@ test('the deploy build pins the same Terraform as deploy.yml, and the module nam
     assert.ok(!code.includes('#{variables.'), `${f} reads a pipeline variable`);
   }
 });
+
+// ---- guard.sh (T-1302): prod's guarded set ---------------------------------------------------------------------------------------
+
+const GUARD = path.join(scriptDir, 'guard.sh');
+const guardedList = () => {
+  const text = fs.readFileSync(GUARD, 'utf8');
+  const block = /guarded=\(\n([^)]*)\)/.exec(text)?.[1] ?? '';
+  return block.split('\n').map((l) => l.trim()).filter(Boolean);
+};
+
+test('guard.sh: every guarded address exists in envs/prod, and the list holds the deploy role, its policies and T-0085\'s guard', () => {
+  const prod = fs.readFileSync(path.join(root, 'infra/terraform/envs/prod/main.tf'), 'utf8');
+  const listed = guardedList();
+  assert.deepEqual(
+    [...listed].sort(),
+    ['aws_iam_role.deploy', 'aws_iam_role_policy.deploy_iam', 'aws_iam_role_policy.deploy_pipeline_guard', 'aws_iam_role_policy_attachment.deploy_power_user'],
+  );
+  for (const addr of listed) {
+    const [type, name] = addr.split('.');
+    assert.match(prod, new RegExp(`^resource "${type}" "${name}" \\{`, 'm'), `${addr} is declared in envs/prod`);
+  }
+});
+
+function runGuard(changes, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-'));
+  try {
+    const planFile = path.join(dir, 'plan.json');
+    if (changes !== undefined) fs.writeFileSync(planFile, typeof changes === 'string' ? changes : JSON.stringify({ resource_changes: changes }));
+    return spawnSync('bash', [GUARD, extra.noArg ? '' : planFile], { encoding: 'utf8' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const rc = (type, name, actions, extra = {}) => ({ address: `${extra.module ? `${extra.module}.` : ''}${type}.${name}${extra.index ?? ''}`, type, name, mode: 'managed', change: { actions }, ...(extra.module ? { module_address: extra.module } : {}) });
+
+maybe('guard.sh: a plan that creates, updates, replaces or deletes a guarded resource is refused, naming envs/prod', () => {
+  for (const addr of guardedList()) {
+    const [type, name] = addr.split('.');
+    for (const actions of [['create'], ['update'], ['delete'], ['delete', 'create'], ['create', 'delete'], ['forget']]) {
+      const res = runGuard([rc(type, name, actions)]);
+      assert.equal(res.status, 1, `${addr} ${actions}`);
+      assert.match(res.stdout, /^DEPLOY REFUSED: /m);
+      assert.match(res.stdout, /envs\/prod/);
+      assert.doesNotMatch(res.stdout, /staging/);
+    }
+  }
+  assert.equal(runGuard([rc('aws_iam_role_policy', 'deploy_pipeline_guard', ['update'], { index: '[0]' })]).status, 1, 'at any index');
+});
+
+maybe('guard.sh: no-op, read, other resources and module resources pass; an unreadable or missing plan fails', () => {
+  assert.equal(runGuard([rc('aws_iam_role', 'deploy', ['no-op']), rc('aws_iam_role_policy', 'deploy_iam', ['read']), rc('aws_ecs_service', 'api', ['update']),
+    rc('aws_iam_role', 'deploy', ['update'], { module: 'module.x' })]).status, 0);
+  assert.equal(runGuard([]).status, 0);
+  assert.equal(runGuard('not json').status, 1);
+  assert.equal(runGuard(undefined).status, 1);
+  assert.equal(runGuard([], { noArg: true }).status, 1);
+});
+
+test('the deploy buildspec runs guard.sh (the module\'s), not the revision\'s check-plan.sh, for the guarded set', () => {
+  const spec = fs.readFileSync(path.join(root, 'infra/terraform/modules/prod-pipeline/buildspec/deploy.yml.tftpl'), 'utf8');
+  assert.ok(spec.includes('${indent(8, guard_sh)}'));
+  assert.ok(!spec.includes('--refuse-guarded'));
+});

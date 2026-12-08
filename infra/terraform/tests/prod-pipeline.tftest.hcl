@@ -181,53 +181,64 @@ run "deploy_buildspec_runs_the_gate_then_the_record_check_then_deploy_sh" {
     error_message = "the T-0096 refusal is gone, and the gate and record commands name no tools/ path of their own"
   }
 
-  # configure-profiles, then deploy.sh's phases in T-0079's order with the guarded-set check between init and mark (the index of the command
-  # that runs each, in the build phase).
+  # Relative order, by the position of each marker's first occurrence in the build commands: the Terraform check, then the removal of stray
+  # tfvars, the variables, the profiles, the prod-account check, check-account, and deploy.sh's phases in T-0079's order with the guarded-set
+  # check between init and mark.
   assert {
-    condition = jsonencode([for m in [
-      "configure-profiles.sh\" --codebuild", "deploy.sh\" previous", "deploy.sh\" init", "check-plan.sh\" --refuse-guarded", "deploy.sh\" mark",
-      "deploy.sh\" migrate-plan", "deploy.sh\" migrate-apply", "deploy.sh\" migrate-run", "deploy.sh\" plan", "deploy.sh\" apply",
-      "deploy.sh\" services", "deploy.sh\" smoke", "deploy.sh\" record",
-    ] : one([for i, c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : i if strcontains(c, m)])]) == jsonencode([8, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25])
-    error_message = "configure-profiles --codebuild, then previous, init, the guarded-set check, mark, migrate-plan, migrate-apply, migrate-run, plan, apply, services, smoke, record, each once, in that order"
+    condition = alltrue([for p in [
+      ["sha256sum -c -", "-maxdepth 1"], ["-maxdepth 1", "> deploy.auto.tfvars"], ["> deploy.auto.tfvars", "configure-profiles.sh\" --codebuild"],
+      ["configure-profiles.sh\" --codebuild", "export AWS_PROFILE=ci"], ["export AWS_PROFILE=ci", "sts get-caller-identity --profile deploy --query"],
+      ["sts get-caller-identity --profile deploy --query", "check-account.sh\" deploy.auto.tfvars"], ["check-account.sh\" deploy.auto.tfvars", "deploy.sh\" previous"],
+      ["deploy.sh\" previous", "deploy.sh\" init"], ["deploy.sh\" init", "terraform show -json"], ["terraform show -json", "deploy.sh\" mark"],
+      ["deploy.sh\" mark", "deploy.sh\" migrate-plan"], ["deploy.sh\" migrate-plan", "deploy.sh\" migrate-apply"], ["deploy.sh\" migrate-apply", "deploy.sh\" migrate-run"],
+      ["deploy.sh\" migrate-run", "deploy.sh\" plan"], ["deploy.sh\" plan", "deploy.sh\" apply"], ["deploy.sh\" apply", "deploy.sh\" services"],
+      ["deploy.sh\" services", "deploy.sh\" smoke"], ["deploy.sh\" smoke", "deploy.sh\" record"],
+    ] : length(split(p[0], join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]) < length(split(p[1], join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]) && strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), p[0]) && strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), p[1])])
+    error_message = "sha256 check, stray tfvars removed, variables written, profiles, sts check, check-account, previous, init, the guarded-set check, mark, migrate-plan, migrate-apply, migrate-run, plan, apply, services, smoke, record: in that order"
+  }
+
+  # The guarded-set check is guard.sh verbatim, run on a plan kept outside the revision's tree, never on a file the revision could have planted.
+  assert {
+    condition = (strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "set -- \"$dir/guard-plan.json\"\n${chomp(file("./modules/prod-pipeline/scripts/guard.sh"))}\n") &&
+    strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "dir=\"$(mktemp -d /tmp/zuz-guard.XXXXXX)\"") && !strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "check-plan.sh\" --refuse-guarded"))
+    error_message = "the guarded-set check runs the embedded guard.sh on a plan under mktemp; the revision's check-plan.sh does not decide it"
   }
 
   assert {
-    condition = (strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[3], "ENVIRONMENT=prod") &&
-      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[3], "TAG=\"$IMAGE_TAG\"") &&
-      startswith(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[2], "DIGESTS=\"$(jq -c .image_digests ") &&
-    strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[2], "envs/prod/digests.auto.tfvars.json"))
-    error_message = "ENVIRONMENT=prod, TAG from IMAGE_TAG, and DIGESTS from the digests file record.sh accepted"
+    condition = (anytrue([for c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : strcontains(c, "ENVIRONMENT=prod") && strcontains(c, "TAG=\"$IMAGE_TAG\"")]) &&
+      anytrue([for c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : startswith(c, "DIGESTS=\"$(jq -c .image_digests ") && strcontains(c, "envs/prod/digests.auto.tfvars.json")]) &&
+    length(split("DIGESTS=\"$(jq", join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]) < length(split("configure-profiles.sh", join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]))
+    error_message = "ENVIRONMENT=prod, TAG from IMAGE_TAG, and DIGESTS from the digests file record.sh accepted, set before the profiles"
   }
 
   # No file of the revision is named but the prod root and the deploy scripts (smoke runs through deploy.sh).
   assert {
-    condition = alltrue([for p in regexall("(?:tools|infra)/[A-Za-z0-9_./-]+", replace(replace(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands),
-      chomp(file("./modules/prod-pipeline/scripts/gate.sh")), ""), chomp(file("./modules/prod-pipeline/scripts/record.sh")), "")) :
-    contains(["infra/terraform/envs/prod", "infra/terraform/envs/prod/digests.auto.tfvars.json", "tools/release/deploy/configure-profiles.sh", "tools/release/deploy/deploy.sh", "tools/release/deploy/check-account.sh", "tools/release/deploy/check-plan.sh"], p)])
-    error_message = "the deploy buildspec names no file of the revision but envs/prod and tools/release/deploy's four scripts"
+    condition = alltrue([for p in regexall("(?:tools|infra)/[A-Za-z0-9_./-]+", replace(replace(replace(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands),
+      chomp(file("./modules/prod-pipeline/scripts/gate.sh")), ""), chomp(file("./modules/prod-pipeline/scripts/record.sh")), ""), chomp(file("./modules/prod-pipeline/scripts/guard.sh")), "")) :
+    contains(["infra/terraform/envs/prod", "infra/terraform/envs/prod/digests.auto.tfvars.json", "tools/release/deploy/configure-profiles.sh", "tools/release/deploy/deploy.sh", "tools/release/deploy/check-account.sh"], p)])
+    error_message = "the deploy buildspec names no file of the revision but envs/prod and tools/release/deploy's three scripts"
   }
 
-  # Terraform: a pinned download, its SHA256 checked (and the build failed on a mismatch, under set -e) before it is unpacked or any
-  # command that runs terraform.
+  # Terraform: a pinned download, its SHA256 checked (and the build failed on a mismatch, under set -e) before it is unpacked, and before any
+  # command that runs terraform (the first deploy.sh phase or terraform command comes after it, asserted above by the order).
   assert {
-    condition = (one([for i, c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : i if strcontains(c, "sha256sum -c -")]) == 4 &&
-      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4], "set -euo pipefail") &&
-      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4], "https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip") &&
-      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4], "186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8  $dir/terraform.zip") &&
-      length(split("sha256sum -c -", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) < length(split("unzip", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) &&
-      length(split("sha256sum -c -", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) > length(split("curl", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) &&
-    min([for i, c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : i if(i > 1 && (strcontains(c, "deploy.sh\" ") || strcontains(c, "terraform plan")))]...) > 4)
-    error_message = "the zip is downloaded from releases.hashicorp.com at the pinned version, checked with sha256sum -c under set -e, then unzipped; no terraform command runs before the check"
+    condition = anytrue([for c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : (
+      strcontains(c, "set -euo pipefail") &&
+      strcontains(c, "https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip") &&
+      strcontains(c, "186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8  $dir/terraform.zip") &&
+      length(split("curl", c)[0]) < length(split("sha256sum -c -", c)[0]) && length(split("sha256sum -c -", c)[0]) < length(split("unzip", c)[0]) &&
+      length(split("unzip", c)[0]) < length(split("install -m 0755", c)[0]))
+    ])
+    error_message = "the zip is downloaded from releases.hashicorp.com at the pinned version, checked with sha256sum -c under set -e, then unzipped and installed"
   }
 
   assert {
-    condition = (strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[7], "deploy.auto.tfvars") &&
-      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[7], "$TERRAFORM_VARS") &&
-      !strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "set -x") &&
-      !strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "echo \"$TERRAFORM_VARS") &&
-    strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[11], "check-account.sh\" deploy.auto.tfvars"))
-    error_message = "the root's variables are written from TERRAFORM_VARS without printing them, and check-account.sh runs before init"
+    condition = (length(split("sha256sum -c -", join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]) < length(split("terraform plan", join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]) &&
+      length(split("sha256sum -c -", join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]) < length(split("deploy.sh\" ", join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands))[0]) &&
+      anytrue([for c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : strcontains(c, "> deploy.auto.tfvars") && strcontains(c, "$TERRAFORM_VARS")]) &&
+      !strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "set -x") && !strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "echo \"$TERRAFORM_VARS") &&
+    strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "-name 'terraform.tfvars.json' \\) ! -name digests.auto.tfvars.json -delete"))
+    error_message = "the checksum is checked before any terraform command; TERRAFORM_VARS is written to deploy.auto.tfvars without printing; stray tfvars go, the digests file stays"
   }
 
   # Failure handling: nothing continues on failure; every command that changes anything is in the build phase; the only post_build
