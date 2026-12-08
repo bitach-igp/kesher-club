@@ -47,6 +47,7 @@ export default async function QualificationPage({ searchParams }: { searchParams
               </p>
               <p>Israel connection (member&apos;s words): {q.israelConnection ?? 'none'}</p>
               <form method="post" action={`/qualification/${encodeURIComponent(q.partyId)}`} className="inline">
+                <input type="hidden" name="revision" value={q.revision} />
                 <select name="status" required defaultValue="">
                   <option value="" disabled>
                     decision
