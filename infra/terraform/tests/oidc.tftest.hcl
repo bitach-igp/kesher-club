@@ -70,15 +70,10 @@ mock_provider "aws" {
   }
 }
 
-# envs/shared's member accounts get distinct ids (T-0086 runs), so a pull pattern can be shown to name staging's or prod's account.
+# envs/shared's staging account gets a fixed id and prod's is prod_account_id (T-1305), so a pull pattern can be shown to name staging's or prod's account.
 override_resource {
   target = aws_organizations_account.member["staging"]
   values = { id = "222222222222" }
-}
-
-override_resource {
-  target = aws_organizations_account.member["prod"]
-  values = { id = "333333333333" }
 }
 
 # envs/staging declares these aliases; the zuz-plan runs below exercise that root, so they are mocked too (unused by the module runs).
@@ -2100,8 +2095,8 @@ run "shared_member_accounts_for_the_ecr_wiring" {
     root_domain          = "zuz.test"
     member_accounts = {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
-      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
     }
+    prod_account_id = "333333333333"
   }
 
   plan_options {
@@ -2127,8 +2122,8 @@ run "shared_first_apply_keeps_the_prod_trust_closed_and_names_no_pipeline_role" 
     prod_pipeline_cutover = false
     member_accounts = {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
-      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
     }
+    prod_account_id = "333333333333"
   }
 
   assert {
@@ -2169,8 +2164,8 @@ run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
     root_domain          = "zuz.test"
     member_accounts = {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
-      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
     }
+    prod_account_id = "333333333333"
   }
 
   # The pushers module.ecr admits, composed from club-shared's id and the names module.oidc is given.

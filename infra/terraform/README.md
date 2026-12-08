@@ -47,10 +47,16 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
 3. `envs/shared`:
    ```
    cd envs/shared && terraform init -backend-config=backend.hcl
-   terraform apply -var shared_account_id=<id> -var github_repository=<owner/repo>
+   terraform apply -var shared_account_id=<id> -var prod_account_id=<existing prod id> -var github_repository=<owner/repo>
    ```
-   Creates the Organization, the staging and prod accounts (root e-mails in `member_accounts`),
-   the SCP, ECR, the hosted zone, the two CI roles, CloudTrail, Security Hub and the locked vault.
+   Creates the Organization, the staging account (root e-mail in `member_accounts`, which refuses a
+   `prod` key), the SCP, ECR, the hosted zone, the CI roles, CloudTrail, Security Hub and the locked vault.
+   Prod is never created here (T-1305): it is the existing account, passed as `prod_account_id` (never written into a `.tf`
+   file). The order: (1) this apply, with `prod_account_joined` and `prod_pipeline_cutover` at their defaults (false);
+   (2) invite prod from club-shared (`aws organizations invite-account-to-organization --target Id=<prod id>,Type=ACCOUNT`),
+   after T-1306 is applied; (3) once prod accepts, a one-time `terraform import` of `aws_organizations_account.prod[0]`, then a
+   plan that must show no `will be created` for it, then the apply, all with `-var prod_account_joined=true -var
+   prod_account_email=<real prod root e-mail>` (exact commands in `docs/setup/release.md`, step 3); (4) `envs/prod-access`.
    Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn`, `prod_handoff_role_arn` and the account ids into
    the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_PROD_HANDOFF_ROLE_ARN`, `AWS_SHARED_ACCOUNT_ID`,
    `AWS_STAGING_ACCOUNT_ID` (the full list is in `docs/setup/release.md`). `AWS_CI_ROLE_PROD_ARN` is retired (T-0078): delete it once
