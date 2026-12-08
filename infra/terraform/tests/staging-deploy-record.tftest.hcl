@@ -139,6 +139,20 @@ override_module {
 }
 
 # Staging gets a fixed id and prod's is prod_account_id (T-1305), distinct, so the SCP's exemption can be shown to name staging's and not prod's.
+# T-1317: envs/shared's aws.vault provider (zuz-locked's region), mocked so it never looks for real credentials.
+mock_provider "aws" {
+  alias = "vault"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111", arn = "arn:aws:sts::111111111111:assumed-role/admin/test" }
+  }
+}
+
 override_resource {
   target = aws_organizations_account.member["staging"]
   values = { id = "444444444444" }

@@ -75,7 +75,8 @@ output "hosted_zone_name_servers" {
 }
 
 output "locked_backup_vault_arn" {
-  value = aws_backup_vault.locked.arn
+  description = "ARN of zuz-locked, in var.locked_vault_region (eu-central-1 by default)."
+  value       = aws_backup_vault.locked.arn
 }
 
 output "organization_id" {

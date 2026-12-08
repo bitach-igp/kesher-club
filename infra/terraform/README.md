@@ -159,6 +159,9 @@ role directly. No access key exists anywhere.
 RDS PITR 35 days. AWS Backup takes a daily snapshot at 03:00 UTC, keeps it 35 days and copies it
 to `us-west-2` and to the vault-locked `zuz-locked` vault in club-shared (compliance lock,
 min 35 / max 400 days; `changeable_for_days = 3` cooling-off, after which the lock is immutable).
+`zuz-locked` and its key are in `locked_vault_region` (default `eu-central-1`, must be in `allowed_regions`; club-shared's other
+resources stay in `region`), so prod's copy from `eu-west-1` is one cross-Region, cross-account action. `envs/shared` turns on
+cross-account backup in the management account (`aws_backup_global_settings`); without it no cross-account copy runs.
 
 ## Markets
 
