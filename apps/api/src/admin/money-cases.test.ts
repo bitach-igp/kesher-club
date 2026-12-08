@@ -95,13 +95,19 @@ describe('T-1340: the per-diem and allowance cases in the ops queue', () => {
     ids['per_diem_move_stuck'] = await insertCase(MOVE_STUCK_CASE, 'per-diem-move:wf-stuck', { workflowId: 'wf-stuck', why: 'compensation_rejected', leg: 'undo', transferIds: [uuidv7(NOW)], amount: AMOUNT });
     SUMMARIES['per_diem_move_stuck'] = 'USD 2500 · undo leg · compensation rejected';
     const creditId = uuidv7(NOW);
-    ids['per_diem_credit_stuck'] = await insertCase(CREDIT_STUCK_CASE, 'per-diem-credit:k-1', { transferId: creditId, amount: AMOUNT, why: 'unanswered_24h' });
-    SUMMARIES['per_diem_credit_stuck'] = `USD 2500 · unanswered 24h · ${creditId}`;
-    const railId = uuidv7(NOW);
-    ids['allowance_rail_conflict'] = await insertCase(RAIL_CASE, 'allowance-rail:k-2', { transferId: railId, amount: AMOUNT });
-    SUMMARIES['allowance_rail_conflict'] = `USD 2500 · ledger payment under this key · ${railId}`;
-    ids['allowance_resume_blocked'] = await insertCase(ALLOWANCE_RESUME_BLOCKED_CASE, 'allowance-resume:k-3', { transferKey: 'allowance:k-3', reason: 'rail_conflict' });
-    SUMMARIES['allowance_resume_blocked'] = 'rail conflict · allowance:k-3';
+    ids['per_diem_credit_stuck'] = await insertCase(CREDIT_STUCK_CASE, 'per-diem-credit:k-1', { transferId: creditId, amount: AMOUNT, why: 'held_by_staff' });
+    SUMMARIES['per_diem_credit_stuck'] = `USD 2500 · held by staff · ${creditId}`;
+    // The rail conflict, from the real writer: an unsettled ledger-made `allowance` under the key is never sent to the bank.
+    const railKey = `allowance:rail-${uuidv7(NOW)}`;
+    const railTransfer = await transfers.create({ idempotencyKey: railKey, kind: 'allowance', toPartyId: uuidv7(NOW), amount: usd(2_500n), note: 'allowance run' }, NOW);
+    await transfers.apply(railTransfer.id, 'submit', NOW);
+    const callsBeforeRail = sim.calls;
+    await expect(creditPerDiem({ db, flags, transfers, port: sim, provider: PROVIDER, homeOf: async () => 'h:rail' }, { key: railKey, enrolmentId: uuidv7(NOW), amount: usd(2_500n) }, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(sim.calls).toBe(callsBeforeRail);
+    ids['allowance_rail_conflict'] = (await caseBy(`allowance-rail:${railKey}`)).id;
+    SUMMARIES['allowance_rail_conflict'] = `USD 2500 · ledger payment under this key · ${railTransfer.id}`;
+    ids['allowance_resume_blocked'] = await insertCase(ALLOWANCE_RESUME_BLOCKED_CASE, 'allowance-resume:k-3', { transferKey: 'allowance:k-3', reason: 'ledger_transfer' });
+    SUMMARIES['allowance_resume_blocked'] = 'ledger transfer · allowance:k-3';
     ids['allowance_payment_conflict'] = await insertCase(PAYMENT_CONFLICT_CASE, 'allowance-conflict:k-4', { transferKey: 'allowance:k-4' });
     SUMMARIES['allowance_payment_conflict'] = 'allowance:k-4';
     // The run's own late leg (no reason, a status).
@@ -132,6 +138,7 @@ describe('T-1340: the per-diem and allowance cases in the ops queue', () => {
     expect(new Set(all.map((c) => c.kind))).toEqual(new Set(Object.keys(ids)));
     // The kind constants are the strings the writers use: no kind is spelled twice.
     expect(all.find((c) => c.id === ids['per_diem_move_stuck'])!.kind).toBe(MOVE_STUCK_CASE);
+    expect(all.find((c) => c.id === ids['allowance_rail_conflict'])!.kind).toBe(RAIL_CASE);
     expect(MOVE_RESUME_BLOCKED_CASE).toBe('per_diem_move_resume_blocked');
     expect(OWNER_REJECTED_CASE).toBe('perdiem_owner_rejected');
     for (const [kind, id] of Object.entries(ids)) {
