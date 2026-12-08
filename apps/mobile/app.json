@@ -8,7 +8,7 @@
     "userInterfaceStyle": "automatic",
     "platforms": ["ios", "android", "web"],
     "runtimeVersion": { "policy": "appVersion" },
-    "plugins": ["expo-router"],
+    "plugins": ["expo-router", ["expo-secure-store", { "configureAndroidBackup": true, "faceIDPermission": false }]],
     "ios": {
       "bundleIdentifier": "com.zuzime.app",
       "supportsTablet": false,
@@ -43,7 +43,13 @@
         {
           "action": "VIEW",
           "autoVerify": true,
-          "data": [{ "scheme": "https", "host": "zuzime.com", "pathPrefix": "/r" }],
+          "data": [
+            { "scheme": "https", "host": "zuzime.com", "path": "/r" },
+            { "scheme": "https", "host": "zuzime.com", "pathPrefix": "/r/" },
+            { "scheme": "https", "host": "zuzime.com", "path": "/invite" },
+            { "scheme": "https", "host": "zuzime.com", "path": "/join" },
+            { "scheme": "https", "host": "zuzime.com", "pathPrefix": "/connect/" }
+          ],
           "category": ["BROWSABLE", "DEFAULT"]
         }
       ]

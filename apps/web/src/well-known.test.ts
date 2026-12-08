@@ -23,10 +23,12 @@ describe('the domain-association files come from the one ids module (T-0048)', (
     expect(parsed.applinks.details[0]?.appIDs).toEqual([appId]);
   });
 
-  it('keeps the marketing and legal pages out of the app (the app links them into the browser)', () => {
-    const text = JSON.stringify(renderAppleAppSiteAssociation(REAL_LOOKING));
-    expect(text).toContain('ABCDE12345.test.fixture.club');
-    for (const p of ['/', '/support', '/legal/*']) expect(text).toContain(`{"/":"${p}","exclude":true}`);
+  it('claims exactly the deep-link paths, with no catch-all and no excludes (T-1270)', () => {
+    const parsed = JSON.parse(JSON.stringify(renderAppleAppSiteAssociation(REAL_LOOKING))) as {
+      applinks: { details: { appIDs: string[]; components: Record<string, unknown>[] }[] };
+    };
+    expect(parsed.applinks.details[0]?.appIDs).toEqual(['ABCDE12345.test.fixture.club']);
+    expect(parsed.applinks.details[0]?.components).toEqual([{ '/': '/r' }, { '/': '/r/*' }, { '/': '/invite' }, { '/': '/join' }, { '/': '/connect/*' }]);
   });
 
   it('assetlinks.json grants links and credentials to the Android package and fingerprint', () => {
