@@ -65,7 +65,8 @@ resource "aws_organizations_organization" "this" {
     "backup.amazonaws.com",
     "sso.amazonaws.com",
   ]
-  enabled_policy_types = ["SERVICE_CONTROL_POLICY"]
+  # T-1271: resource control policies beside SCPs (enabling them attaches AWS's RCPFullAWSAccess everywhere, which changes nothing).
+  enabled_policy_types = ["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"]
 }
 
 resource "aws_organizations_account" "member" {
@@ -163,6 +164,73 @@ resource "aws_organizations_policy" "guardrails" {
 resource "aws_organizations_policy_attachment" "guardrails" {
   policy_id = aws_organizations_policy.guardrails.id
   target_id = aws_organizations_organization.this.roots[0].id
+}
+
+# ---- T-1271: no staging zuz-* role trusts a principal outside the organization (RCP) ------------------------------------------
+# T-0039 lets staging's zuz-deploy (which every pull-request preview job reaches) create a zuz-* role only with zuz-deploy-boundary,
+# but IAM has no condition key on a trust policy's principals: a preview could create a bounded role with broad permissions that
+# trusts an account outside the organization, or an identity provider, lasting access to staging outside GitHub. A resource control
+# policy on the staging member account refuses the assume itself, whatever the role's trust says:
+#   - sts:AssumeRole by a principal outside the organization, AWS service principals left alone (AWS's data-perimeter example
+#     EnforceOrgIdentities). sts:TagSession and sts:SetSourceIdentity are not listed: STS authorizes them only within an assume call,
+#     which this Deny already refuses.
+#   - sts:AssumeRoleWithWebIdentity and sts:AssumeRoleWithSAML outright. No staging role is federated: every GitHub OIDC role is in
+#     club-shared (modules/oidc), staging has no OIDC provider and zuz-deploy cannot create one; Identity Center's roles are
+#     AWSReservedSSO_* and its SAML provider serves the Client VPN only. zuz-deploy may create saml-provider/zuz-*, hence the SAML Deny.
+# Not gated on staging_deploy_cutover: every staging role a workflow reaches is assumed by a club-shared role session (inside the
+# organization), and RCPs bind neither club-shared (the management account) nor service-linked roles. Out of scope: prod's roles,
+# roles not named zuz-* (zuz-deploy may create no other), and a service principal used as a confused deputy (services are left alone;
+# AWS's EnforceConfusedDeputyProtection, aws:SourceOrgID, would be the follow-up). tests/shared-external-trust.tftest.hcl.
+locals {
+  staging_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-*"
+}
+
+data "aws_iam_policy_document" "staging_external_trust" {
+  statement {
+    sid       = "DenyAssumeRoleOutsideOrganization"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "StringNotEqualsIfExists"
+      variable = "aws:PrincipalOrgID"
+      values   = [aws_organizations_organization.this.id]
+    }
+    condition {
+      test     = "BoolIfExists"
+      variable = "aws:PrincipalIsAWSService"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "DenyFederation"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
+resource "aws_organizations_policy" "staging_external_trust" {
+  name        = "zuz-staging-external-trust"
+  description = "No staging zuz-* role may be assumed from outside the organization or through federation (T-1271)"
+  type        = "RESOURCE_CONTROL_POLICY"
+  # Depends on aws_organizations_organization.this through the organization id, so RCPs are enabled first.
+  content = data.aws_iam_policy_document.staging_external_trust.json
+}
+
+# The staging member account alone: prod's roles are a separate follow-up.
+resource "aws_organizations_policy_attachment" "staging_external_trust" {
+  policy_id = aws_organizations_policy.staging_external_trust.id
+  target_id = aws_organizations_account.member["staging"].id
 }
 
 # ---- account-wide S3 guard and log bucket ------------------------------------------------------
