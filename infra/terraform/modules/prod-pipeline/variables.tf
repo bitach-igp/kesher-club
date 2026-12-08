@@ -109,3 +109,75 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+# --- T-0096: the pipeline and its builds -----------------------------------------------------------------------------------------
+
+variable "github_repository" {
+  description = "owner/repo the pipeline clones and Verify checks the pull requests of."
+  type        = string
+  default     = "bitach-igp/zuzime"
+  nullable    = false
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "github_repository is owner/repo."
+  }
+}
+
+variable "staging_account_id" {
+  description = "The staging account, whose record the soak gate reads. Unset, the gate refuses (nothing deploys)."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.staging_account_id == null || can(regex("^[0-9]{12}$", var.staging_account_id))
+    error_message = "staging_account_id is a 12-digit account id."
+  }
+}
+
+variable "codebuild_image" {
+  description = "CodeBuild image of both builds: a versioned curated tag, never latest."
+  type        = string
+  default     = "aws/codebuild/standard:7.0"
+  nullable    = false
+  validation {
+    condition     = can(regex(":[0-9]+\\.[0-9]+$", var.codebuild_image))
+    error_message = "codebuild_image must end in a version tag such as :7.0."
+  }
+}
+
+variable "review_status_creator" {
+  description = "T-0082: the one GitHub login (the zuz-autopilot App's bot) whose autopilot/review success Verify accepts."
+  type        = string
+  default     = "zuz-autopilot[bot]"
+}
+
+variable "provenance_since_commit" {
+  description = "T-0082: commits at or before this one are not checked for provenance (required on a first deploy)."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.provenance_since_commit == null || can(regex("^[0-9a-f]{40}$", var.provenance_since_commit))
+    error_message = "provenance_since_commit is a full commit sha."
+  }
+}
+
+variable "provenance_accepted_commits" {
+  description = "T-0082: commits accepted without a reviewed pull request (each named in PROVENANCE)."
+  type        = list(string)
+  default     = []
+  nullable    = false
+  validation {
+    condition     = alltrue([for c in var.provenance_accepted_commits : can(regex("^[0-9a-f]{40}$", c))])
+    error_message = "provenance_accepted_commits holds full commit shas."
+  }
+}
+
+variable "log_retention_in_days" {
+  description = "Retention of both build log groups. At least the approval's 7-day timeout, so VERIFY_LOG_URL opens while it waits."
+  type        = number
+  default     = 365
+  nullable    = false
+  validation {
+    condition     = var.log_retention_in_days >= 7 && contains([7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_in_days)
+    error_message = "log_retention_in_days is a CloudWatch retention value of at least 7 (the approval's timeout)."
+  }
+}
