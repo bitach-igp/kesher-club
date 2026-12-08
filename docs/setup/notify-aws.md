@@ -32,7 +32,8 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
 
 ## Order of operations (a person, not an agent)
 
-1. **Region.** The Organization's guardrail allows only `allowed_regions` (`envs/shared`, default `us-east-1` and `us-west-2`). If
+1. **Region.** The Organization's guardrail allows only `allowed_regions` (`envs/shared`, default `eu-west-1`, `eu-central-1` and
+   `us-east-1`; it binds staging, and prod once `attach_region_scp_to_prod` is set, T-1306). If
    `ses_region` is elsewhere, add it there and apply `envs/shared` first, or SES calls are denied.
 2. **Apply the environment** with `-var ses_enabled=true -var ses_region=<region>` (and `-var 'eum_send_resource_arns=["arn:..."]'`
    once the origination identity exists). Read `terraform output ses_identity`.

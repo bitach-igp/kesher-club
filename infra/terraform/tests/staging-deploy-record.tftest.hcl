@@ -444,6 +444,7 @@ run "the_scp_protects_staging_deploy_record" {
 
   variables {
     staging_deploy_cutover = true
+    region                 = "us-east-1" # club-shared's, which T-1306 requires in allowed_regions (the file's is staging's)
     github_repository      = "acme/club"
     dmarc_report_address   = "dmarc@zuz.test"
     root_domain            = "zuz.test"
@@ -456,6 +457,12 @@ run "the_scp_protects_staging_deploy_record" {
   assert {
     condition     = aws_organizations_policy.guardrails.name == "zuz-guardrails" && aws_organizations_policy.guardrails.content == data.aws_iam_policy_document.scp.json
     error_message = "the statement is in zuz-guardrails"
+  }
+
+  # T-1306: the policy binds staging through its own attachment (never the organization root).
+  assert {
+    condition     = aws_organizations_policy_attachment.guardrails_staging.target_id == aws_organizations_account.member["staging"].id
+    error_message = "zuz-guardrails, and so ProtectStagingDeployRecord, is attached to the staging account"
   }
 
   assert {
@@ -504,10 +511,11 @@ run "the_scp_protects_staging_deploy_record" {
     error_message = "the exemption has no wildcard and does not name the prod account: a zuz-deploy-record elsewhere is not exempt"
   }
 
-  # The existing statements are unchanged.
+  # The existing statements are unchanged (T-1306 adds its two operator-role guards and takes the public-access block out of
+  # ProtectAuditTrailAndGuardrails; tests/shared-guardrails.tftest.hcl asserts them).
   assert {
-    condition     = toset([for s in data.aws_iam_policy_document.scp.statement : s.sid]) == toset(["DenyLeavingOrganization", "ProtectAuditTrailAndGuardrails", "DenyRegionsOutsideAllowList", "ProtectStagingDeployRecord"])
-    error_message = "the SCP's statements are the three existing ones and ProtectStagingDeployRecord"
+    condition     = toset([for s in data.aws_iam_policy_document.scp.statement : s.sid]) == toset(["DenyLeavingOrganization", "ProtectAuditTrailAndGuardrails", "ProtectAccountPublicAccessBlock", "ProtectOrganizationAccessRole", "DenyRegionsOutsideAllowList", "ProtectStagingDeployRecord"])
+    error_message = "the SCP's statements are the existing ones, T-1306's two and ProtectStagingDeployRecord"
   }
 
   assert {
@@ -516,7 +524,7 @@ run "the_scp_protects_staging_deploy_record" {
       ])) == toset(["organizations:LeaveOrganization"]) && toset(one([
       for s in data.aws_iam_policy_document.scp.statement : s.actions if s.sid == "ProtectAuditTrailAndGuardrails"
       ])) == toset([
-      "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail", "s3:PutAccountPublicAccessBlock",
+      "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail",
       "securityhub:DisableSecurityHub", "backup:DeleteBackupVaultLockConfiguration",
     ])
     error_message = "DenyLeavingOrganization and ProtectAuditTrailAndGuardrails are unchanged"
@@ -533,9 +541,9 @@ run "the_scp_protects_staging_deploy_record" {
       "waf:*", "wafv2:*",
       ]) && alltrue([
       for c in one([for s in data.aws_iam_policy_document.scp.statement : s.condition if s.sid == "DenyRegionsOutsideAllowList"]) :
-      c.test == "StringNotEquals" && c.variable == "aws:RequestedRegion" && toset(c.values) == toset(["us-east-1", "us-west-2"])
+      c.test == "StringNotEquals" && c.variable == "aws:RequestedRegion" && toset(c.values) == toset(["eu-west-1", "eu-central-1", "us-east-1"])
     ])
-    error_message = "DenyRegionsOutsideAllowList is unchanged"
+    error_message = "DenyRegionsOutsideAllowList is unchanged but for T-1306's regions"
   }
 }
 
@@ -557,11 +565,12 @@ run "the_scp_refuses_no_record_write_before_the_cutover" {
     }
     prod_account_id        = "555555555555"
     staging_deploy_cutover = false
+    region                 = "us-east-1"
   }
 
   assert {
-    condition     = var.staging_deploy_cutover == false && toset([for s in data.aws_iam_policy_document.scp.statement : s.sid]) == toset(["DenyLeavingOrganization", "ProtectAuditTrailAndGuardrails", "DenyRegionsOutsideAllowList"])
-    error_message = "with the cut-over off the SCP is its three existing statements, without ProtectStagingDeployRecord"
+    condition     = var.staging_deploy_cutover == false && toset([for s in data.aws_iam_policy_document.scp.statement : s.sid]) == toset(["DenyLeavingOrganization", "ProtectAuditTrailAndGuardrails", "ProtectAccountPublicAccessBlock", "ProtectOrganizationAccessRole", "DenyRegionsOutsideAllowList"])
+    error_message = "with the cut-over off the SCP is its other statements, without ProtectStagingDeployRecord"
   }
 
   assert {
@@ -577,7 +586,7 @@ run "the_scp_refuses_no_record_write_before_the_cutover" {
     condition = toset(one([
       for s in data.aws_iam_policy_document.scp.statement : s.actions if s.sid == "ProtectAuditTrailAndGuardrails"
       ])) == toset([
-      "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail", "s3:PutAccountPublicAccessBlock",
+      "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail",
       "securityhub:DisableSecurityHub", "backup:DeleteBackupVaultLockConfiguration",
     ])
     error_message = "ProtectAuditTrailAndGuardrails is unchanged"

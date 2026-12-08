@@ -2122,6 +2122,7 @@ run "shared_first_apply_keeps_the_prod_trust_closed_and_names_no_pipeline_role" 
 
   variables {
     region                = "il-central-1"
+    allowed_regions       = ["il-central-1"] # T-1306: region must be an allowed region
     shared_account_id     = "111111111111"
     dmarc_report_address  = "dmarc@zuz.test"
     root_domain           = "zuz.test"
@@ -2165,6 +2166,7 @@ run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
 
   variables {
     region               = "il-central-1"
+    allowed_regions      = ["il-central-1"] # T-1306: region must be an allowed region
     shared_account_id    = "111111111111"
     dmarc_report_address = "dmarc@zuz.test"
     root_domain          = "zuz.test"

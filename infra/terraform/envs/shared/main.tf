@@ -29,6 +29,8 @@ locals {
   # T-0076: staging's zuz-deploy-record (created by envs/staging, T-0089), composed so it need not exist yet: only the staging-deploy
   # role may assume it.
   staging_record_role_arn = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-deploy-record"
+  # T-1306: the operator role in any member account (staging's Organizations-created one, prod's from T-1311), by name.
+  operator_role_arn_pattern = "arn:${data.aws_partition.current.partition}:iam::*:role/OrganizationAccountAccessRole"
 
   # T-0086: the two CI roles that push images, composed from the account id and the role name rather than read from module.oidc,
   # because module.oidc takes the repositories' ARNs (a cycle otherwise). The outputs release_role_arn and ci_role_arn fail the plan
@@ -150,11 +152,45 @@ data "aws_iam_policy_document" "scp" {
       "cloudtrail:StopLogging",
       "cloudtrail:DeleteTrail",
       "cloudtrail:UpdateTrail",
-      "s3:PutAccountPublicAccessBlock",
       "securityhub:DisableSecurityHub",
       "backup:DeleteBackupVaultLockConfiguration",
     ]
     resources = ["*"]
+  }
+
+  # T-1306: the account public-access block may be set only by the operator role that applies envs/staging and envs/prod
+  # (Organizations-created in staging, T-1311's in prod; README "Bootstrap order", step 4). zuz-deploy's CI applies only read it.
+  statement {
+    sid       = "ProtectAccountPublicAccessBlock"
+    effect    = "Deny"
+    actions   = ["s3:PutAccountPublicAccessBlock"]
+    resources = ["*"]
+    condition {
+      test     = "ArnNotLike"
+      variable = "aws:PrincipalArn"
+      values   = [local.operator_role_arn_pattern]
+    }
+  }
+
+  # T-1306: that exemption is only as strong as the role it names, so only the role may change itself: a principal with IAM write
+  # rights in a bound account (a legacy administrator in prod, an Identity Center administrator in staging) cannot rewrite its trust,
+  # assume it and pass the deny above. Organizations' creation of the role in a new account is a service action from the management
+  # account, which SCPs do not bind. Prod's role is created by T-1311's first apply BEFORE this SCP binds prod; after that every
+  # re-apply of envs/prod-access runs as the role itself (docs/setup/release.md).
+  statement {
+    sid    = "ProtectOrganizationAccessRole"
+    effect = "Deny"
+    actions = [
+      "iam:CreateRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+      "iam:DeleteRolePolicy", "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole",
+      "iam:DeleteRole", "iam:UpdateRole",
+    ]
+    resources = [local.operator_role_arn_pattern]
+    condition {
+      test     = "ArnNotLike"
+      variable = "aws:PrincipalArn"
+      values   = [local.operator_role_arn_pattern]
+    }
   }
 
   statement {
@@ -210,11 +246,39 @@ resource "aws_organizations_policy" "guardrails" {
   description = "Region allow-list, audit-trail protection, no leaving the Organization"
   type        = "SERVICE_CONTROL_POLICY"
   content     = data.aws_iam_policy_document.scp.json
+
+  lifecycle {
+    precondition {
+      condition     = contains(var.allowed_regions, var.region)
+      error_message = "allowed_regions must include region, club-shared's own region."
+    }
+    precondition {
+      condition     = length(data.aws_iam_policy_document.scp.json) <= 5120
+      error_message = "zuz-guardrails exceeds the 5,120-character SCP limit (whitespace counts)."
+    }
+  }
 }
 
-resource "aws_organizations_policy_attachment" "guardrails" {
+# T-1306: never the organization root, which would bind prod (legacy systems) the moment it accepts the invitation, and any account
+# that joins later. Staging always; prod only once T-1316's audit and a before-and-after prod plan clear it. An account created or
+# invited later is not bound until it gets its own attachment. No `moved` from the old root attachment: envs/shared was never applied,
+# so no state holds it.
+resource "aws_organizations_policy_attachment" "guardrails_staging" {
   policy_id = aws_organizations_policy.guardrails.id
-  target_id = aws_organizations_organization.this.roots[0].id
+  target_id = local.account_ids["staging"]
+}
+
+resource "aws_organizations_policy_attachment" "guardrails_prod" {
+  count     = var.attach_region_scp_to_prod ? 1 : 0
+  policy_id = aws_organizations_policy.guardrails.id
+  target_id = var.prod_account_id
+
+  lifecycle {
+    precondition {
+      condition     = var.prod_account_joined
+      error_message = "attach_region_scp_to_prod needs prod_account_joined: prod must be in the organization (and imported) first."
+    }
+  }
 }
 
 # ---- T-1271: no staging zuz-* role trusts a principal outside the organization (RCP) ------------------------------------------
