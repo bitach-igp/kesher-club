@@ -161,11 +161,120 @@ describe('a stored pair that cannot be used is deleted at start (d)', () => {
     expect(items.get(INSTALL_KEY)).toBe('kept');
   });
 
-  it('a valid stored pair is left in place and does not sign anyone in (restoring it is T-1251)', async () => {
-    const { store, items } = fakeStore({ [SESSION_KEY]: JSON.stringify(pair) });
+  it('a valid stored pair is left in place and does not sign anyone in itself: it is offered through stored() for the restore (T-1251)', async () => {
+    const { store, items } = fakeStore({ [SESSION_KEY]: JSON.stringify({ ...pair, restrictedUntil: '2026-12-09T10:00:00.000Z' }) });
     const s = secureSession(store, 'dev-1');
     expect(s.accessToken()).toBeUndefined();
+    expect(s.current()).toBeUndefined();
+    expect(s.stored()).toEqual({ ...pair, restrictedUntil: '2026-12-09T10:00:00.000Z' });
     await flush();
-    expect(items.get(SESSION_KEY)).toBe(JSON.stringify(pair));
+    expect(items.get(SESSION_KEY)).toBe(JSON.stringify({ ...pair, restrictedUntil: '2026-12-09T10:00:00.000Z' }));
+  });
+
+  it('a stored pair with a refresh token but no usable access fields is offered with those fields empty, so it refreshes', () => {
+    const { store } = fakeStore({ [SESSION_KEY]: JSON.stringify({ refreshToken: 'REFRESH-SECRET-1' }) });
+    expect(secureSession(store, 'dev-1').stored()).toEqual({ accessToken: '', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: '' });
+  });
+
+  it('there is nothing stored() when nothing is stored, when the pair was bad, or when the read throws', () => {
+    expect(secureSession(fakeStore().store, 'd').stored()).toBeUndefined();
+    expect(secureSession(fakeStore({ [SESSION_KEY]: 'not json' }).store, 'd').stored()).toBeUndefined();
+    expect(secureSession(fakeStore({ [SESSION_KEY]: JSON.stringify(pair) }, new Set(['get'])).store, 'd').stored()).toBeUndefined();
+  });
+
+  it('current() is the signed-in pair and nothing after sign-out', () => {
+    const s = secureSession(fakeStore().store, 'dev-1');
+    s.signIn(pair);
+    expect(s.current()).toEqual(pair);
+    s.signOut();
+    expect(s.current()).toBeUndefined();
+  });
+});
+
+/** A fake whose deletes wait until the test lets each one finish, so the order of the store's operations is the test's to choose. */
+function slowDeleteStore(initial: Record<string, string> = {}) {
+  const base = fakeStore(initial);
+  const gates: (() => void)[] = [];
+  const store: SecureKeyStore = {
+    ...base.store,
+    deleteItemAsync: (key, options) =>
+      new Promise<void>((resolve) => {
+        gates.push(() => {
+          base.calls.push({ op: 'delete', key, options });
+          base.items.delete(key);
+          resolve();
+        });
+      }),
+  };
+  return { ...base, store, gates };
+}
+
+describe('the store operations are serialized (T-1251)', () => {
+  it('a sign-out whose delete resolves after an immediate sign-in leaves the new pair stored', async () => {
+    const { store, items, gates } = slowDeleteStore({ [SESSION_KEY]: JSON.stringify(pair) });
+    const s = secureSession(store, 'dev-1');
+    s.signIn(pair);
+    s.signOut();
+    const next: TokenPair = { accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: '2026-12-08T11:00:00.000Z' };
+    s.signIn(next);
+    expect(s.accessToken()).toBe('ACCESS-SECRET-2');
+    await flush();
+    gates.shift()?.(); // the delete finally lands
+    await flush();
+    expect(JSON.parse(items.get(SESSION_KEY) ?? 'null')).toEqual(next);
+    expect(s.current()).toEqual(next);
+  });
+
+  it('the bad-pair delete at start cannot erase a pair signed in straight after', async () => {
+    const { store, items, gates } = slowDeleteStore({ [SESSION_KEY]: 'REFRESH-SECRET-not-json{' });
+    const s = secureSession(store, 'dev-1');
+    s.signIn(pair);
+    await flush();
+    gates.shift()?.();
+    await flush();
+    expect(JSON.parse(items.get(SESSION_KEY) ?? 'null')).toEqual(pair);
+  });
+
+  it('a sign-out after a sign-in that waited deletes the pair that wrote last, in order', async () => {
+    const { store, items, gates } = slowDeleteStore();
+    const s = secureSession(store, 'dev-1');
+    s.signOut();
+    s.signIn(pair);
+    s.signOut();
+    await flush();
+    while (gates.length > 0) {
+      gates.shift()?.();
+      await flush();
+    }
+    expect(items.has(SESSION_KEY)).toBe(false);
+  });
+
+  it('a write with nothing pending still lands at once, before signIn returns', () => {
+    const { store, items } = fakeStore();
+    secureSession(store, 'dev-1').signIn(pair);
+    expect(items.has(SESSION_KEY)).toBe(true);
+  });
+
+  it('a failing delete does not jam the chain: the next write still lands', async () => {
+    const { store, items } = fakeStore({}, new Set(['delete']));
+    const s = secureSession(store, 'dev-1', () => undefined);
+    s.signOut();
+    s.signIn(pair);
+    await flush();
+    expect(JSON.parse(items.get(SESSION_KEY) ?? 'null')).toEqual(pair);
+  });
+
+  it('the new access token is not in memory until its pair is written (the rotated refresh token goes first)', () => {
+    const { store } = fakeStore();
+    const s = secureSession(store, 'dev-1');
+    const seenAtWrite: (string | undefined)[] = [];
+    const setItem = store.setItem.bind(store);
+    store.setItem = (k, v, o) => {
+      seenAtWrite.push(s.accessToken());
+      setItem(k, v, o);
+    };
+    s.signIn(pair);
+    expect(seenAtWrite).toEqual([undefined]);
+    expect(s.accessToken()).toBe('ACCESS-SECRET-1');
   });
 });

@@ -37,26 +37,42 @@ export function secureInstallIdStore(store: SecureKeyStore): InstallIdStore {
   };
 }
 
-/** Whether a stored value is a pair this app wrote: JSON with a refresh token. The shape beyond that is T-1251's to restore. */
-function usable(raw: string): boolean {
+/**
+ * The pair a stored value holds, or undefined when it is not one this app wrote: JSON with a refresh token. A missing or non-text access
+ * token or expiry comes back empty, which the restore reads as expired, so the refresh token alone is enough to get a new pair.
+ */
+function parse(raw: string): TokenPair | undefined {
   try {
     const value: unknown = JSON.parse(raw);
-    if (typeof value !== 'object' || value === null) return false;
-    const refresh = (value as { refreshToken?: unknown }).refreshToken;
-    return typeof refresh === 'string' && refresh.length > 0;
+    if (typeof value !== 'object' || value === null) return undefined;
+    const v = value as { accessToken?: unknown; refreshToken?: unknown; accessExpiresAt?: unknown; restrictedUntil?: unknown };
+    if (typeof v.refreshToken !== 'string' || v.refreshToken.length === 0) return undefined;
+    return {
+      accessToken: typeof v.accessToken === 'string' ? v.accessToken : '',
+      refreshToken: v.refreshToken,
+      accessExpiresAt: typeof v.accessExpiresAt === 'string' ? v.accessExpiresAt : '',
+      ...(typeof v.restrictedUntil === 'string' && v.restrictedUntil ? { restrictedUntil: v.restrictedUntil } : {}),
+    };
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 /**
  * A `Session` that keeps the token pair in memory and writes it under one key as JSON. `signOut` clears memory at once and then deletes
  * the key; the install id key is never touched. `setOtpSession` is memory only. At start a stored pair that is not valid JSON or has no
- * `refreshToken` is deleted; a good one is left alone and does not sign anyone in (restoring it is T-1251).
+ * `refreshToken` is deleted; a good one is left alone and does not sign anyone in: it is offered through `stored()` and restoring it is
+ * `createSessionRefresher` (T-1251).
+ *
+ * The session key's operations run in order (T-1251). A delete is asynchronous and a write is synchronous, so a write made while a
+ * delete is pending waits behind it (and a delete behind a waiting write), and a late delete can never erase a newer pair. With nothing
+ * pending a write still lands before `signIn` returns, and it lands before the new access token is in memory: the rotated refresh token
+ * is stored first.
  */
 export function secureSession(store: SecureKeyStore, deviceId: string, onError: (error: Error) => void = () => undefined): Session {
   let tokens: TokenPair | undefined;
   let otp: string | undefined;
+  let found: TokenPair | undefined;
   const fail = (step: keyof typeof FAILED) => {
     try {
       onError(new Error(FAILED[step]));
@@ -64,31 +80,57 @@ export function secureSession(store: SecureKeyStore, deviceId: string, onError: 
       // a reporter that throws must not break a sign-in
     }
   };
-  const remove = () => {
-    try {
-      store.deleteItemAsync(SESSION_KEY).catch(() => fail('delete'));
-    } catch {
-      fail('delete');
-    }
+  // The chain every store operation on the session key waits in; `pending` counts those not yet finished.
+  let chain: Promise<void> = Promise.resolve();
+  let pending = 0;
+  const enqueue = (op: () => Promise<void> | void) => {
+    pending += 1;
+    chain = chain.then(async () => {
+      try {
+        await op();
+      } catch {
+        // each operation reports its own failure; the chain carries on
+      } finally {
+        pending -= 1;
+      }
+    });
+  };
+  const remove = () =>
+    enqueue(async () => {
+      try {
+        await store.deleteItemAsync(SESSION_KEY);
+      } catch {
+        fail('delete');
+      }
+    });
+  const write = (raw: string) => {
+    const put = () => {
+      try {
+        store.setItem(SESSION_KEY, raw, writeOptions(store));
+      } catch {
+        fail('write');
+      }
+    };
+    if (pending === 0) put();
+    else enqueue(put);
   };
 
   try {
     const stored = store.getItem(SESSION_KEY);
-    if (stored !== null && !usable(stored)) remove();
+    if (stored !== null) {
+      found = parse(stored);
+      if (!found) remove();
+    }
   } catch {
     fail('read');
   }
 
   return {
     signIn: (t) => {
-      tokens = t;
       otp = undefined;
-      try {
-        const kept: TokenPair = { accessToken: t.accessToken, refreshToken: t.refreshToken, accessExpiresAt: t.accessExpiresAt, ...(t.restrictedUntil ? { restrictedUntil: t.restrictedUntil } : {}) };
-        store.setItem(SESSION_KEY, JSON.stringify(kept), writeOptions(store));
-      } catch {
-        fail('write');
-      }
+      const kept: TokenPair = { accessToken: t.accessToken, refreshToken: t.refreshToken, accessExpiresAt: t.accessExpiresAt, ...(t.restrictedUntil ? { restrictedUntil: t.restrictedUntil } : {}) };
+      write(JSON.stringify(kept));
+      tokens = t;
     },
     signOut: () => {
       tokens = undefined;
@@ -100,5 +142,7 @@ export function secureSession(store: SecureKeyStore, deviceId: string, onError: 
     otpSession: () => otp,
     deviceId: () => deviceId,
     restrictedUntil: () => tokens?.restrictedUntil,
+    current: () => tokens,
+    stored: () => found,
   };
 }

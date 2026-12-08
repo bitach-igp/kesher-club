@@ -69,9 +69,23 @@ On iOS and Android the token pair and the install id live in the platform secure
 - Android: `app.json` adds the `expo-secure-store` plugin with `configureAndroidBackup: true`, whose backup rules keep the secure store out
   of Auto Backup, and `faceIDPermission: false` so no `NSFaceIDUsageDescription` is declared (nothing uses biometrics).
   `src/config.test.ts` fails if either option goes.
-- Known narrow race: `signOut` and the bad-pair delete at start are async, so one that lands after a quick synchronous `signIn` write
-  could remove the new pair. T-1251 should serialize the store operations.
-- A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone: restoring it is T-1251.
+- Every operation on the session key runs in order (T-1251): a write made while a delete is pending waits behind it, so a late sign-out
+  or bad-pair delete cannot erase a newer pair. With nothing pending, `signIn` still writes before it returns, and writes before the new access token is in memory.
+- A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone and offered through `session.stored()` for the restore below.
+
+## Restoring and refreshing the session (T-1251)
+
+`src/session-refresh.ts` (`createSessionRefresher`) is wired by `createRootDeps` when the native secure store is present; web keeps
+`memorySession` and restores nothing.
+
+- Launch: `deps.restore` reads the stored pair. A still-valid access token signs in with no network call; one past `accessExpiresAt`, or
+  within 60 s of it, makes one `refreshToken` call (the refresh token as bearer, `{ deviceId: <install id> }`) and signs in with the new
+  pair. The root layout holds the screen covered and makes no redirect until `restore` settles.
+- The SDK's `getAccessToken` is the refresher: a call within 60 s of expiry refreshes first, single-flight (ten concurrent calls, one refresh).
+- A refused refresh (401 or 403, including reuse of a rotated token) signs the member out and deletes the stored pair; the install id stays.
+  A network error or 5xx keeps the stored pair and leaves this launch signed out (next launch retries); a signed-in session waits 30 s
+  before it tries again. Nothing loops.
+- The rotated refresh token is stored before the new access token is in memory. No token goes to `console`, an error or a route.
 
 ## Deep links (T-1256)
 

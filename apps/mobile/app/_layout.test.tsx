@@ -304,6 +304,101 @@ describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', 
   });
 });
 
+describe('launch restores the stored session (T-1251, TST-AUTH-007)', () => {
+  const START = Date.parse('2026-12-08T09:00:00.000Z');
+  const now = () => new Date(START);
+  const pair = (expiresInMs: number) => ({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(START + expiresInMs).toISOString() });
+  const fresh = { accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: new Date(START + 600_000).toISOString() };
+
+  function phone(initial: Record<string, string>) {
+    const items = new Map(Object.entries(initial));
+    const secureStore: SecureKeyStore = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => void items.set(key, value),
+      deleteItemAsync: async (key) => void items.delete(key),
+    };
+    const calls: { path: string; authorization: string | null; body: unknown }[] = [];
+    const reply = { status: 200, body: fresh as unknown };
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      calls.push({ path: new URL(url).pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined });
+      return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+    return { items, calls, reply, platform: { native: { secureStore } satisfies NativeBindings, fetch, now } };
+  }
+  const api = { apiUrl: 'http://localhost:3000/v1', appEnv: 'preview' as const };
+
+  it('a stored pair that is still valid signs in with no network call', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.session': JSON.stringify(pair(600_000)) });
+    const deps = createRootDeps(api, p.platform);
+    await deps.restore;
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-1');
+    expect(p.calls).toEqual([]);
+  });
+
+  it('an expired one makes one refreshToken call with the install id, and the new pair replaces the stored one', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.installId': 'install-7', 'zuz.session': JSON.stringify(pair(-1000)) });
+    const deps = createRootDeps(api, p.platform);
+    await deps.restore;
+    expect(p.calls).toEqual([{ path: '/v1/auth/token/refresh', authorization: 'Bearer REFRESH-SECRET-1', body: { deviceId: 'install-7' } }]);
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-2');
+    expect(JSON.parse(p.items.get('zuz.session')!)).toEqual(fresh);
+  });
+
+  it('a refused refresh signs the member out, clears the store and keeps the install id, and the layout is told', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.installId': 'install-7', 'zuz.session': JSON.stringify(pair(-1000)) });
+    p.reply.status = 401;
+    p.reply.body = { type: 'about:blank', title: 'UNAUTHENTICATED', status: 401, code: 'UNAUTHENTICATED' };
+    const deps = createRootDeps(api, p.platform);
+    const told = vi.fn();
+    deps.watchSignOut?.(told);
+    await deps.restore;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(deps.session.accessToken()).toBeUndefined();
+    expect(p.items.has('zuz.session')).toBe(false);
+    expect(p.items.get('zuz.installId')).toBe('install-7');
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('web (no native bindings) keeps memorySession: nothing to restore, no refresh', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const calls: unknown[] = [];
+    const deps = createRootDeps(api, { fetch: (async (...a: unknown[]) => (calls.push(a), new Response('{}'))) as typeof globalThis.fetch, now });
+    expect(deps.restore).toBeUndefined();
+    expect(deps.session.stored()).toBeUndefined();
+    deps.session.signIn(pair(-1000));
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-1');
+    expect(calls).toEqual([]);
+  });
+
+  it('while the launch restores, the member is not sent to sign-in; once it is done, they are sent home', async () => {
+    const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.session': JSON.stringify(pair(600_000)) });
+    const deps = withStoredAppearance(createRootDeps(api, p.platform));
+    const router = memoryRouter('/');
+    const { rerender } = render(<RootLayoutView deps={deps} router={router} segments={[]} restoring />);
+    expect(router.history).toEqual(['/']);
+    expect(screen.getByTestId('appearance-held')).toBeTruthy();
+    await act(async () => void (await deps.restore));
+    rerender(<RootLayoutView deps={deps} router={router} segments={[]} />);
+    expect(router.current()).toBe('/(tabs)/home');
+  });
+
+  it('with nothing to restore the member goes to sign-in as before', async () => {
+    const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+    const deps = createRootDeps(api, phone({}).platform);
+    const router = memoryRouter('/');
+    const { rerender } = render(<RootLayoutView deps={deps} router={router} segments={[]} restoring />);
+    expect(router.history).toEqual(['/']);
+    await act(async () => void (await deps.restore));
+    rerender(<RootLayoutView deps={deps} router={router} segments={[]} />);
+    expect(router.current()).toBe('/(auth)/sign-in');
+  });
+});
+
 describe('money calls carry a fresh passkey step-up (T-0524)', () => {
   it('asks /auth/step-up for a challenge, signs it with this build\'s authenticator, and sends the token with the load', async () => {
     const { createRootDeps } = await layoutFor('preview');

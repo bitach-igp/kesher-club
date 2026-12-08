@@ -23,6 +23,10 @@ export interface Session {
    */
   deviceId(): string;
   restrictedUntil(): string | undefined;
+  /** The signed-in pair (T-1251): what the refresh reads the expiry and the refresh token from. Never logged. */
+  current(): TokenPair | undefined;
+  /** The pair a previous launch left in the secure store, read once at start; none on web (T-1251). Restoring it is `createSessionRefresher`. */
+  stored(): TokenPair | undefined;
 }
 
 export function memorySession(deviceId: string): Session {
@@ -42,6 +46,8 @@ export function memorySession(deviceId: string): Session {
     otpSession: () => otp,
     deviceId: () => deviceId,
     restrictedUntil: () => tokens?.restrictedUntil,
+    current: () => tokens,
+    stored: () => undefined,
   };
 }
 
