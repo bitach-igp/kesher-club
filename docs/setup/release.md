@@ -71,7 +71,8 @@ This step creates:
   `zuz/migrate`, pushable only by `zuz-github-release` and never expired, and the preview repositories `zuz-preview/api`,
   `zuz-preview/worker` and `zuz-preview/admin`, pushable only by `zuz-github-ci` and expired 14 days after push; all `IMMUTABLE`;
 - the hosted zone;
-- the GitHub CI roles (`zuz-github-ci`, `zuz-github-release`, `zuz-github-staging-deploy`, `zuz-github-ci-prod`, `zuz-github-plan`);
+- the GitHub CI roles (`zuz-github-ci`, `zuz-github-release`, `zuz-github-staging-deploy`, `zuz-github-plan`, `zuz-github-prod-handoff`)
+  and `zuz-github-ci-prod`, which is not a GitHub role any more (T-0078: "Prod pipeline roles" below);
 - CloudTrail, Security Hub and the locked backup vault.
 
 **Apply it as an identity NOT named `zuz-*`** (an Identity Center administrator session, as in step 1, or a future apply role with
@@ -109,7 +110,7 @@ from `envs/shared`, or under Settings → Secrets and variables → Actions → 
 gh variable set AWS_CI_ROLE_ARN        --repo bitach-igp/zuzime --body "$(terraform output -raw ci_role_arn)"
 gh variable set AWS_RELEASE_ROLE_ARN   --repo bitach-igp/zuzime --body "$(terraform output -raw release_role_arn)"
 gh variable set AWS_STAGING_DEPLOY_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw staging_deploy_role_arn)"
-gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/zuzime --body "$(terraform output -raw ci_prod_role_arn)"
+gh variable set AWS_PROD_HANDOFF_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw prod_handoff_role_arn)"
 gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/zuzime --body "<shared id>"
 gh variable set AWS_STAGING_ACCOUNT_ID --repo bitach-igp/zuzime --body "$(terraform output -json member_account_ids | jq -r .staging)"
 gh variable set AWS_PROD_ACCOUNT_ID    --repo bitach-igp/zuzime --body "$(terraform output -json member_account_ids | jq -r .prod)"
@@ -123,7 +124,10 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 | `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074; pushes only `zuz-preview/*`, T-0086) | preview, deploy (`verify` only), deploy-web (staging) |
 | `AWS_RELEASE_ROLE_ARN` | `envs/shared` output `release_role_arn` (T-0086: `release.yml` on `main` alone; the only role that may push `zuz/*`) | release |
 | `AWS_STAGING_DEPLOY_ROLE_ARN` | `envs/shared` output `staging_deploy_role_arn` (T-0076: `deploy.yml` on `environment:staging` from `main` alone) | deploy (staging job, T-0090); set it last in "Roll-out of the staging deploy record" |
-| `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: since T-0074 it trusts no GitHub OIDC subject at all, so a GitHub prod job fails to assume it; T-0078 re-trusts it to the AWS prod pipeline) | deploy and deploy-web, prod jobs only |
+| `AWS_CI_ROLE_PROD_ARN` | **retired (T-0078)**: `zuz-github-ci-prod` trusts no GitHub subject (since T-0074) and, after the cut-over, only the prod pipeline's deploy build. Delete the variable once T-0079 has merged (until then `deploy.yml` and `deploy-web.yml` still name it in their prod paths, which fail at "assume the role" either way) | nothing once T-0079 merges |
+| `AWS_PROD_HANDOFF_ROLE_ARN` | `envs/shared` output `prod_handoff_role_arn` (T-0078: `release.yml` on `main` alone; may only assume the pipeline's starter role) | release (`handoff` job, T-0079) |
+| `AWS_PROD_PIPELINE_STARTER_ROLE_ARN` | `envs/prod-pipeline` output `starter_role_arn` (T-0084) | release (`handoff` job, T-0079) |
+| `PROD_PIPELINE_NAME` | the prod pipeline's name (T-0096; the module default `zuz-prod-release` until T-1303 adds the root's `pipeline_name` output) | release (`handoff` job, T-0079) |
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
 | `AWS_STAGING_ACCOUNT_ID` | `envs/shared` output `member_account_ids.staging` | preview, deploy |
 | `AWS_PROD_ACCOUNT_ID` | `envs/shared` output `member_account_ids.prod` | deploy |
@@ -197,7 +201,8 @@ requests" below):
 |---|---|---|---|
 | `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | since T-0074, named workflows only: see "OIDC subject" below (before it: `ref:refs/heads/main`, `pull_request`, `environment:staging`); since T-0076 (once `staging_deploy_cutover` is true, T-0090) not `deploy.yml` on `environment:staging` | staging's `zuz-deploy` only (never `zuz-deploy-record`) | `preview/*` (also `envs/staging.tfstate` until `staging_deploy_cutover` is true, T-0090) |
 | `zuz-github-staging-deploy` (`AWS_STAGING_DEPLOY_ROLE_ARN`, T-0076) | exactly one: `deploy.yml` on `environment:staging` from `main` (`StringEquals`, pinned to `ref:refs/heads/main` and `deploy.yml@refs/heads/main`) | staging's `zuz-deploy` and `zuz-deploy-record` (T-0089; the only role that may write the deploy record) | `envs/staging.tfstate` |
-| `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | none since T-0074 (before it: `environment:prod`) | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
+| `zuz-github-ci-prod` (no repository variable since T-0078) | none since T-0074 (before it: `environment:prod`); after T-0078's cut-over only the prod pipeline's deploy build role (`sts:AssumeRole`, not OIDC) | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` (exactly; never `envs/prod-pipeline.tfstate`) |
+| `zuz-github-prod-handoff` (`AWS_PROD_HANDOFF_ROLE_ARN`, T-0078) | exactly one: `release.yml` on `main`, no environment (`StringEquals`) | the prod pipeline's starter role only | none |
 | `zuz-github-release` (`AWS_RELEASE_ROLE_ARN`, T-0086) | exactly one: `release.yml` on `main`, no environment (`StringEquals`) | none | none (ECR push to `zuz/*` alone, the scan gate's reads) |
 
 Prod's `zuz-deploy` trusts only `zuz-github-ci-prod`. Under T-0070 AWS issued credentials that reach prod only to a job whose
@@ -394,7 +399,8 @@ repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/
 | `zuz-github-staging-deploy` (T-0076) | `deploy.yml` on `environment: staging`, run from `main` | the same with `deploy.yml` | exact, and the role's only subject |
 | `zuz-github-ci` | `preview.yml` on a pull request (opened, synchronize, reopened, closed) | `pull_request:ref:refs/pull/*/merge:job_workflow_ref:<owner>/<repo>/.github/workflows/preview.yml@refs/pull/*/merge` (inferred) | `StringLike`, the PR number the only wildcard |
 | `zuz-github-plan` | `terraform-plan.yml` on a pull request | the same pattern with `terraform-plan.yml` (inferred) | `StringLike`, as above |
-| `zuz-github-ci-prod` | none | **no GitHub subject in any shape**: an `Allow` for the account root alone, overridden by a `Deny` of every principal | none |
+| `zuz-github-ci-prod` | none | **no GitHub subject in any shape**: before T-0078's cut-over an `Allow` for the account root alone, overridden by a `Deny` of every principal; after it one `Allow` for the prod pipeline's deploy build role alone | none |
+| `zuz-github-prod-handoff` (T-0078) | `release.yml`, push on `main`, no environment | the same subject as `zuz-github-release` (a different role) | exact, and the role's only subject |
 
 The non-prod list is the module variable `ci_workflow_subjects` (a file name and `ref:refs/heads/main`, `pull_request` or
 `environment:<name>`; anything naming prod, another branch, a path or a wildcard is refused). A new workflow that needs AWS gets an entry
@@ -414,7 +420,9 @@ workflow on another branch that calls `release.yml@main` as a reusable workflow 
 trust policy is one `Allow` of `sts:AssumeRole` to club-shared's own account root (taken from data sources; no Federated principal, no
 GitHub provider, no condition), there only so the document has the shape IAM accepts, plus a `Deny` of every `sts:AssumeRole*`,
 `SetSourceIdentity` and `TagSession` for every principal. An explicit `Deny` overrides any `Allow`, so nobody, the account's own
-principals included, can assume the role. A precondition fails the plan if that shape ever changes. This does
+principals included, can assume the role. After T-0078's cut-over the document is instead one `Allow` of `sts:AssumeRole` for the
+prod pipeline's deploy build role alone, still with no Federated principal ("Prod pipeline roles" below). A precondition fails the plan
+if the prod trust is ever anything but one of those two shapes. This does
 **not** depend on the template. Resetting the template to GitHub's default (`use_default=true`), an admin's reset, or an apply before the
 template is set leaves prod closed, which matters because the `prod` GitHub environment has no protection rules on this plan: a
 default-shape `environment:prod` trust would let any writer's workflow that names `environment: prod` assume the prod role.
@@ -542,6 +550,44 @@ then, back to back, apply `envs/shared` with a fix whose non-prod and plan trust
 its `Deny`**. The reset is safe only once `zuz-github-ci-prod` has no GitHub trust (step 5 done, including the prod trust update): with the default template, a prod trust of
 `environment:prod` would be reachable by any writer's workflow that names `environment: prod`, because the environment is unprotected on
 this plan. So never roll back by re-applying the commit before this card: that brings the old `environment:prod` prod trust back.
+
+## Prod pipeline roles (T-0078)
+
+`envs/shared` holds the two shared-account roles of the AWS prod pipeline (T-0096):
+
+- `zuz-github-ci-prod` keeps its name and permissions (prod's state, the release record, the zone, prod's and staging's `zuz-deploy`)
+  but is no longer a GitHub role. With `prod_pipeline_cutover=true` it trusts exactly one principal, the pipeline's deploy build role
+  (`zuz-prod-pipeline-deploy` in prod's account, T-0084), for `sts:AssumeRole`. Its state is exactly `envs/prod.tfstate`, never
+  `envs/prod-pipeline.tfstate`, so a deploy cannot rewrite the pipeline that approved it. The deploy roles in `envs/prod` and
+  `envs/staging` trust it by ARN, so they do not change.
+- `zuz-github-prod-handoff` trusts `release.yml` on `main` (no environment) and may only `sts:AssumeRole` the pipeline's starter role
+  (`zuz-prod-pipeline-start`, T-0084), which may only `StartPipelineExecution`, `GetPipelineExecution` and `ListPipelineExecutions` on
+  that one pipeline. Neither role can read or change the pipeline's definition, its CodeBuild projects, the artifact store or an
+  approval, and since the T-0096 review no pipeline action reads a pipeline variable, so the starter's `--variables` reach no build.
+  The starter's `--source-revisions` picks the commit, which Verify checks (on `main`, reviewed provenance) before an approver sees it.
+  The starter's trust allows `sts:AssumeRole` only, not `sts:TagSession`: T-0079's chained step must skip session tagging.
+
+Both pipeline ARNs are composed from prod's account id (the one `deploy_role_arns["prod"]` uses) and T-0084's default names; the
+module refuses them in club-shared or outside prod's account, and refuses a handoff role name equal to another role's.
+
+**Apply order.** IAM refuses a trust policy that names a role that does not exist yet, and the two roots name each other's roles
+(the starter trusts the handoff role; the prod CI role trusts the deploy build role). So:
+
+1. Apply `envs/shared` with the default `prod_pipeline_cutover=false`: it creates `zuz-github-prod-handoff` and leaves the prod CI role
+   on T-0074's closed trust. Set `AWS_PROD_HANDOFF_ROLE_ARN`. This step is safe at any time and changes no deploy path.
+2. Apply `envs/prod-pipeline` (T-0081, T-0084, T-0096), which creates the starter and deploy build roles.
+3. **Only once T-1302 (the deploy body) is applied** to `envs/prod-pipeline`, apply `envs/shared` with `-var prod_pipeline_cutover=true`.
+   Expect exactly one change: `zuz-github-ci-prod`'s trust, in place (the role is not recreated). From here the pipeline's Deploy stage
+   can assume it; until then the Deploy stage fails at `AssumeRole`, which is a refusal, not a deploy. Back-out: apply with `false`.
+
+GitHub has no prod deploy path from T-0074's apply on, whatever this card's state: the `prod` paths of `deploy.yml` and `deploy-web.yml`
+fail at `AssumeRoleWithWebIdentity` (intended; T-0079 removes them). Neither step above changes that. Check after step 3:
+`aws iam get-role --role-name zuz-github-ci-prod --query Role.AssumeRolePolicyDocument` shows one `Allow` naming
+`zuz-prod-pipeline-deploy` and nothing else.
+
+**Limit.** The trust names the deploy build role's ARN. Anyone with administrator rights in the prod account (which holds legacy
+workloads) could change that role's own trust and then reach this one. T-0085's guard denies trust and policy edits on
+`zuz-prod-pipeline*` roles to the principals it is attached to, T-0083 finds the rest, and an SCP (Group A) is the full answer.
 
 ## Terraform plan on pull requests (T-0094)
 

@@ -1,5 +1,6 @@
-# GitHub Actions OIDC trust: one identity provider and FIVE CI roles (T-0070, T-0094, T-0076, T-0086). No long-lived access keys
-# exist anywhere in the platform. Every role name starts with zuz-, so envs/shared's repository Deny on role/zuz-* (T-0075) covers it.
+# GitHub Actions OIDC trust: one identity provider, FIVE GitHub roles (T-0070, T-0094, T-0076, T-0086, T-0078) and the prod CI role,
+# which is not a GitHub role any more (T-0078). No long-lived access keys exist anywhere in the platform. Every role name starts with
+# zuz-, so envs/shared's repository Deny on role/zuz-* (T-0075) covers it.
 #
 #   zuz-github-ci       (var.role_name)       subjects: var.ci_workflow_subjects, each naming its workflow file and branch (T-0074):
 #                          deploy.yml (verify) on main, deploy-web.yml on environment:staging from main, preview.yml on pull requests.
@@ -17,10 +18,17 @@
 #                          read it, and the plan and staging-deploy roles have nothing on it. A pull-request job cannot get it, so a pull request can no longer
 #                          push an image under a release tag (sha-<12 hex>) before release-on-merge reaches that commit. The release
 #                          repositories' own policy (modules/ecr-repositories) denies every other principal the push as well.
-#   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): an Allow to the account root, overridden by a Deny of all.
-#                          Its permissions are unchanged (prod's Terraform state, the listed hosted zones, the prod deploy role and staging's)
-#                          for T-0078, which re-trusts it to the AWS prod pipeline's deploy build alone. Prod is reached only through that
-#                          pipeline's manual approval (T-0096, T-0078), never from GitHub.
+#   zuz-github-ci-prod  (var.prod_role_name)  NOT a GitHub role (T-0078): once var.prod_pipeline_cutover is true it trusts exactly one
+#                          AWS principal, the prod pipeline's deploy build role (var.prod_pipeline_deploy_role_arn, T-0084, in prod's
+#                          account), for sts:AssumeRole, and nothing else: no Federated principal, no OIDC subject. Before the cut-over
+#                          it keeps T-0074's closed trust (an Allow to the account root, overridden by a Deny of every principal). Its permissions are unchanged (prod's Terraform state, the
+#                          release record, the listed hosted zones, the prod deploy role and staging's). It keeps its name, so the
+#                          deploy roles in envs/prod and envs/staging, which trust it by ARN, need no change. Prod is reached only
+#                          through the pipeline's manual approval (T-0096), never from GitHub.
+#   zuz-github-prod-handoff (var.handoff_role_name)  subject: release.yml on main, exactly one StringEquals value (T-0078; the release
+#                          role trusts the same subject, a different role). One permission: sts:AssumeRole on the prod pipeline's
+#                          starter role (var.prod_pipeline_starter_role_arn, T-0084), which may only start that pipeline and read its
+#                          executions. No codepipeline action, no state, no prod deploy role here: GitHub proposes a tag, never deploys.
 #
 #   zuz-github-staging-deploy (var.staging_deploy_role_name)  subject: deploy.yml on environment:staging from main, exactly one
 #                          StringEquals value, and nothing else (T-0076). Why its own role: every pull-request preview job assumes
@@ -54,12 +62,11 @@
 # refs/pull/1:environment:x/merge. It is safe only because GitHub, not the workflow, sets `ref`, and GitHub encodes a `:` inside a claim
 # value as %3A, so no token can smuggle extra `:`-separated fields through the PR number.
 #
-# Prod (T-0074 review): the prod role trusts no GitHub OIDC subject at all, whatever the repository's template. It does not depend on the
-# template being set: resetting the template to GitHub's default (use_default=true), an admin's reset, or an apply before the template
-# is set gives no job a way into prod (the `prod` GitHub environment has no protection rules on this plan, so a default-shape
-# `environment:prod` trust would be open to any writer). Prod is reached only through the AWS CodePipeline approval (T-0096); T-0078
-# re-trusts the role to that pipeline's deploy build. A precondition below fails the plan if the prod trust ever allows anything again
-# (T-0078 changes it together with the trust). The module also refuses a non-prod or plan subject that would match a prod subject.
+# Prod (T-0074 review, T-0078): the prod role trusts no GitHub OIDC subject at all, whatever the repository's template, because its
+# trust names no Federated principal: resetting the template to GitHub's default (use_default=true), an admin's reset, or an apply
+# before the template is set gives no job a way into prod. Its one trusted principal is the prod pipeline's deploy build role (after
+# the cut-over) or nobody (before it); a precondition below fails the plan if the prod trust is ever anything else. The module also refuses a non-prod or plan subject that
+# would match a prod subject.
 #
 # What a subject cannot do: it pins the workflow file's PATH and ref, not its contents. Whoever can push to main, or open a pull request,
 # can change the workflow file the subject names: a hostile pull request that edits preview.yml gets the read-write non-prod role (and
@@ -81,11 +88,15 @@ locals {
   # GitHub's DEFAULT-shape prod subject. No role trusts it (the prod role trusts no GitHub subject: see the header); it is kept only as
   # a probe that no non-prod or plan subject may match, because a reset of the template would bring this shape back.
   prod_default_subject = "repo:${var.github_repository}:environment:prod"
-  # The prod trust's one Allow (a well-formed trust policy needs one): club-shared's own account root, from data sources. The Deny
-  # beside it overrides it, so nobody assumes the role.
-  account_root_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root"
-  # Every way into a role; the prod trust's Deny names all of them for every principal.
+  # Before the cut-over (T-0078) the prod trust is T-0074's: one Allow to club-shared's own root (so IAM accepts the document),
+  # overridden by a Deny of every way into a role for every principal.
+  account_root_arn    = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root"
   prod_denied_actions = ["sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity", "sts:TagSession"]
+  # The one principal the prod trust's Allow names: the deploy build role after the cut-over, the (denied) account root before it.
+  prod_trusted_principal = var.prod_pipeline_cutover ? var.prod_pipeline_deploy_role_arn : local.account_root_arn
+
+  # The handoff role (T-0078): release.yml as a job without an environment, from main, one exact StringEquals value.
+  handoff_subject = format(local.main_subject_format, "release.yml")
 
   # ---- subject shape (T-0074) ----
   # The claim keys of the repository's OIDC subject template, in order: the owner PUTs exactly this list (docs/setup/release.md).
@@ -97,7 +108,7 @@ locals {
 
   # The three formats below are the INFERRED subject shapes (header); release.md's verification compares real tokens with them.
   # format(local.main_subject_format, "<file>"): a job WITHOUT an environment, from main, running that workflow file (the release role
-  # trusts format(local.main_subject_format, "release.yml"), T-0086; T-0078's handoff role, a different role, will trust the same).
+  # trusts format(local.main_subject_format, "release.yml"), T-0086; T-0078's handoff role, a different role, trusts the same).
   main_subject_format = "repo:${var.github_repository}:ref:${local.main_ref}:ref:${local.main_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.main_ref}"
   # format(local.environment_subject_format, "<environment>", "<file>"): a job on that GitHub environment, from main, running that file.
   environment_subject_format = "repo:${var.github_repository}:environment:%s:ref:${local.main_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.main_ref}"
@@ -227,29 +238,31 @@ data "aws_iam_policy_document" "trust" {
   }
 }
 
-# The prod role trusts nobody (T-0074). The document has the shape IAM is known to accept for a trust policy: one Allow, here only
-# club-shared's own account root and only sts:AssumeRole (no Federated principal, no GitHub provider, no condition), plus a Deny of
-# every way into a role for every principal. An explicit Deny overrides any Allow, so the root's Allow grants nothing: no GitHub OIDC
-# token in any subject shape, and no principal of the account, can assume the role. T-0078 replaces this document with a trust of the
-# AWS prod pipeline's deploy build alone.
+# The prod role (T-0078). After the cut-over: exactly one statement, sts:AssumeRole for exactly one AWS principal, the prod pipeline's
+# deploy build role; no Federated principal and no condition, so no GitHub token in any subject shape can assume it. IAM refuses a
+# trust that names a role that does not exist yet, so the cut-over is applied only once envs/prod-pipeline has created that role
+# (var.prod_pipeline_cutover; docs/setup/release.md, "Prod pipeline roles"). Before it: T-0074's Allow to the root plus a Deny of all.
 data "aws_iam_policy_document" "trust_prod" {
   statement {
-    sid     = "AccountRootOnlyOverriddenByTheDeny"
+    sid     = var.prod_pipeline_cutover ? "ProdPipelineDeployBuildOnly" : "AccountRootOnlyOverriddenByTheDeny"
     effect  = "Allow"
     actions = ["sts:AssumeRole"]
     principals {
       type        = "AWS"
-      identifiers = [local.account_root_arn]
+      identifiers = [local.prod_trusted_principal]
     }
   }
 
-  statement {
-    sid     = "NoGitHubOrAnyonePathToProd"
-    effect  = "Deny"
-    actions = local.prod_denied_actions
-    principals {
-      type        = "*"
-      identifiers = ["*"]
+  dynamic "statement" {
+    for_each = var.prod_pipeline_cutover ? [] : [1]
+    content {
+      sid     = "NoGitHubOrAnyonePathToProd"
+      effect  = "Deny"
+      actions = local.prod_denied_actions
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
     }
   }
 }
@@ -283,25 +296,26 @@ resource "aws_iam_role" "ci_prod" {
       condition     = !contains(local.prod_assumable_role_arns, var.staging_record_role_arn)
       error_message = "the prod role must not list staging's zuz-deploy-record: only the staging-deploy role may assume it (T-0076)."
     }
-    # Fails the plan unless the prod trust is exactly: one Allow of sts:AssumeRole to the account root alone (no Federated principal,
-    # no GitHub provider, no condition), and a Deny of every way into a role for every principal (T-0074). T-0078 changes this check
-    # together with the trust when it re-trusts the role to the prod pipeline's deploy build.
+    # Fails the plan unless the prod trust is exactly one Allow of sts:AssumeRole for one AWS principal (the deploy build role after the
+    # cut-over, the root before it) with no condition, plus, before the cut-over only, the Deny of every principal (T-0074, T-0078).
     precondition {
-      condition = length(data.aws_iam_policy_document.trust_prod.statement) == 2 && length([
+      condition = length(data.aws_iam_policy_document.trust_prod.statement) == (var.prod_pipeline_cutover ? 1 : 2) && length([
         for st in data.aws_iam_policy_document.trust_prod.statement : st
         if st.effect == "Allow" && toset(st.actions) == toset(["sts:AssumeRole"]) && try(length(st.condition), 0) == 0 &&
-        try(length(st.not_actions), 0) == 0 && try(length(st.not_principals), 0) == 0 &&
-        length(try(tolist(st.principals), [])) == 1 && alltrue([
-          for p in try(tolist(st.principals), []) : p.type == "AWS" && toset(p.identifiers) == toset([local.account_root_arn])
-        ])
-        ]) == 1 && length([
-        for st in data.aws_iam_policy_document.trust_prod.statement : st
-        if st.effect == "Deny" && length(setsubtract(toset(local.prod_denied_actions), toset(st.actions))) == 0 && try(length(st.condition), 0) == 0 &&
-        length(try(tolist(st.principals), [])) == 1 && alltrue([
-          for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])
-        ])
-      ]) == 1
-      error_message = "the prod role's trust must be one Allow of sts:AssumeRole to the account root alone plus a Deny of every sts:AssumeRole* for every principal: it trusts no GitHub OIDC subject, and prod is reached only through the AWS prod pipeline's approval (T-0074, T-0096, T-0078)."
+        try(length(st.not_actions), 0) == 0 && try(length(st.not_principals), 0) == 0 && length(try(tolist(st.principals), [])) == 1 &&
+        alltrue([for p in try(tolist(st.principals), []) : p.type == "AWS" && toset(p.identifiers) == toset([local.prod_trusted_principal])])
+        ]) == 1 && (var.prod_pipeline_cutover || length([
+          for st in data.aws_iam_policy_document.trust_prod.statement : st
+          if st.effect == "Deny" && length(setsubtract(toset(local.prod_denied_actions), toset(st.actions))) == 0 && try(length(st.condition), 0) == 0 &&
+          alltrue([for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])])
+      ]) == 1)
+      error_message = "the prod role's trust must be one Allow of sts:AssumeRole for the prod pipeline's deploy build role alone (after the cut-over), or T-0074's root Allow plus a Deny of every principal (before it): never a GitHub OIDC subject (T-0074, T-0096, T-0078)."
+    }
+    # The deploy build and starter roles live in prod's account, never in this one: a role here could be created by anyone with IAM
+    # rights in club-shared and would bypass the pipeline's approval.
+    precondition {
+      condition     = !contains([for a in [var.prod_pipeline_deploy_role_arn, var.prod_pipeline_starter_role_arn] : split(":", a)[4]], data.aws_caller_identity.current.account_id)
+      error_message = "prod_pipeline_deploy_role_arn and prod_pipeline_starter_role_arn must be roles in prod's account, not in this (the shared) account (T-0078)."
     }
   }
 }
@@ -886,4 +900,65 @@ resource "aws_iam_role_policy" "release" {
   name   = "${var.release_role_name}-permissions"
   role   = aws_iam_role.release.id
   policy = data.aws_iam_policy_document.release.json
+}
+
+# ---- the handoff role (T-0078) ---------------------------------------------------------------------------------------
+# release.yml's handoff job (T-0079) proposes a tested tag to the AWS prod pipeline: it assumes this role, then the pipeline's starter
+# role (T-0084), which may only StartPipelineExecution, GetPipelineExecution and ListPipelineExecutions on that one pipeline. This role
+# itself has no codepipeline action and nothing of prod: the starter role is its only reach.
+
+data "aws_iam_policy_document" "trust_handoff" {
+  statement {
+    sid     = "ReleaseYmlOnMain"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = [local.handoff_subject]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "handoff" {
+  statement {
+    sid       = "AssumeProdPipelineStarter"
+    actions   = ["sts:AssumeRole"]
+    resources = [var.prod_pipeline_starter_role_arn]
+  }
+}
+
+resource "aws_iam_role" "handoff" {
+  name                 = var.handoff_role_name
+  assume_role_policy   = data.aws_iam_policy_document.trust_handoff.json
+  max_session_duration = 3600
+  tags                 = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = startswith(var.handoff_role_name, "zuz-") && !contains([var.role_name, var.prod_role_name, var.plan_role_name, var.staging_deploy_role_name, var.release_role_name], var.handoff_role_name)
+      error_message = "handoff_role_name must start with zuz- and differ from every other role name: the handoff has its own role (T-0078)."
+    }
+    precondition {
+      condition = (
+        local.handoff_subject == "repo:${var.github_repository}:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:${local.workflow_path}/release.yml@refs/heads/main" &&
+        !contains(local.release_refused_probes, local.handoff_subject) && !contains(local.prod_probe_subjects, local.handoff_subject)
+      )
+      error_message = "the handoff role trusts exactly release.yml on main, pinned to refs/heads/main, with no wildcard and no environment (T-0078)."
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "handoff" {
+  name   = "${var.handoff_role_name}-permissions"
+  role   = aws_iam_role.handoff.id
+  policy = data.aws_iam_policy_document.handoff.json
 }

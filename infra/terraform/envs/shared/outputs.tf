@@ -32,8 +32,13 @@ output "release_role_arn" {
 }
 
 output "ci_prod_role_arn" {
-  description = "The prod CI role, assumable only from the prod GitHub environment. Set this as the AWS_CI_ROLE_PROD_ARN repository variable (T-0070)."
+  description = "The prod CI role, assumed only by the prod pipeline's deploy build (T-0078; envs/prod-pipeline passes it as PROD_CI_ROLE_ARN). No longer a GitHub repository variable: AWS_CI_ROLE_PROD_ARN goes away."
   value       = module.oidc.prod_role_arn
+}
+
+output "prod_handoff_role_arn" {
+  description = "The handoff role (T-0078), assumable only by release.yml on main; may only assume the prod pipeline's starter role. Set this as the AWS_PROD_HANDOFF_ROLE_ARN repository variable (T-0079)."
+  value       = module.oidc.handoff_role_arn
 }
 
 output "plan_role_arn" {
