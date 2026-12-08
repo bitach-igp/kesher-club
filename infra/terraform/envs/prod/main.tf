@@ -2,6 +2,8 @@
 # (prod's own role) assumes zuz-deploy, and the only interactive path is the break-glass role below.
 
 locals {
+  # T-1308: the CloudWatch Logs principal of the stack region (kms_logs).
+  logs_service_principal = "logs.${var.region}.amazonaws.com"
   # T-0070: only the prod CI role (zuz-github-ci-prod, assumable from the prod GitHub environment alone) may assume zuz-deploy here.
   env              = "prod"
   name             = "zuz-${local.env}"
@@ -299,7 +301,7 @@ module "kms_logs" {
   source             = "../../modules/kms"
   name               = "${local.name}-logs"
   description        = "CloudWatch log groups"
-  service_principals = ["logs.${var.region}.amazonaws.com", "delivery.logs.amazonaws.com"]
+  service_principals = [local.logs_service_principal, "delivery.logs.amazonaws.com"]
 }
 
 module "kms_backup" {
@@ -1009,6 +1011,17 @@ moved {
 resource "aws_backup_vault" "this" {
   name        = local.name
   kms_key_arn = module.kms_backup.key_arn
+}
+
+# T-1308: a DR copy in the workload region is no DR copy. Terraform 1.7, the repository's floor, has no cross-variable validation, so
+# the check is a precondition (as ses_region_required is).
+resource "terraform_data" "dr_region_differs" {
+  lifecycle {
+    precondition {
+      condition     = var.dr_region != var.region
+      error_message = "dr_region must differ from region: the daily backup copy would land in the region it protects."
+    }
+  }
 }
 
 resource "aws_backup_vault" "dr" {

@@ -84,7 +84,7 @@ through the same DNS records (T-1307).
    terraform init -backend-config=backend.hcl
    terraform apply -var assume_role_name=OrganizationAccountAccessRole \
      -var account_id=<member id> -var shared_account_id=<id> -var hosted_zone_id=<zone> \
-     -var ecr_registry=<id>.dkr.ecr.us-east-1.amazonaws.com -var image_tag=<sha> \
+     -var ecr_registry=<id>.dkr.ecr.<club-shared region, us-east-1>.amazonaws.com -var image_tag=<sha> \
      -var locked_backup_vault_arn=<from shared> -var temporal_address=<…> -var temporal_namespace=<…> -var pager_endpoint=<https pager integration URL>
    ```
    Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
@@ -157,7 +157,8 @@ role directly. No access key exists anywhere.
 ## DR
 
 RDS PITR 35 days. AWS Backup takes a daily snapshot at 03:00 UTC, keeps it 35 days and copies it
-to `us-west-2` and to the vault-locked `zuz-locked` vault in club-shared (compliance lock,
+to `dr_region` (eu-central-1 by default; the workload `region` defaults to eu-west-1, and a plan with the two equal is refused, T-1308)
+and to the vault-locked `zuz-locked` vault in club-shared (compliance lock,
 min 35 / max 400 days; `changeable_for_days = 3` cooling-off, after which the lock is immutable).
 
 ## Markets

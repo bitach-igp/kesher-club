@@ -92,7 +92,7 @@ variables {
     self_update_trust         = { action = "iam:UpdateAssumeRolePolicy", resource = "arn:aws:iam::555555555555:role/OrganizationAccountAccessRole", denied = false, context = { "aws:PrincipalArn" = "arn:aws:iam::555555555555:role/OrganizationAccountAccessRole", "aws:RequestedRegion" = "us-east-1" } }
     zuz_deploy_update_trust   = { action = "iam:UpdateAssumeRolePolicy", resource = "arn:aws:iam::444444444444:role/OrganizationAccountAccessRole", denied = true, context = { "aws:PrincipalArn" = "arn:aws:iam::444444444444:role/zuz-deploy", "aws:RequestedRegion" = "us-east-1" } }
     workload_allowed_region   = { action = "ecs:CreateService", resource = "*", denied = false, context = { "aws:PrincipalArn" = "arn:aws:iam::444444444444:role/zuz-deploy", "aws:RequestedRegion" = "eu-central-1" } }
-    workload_other_region     = { action = "ecs:CreateService", resource = "*", denied = true, context = { "aws:PrincipalArn" = "arn:aws:iam::444444444444:role/zuz-deploy", "aws:RequestedRegion" = "us-west-2" } }
+    workload_other_region     = { action = "ecs:CreateService", resource = "*", denied = true, context = { "aws:PrincipalArn" = "arn:aws:iam::444444444444:role/zuz-deploy", "aws:RequestedRegion" = "ap-southeast-1" } }
   }
 }
 

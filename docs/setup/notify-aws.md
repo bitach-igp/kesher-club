@@ -32,7 +32,8 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
 
 ## Order of operations (a person, not an agent)
 
-1. **Region.** The Organization's guardrail allows only `allowed_regions` (`envs/shared`, default `eu-west-1`, `eu-central-1` and
+1. **Region.** The environments run in eu-west-1 (T-1308), and SES and End User Messaging SMS belong in the stack region unless
+   `ses_region` / `eum_region` say otherwise (pass the region you mean; unset fails the plan). The Organization's guardrail allows only `allowed_regions` (`envs/shared`, default `eu-west-1`, `eu-central-1` and
    `us-east-1`; it binds staging, and prod once `attach_region_scp_to_prod` is set, T-1306). If
    `ses_region` is elsewhere, add it there and apply `envs/shared` first, or SES calls are denied.
 2. **Apply the environment** with `-var ses_enabled=true -var ses_region=<region>` (and `-var 'eum_send_resource_arns=["arn:..."]'`
@@ -49,6 +50,11 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
    `ses_templates`, and `ses_configuration_set = "zuz-<env>"` (the module's `configuration_set_name`; another name is denied by the
    policy). Same for SMS: `provider_notify_sms = "eum-sms"` with `eum_region`, `eum_origination_identity`, `eum_sms_templates`.
 6. **DMARC**: read the aggregate reports for two clean weeks, then raise `dmarc_policy` as in `docs/setup/domain.md`.
+
+## Prod's shared identity and number
+
+In prod the SES identity and the toll-free SMS number that the legacy system and ZuZ share are not managed by `envs/prod`: they are
+passed in by ARN (`eum_send_resource_arns`) and reached only through T-1318's send-only carve-out.
 
 ## Not here
 
