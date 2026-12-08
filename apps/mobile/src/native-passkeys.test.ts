@@ -87,14 +87,15 @@ describe('options reach the native module unchanged, and only for this build\'s 
     const { module, calls } = fakeModule();
     await nativeAuthenticator(module, STAGING).create(creation);
     expect(calls.filter((c) => c.method === 'create')).toHaveLength(1);
-    expect(calls.find((c) => c.method === 'create')!.arg).toBe(creation);
-    expect(creation).toMatchObject({ challenge: 'Y2hhbGxlbmdl', user: { id: 'dXNlci0x' }, excludeCredentials: [{ id: 'b2xkLWNyZWQ' }], authenticatorSelection: { residentKey: 'required' } });
+    const sent = calls.find((c) => c.method === 'create')!.arg;
+    expect(sent).toEqual(creation);
+    expect(sent).toMatchObject({ challenge: 'Y2hhbGxlbmdl', user: { id: 'dXNlci0x' }, excludeCredentials: [{ id: 'b2xkLWNyZWQ' }], authenticatorSelection: { residentKey: 'required' } });
   });
 
   it('get passes the server options through as given', async () => {
     const { module, calls } = fakeModule();
     await nativeAuthenticator(module, STAGING).get(request);
-    expect(calls.find((c) => c.method === 'get')!.arg).toBe(request);
+    expect(calls.find((c) => c.method === 'get')!.arg).toEqual(request);
   });
 
   it('create refuses another rp.id, a missing one and a malformed one with NoPasskey before calling the module', async () => {
@@ -122,6 +123,24 @@ describe('options reach the native module unchanged, and only for this build\'s 
     const bad = [request, { ...request, rpId: 'evil.example' }, { ...request, rpId: undefined }, { challenge: 'c' }, { ...request, rpId: '' }, { ...request, rpId: 1 }, null, undefined];
     for (const options of bad) await expect(auth.get(options), JSON.stringify(options)).rejects.toMatchObject({ code: 'NO_PASSKEY' });
     expect(calls).toEqual([]);
+  });
+
+  it('what is checked is what is sent: a toJSON or getter that swaps the relying party is checked on the snapshot', async () => {
+    const { module, calls } = fakeModule();
+    const auth = nativeAuthenticator(module, STAGING);
+    // Looks like staging to a direct read, serialises as prod: refused.
+    const swapped = { ...creation, rp: { id: STAGING, name: 'Zuz' }, toJSON: () => ({ ...creation, rp: { id: PROD, name: 'Zuz' } }) };
+    await expect(auth.create(swapped)).rejects.toMatchObject({ code: 'NO_PASSKEY' });
+    // Looks like prod to a direct read, serialises as staging: passes, and the module gets the staging snapshot.
+    const honest = { ...request, rpId: PROD, toJSON: () => request };
+    await auth.get(honest);
+    expect(calls.filter((c) => c.method === 'get').map((c) => c.arg)).toEqual([request]);
+    // A getter that answers differently on each read cannot split the check from the send.
+    let reads = 0;
+    const flip = { ...request, get rpId() { return reads++ === 0 ? STAGING : PROD; } };
+    await auth.get(flip).catch(() => undefined);
+    for (const c of calls.filter((x) => x.method === 'get')) expect((c.arg as { rpId: string }).rpId).toBe(STAGING);
+    await expect(auth.get(undefined)).rejects.toMatchObject({ code: 'NO_PASSKEY' });
   });
 
   it('a prod build accepts zuzime.com and only that', async () => {
@@ -170,7 +189,9 @@ describe('errors (T-1252, TST-AUTH-001)', () => {
 
   it('no support, no credential, no create option and a refused domain are NoPasskey', async () => {
     const refused = libError('RequestFailed', 'Application with identifier com.zuzime.app is not associated with domain staging.zuzime.com');
-    for (const err of [libError('NotSupported'), libError('NoCredentials'), libError('NoCreateOption'), libError('NotConfigured'), libError('BadConfiguration', 'RP ID cannot be validated.'), refused]) {
+    const android = libError('RequestFailed', 'The calling app is not associated with the requested RP ID: unable to verify the Digital Asset Links for the RP ID.');
+    const android2 = libError('RequestFailed', 'RP ID cannot be validated');
+    for (const err of [android, android2, libError('NotSupported'), libError('NoCredentials'), libError('NoCreateOption'), libError('NotConfigured'), libError('BadConfiguration', 'RP ID cannot be validated.'), refused]) {
       for (const which of ['create', 'get'] as const) await expect(run(fakeModule({ throws: err }).module, which), `${which} ${err.error}`).rejects.toMatchObject({ code: 'NO_PASSKEY' });
     }
   });

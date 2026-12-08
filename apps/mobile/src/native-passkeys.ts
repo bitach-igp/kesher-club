@@ -23,7 +23,8 @@ export function expectedRpId(appEnv: AppEnv): string {
 const CANCELLED = new Set(['UserCancelled', 'NotAllowed', 'NotAllowedError', 'AbortError']);
 const NO_PASSKEY = new Set(['NotSupported', 'NoCredentials', 'NoCreateOption', 'NotConfigured', 'BadConfiguration']);
 // iOS and Android both answer a domain the OS will not vouch for as `RequestFailed`; its message is the only thing that tells it apart.
-const DOMAIN_REFUSED = /not associated with domain|rp id cannot be validated|rpid/i;
+// Android's SecurityError wording varies ("not associated with the requested RP ID", "RP ID cannot be validated", "unable to verify the association").
+const DOMAIN_REFUSED = /associat|cannot be validated|unable to verify|rp[ _-]?id/i;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -106,18 +107,25 @@ function toCredentialJSON(result: unknown, kind: 'create' | 'get'): Record<strin
  */
 export function nativeAuthenticator(module: NativePasskeyModule, rpId: string): Authenticator {
   const ceremony = async (options: unknown, kind: 'create' | 'get'): Promise<unknown> => {
-    const claimed = !isRecord(options)
+    // Check and send one JSON snapshot, so a getter, a Proxy or a custom toJSON cannot make the value checked differ from the value sent.
+    let snapshot: unknown;
+    try {
+      snapshot = JSON.parse(JSON.stringify(options));
+    } catch {
+      throw new NoPasskey();
+    }
+    const claimed = !isRecord(snapshot)
       ? undefined
       : kind === 'create'
-        ? isRecord(options['rp'])
-          ? options['rp']['id']
+        ? isRecord(snapshot['rp'])
+          ? snapshot['rp']['id']
           : undefined
-        : options['rpId'];
+        : snapshot['rpId'];
     if (claimed !== rpId) throw new NoPasskey();
     if (!module.isSupported()) throw new NoPasskey();
     let result: unknown;
     try {
-      result = await (kind === 'create' ? module.create(options as never) : module.get(options as never));
+      result = await (kind === 'create' ? module.create(snapshot as never) : module.get(snapshot as never));
     } catch (e) {
       throw translate(e);
     }
