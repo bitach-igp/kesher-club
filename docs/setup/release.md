@@ -426,6 +426,19 @@ must fail with AccessDenied, not with another error:
   accepts it), then from that account `aws sts assume-role --role-arn arn:aws:iam::<staging id>:role/zuz-x-probe --role-session-name
   probe` must get AccessDenied with "explicit deny in a resource control policy"; delete `zuz-x-probe`. The staging deploy of step 5
   passing shows the organization's own roles are not refused.
+- T-1298 (first apply of the service statement; staging only): the RCP's `DenyServiceAssumeRoleFromOutsideOrganization` refuses a
+  service's `sts:AssumeRole` that carries an `aws:SourceAccount` and an `aws:SourceOrgID` other than the organization's. Right after
+  the apply, confirm every staging `zuz-*` role a service assumes still assumes: force a new ECS deployment of the staging API and
+  worker (`aws ecs update-service --force-new-deployment`; the tasks must reach RUNNING, so the task execution and task roles
+  assume), run an AWS Backup on-demand job (backup role), check the RDS instance's Enhanced Monitoring metrics keep arriving
+  (monitoring role), that VPC flow logs keep delivering (flow-log role), that a migrate task runs (`modules/migrate-task`'s roles) and that a
+  preview deploys and reaches RUNNING (the preview ECS roles, `envs/staging/preview.tf`); wait a few minutes after the apply for the
+  policy to propagate before calling it a pass. CloudTrail's `AssumeRole` events for those roles show no
+  `errorCode` AccessDenied. Open until this passes: whether a service's `sts:AssumeRole` carries `aws:SourceOrgID` /
+  `aws:SourceAccount`, and whether the RCP governs it at all. **Rollback:** detach `zuz-staging-external-trust` from the staging
+  account (`aws organizations detach-policy --policy-id <id> --target-id <staging id>`, club-shared), or revert the statement by
+  pull request and re-apply `envs/shared`; RCPFullAWSAccess stays attached. Detaching also removes T-1271's outside-organization deny, and the next `envs/shared` apply
+  re-attaches the whole policy, so the detach is a stopgap: the revert pull request must merge before any further `envs/shared` apply.
 - a deploy whose plan would change the guarded set stops at the guarded-set check: as the operator, `aws iam update-role --role-name
   zuz-deploy-record --max-session-duration 7200`, run a staging deploy (it stops at "This deploy would change the guarded set
   (aws_iam_role.deploy_record)" with no `deploy-in-progress` mark), set it back to 3600 and run the deploy again.
