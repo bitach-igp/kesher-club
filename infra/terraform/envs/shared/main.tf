@@ -46,6 +46,9 @@ locals {
   preview_pull_principal_patterns = [
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-preview-*-execution",
   ]
+  # T-0087: the release record, one String parameter per release tag in club-shared (release.yml's record job writes it). Composed
+  # from this root's region and account, so the module names neither.
+  release_record_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${var.region}:${var.shared_account_id}:parameter/zuz/release/images/*"
 }
 
 # ---- Organization ------------------------------------------------------------------------------
@@ -353,6 +356,9 @@ module "oidc" {
   release_role_name       = local.release_role_name
   release_repository_arns = values(module.ecr.release_repository_arns)
   preview_repository_arns = values(module.ecr.preview_repository_arns)
+
+  # T-0087: only the release role writes the release record (create, never overwrite); the non-prod and prod roles read it.
+  release_record_parameter_arn = local.release_record_parameter_arn
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------

@@ -3,11 +3,12 @@
 # `terraform apply -var image_tag=…`. Runs on every push to main that changes more than docs (T-0095), and by hand from the
 # Actions tab for any commit already on main. The region is the AWS_REGION repository variable. Credentials come from GitHub OIDC,
 # with no static keys, as the release role (AWS_RELEASE_ROLE_ARN, zuz-github-release, T-0086): the only role that may push to the
-# release repositories zuz/*, trusted by this workflow on main alone. The repositories are IMMUTABLE, so an image already pushed for
-# this commit is skipped, never pushed again. Each image is then gated (T-0049): its CycloneDX SBOM is a run
+# release repositories zuz/*, trusted by this workflow on main alone. The repositories are IMMUTABLE: an image already under this
+# commit's tag is skipped only if its revision label is this commit, and the run fails otherwise (T-0087). Each image is then gated (T-0049): its CycloneDX SBOM is a run
 # artifact and an OCI referrer on the ECR image, and the release FAILS on a critical finding that has a fix
-# (Amazon Inspector enhanced scanning) unless .github/security/image-scan-ignore.json excuses it. Deploying is not
-# this workflow's job. One-time setup and the exception process: docs/setup/release.md.
+# (Amazon Inspector enhanced scanning) unless .github/security/image-scan-ignore.json excuses it. When every image passed, the record
+# job writes the five digests once to the SSM parameter /zuz/release/images/<tag>, which only the release role may write (T-0087).
+# Deploying is not this workflow's job. One-time setup and the exception process: docs/setup/release.md.
 name: release
 on:
   # Every merge that can change an image (T-0095). Docs-only pushes build nothing.
@@ -131,22 +132,59 @@ jobs:
         with:
           registries: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
 
-      # An IMMUTABLE repository refuses a second push of a tag; a rerun for the same commit skips instead.
-      # Only "not found" means build; any other error (permissions, a missing repository) fails the run.
+      # The rerun rule (T-0087, decision 3 of T-0075). The repositories are IMMUTABLE, so a tag already there cannot be pushed again.
+      # Tag absent ("not found"): build. Tag present: read the org.opencontainers.image.revision label of the image it points to, by
+      # digest ("Build and push" sets it to the commit). This run's commit: a rerun of the same commit, skip the push, unless the
+      # release record (/zuz/release/images/<tag>, written by the record job) already names another digest for this app. Another
+      # commit, or no label: fail, and build nothing (a 12-hex prefix shared by two commits, or a push outside release.yml). The label
+      # is set by whoever pushes, so it is not proof on its own: T-0086 (only the release role pushes zuz/*) is what stops a pull
+      # request (docs/setup/release.md). Any other error (permissions, a missing repository) fails the run.
       - name: Is this tag already in ECR?
         id: existing
         env:
           REGISTRY_ID: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SHA: ${{ needs.resolve.outputs.sha }}
         run: |
-          if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${APP}" --image-ids "imageTag=${TAG}" 2>&1)"; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-            echo "zuz/${APP}:${TAG} is already in ECR; skipping the push."
+          repo="zuz/${APP}"
+          if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "$repo" --image-ids "imageTag=${TAG}" --output json 2>&1)"; then
+            :
           elif grep -q ImageNotFoundException <<<"$out"; then
             echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
           else
             echo "$out"
             exit 1
           fi
+          digest="$(jq -r '.imageDetails[0].imageDigest // empty' <<<"$out" 2>/dev/null || true)"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Could not resolve the digest of ${repo}:${TAG} (got: ${digest})."
+            exit 1
+          fi
+          # One image: its config. A multi-platform index: a map of platform to config, and every platform must carry the same label.
+          image="$(docker buildx imagetools inspect "${REGISTRY}/${repo}@${digest}" --format '{{ json .Image }}')"
+          label="$(jq -r '
+            def rev: (.config.Labels["org.opencontainers.image.revision"]? // "");
+            if type == "object" and has("config") then rev
+            else ([.[]? | rev] | unique | if length == 1 then .[0] else "" end)
+            end' <<<"$image" 2>/dev/null || true)"
+          if [ "$label" != "$SHA" ]; then
+            echo "::error::${repo}:${TAG} is already in ECR (${digest}) with org.opencontainers.image.revision ${label:-none}, but this run builds commit ${SHA}. Nothing was built or pushed; see \"Reruns\" in docs/setup/release.md."
+            exit 1
+          fi
+          name="/zuz/release/images/${TAG}"
+          if rec="$(aws ssm get-parameter --name "$name" --query Parameter.Value --output text 2>&1)"; then
+            recorded="$(jq -r --arg app "$APP" '.images[$app]? // empty' <<<"$rec" 2>/dev/null || true)"
+            if [ "$recorded" != "$digest" ]; then
+              echo "::error::${name} records ${recorded:-no digest} for ${APP}, but ${repo}:${TAG} is ${digest}. The record is written once and never changed; see \"The release record\" in docs/setup/release.md."
+              exit 1
+            fi
+          elif ! grep -q ParameterNotFound <<<"$rec"; then
+            echo "$rec"
+            exit 1
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "${repo}:${TAG} is already in ECR for commit ${SHA} (${digest}); skipping the push: a rerun of the same commit."
 
       - uses: docker/setup-buildx-action@v3
         if: steps.existing.outputs.found == 'false'
@@ -178,6 +216,20 @@ jobs:
             exit 1
           fi
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # The digest travels to the record job as the run artifact digest-<app>: a matrix job's outputs keep only one leg's values.
+      - name: Save the digest for the record
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: printf '%s\n' "$DIGEST" > "digest-${APP}.txt"
+
+      - name: Upload the digest to the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.app }}
+          path: digest-${{ matrix.app }}.txt
+          if-no-files-found: error
+          overwrite: true
 
       # CycloneDX SBOM from the pushed image, by digest (syft reads the registry login written above).
       - name: Generate the SBOM (CycloneDX)
@@ -298,18 +350,103 @@ jobs:
           if [ "$FOUND" = "true" ]; then state="already there, skipped"; else state="pushed"; fi
           echo "zuz/${APP}:${TAG}: ${state}, ${DIGEST}, scanned, SBOM ${SBOM}" >> "$GITHUB_STEP_SUMMARY"
 
-  summary:
-    name: tag to deploy
+  # The release record (T-0087, decision 2 of T-0075): the five digests this commit's tag points to, in the SSM parameter
+  # /zuz/release/images/<tag> in club-shared, a String written once (no --overwrite) and never changed. Only the release role may write
+  # it (infra/terraform/modules/oidc); deploys read digests from it (T-0088), never from a tag. Runs only when every image job passed
+  # its scan gate, so a record names images that passed. A rerun finds the same value and writes nothing; another value fails.
+  record:
+    name: record the digests
     needs: [resolve, image]
     runs-on: ubuntu-latest
-    # The tag every image is in ECR under, for a workflow that deploys it (T-0079).
+    # A push run and a dispatch of `main` for the same commit are in different workflow groups (above): never write the record together.
+    concurrency:
+      group: release-record-${{ needs.resolve.outputs.sha }}
+      cancel-in-progress: false
+    outputs:
+      digests: ${{ steps.build.outputs.digests }}
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+
+      # Before any credential: all five apps, each exactly sha256:<64 hex>; the record is `jq -S -c` (sorted keys, one line), so a
+      # rerun builds the byte-identical value.
+      - name: Validate the digests and build the record
+        id: build
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          DIR: digests
+        run: |
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$TAG" != "sha-${SHA:0:12}" ]; then
+            echo "::error::Unexpected commit or tag (${SHA}, ${TAG})."
+            exit 1
+          fi
+          images='{}'
+          for app in admin api console migrate worker; do
+            file="${DIR}/digest-${app}.txt"
+            if [ ! -f "$file" ]; then
+              echo "::error::No digest for ${app}: the artifact digest-${app} is missing."
+              exit 1
+            fi
+            digest="$(cat "$file")"
+            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::The digest for ${app} is not sha256:<64 hex>."
+              exit 1
+            fi
+            images="$(jq -c --arg app "$app" --arg digest "$digest" '. + {($app): $digest}' <<<"$images")"
+          done
+          record="$(jq -S -c -n --arg commit "$SHA" --arg tag "$TAG" --argjson images "$images" '{commit: $commit, tag: $tag, images: $images}')"
+          echo "digests=${record}" >> "$GITHUB_OUTPUT"
+
+      - name: Assume the release role (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_RELEASE_ROLE_ARN }}
+          role-session-name: release-record-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Get or create, never overwrite (the release role is also denied an overwrite). Absent: create it. The same value (compared
+      # after `jq -S -c`): a rerun, nothing to do. Another value, unreadable, or any other error: fail.
+      - name: Write the release record once
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          RECORD: ${{ steps.build.outputs.digests }}
+        run: |
+          name="/zuz/release/images/${TAG}"
+          if out="$(aws ssm get-parameter --name "$name" --query Parameter.Value --output text 2>&1)"; then
+            existing="$(jq -S -c . <<<"$out" 2>/dev/null || true)"
+            if [ "$existing" != "$RECORD" ]; then
+              echo "::error::${name} already exists with another value; this run's record is ${RECORD}. The record is written once and never changed; see \"The release record\" in docs/setup/release.md."
+              echo "stored: ${existing:-unreadable}"
+              exit 1
+            fi
+            echo "${name} already records these digests (a rerun of the same commit); nothing to write."
+          elif grep -q ParameterNotFound <<<"$out"; then
+            aws ssm put-parameter --name "$name" --type String --tier Standard --value "$RECORD" --description "Release image digests (release.yml, T-0087)" > /dev/null
+            echo "Recorded ${name}: ${RECORD}"
+          else
+            echo "$out"
+            exit 1
+          fi
+
+  summary:
+    name: tag to deploy
+    needs: [resolve, image, record]
+    runs-on: ubuntu-latest
+    # The tag every image is in ECR under and the digests recorded for it, for a workflow that deploys it (T-0079).
     outputs:
       tag: ${{ needs.resolve.outputs.tag }}
+      digests: ${{ needs.record.outputs.digests }}
     steps:
       - name: Print the tag for terraform apply
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          DIGESTS: ${{ needs.record.outputs.digests }}
         run: |
           {
             echo "### Images for ${SHA}"
@@ -319,4 +456,8 @@ jobs:
             echo '```sh'
             echo "terraform apply -var image_tag=${TAG} …"
             echo '```'
+            echo
+            echo "Digests, recorded in SSM as \`/zuz/release/images/${TAG}\`:"
+            echo
+            jq -r '.images | to_entries[] | "- \(.key): `\(.value)`"' <<<"$DIGESTS"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -266,3 +266,354 @@ test('T-0086: release pushes only to the release repositories zuz/<app>, never t
   assert.deepEqual(tags, ['${{ steps.ecr.outputs.registry }}/zuz/${{ matrix.app }}:${{ env.TAG }}']);
   assert.doesNotMatch(yml, /zuz-preview/);
 });
+
+// T-0087: the rerun rule (decision 3 of T-0075) and the release record. The step scripts are run for real under `bash -e` with stub `aws`
+// and `docker` commands first on the PATH, as deploy-workflow.test.mjs runs deploy.yml's (skipped where bash or jq is missing).
+const haveTools = ['bash', 'jq'].every((c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0) && process.platform !== 'win32';
+const maybe = haveTools ? test : test.skip;
+
+/** The `run: |` script of a step's text, dedented. */
+const runOf = (stepText) => {
+  const lines = stepText.split('\n');
+  const at = lines.findIndex((l) => /^\s+run: \|$/.test(l));
+  assert.notEqual(at, -1, 'the step has a `run: |` script');
+  const indent = lines[at].length - lines[at].trimStart().length;
+  const body = [];
+  for (const l of lines.slice(at + 1)) {
+    if (l.trim() !== '' && l.length - l.trimStart().length <= indent) break;
+    body.push(l);
+  }
+  const strip = Math.min(...body.filter((l) => l.trim() !== '').map((l) => l.length - l.trimStart().length));
+  return body.map((l) => l.slice(strip)).join('\n');
+};
+/** A job's text (its block under `jobs:`), so steps of the same name in two jobs are told apart. */
+const jobText = (name) => yamlBlock(releaseYml(), `${name}:`, 2).join('\n');
+
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+const OTHER_SHA = 'fedcba9876543210fedcba9876543210fedcba98';
+const RTAG = 'sha-0123456789ab';
+const dg = (c) => `sha256:${c.repeat(64)}`;
+const APPS = ['admin', 'api', 'console', 'migrate', 'worker'];
+
+/**
+ * A scratch directory with stub `aws` and `docker` first on the PATH; every call is appended to $STUB/calls.
+ * The stub `aws` answers `ecr describe-images` from the file `ecr` (missing: ImageNotFoundException; DENIED: AccessDenied),
+ * `ssm get-parameter` from the file `param` (missing: ParameterNotFound; DENIED: AccessDenied) and `ssm put-parameter` with success.
+ * The stub `docker` answers `buildx imagetools inspect` from the file `image`.
+ */
+function stubs() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-wf-'));
+  const answer = (file, missing) => `f="$STUB/${file}"
+  if [ ! -f "$f" ]; then echo "An error occurred (${missing}) when calling the operation: not found" >&2; exit 254; fi
+  if [ "$(cat "$f")" = "DENIED" ]; then echo "An error occurred (AccessDeniedException) when calling the operation: not allowed" >&2; exit 254; fi
+  cat "$f"`;
+  fs.writeFileSync(
+    path.join(dir, 'aws'),
+    `#!/usr/bin/env bash
+STUB="${dir}"
+printf 'aws %s\\n' "$*" >> "$STUB/calls"
+case "$1 $2" in
+  "ecr describe-images") ${answer('ecr', 'ImageNotFoundException')} ;;
+  "ssm get-parameter") ${answer('param', 'ParameterNotFound')} ;;
+  "ssm put-parameter") echo '{"Version": 1, "Tier": "Standard"}' ;;
+  *) echo "unexpected aws call: $*" >&2; exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(dir, 'docker'),
+    `#!/usr/bin/env bash
+STUB="${dir}"
+printf 'docker %s\\n' "$*" >> "$STUB/calls"
+if [ "$1 $2 $3" = "buildx imagetools inspect" ]; then cat "$STUB/image"; exit 0; fi
+echo "unexpected docker call: $*" >&2; exit 2
+`,
+    { mode: 0o755 },
+  );
+  const out = path.join(dir, 'github_output');
+  fs.writeFileSync(out, '');
+  return {
+    dir,
+    write: (name, content) => fs.writeFileSync(path.join(dir, name), content),
+    calls: () => (fs.existsSync(path.join(dir, 'calls')) ? fs.readFileSync(path.join(dir, 'calls'), 'utf8') : ''),
+    outputs: () => Object.fromEntries(fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])),
+    run(script, env, cwd = dir) {
+      return spawnSync('bash', ['-e', '-c', script], {
+        cwd,
+        env: { PATH: `${dir}${path.delimiter}${process.env['PATH']}`, HOME: dir, GITHUB_OUTPUT: out, ...env },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+    },
+    done: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+const withStubs = (fn) => {
+  const sb = stubs();
+  try {
+    return fn(sb);
+  } finally {
+    sb.done();
+  }
+};
+
+// ---- the image job: "Is this tag already in ECR?" ----
+const existingScript = () => runOf(releaseStep(jobText('image'), 'Is this tag already in ECR?'));
+const existingEnv = { APP: 'api', TAG: RTAG, SHA, REGISTRY_ID: '111111111111', REGISTRY: '111111111111.dkr.ecr.example.amazonaws.com' };
+const described = (digest) => JSON.stringify({ imageDetails: [{ imageDigest: digest, imageTags: [RTAG] }] });
+const imageWith = (labels) => JSON.stringify({ architecture: 'amd64', os: 'linux', config: labels === undefined ? {} : { Labels: labels } });
+const recordOf = (images) => JSON.stringify({ commit: SHA, tag: RTAG, images });
+
+maybe('T-0087: the tag absent (ImageNotFoundException) means build: found=false, and no label or record is read', () => {
+  withStubs((sb) => {
+    const r = sb.run(existingScript(), existingEnv);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(sb.outputs()['found'], 'false');
+    assert.doesNotMatch(sb.calls(), /docker|ssm/);
+  });
+});
+
+maybe("T-0087: the tag present with this commit's revision label is a rerun of the same commit: found=true, and the log says so", () => {
+  withStubs((sb) => {
+    sb.write('ecr', described(dg('a')));
+    sb.write('image', imageWith({ 'org.opencontainers.image.revision': SHA }));
+    const r = sb.run(existingScript(), existingEnv);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(sb.outputs()['found'], 'true');
+    assert.match(r.stdout, /skipping/i);
+    assert.match(r.stdout, /rerun of the same commit/);
+    // The label is read from the image the tag points to, by digest, not by tag.
+    assert.match(sb.calls(), new RegExp(`docker buildx imagetools inspect ${existingEnv.REGISTRY}/zuz/api@${dg('a')}`));
+    assert.match(sb.calls(), new RegExp(`aws ssm get-parameter --name /zuz/release/images/${RTAG}`));
+  });
+});
+
+maybe('T-0087: a multi-platform index counts only when every platform carries this commit', () => {
+  withStubs((sb) => {
+    sb.write('ecr', described(dg('a')));
+    const cfg = (rev) => ({ config: { Labels: { 'org.opencontainers.image.revision': rev } } });
+    sb.write('image', JSON.stringify({ 'linux/amd64': cfg(SHA), 'linux/arm64': cfg(SHA) }));
+    assert.equal(sb.run(existingScript(), existingEnv).status, 0);
+    sb.write('image', JSON.stringify({ 'linux/amd64': cfg(SHA), 'linux/arm64': cfg(OTHER_SHA) }));
+    assert.notEqual(sb.run(existingScript(), existingEnv).status, 0);
+  });
+});
+
+maybe('T-0087: the tag present with another commit, or no label, fails with an error naming the repository, tag, label and commit', () => {
+  for (const [labels, shown] of [
+    [{ 'org.opencontainers.image.revision': OTHER_SHA }, OTHER_SHA],
+    [{ 'org.opencontainers.image.revision': SHA.slice(0, 12) }, SHA.slice(0, 12)],
+    [{ other: 'x' }, 'none'],
+    [undefined, 'none'],
+  ]) {
+    withStubs((sb) => {
+      sb.write('ecr', described(dg('a')));
+      sb.write('image', imageWith(labels));
+      const r = sb.run(existingScript(), existingEnv);
+      assert.notEqual(r.status, 0, `label ${shown} must fail`);
+      const error = r.stdout.split('\n').find((l) => l.startsWith('::error::'));
+      assert.ok(error, 'an ::error:: line');
+      for (const part of ['zuz/api', RTAG, shown, SHA]) assert.ok(error.includes(part), `the error names ${part}: ${error}`);
+      // Nothing is built: the step fails before it writes `found`, so "Build and push" never runs.
+      assert.equal(sb.outputs()['found'], undefined);
+      assert.doesNotMatch(sb.calls(), /ssm put-parameter/);
+    });
+  }
+});
+
+maybe('T-0087: the tag present with the right label, but the record names another digest (or none) for this app, fails', () => {
+  for (const images of [
+    { admin: dg('1'), api: dg('b'), console: dg('3'), migrate: dg('4'), worker: dg('5') },
+    { admin: dg('1'), console: dg('3'), migrate: dg('4'), worker: dg('5') },
+  ]) {
+    withStubs((sb) => {
+      sb.write('ecr', described(dg('a')));
+      sb.write('image', imageWith({ 'org.opencontainers.image.revision': SHA }));
+      sb.write('param', recordOf(images));
+      const r = sb.run(existingScript(), existingEnv);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stdout, /::error::.*\/zuz\/release\/images\/sha-0123456789ab/);
+      assert.equal(sb.outputs()['found'], undefined);
+    });
+  }
+  // The record naming this very digest is a rerun after the record was written: found=true.
+  withStubs((sb) => {
+    sb.write('ecr', described(dg('a')));
+    sb.write('image', imageWith({ 'org.opencontainers.image.revision': SHA }));
+    sb.write('param', recordOf({ admin: dg('1'), api: dg('a'), console: dg('3'), migrate: dg('4'), worker: dg('5') }));
+    const r = sb.run(existingScript(), existingEnv);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(sb.outputs()['found'], 'true');
+  });
+});
+
+maybe('T-0087: any other aws error fails the step (describe-images or reading the record)', () => {
+  withStubs((sb) => {
+    sb.write('ecr', 'DENIED');
+    const r = sb.run(existingScript(), existingEnv);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, /AccessDenied/);
+    assert.equal(sb.outputs()['found'], undefined);
+  });
+  withStubs((sb) => {
+    sb.write('ecr', described(dg('a')));
+    sb.write('image', imageWith({ 'org.opencontainers.image.revision': SHA }));
+    sb.write('param', 'DENIED');
+    const r = sb.run(existingScript(), existingEnv);
+    assert.notEqual(r.status, 0);
+    assert.equal(sb.outputs()['found'], undefined);
+  });
+});
+
+// ---- the record job ----
+const recordJob = () => jobText('record');
+const buildScript = () => runOf(releaseStep(recordJob(), 'Validate the digests and build the record'));
+const writeScript = () => runOf(releaseStep(recordJob(), 'Write the release record once'));
+const fiveDigests = { admin: dg('1'), api: dg('2'), console: dg('3'), migrate: dg('4'), worker: dg('5') };
+const expectedRecord = JSON.stringify({ commit: SHA, images: fiveDigests, tag: RTAG });
+
+/** Runs the build step over `files` (app -> file content) then, as GitHub would, the write step only if the build step passed. */
+function recordRun(sb, files) {
+  const dir = path.join(sb.dir, 'digests');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [app, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, `digest-${app}.txt`), content);
+  const build = sb.run(buildScript(), { SHA, TAG: RTAG, DIR: 'digests' });
+  if (build.status !== 0) return { build };
+  const write = sb.run(writeScript(), { TAG: RTAG, RECORD: sb.outputs()['digests'] ?? '' });
+  return { build, write };
+}
+const filesOf = (digests) => Object.fromEntries(Object.entries(digests).map(([app, d]) => [app, `${d}\n`]));
+
+maybe('T-0087: the record absent: one put-parameter, a String, without --overwrite, whose value is jq -S -c of the record', () => {
+  withStubs((sb) => {
+    const { build, write } = recordRun(sb, filesOf(fiveDigests));
+    assert.equal(build.status, 0, build.stderr);
+    assert.equal(sb.outputs()['digests'], expectedRecord);
+    assert.equal(write?.status, 0, write?.stderr);
+    const puts = sb.calls().split('\n').filter((l) => l.startsWith('aws ssm put-parameter'));
+    assert.equal(puts.length, 1);
+    assert.match(puts[0], new RegExp(`--name /zuz/release/images/${RTAG}( |$)`));
+    assert.match(puts[0], /--type String( |$)/);
+    assert.match(puts[0], /--tier Standard( |$)/);
+    assert.doesNotMatch(puts[0], /--overwrite/);
+    assert.ok(puts[0].includes(`--value ${expectedRecord}`), puts[0]);
+  });
+});
+
+maybe('T-0087: the record present with the same value: no put-parameter, success (a stored value in another key order is the same)', () => {
+  for (const stored of [expectedRecord, JSON.stringify({ tag: RTAG, images: { worker: dg('5'), migrate: dg('4'), console: dg('3'), api: dg('2'), admin: dg('1') }, commit: SHA })]) {
+    withStubs((sb) => {
+      sb.write('param', stored);
+      const { write } = recordRun(sb, filesOf(fiveDigests));
+      assert.equal(write?.status, 0, write?.stderr);
+      assert.doesNotMatch(sb.calls(), /put-parameter/);
+    });
+  }
+});
+
+maybe('T-0087: the record present with another value fails, and nothing is written', () => {
+  for (const stored of [JSON.stringify({ commit: SHA, images: { ...fiveDigests, api: dg('9') }, tag: RTAG }), JSON.stringify({ commit: OTHER_SHA, images: fiveDigests, tag: RTAG }), 'not json']) {
+    withStubs((sb) => {
+      sb.write('param', stored);
+      const { write } = recordRun(sb, filesOf(fiveDigests));
+      assert.notEqual(write?.status, 0);
+      assert.match(write?.stdout ?? '', /::error::.*\/zuz\/release\/images\/sha-0123456789ab/);
+      assert.doesNotMatch(sb.calls(), /put-parameter/);
+    });
+  }
+});
+
+maybe('T-0087: any other aws error reading the record fails, and nothing is written', () => {
+  withStubs((sb) => {
+    sb.write('param', 'DENIED');
+    const { write } = recordRun(sb, filesOf(fiveDigests));
+    assert.notEqual(write?.status, 0);
+    assert.doesNotMatch(sb.calls(), /put-parameter/);
+  });
+});
+
+maybe('T-0087: a missing digest file or a malformed digest fails before any aws call', () => {
+  const cases = [
+    ...APPS.map((app) => Object.fromEntries(Object.entries(filesOf(fiveDigests)).filter(([a]) => a !== app))),
+    { ...filesOf(fiveDigests), api: `sha256:${'A'.repeat(64)}\n` },
+    { ...filesOf(fiveDigests), api: `sha256:${'a'.repeat(63)}\n` },
+    { ...filesOf(fiveDigests), api: `sha512:${'a'.repeat(64)}\n` },
+    { ...filesOf(fiveDigests), api: `${dg('a')}\n${dg('b')}\n` },
+    { ...filesOf(fiveDigests), api: '' },
+    { ...filesOf(fiveDigests), worker: `${dg('a')}; echo pwned\n` },
+  ];
+  for (const files of cases) {
+    withStubs((sb) => {
+      const { build, write } = recordRun(sb, files);
+      assert.notEqual(build.status, 0, JSON.stringify(Object.keys(files)));
+      assert.equal(write, undefined);
+      assert.match(build.stdout, /::error::/);
+      assert.equal(sb.calls(), '', 'no aws call');
+    });
+  }
+  // A commit that is not 40 hex, or a tag that is not its sha-<12 hex>, fails too.
+  for (const env of [{ SHA: SHA.slice(0, 39), TAG: RTAG }, { SHA, TAG: 'sha-fedcba987654' }]) {
+    withStubs((sb) => {
+      const dir = path.join(sb.dir, 'digests');
+      fs.mkdirSync(dir);
+      for (const [app, c] of Object.entries(filesOf(fiveDigests))) fs.writeFileSync(path.join(dir, `digest-${app}.txt`), c);
+      assert.notEqual(sb.run(buildScript(), { ...env, DIR: 'digests' }).status, 0);
+      assert.equal(sb.calls(), '');
+    });
+  }
+});
+
+// ---- the workflow's shape ----
+test('T-0087: "Build and push" keeps the revision label of the resolved commit', () => {
+  assert.match(releaseStep(jobText('image'), 'Build and push'), /^\s+labels: org\.opencontainers\.image\.revision=\$\{\{ needs\.resolve\.outputs\.sha \}\}$/m);
+});
+
+test('T-0087: each image leg saves its digest and uploads it as the artifact digest-<app>', () => {
+  const image = jobText('image');
+  const save = releaseStep(image, 'Save the digest for the record');
+  assert.match(save, /DIGEST: \$\{\{ steps\.digest\.outputs\.digest \}\}/);
+  assert.match(save, /> "digest-\$\{APP\}\.txt"/);
+  const upload = releaseStep(image, 'Upload the digest to the run');
+  assert.match(upload, /uses: actions\/upload-artifact@v4/);
+  assert.match(upload, /name: digest-\$\{\{ matrix\.app \}\}/);
+  assert.match(upload, /path: digest-\$\{\{ matrix\.app \}\}\.txt/);
+  assert.match(upload, /if-no-files-found: error/);
+  // Saved after the digest is resolved.
+  assert.ok(image.indexOf('- name: Resolve the image digest') < image.indexOf('- name: Save the digest for the record'));
+});
+
+test('T-0087: record needs resolve and image, runs as the release role, downloads the five digests and exposes the record as `digests`', () => {
+  const record = recordJob();
+  assert.match(record, /^ {4}needs: \[resolve, image\]$/m);
+  assert.match(record, /outputs:\n\s+digests: \$\{\{ steps\.build\.outputs\.digests \}\}/);
+  assert.match(releaseStep(record, 'Download the digests'), /uses: actions\/download-artifact@v4[\s\S]*pattern: digest-\*[\s\S]*merge-multiple: true/);
+  assert.match(releaseStep(record, 'Assume the release role (OIDC)'), /role-to-assume: \$\{\{ vars\.AWS_RELEASE_ROLE_ARN \}\}/);
+  // Validation needs no credentials: it comes before the role is assumed.
+  assert.ok(record.indexOf('- name: Validate the digests and build the record') < record.indexOf('- name: Assume the release role (OIDC)'));
+  assert.ok(record.indexOf('- name: Assume the release role (OIDC)') < record.indexOf('- name: Write the release record once'));
+  assert.match(releaseStep(record, 'Write the release record once'), /RECORD: \$\{\{ steps\.build\.outputs\.digests \}\}/);
+  // Two runs for one commit (a push run and a dispatch of `main` land in different workflow groups) never write the record together.
+  assert.deepEqual(yamlBlock(record, 'concurrency:', 4).map((l) => l.trim()), ['group: release-record-${{ needs.resolve.outputs.sha }}', 'cancel-in-progress: false']);
+});
+
+test('T-0087: summary needs record, prints the five digests and exposes them as its output `digests`', () => {
+  const summary = jobText('summary');
+  assert.match(summary, /^ {4}needs: \[resolve, image, record\]$/m);
+  assert.match(summary, /outputs:\n\s+tag: \$\{\{ needs\.resolve\.outputs\.tag \}\}\n\s+digests: \$\{\{ needs\.record\.outputs\.digests \}\}/);
+  const print = releaseStep(summary, 'Print the tag for terraform apply');
+  assert.match(print, /DIGESTS: \$\{\{ needs\.record\.outputs\.digests \}\}/);
+  assert.match(print, /jq -r '\.images \| to_entries\[\]/);
+  assert.match(print, /\/zuz\/release\/images\/\$\{TAG\}/);
+});
+
+maybe("T-0087: the summary's print step lists each app with its digest", () => {
+  withStubs((sb) => {
+    const summaryFile = path.join(sb.dir, 'summary.md');
+    const r = sb.run(runOf(releaseStep(jobText('summary'), 'Print the tag for terraform apply')), { SHA, TAG: RTAG, DIGESTS: expectedRecord, GITHUB_STEP_SUMMARY: summaryFile });
+    assert.equal(r.status, 0, r.stderr);
+    const text = fs.readFileSync(summaryFile, 'utf8');
+    for (const [app, d] of Object.entries(fiveDigests)) assert.ok(text.includes(`${app}: \`${d}\``), `${app} in the summary`);
+    assert.match(text, /image_tag=sha-0123456789ab/);
+  });
+});
