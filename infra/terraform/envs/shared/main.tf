@@ -23,6 +23,29 @@ locals {
   # T-0076: staging's zuz-deploy-record (created by envs/staging, T-0089), composed so it need not exist yet: only the staging-deploy
   # role may assume it.
   staging_record_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-deploy-record"
+
+  # T-0086: the two CI roles that push images, composed from the account id and the role name rather than read from module.oidc,
+  # because module.oidc takes the repositories' ARNs (a cycle otherwise). The outputs release_role_arn and ci_role_arn fail the plan
+  # if module.oidc's roles ever differ from these. Both names are passed to module.oidc, so they cannot drift apart.
+  ci_role_name      = "zuz-github-ci"
+  release_role_name = "zuz-github-release"
+  ci_role_arn       = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/${local.ci_role_name}"
+  release_role_arn  = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/${local.release_role_name}"
+  # Every CI role (zuz-github-ci, -ci-prod, -plan, -staging-deploy, -release) and any later zuz-* role in club-shared: denied the
+  # repository-admin actions (policy, lifecycle, mutability, deletion). The identity that applies this root must NEVER be named zuz-*
+  # (module.ecr fails the plan if it is): it would lock itself out of the repositories (docs/setup/release.md).
+  denied_admin_principal_pattern = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/zuz-*"
+  # Who may pull (module.ecr narrows each repository's pull Allow to these): release images by staging's and prod's ECS task execution
+  # roles (modules/ecs-service and modules/migrate-task name them <zuz-env>-<service>-execution) and the prod pipeline's verify build;
+  # preview images by the preview stacks' execution roles (zuz-preview-<pr>-<service>-execution) in staging only, never by prod.
+  release_pull_principal_patterns = [
+    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-staging-*-execution",
+    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-*-execution",
+    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-verify",
+  ]
+  preview_pull_principal_patterns = [
+    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-preview-*-execution",
+  ]
 }
 
 # ---- Organization ------------------------------------------------------------------------------
@@ -173,28 +196,32 @@ module "kms_backup" {
 
 # ---- ECR ---------------------------------------------------------------------------------------
 
-resource "aws_ecr_repository" "this" {
-  for_each = toset(var.ecr_repositories)
+# T-0086 (T-0075's module): release repositories zuz/<app>, pushable only by zuz-github-release (release.yml on main), and pull-request
+# preview repositories zuz-preview/<app>, pushable only by zuz-github-ci (preview.yml). Each repository's own policy denies the push to
+# every other principal and the admin actions to every role/zuz-*, so a later, broader identity grant cannot reopen either. Release
+# images are kept forever; previews expire after 14 days. Pull: local.release_pull_principal_patterns, local.preview_pull_principal_patterns.
+module "ecr" {
+  source = "../../modules/ecr-repositories"
 
-  name                 = "zuz/${each.key}"
-  image_tag_mutability = "IMMUTABLE"
-  force_delete         = false
+  release_apps = var.ecr_repositories
+  preview_apps = var.preview_ecr_repositories
+  kms_key_arn  = module.kms_ecr.key_arn
 
-  image_scanning_configuration {
-    scan_on_push = true
-  }
+  release_pull_account_ids        = [aws_organizations_account.member["staging"].id, aws_organizations_account.member["prod"].id]
+  release_pull_principal_patterns = local.release_pull_principal_patterns
+  preview_pull_account_ids        = [aws_organizations_account.member["staging"].id]
+  preview_pull_principal_patterns = local.preview_pull_principal_patterns
 
-  encryption_configuration {
-    encryption_type = "KMS"
-    kms_key         = module.kms_ecr.key_arn
-  }
+  release_pusher_role_arns       = [local.release_role_arn]
+  preview_pusher_role_arns       = [local.ci_role_arn]
+  denied_admin_principal_pattern = local.denied_admin_principal_pattern
 }
 
 # Enhanced scanning (T-0049): Amazon Inspector scans every image in the registry when it is pushed (the rule is
 # SCAN_ON_PUSH; a CONTINUOUS_SCAN rule would also rescan as new advisories appear, a later choice). The release
 # workflow waits for that scan and fails on a critical finding that has a fix. Enhanced scanning is a registry
-# setting and replaces the repositories' basic `scan_on_push` (kept above, so the repositories fall back to
-# basic scanning if this is ever removed).
+# setting and replaces the repositories' basic `scan_on_push` (kept in module.ecr, so the repositories fall back to
+# basic scanning if this is ever removed). The filter zuz/* does not match zuz-preview/*: previews get no Inspector scan (T-0075).
 resource "aws_inspector2_enabler" "ecr" {
   account_ids    = [var.shared_account_id]
   resource_types = ["ECR"]
@@ -212,46 +239,6 @@ resource "aws_ecr_registry_scanning_configuration" "this" {
   }
 
   depends_on = [aws_inspector2_enabler.ecr]
-}
-
-resource "aws_ecr_lifecycle_policy" "this" {
-  for_each = aws_ecr_repository.this
-
-  repository = each.value.name
-  policy = jsonencode({
-    rules = [
-      {
-        rulePriority = 1
-        description  = "Expire preview images after 14 days"
-        selection    = { tagStatus = "tagged", tagPrefixList = ["pr-"], countType = "sinceImagePushed", countUnit = "days", countNumber = 14 }
-        action       = { type = "expire" }
-      },
-      {
-        rulePriority = 2
-        description  = "Keep the last 50 release images"
-        selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 50 }
-        action       = { type = "expire" }
-      },
-    ]
-  })
-}
-
-data "aws_iam_policy_document" "ecr_pull" {
-  statement {
-    sid     = "MemberAccountsPull"
-    actions = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]
-    principals {
-      type        = "AWS"
-      identifiers = [for id in local.member_ids : "arn:${data.aws_partition.current.partition}:iam::${id}:root"]
-    }
-  }
-}
-
-resource "aws_ecr_repository_policy" "pull" {
-  for_each = aws_ecr_repository.this
-
-  repository = each.value.name
-  policy     = data.aws_iam_policy_document.ecr_pull.json
 }
 
 # ---- Route 53 ----------------------------------------------------------------------------------
@@ -327,16 +314,18 @@ data "aws_kms_alias" "state" {
   name = "alias/zuz-terraform-state"
 }
 
-# Four roles (T-0070, T-0094, T-0076): zuz-github-ci for main, pull requests and deploy-web.yml on staging (assumes staging's
-# zuz-deploy only; preview state only), zuz-github-staging-deploy for deploy.yml on environment:staging from main alone (assumes
-# staging's zuz-deploy and zuz-deploy-record, writes staging's state), zuz-github-ci-prod (trusts no GitHub subject; T-0078
-# re-trusts it to the prod pipeline) and zuz-github-plan (terraform-plan.yml on pull requests, read-only).
+# Five roles (T-0070, T-0094, T-0076, T-0086): zuz-github-ci for deploy.yml's verify job on main, pull-request previews and
+# deploy-web.yml on staging (assumes staging's zuz-deploy only; preview state only; pushes only zuz-preview/*, reads zuz/*),
+# zuz-github-release for release.yml on main (the only role that pushes zuz/*; no role to assume, no state),
+# zuz-github-staging-deploy for deploy.yml on environment:staging from main alone (assumes staging's zuz-deploy and zuz-deploy-record,
+# writes staging's state), zuz-github-ci-prod (trusts no GitHub subject; T-0078 re-trusts it to the prod pipeline) and zuz-github-plan
+# (terraform-plan.yml on pull requests, read-only).
 # The non-prod and staging-deploy roles may change DNS records only under staging.<root_domain>: staging's `domain` must stay there
 # (docs/setup/release.md).
 module "oidc" {
   source               = "../../modules/oidc"
   github_repository    = var.github_repository
-  ecr_repository_arns  = [for r in aws_ecr_repository.this : r.arn]
+  role_name            = local.ci_role_name
   assumable_role_arns  = [local.deploy_role_arns["staging"]]
   prod_deploy_role_arn = local.deploy_role_arns["prod"]
   staging_domain       = "staging.${var.root_domain}"
@@ -358,6 +347,12 @@ module "oidc" {
   # T-0089: one switch for this root (var.staging_deploy_cutover also gates the SCP statement ProtectStagingDeployRecord), so the
   # role cut-over and the record deny cannot be flipped apart. T-0090 sets the variable's default to true.
   staging_deploy_cutover = var.staging_deploy_cutover
+
+  # T-0086: release.yml on main runs as its own role, the only one that may push to the release repositories; the non-prod role pushes
+  # only the previews and reads the release repositories.
+  release_role_name       = local.release_role_name
+  release_repository_arns = values(module.ecr.release_repository_arns)
+  preview_repository_arns = values(module.ecr.preview_repository_arns)
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------

@@ -12,6 +12,8 @@
 # T-0076: deploy.yml on environment:staging from main runs as its own role, zuz-github-staging-deploy, the only role that may assume
 # staging's zuz-deploy-record and write staging's state; the non-prod role loses that subject and staging's state. The trust is one
 # exact subject pinned to refs/heads/main and deploy.yml@refs/heads/main (the GitHub environments have no protection rules).
+# T-0086: release.yml on main runs as its own role, zuz-github-release, the only role that may push to the release repositories (zuz/*);
+# the non-prod role pushes only the preview repositories (zuz-preview/*) and reads the release ones; no role may change a repository.
 
 mock_provider "aws" {
   mock_data "aws_partition" {
@@ -48,9 +50,35 @@ mock_provider "aws" {
   mock_data "aws_region" {
     defaults = { name = "il-central-1" }
   }
+  # arn: envs/shared's module.ecr reads the caller's issuing role through aws_iam_session_context, which validates it (T-0086).
   mock_data "aws_caller_identity" {
-    defaults = { account_id = "444444444444" }
+    defaults = { account_id = "444444444444", arn = "arn:aws:sts::444444444444:assumed-role/admin/test" }
   }
+
+  # For the envs/shared plans of T-0086 (ARNs are validated at plan time, so they must look real).
+  mock_data "aws_s3_bucket" {
+    defaults = { arn = "arn:aws:s3:::zuzime-tfstate" }
+  }
+  mock_data "aws_dynamodb_table" {
+    defaults = { arn = "arn:aws:dynamodb:us-east-1:111111111111:table/zuzime-tfstate-lock" }
+  }
+  mock_data "aws_kms_alias" {
+    defaults = { target_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001" }
+  }
+  mock_resource "aws_route53_zone" {
+    defaults = { arn = "arn:aws:route53:::hostedzone/Z000000000000" }
+  }
+}
+
+# envs/shared's member accounts get distinct ids (T-0086 runs), so a pull pattern can be shown to name staging's or prod's account.
+override_resource {
+  target = aws_organizations_account.member["staging"]
+  values = { id = "222222222222" }
+}
+
+override_resource {
+  target = aws_organizations_account.member["prod"]
+  values = { id = "333333333333" }
 }
 
 # envs/staging declares these aliases; the zuz-plan runs below exercise that root, so they are mocked too (unused by the module runs).
@@ -109,8 +137,16 @@ mock_provider "aws" {
 }
 
 variables {
-  github_repository    = "acme/club"
-  ecr_repository_arns  = ["arn:aws:ecr:us-east-1:111111111111:repository/zuz/api"]
+  github_repository = "acme/club"
+  release_repository_arns = [
+    "arn:aws:ecr:us-east-1:111111111111:repository/zuz/api",
+    "arn:aws:ecr:us-east-1:111111111111:repository/zuz/worker",
+    "arn:aws:ecr:us-east-1:111111111111:repository/zuz/migrate",
+  ]
+  preview_repository_arns = [
+    "arn:aws:ecr:us-east-1:111111111111:repository/zuz-preview/api",
+    "arn:aws:ecr:us-east-1:111111111111:repository/zuz-preview/worker",
+  ]
   assumable_role_arns  = ["arn:aws:iam::222222222222:role/zuz-deploy"]
   prod_deploy_role_arn = "arn:aws:iam::333333333333:role/zuz-deploy"
   staging_domain       = "staging.example.com"
@@ -220,11 +256,10 @@ run "the_non_prod_role_trusts_named_workflows_on_main_staging_and_pull_requests"
     condition = toset(flatten([
       for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub" && c.test == "StringEquals"]
       ])) == toset([
-      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
       "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
       "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
     ])
-    error_message = "the exact subjects are release.yml and deploy.yml (verify) on main and deploy-web.yml on staging from main, and nothing else (deploy.yml on staging has its own role, T-0076)"
+    error_message = "the exact subjects are deploy.yml (verify) on main and deploy-web.yml on staging from main, and nothing else (deploy.yml on staging has its own role, T-0076; release.yml has its own role, T-0086)"
   }
 
   assert {
@@ -323,6 +358,8 @@ run "the_patterns_refuse_another_workflow_branch_or_environment" {
         # T-0076: the staging deploy itself, which runs as zuz-github-staging-deploy.
         "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
         "repo:acme/club:ref:refs/heads/evil:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        # T-0086: the release itself, which runs as zuz-github-release.
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
         "repo:other/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:other/club/.github/workflows/preview.yml@refs/pull/7/merge",
         ] : alltrue(flatten([
           for st in data.aws_iam_policy_document.trust.statement : [
@@ -335,11 +372,11 @@ run "the_patterns_refuse_another_workflow_branch_or_environment" {
     error_message = "the non-prod role trusts a subject from another workflow, branch, environment or repository"
   }
 
-  # And the ones it must get: release on main, the web deploy on staging from main, and preview on any pull request number.
+  # And the ones it must get: deploy.yml's verify job on main, the web deploy on staging from main, and preview on any pull request number.
   assert {
     condition = alltrue([
       for p in [
-        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
         "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
         "repo:acme/club:pull_request:ref:refs/pull/1234/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/1234/merge",
         ] : anytrue(flatten([
@@ -376,7 +413,7 @@ run "the_non_prod_role_takes_another_workflow_in_the_same_shape" {
 
   variables {
     ci_workflow_subjects = [
-      { workflow = "release.yml", context = "ref:refs/heads/main" },
+      { workflow = "deploy.yml", context = "ref:refs/heads/main" },
       { workflow = "preview.yml", context = "pull_request" },
       { workflow = "smoke.yaml", context = "pull_request" },
     ]
@@ -386,7 +423,7 @@ run "the_non_prod_role_takes_another_workflow_in_the_same_shape" {
     condition = toset(flatten([
       for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]
       ])) == toset([
-      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
       "repo:acme/club:pull_request:ref:refs/pull/*/merge:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/pull/*/merge",
       "repo:acme/club:pull_request:ref:refs/pull/*/merge:job_workflow_ref:acme/club/.github/workflows/smoke.yaml@refs/pull/*/merge",
     ])
@@ -416,8 +453,8 @@ run "the_non_prod_role_has_no_path_to_prod" {
   }
 
   assert {
-    condition     = length([for s in data.aws_iam_policy_document.ci.statement : s if s.sid == "EcrPush"]) == 1
-    error_message = "preview and release keep the ECR push on the non-prod role"
+    condition     = length([for s in data.aws_iam_policy_document.ci.statement : s if s.sid == "EcrPreviewPush"]) == 1
+    error_message = "previews keep their ECR push on the non-prod role (release images moved to the release role, T-0086)"
   }
 }
 
@@ -457,7 +494,7 @@ run "the_non_prod_role_cannot_be_given_a_prod_subject" {
 
   variables {
     ci_workflow_subjects = [
-      { workflow = "release.yml", context = "ref:refs/heads/main" },
+      { workflow = "deploy.yml", context = "ref:refs/heads/main" },
       { workflow = "deploy.yml", context = "environment:prod" },
     ]
   }
@@ -487,7 +524,7 @@ run "the_non_prod_role_cannot_be_given_another_branch" {
   }
 
   variables {
-    ci_workflow_subjects = [{ workflow = "release.yml", context = "ref:refs/heads/release" }]
+    ci_workflow_subjects = [{ workflow = "deploy.yml", context = "ref:refs/heads/release" }]
   }
 
   expect_failures = [var.ci_workflow_subjects]
@@ -501,7 +538,7 @@ run "the_non_prod_role_cannot_be_given_a_workflow_path" {
   }
 
   variables {
-    ci_workflow_subjects = [{ workflow = "../other/release.yml", context = "ref:refs/heads/main" }]
+    ci_workflow_subjects = [{ workflow = "../other/deploy.yml", context = "ref:refs/heads/main" }]
   }
 
   expect_failures = [var.ci_workflow_subjects]
@@ -742,6 +779,29 @@ run "each_role_carries_its_own_documents" {
   assert {
     condition     = aws_iam_role.staging_deploy.assume_role_policy == data.aws_iam_policy_document.trust_staging_deploy.json && aws_iam_role_policy.staging_deploy.policy == data.aws_iam_policy_document.staging_deploy.json
     error_message = "the staging-deploy role carries its own trust and permissions (T-0076)"
+  }
+  override_data {
+    target = data.aws_iam_policy_document.trust_release
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"trust-release\"}"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.release
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"policy-release\"}"
+    }
+  }
+
+  assert {
+    condition     = aws_iam_role.release.assume_role_policy == data.aws_iam_policy_document.trust_release.json && aws_iam_role_policy.release.policy == data.aws_iam_policy_document.release.json
+    error_message = "the release role carries its own trust and permissions (T-0086)"
+  }
+
+  assert {
+    condition     = aws_iam_role.release.assume_role_policy != aws_iam_role.ci.assume_role_policy && aws_iam_role_policy.release.policy != aws_iam_role_policy.ci.policy
+    error_message = "the release role's documents are not the non-prod role's"
   }
 }
 
@@ -1313,12 +1373,11 @@ run "before_the_cutover_the_non_prod_role_keeps_the_staging_deploy" {
     condition = toset(flatten([
       for st in data.aws_iam_policy_document.trust.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub" && c.test == "StringEquals"]
       ])) == toset([
-      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
       "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
       "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
       "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy-web.yml@refs/heads/main",
     ])
-    error_message = "before the cut-over the non-prod role's exact subjects are T-0074's, deploy.yml on staging included"
+    error_message = "before the cut-over the non-prod role's exact subjects are T-0074's, deploy.yml on staging included (release.yml moved to the release role, T-0086)"
   }
 
   assert {
@@ -1433,6 +1492,518 @@ run "the_staging_deploy_role_cannot_assume_a_role_in_another_account" {
   }
 
   expect_failures = [var.staging_deploy_assumable_role_arns]
+}
+
+# ---- the release role (T-0086) ---------------------------------------------------------------------------------------
+# release.yml on main runs as zuz-github-release, the only role that may push to the release repositories (zuz/*). The non-prod role,
+# which every pull-request preview job assumes, pushes only the preview repositories (zuz-preview/*) and only reads the release ones,
+# so a pull request can no longer push an image under the tag of a main commit not yet released. No role in the module may change a
+# repository's policy, lifecycle or mutability, or delete one: that would let it weaken the repositories' push Deny (T-0075).
+
+run "the_release_role_trusts_exactly_release_yml_on_main" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = length(data.aws_iam_policy_document.trust_release.statement) == 1 && alltrue([
+      for st in data.aws_iam_policy_document.trust_release.statement :
+      (st.effect == null || st.effect == "Allow") && toset(st.actions) == toset(["sts:AssumeRoleWithWebIdentity"]) &&
+      length(tolist(st.principals)) == 1 && alltrue([
+        for p in st.principals : p.type == "Federated" && toset(p.identifiers) == toset(["arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"])
+      ])
+    ])
+    error_message = "one Allow of sts:AssumeRoleWithWebIdentity to the GitHub provider alone"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust_release.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]
+      ])) == toset([
+      "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+    ])
+    error_message = "the release role trusts exactly one subject: release.yml on main (format(local.main_subject_format, \"release.yml\"))"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for st in data.aws_iam_policy_document.trust_release.statement : [
+        for c in st.condition : c.test == "StringEquals" && alltrue([for v in c.values : !can(regex("[*?]|pull_request|environment:", v))])
+      ]
+    ]))
+    error_message = "every condition is StringEquals: no StringLike, no wildcard, no pull_request and no environment: subject"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in data.aws_iam_policy_document.trust_release.statement : [for c in st.condition : c.values if c.variable == "token.actions.githubusercontent.com:aud" && c.test == "StringEquals"]
+    ])) == toset(["sts.amazonaws.com"])
+    error_message = "the STS audience is checked"
+  }
+
+  assert {
+    condition     = aws_iam_role.release.name == "zuz-github-release"
+    error_message = "the release role is zuz-github-release by default"
+  }
+}
+
+run "the_release_role_refuses_every_other_job" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # A pull request's release.yml, release.yml on another branch (and one claiming main's workflow ref from another branch), release.yml
+  # on an environment, another workflow on main, another repository's release.yml, and GitHub's default-shape subjects.
+  assert {
+    condition = alltrue([
+      for p in [
+        "repo:acme/club:pull_request:ref:refs/pull/7/merge:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/pull/7/merge",
+        "repo:acme/club:ref:refs/heads/evil:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/evil",
+        "repo:acme/club:ref:refs/heads/evil:ref:refs/heads/evil:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:environment:staging:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:environment:prod:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/preview.yml@refs/heads/main",
+        "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/deploy.yml@refs/heads/main",
+        "repo:other/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:other/club/.github/workflows/release.yml@refs/heads/main",
+        "repo:acme/club:ref:refs/heads/main",
+        "repo:acme/club:pull_request",
+        ] : !anytrue(flatten([
+          for st in data.aws_iam_policy_document.trust_release.statement : [
+            for c in st.condition : contains(c.values, p) if c.variable == "token.actions.githubusercontent.com:sub"
+          ]
+      ]))
+    ])
+    error_message = "the release role trusts a job other than release.yml on main"
+  }
+
+  # And no other role trusts the release subject (the non-prod role's exact subjects and patterns, the plan role's pattern, the
+  # staging-deploy role's subject): IAM's StringLike evaluated as an anchored regex, as above.
+  assert {
+    condition = !anytrue(flatten([
+      for st in concat(data.aws_iam_policy_document.trust.statement, data.aws_iam_policy_document.trust_plan.statement, data.aws_iam_policy_document.trust_staging_deploy.statement) : [
+        for c in st.condition : [
+          for v in c.values : can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main"))
+        ] if c.variable == "token.actions.githubusercontent.com:sub"
+      ]
+    ]))
+    error_message = "another role trusts release.yml on main: only the release role may"
+  }
+}
+
+run "the_release_role_pushes_release_images_and_nothing_else" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # The four push actions on exactly the release repositories.
+  assert {
+    condition = alltrue([
+      for a in ["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload"] :
+      toset(flatten([for s in data.aws_iam_policy_document.release.statement : tolist(s.resources) if contains(s.actions, a)])) == toset([
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz/api",
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz/worker",
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz/migrate",
+      ])
+    ])
+    error_message = "the release role's push actions are on exactly var.release_repository_arns"
+  }
+
+  # Everything it may do: push, read back what it pushed (release.yml's tag check, digest, SBOM pull, referrer lookup and scan wait),
+  # log in, the scan gate's Inspector findings and the registry's scan type. Nothing else.
+  assert {
+    condition = toset(flatten([for s in data.aws_iam_policy_document.release.statement : s.actions])) == toset([
+      "ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload",
+      "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:DescribeImageScanFindings", "ecr:DescribeImages",
+      "ecr:GetDownloadUrlForLayer", "ecr:ListImages",
+      "ecr:GetAuthorizationToken", "inspector2:ListFindings", "ecr:GetRegistryScanningConfiguration",
+    ])
+    error_message = "the release role pushes, reads back, logs in and reads the scan gate's inputs, nothing else"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.release.statement : [
+        for a in s.actions : !startswith(a, "sts:") && !startswith(a, "s3:") && !startswith(a, "dynamodb:") && !startswith(a, "route53:") && !startswith(a, "kms:") && !startswith(a, "ssm:") && !startswith(a, "iam:")
+      ]
+    ]))
+    error_message = "no sts:AssumeRole, no S3, no DynamoDB, no Route 53, no KMS (no state, no DNS, no other role)"
+  }
+
+  # Read actions only on the release repositories, never on a preview repository.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.release.statement :
+      toset(s.resources) == toset([
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz/api",
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz/worker",
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz/migrate",
+      ]) || toset(s.resources) == toset(["*"])
+    ]) && !anytrue(flatten([for s in data.aws_iam_policy_document.release.statement : [for r in s.resources : strcontains(r, "zuz-preview/")]]))
+    error_message = "every release role statement is on the release repositories (or an account-scoped action on *); none names a preview repository"
+  }
+
+  assert {
+    condition     = aws_iam_role.release.assume_role_policy == data.aws_iam_policy_document.trust_release.json && aws_iam_role_policy.release.policy == data.aws_iam_policy_document.release.json && aws_iam_role_policy.release.role == aws_iam_role.release.id
+    error_message = "the release role carries its own trust and permissions"
+  }
+}
+
+# THE HEADLINE: no other role can push a release image.
+run "no_other_role_can_push_a_release_image" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # No statement of the non-prod, prod, plan or staging-deploy role allows a push action (or ecr:* or *) on a release repository ARN or
+  # on a wildcard resource.
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(
+        data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.ci_prod.statement,
+        data.aws_iam_policy_document.plan.statement, data.aws_iam_policy_document.staging_deploy.statement,
+        ) : [
+        for r in(s.resources == null ? [] : tolist(s.resources)) :
+        length(setintersection(toset(s.actions), toset(["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:*", "*"]))) > 0 &&
+        (contains(["arn:aws:ecr:us-east-1:111111111111:repository/zuz/api", "arn:aws:ecr:us-east-1:111111111111:repository/zuz/worker", "arn:aws:ecr:us-east-1:111111111111:repository/zuz/migrate"], r) || strcontains(r, "*"))
+      ] if(s.effect == null || s.effect == "Allow")
+    ]))
+    error_message = "a role other than the release role can push to a release repository"
+  }
+
+  # The non-prod role pushes to exactly the preview repositories.
+  assert {
+    condition = alltrue([
+      for a in ["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload"] :
+      toset(flatten([for s in data.aws_iam_policy_document.ci.statement : tolist(s.resources) if contains(s.actions, a)])) == toset([
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz-preview/api",
+        "arn:aws:ecr:us-east-1:111111111111:repository/zuz-preview/worker",
+      ])
+    ])
+    error_message = "the non-prod role's push actions are on exactly var.preview_repository_arns"
+  }
+
+  # On the release repositories it keeps read only, for deploy.yml's verify job.
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.ci.statement : s.actions
+      if length(setintersection(toset(s.resources), toset(["arn:aws:ecr:us-east-1:111111111111:repository/zuz/api", "arn:aws:ecr:us-east-1:111111111111:repository/zuz/worker", "arn:aws:ecr:us-east-1:111111111111:repository/zuz/migrate"]))) > 0
+      ])) == toset([
+      "ecr:BatchGetImage", "ecr:DescribeImages", "ecr:DescribeRepositories", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability", "ecr:ListImages",
+      ]) && toset(one([for s in data.aws_iam_policy_document.ci.statement : s.resources if s.sid == "EcrReleaseRead"])) == toset([
+      "arn:aws:ecr:us-east-1:111111111111:repository/zuz/api", "arn:aws:ecr:us-east-1:111111111111:repository/zuz/worker", "arn:aws:ecr:us-east-1:111111111111:repository/zuz/migrate",
+    ])
+    error_message = "on the release repositories the non-prod role reads (BatchGetImage, DescribeImages, DescribeRepositories, GetDownloadUrlForLayer, BatchCheckLayerAvailability, ListImages) and nothing more"
+  }
+
+  # The scan gate's account-wide reads moved to the release role: only the release gate uses them.
+  assert {
+    condition = !anytrue(flatten([
+      for s in data.aws_iam_policy_document.ci.statement : [for a in s.actions : contains(["inspector2:ListFindings", "ecr:GetRegistryScanningConfiguration", "ecr:DescribeImageScanFindings"], a)]
+    ]))
+    error_message = "the non-prod role no longer reads Inspector findings, scan findings or the registry's scan type"
+  }
+
+  # The prod, plan and staging-deploy roles have no ECR action at all.
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(data.aws_iam_policy_document.ci_prod.statement, data.aws_iam_policy_document.plan.statement, data.aws_iam_policy_document.staging_deploy.statement) :
+      [for a in s.actions : startswith(a, "ecr:") || a == "*"]
+    ]))
+    error_message = "the prod, plan and staging-deploy roles have no ECR action"
+  }
+}
+
+run "no_role_can_change_a_repository" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # None of the five roles (the release role included: it needs to push, never to change a repository) holds an action that could
+  # weaken or remove a repository's Deny (T-0075) or its retention, or a registry-level action a repository policy cannot cover
+  # (replication, pull-through cache, the registry policy), nor ecr:* or *.
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(
+        data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.ci_prod.statement, data.aws_iam_policy_document.plan.statement,
+        data.aws_iam_policy_document.staging_deploy.statement, data.aws_iam_policy_document.release.statement,
+        ) : [
+        for a in s.actions : contains([
+          "ecr:SetRepositoryPolicy", "ecr:DeleteRepositoryPolicy", "ecr:DeleteRepository", "ecr:PutLifecyclePolicy", "ecr:DeleteLifecyclePolicy",
+          "ecr:PutImageTagMutability", "ecr:PutImageScanningConfiguration", "ecr:BatchDeleteImage", "ecr:CreateRepository",
+          "ecr:PutReplicationConfiguration", "ecr:CreatePullThroughCacheRule", "ecr:DeletePullThroughCacheRule", "ecr:UpdatePullThroughCacheRule",
+          "ecr:PutRegistryPolicy", "ecr:DeleteRegistryPolicy", "ecr:PutRegistryScanningConfiguration", "ecr:*", "*",
+        ], a) || can(regex("[*?]", trimprefix(a, "ecr:")))
+      ]
+    ]))
+    error_message = "a role holds a repository-admin, image-delete or registry-level ECR action, or a wildcard action"
+  }
+
+  # On an ECR statement, a `*` resource only for the two account-scoped actions; no not_actions / not_resources anywhere.
+  assert {
+    condition = alltrue(flatten([
+      for s in concat(
+        data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.ci_prod.statement, data.aws_iam_policy_document.plan.statement,
+        data.aws_iam_policy_document.staging_deploy.statement, data.aws_iam_policy_document.release.statement,
+        ) : [
+        try(length(s.not_actions), 0) == 0 && try(length(s.not_resources), 0) == 0 && (
+          !anytrue([for a in s.actions : startswith(a, "ecr:")]) ||
+          !anytrue([for r in(s.resources == null ? [] : tolist(s.resources)) : strcontains(r, "*")]) ||
+          length(setsubtract(toset(s.actions), toset(["ecr:GetAuthorizationToken", "ecr:GetRegistryScanningConfiguration"]))) == 0
+        )
+      ]
+    ]))
+    error_message = "an ECR statement other than GetAuthorizationToken or GetRegistryScanningConfiguration has a wildcard resource"
+  }
+
+  # Each role's name starts with zuz-, so envs/shared's repository Deny on role/zuz-* covers it.
+  assert {
+    condition = alltrue([
+      for n in [aws_iam_role.ci.name, aws_iam_role.ci_prod.name, aws_iam_role.plan.name, aws_iam_role.staging_deploy.name, aws_iam_role.release.name] :
+      startswith(n, "zuz-")
+    ]) && length(distinct([aws_iam_role.ci.name, aws_iam_role.ci_prod.name, aws_iam_role.plan.name, aws_iam_role.staging_deploy.name, aws_iam_role.release.name])) == 5
+    error_message = "the five CI roles have distinct names, each starting with zuz-"
+  }
+}
+
+run "the_non_prod_role_cannot_be_given_release_yml" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    ci_workflow_subjects = [
+      { workflow = "deploy.yml", context = "ref:refs/heads/main" },
+      { workflow = "release.yml", context = "ref:refs/heads/main" },
+    ]
+  }
+
+  expect_failures = [var.ci_workflow_subjects]
+}
+
+run "the_non_prod_role_cannot_be_given_release_yml_on_a_pull_request" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    ci_workflow_subjects = [
+      { workflow = "deploy.yml", context = "ref:refs/heads/main" },
+      { workflow = "release.yml", context = "pull_request" },
+    ]
+  }
+
+  expect_failures = [var.ci_workflow_subjects]
+}
+
+run "the_release_role_cannot_take_the_ci_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_role_name = "zuz-github-ci"
+  }
+
+  expect_failures = [aws_iam_role.release]
+}
+
+run "the_release_role_cannot_take_the_prod_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_role_name = "zuz-github-ci-prod"
+  }
+
+  expect_failures = [aws_iam_role.release]
+}
+
+run "the_release_role_cannot_take_the_plan_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_role_name = "zuz-github-plan"
+  }
+
+  expect_failures = [aws_iam_role.release]
+}
+
+run "the_release_role_cannot_take_the_staging_deploy_role_name" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_role_name = "zuz-github-staging-deploy"
+  }
+
+  expect_failures = [aws_iam_role.release]
+}
+
+run "the_release_role_must_be_named_zuz" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_role_name = "github-release"
+  }
+
+  expect_failures = [aws_iam_role.release]
+}
+
+run "a_repository_cannot_be_both_release_and_preview" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    preview_repository_arns = [
+      "arn:aws:ecr:us-east-1:111111111111:repository/zuz-preview/api",
+      "arn:aws:ecr:us-east-1:111111111111:repository/zuz/api",
+    ]
+  }
+
+  expect_failures = [var.preview_repository_arns]
+}
+
+run "a_repository_arn_cannot_be_a_wildcard" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    preview_repository_arns = ["arn:aws:ecr:us-east-1:111111111111:repository/*"]
+  }
+
+  expect_failures = [var.preview_repository_arns]
+}
+
+run "the_release_repositories_cannot_be_a_wildcard" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_repository_arns = ["arn:aws:ecr:us-east-1:111111111111:repository/zuz/*"]
+  }
+
+  expect_failures = [var.release_repository_arns]
+}
+
+# envs/shared wires the roles into the repositories (T-0086). The member accounts are applied alone first (against the mocks), so
+# their ids are known to the plan, as a real organization's are after its first apply.
+run "shared_member_accounts_for_the_ecr_wiring" {
+  command = apply
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    shared_account_id    = "111111111111"
+    dmarc_report_address = "dmarc@zuz.test"
+    root_domain          = "zuz.test"
+    member_accounts = {
+      staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
+      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
+    }
+  }
+
+  plan_options {
+    target = [aws_organizations_account.member]
+  }
+}
+
+run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    shared_account_id    = "111111111111"
+    dmarc_report_address = "dmarc@zuz.test"
+    root_domain          = "zuz.test"
+    member_accounts = {
+      staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
+      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
+    }
+  }
+
+  # The pushers module.ecr admits, composed from club-shared's id and the names module.oidc is given.
+  assert {
+    condition     = local.release_role_arn == "arn:aws:iam::111111111111:role/zuz-github-release" && local.ci_role_arn == "arn:aws:iam::111111111111:role/zuz-github-ci"
+    error_message = "the release pusher is club-shared's zuz-github-release and the preview pusher club-shared's zuz-github-ci"
+  }
+
+  assert {
+    condition     = local.release_role_name == "zuz-github-release" && local.ci_role_name == "zuz-github-ci"
+    error_message = "module.oidc is given the same role names the pusher ARNs are composed from"
+  }
+
+  # The admin Deny's pattern covers every zuz-* role in club-shared, and each pusher falls under it.
+  assert {
+    condition = local.denied_admin_principal_pattern == "arn:aws:iam::111111111111:role/zuz-*" && alltrue([
+      for a in [local.release_role_arn, local.ci_role_arn] : startswith(a, trimsuffix(local.denied_admin_principal_pattern, "*"))
+    ])
+    error_message = "denied_admin_principal_pattern is club-shared's role/zuz-*, and both pushers match it"
+  }
+
+  # Release images: staging's and prod's ECS task execution roles and the prod pipeline's verify build. Preview images: the preview
+  # stacks' execution roles, in staging only.
+  assert {
+    condition = toset(local.release_pull_principal_patterns) == toset([
+      "arn:aws:iam::222222222222:role/zuz-staging-*-execution",
+      "arn:aws:iam::333333333333:role/zuz-prod-*-execution",
+      "arn:aws:iam::333333333333:role/zuz-prod-pipeline-verify",
+    ])
+    error_message = "release images are pulled by staging's and prod's execution roles and the prod pipeline's verify build alone"
+  }
+
+  assert {
+    condition     = toset(local.preview_pull_principal_patterns) == toset(["arn:aws:iam::222222222222:role/zuz-preview-*-execution"]) && !anytrue([for p in local.preview_pull_principal_patterns : strcontains(p, "333333333333")])
+    error_message = "preview images are pulled by the preview stacks' execution roles in staging alone, never by a prod role"
+  }
+
+  assert {
+    condition     = toset(var.ecr_repositories) == toset(["api", "worker", "admin", "console", "migrate"]) && toset(var.preview_ecr_repositories) == toset(["api", "worker", "admin"])
+    error_message = "five release repositories and the three preview.yml builds"
+  }
 }
 
 # envs/staging's zuz-plan: trusts the plan role alone, ReadOnlyAccess, and an explicit deny on every data read. Only the plan role's

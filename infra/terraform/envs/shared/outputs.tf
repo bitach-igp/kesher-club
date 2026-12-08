@@ -9,8 +9,26 @@ output "deploy_role_arns" {
 }
 
 output "ci_role_arn" {
-  description = "The non-prod CI role (main, pull requests, deploy-web.yml on staging). Set this as the AWS_CI_ROLE_ARN repository variable in GitHub."
+  description = "The non-prod CI role (deploy.yml's verify job on main, pull-request previews, deploy-web.yml on staging; pushes zuz-preview/* only, T-0086). Set this as the AWS_CI_ROLE_ARN repository variable in GitHub."
   value       = module.oidc.role_arn
+
+  # module.ecr names this role as the only preview pusher by a composed ARN (T-0086); fail the plan if the role created differs.
+  precondition {
+    condition     = module.oidc.role_arn == local.ci_role_arn
+    error_message = "module.oidc's non-prod role differs from the ARN module.ecr admits as the preview pusher (local.ci_role_arn)."
+  }
+}
+
+output "release_role_arn" {
+  description = "The release role (T-0086), assumable only by release.yml on main: the only role that may push a release image. Set this as the AWS_RELEASE_ROLE_ARN repository variable."
+  value       = module.oidc.release_role_arn
+
+  # module.ecr names this role as the only release pusher by a composed ARN; fail the plan if the role created differs. A precondition,
+  # not a check block, which tfsec cannot parse.
+  precondition {
+    condition     = module.oidc.release_role_arn == local.release_role_arn
+    error_message = "module.oidc's release role differs from the ARN module.ecr admits as the release pusher (local.release_role_arn)."
+  }
 }
 
 output "ci_prod_role_arn" {
@@ -29,7 +47,13 @@ output "staging_deploy_role_arn" {
 }
 
 output "ecr_repository_urls" {
-  value = { for k, r in aws_ecr_repository.this : k => r.repository_url }
+  description = "The release repositories, zuz/<app>, by app."
+  value       = module.ecr.release_repository_urls
+}
+
+output "preview_ecr_repository_urls" {
+  description = "The pull-request preview repositories, zuz-preview/<app>, by app (T-0086)."
+  value       = module.ecr.preview_repository_urls
 }
 
 output "ecr_registry" {
