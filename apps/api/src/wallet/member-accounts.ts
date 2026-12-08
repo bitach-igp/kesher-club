@@ -5,8 +5,8 @@
 // `open({ enrolmentId }, now)` runs in TWO transactions (T-1337), each of which first locks the `org.member` row (`for update`), so two processes
 // can never both make a first call for one enrolment (the T-1161 review note). (A) runs the guard and commits a numbered `perdiem_open_attempt`
 // marker; no port call is made in (A). (B) re-reads the refs, calls the port (always under the same key, so a retry is a replay at the bank and
-// never a second account) and writes the refs. A thrown port error rolls (B) back; then, outside any transaction, a definite refusal on a first
-// call writes outcome `refused`, and anything else opens the `per_diem_open_unconfirmed` case. An attempt with no refs and no outcome blocks the
+// never a second account) and writes the refs. A definite refusal on a first call writes outcome `refused` inside (B), under the lock, and commits it;
+// any other thrown port error rolls (B) back and then, outside any transaction, opens the `per_diem_open_unconfirmed` case. An attempt with no refs and no outcome blocks the
 // closure (closure.ts). The guard in (A), in order, each step before any vendor call or row:
 //   1. the flag `wallet.perDiem` and a binding that passes `isMemberAccountPort`: else FEATURE_OFF;
 //   2. the enrolment (`org.member`) exists, has a student and is `verified` or `active`: else NOT_FOUND;
@@ -25,7 +25,7 @@ import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';
-import { putMarker } from '../ops/workflow-marker.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import { reopenableCase } from './load-cases.ts';
 import type { OwnerDetailsReader } from './sub-accounts.ts';
 
@@ -80,13 +80,25 @@ export class MemberAccountService {
   }
 
   async open(input: { enrolmentId: string }, now: Date): Promise<OpenedPerDiem> {
-    const { db, provider } = this.d;
-    const port = this.d.port;
-    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
     const { enrolmentId } = input;
+    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(this.d.port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    // (B) answers `stale` when the attempt (A) chose was resolved in between (another call's definite refusal, or staff): (A) runs again and
+    // writes the next attempt. Bounded: a third stale answer is a retryable IDEMPOTENCY_CONFLICT, never an unbounded loop.
+    for (let round = 0; round < 3; round += 1) {
+      const plan = await this.admit(enrolmentId);
+      if ('done' in plan) return plan.done;
+      const out = await this.call(enrolmentId, plan, now);
+      if (out.kind === 'stale') continue;
+      if (out.kind === 'refused') throw out.error;
+      return out.value;
+    }
+    throw new DomainError('IDEMPOTENCY_CONFLICT', 'A per-diem account could not be opened for these details');
+  }
 
-    // (A) The guards and the attempt marker, committed BEFORE the bank is asked, so a lost answer can never leave the closure blind (T-1337).
-    const plan = await db.transaction(async (tx): Promise<{ done: OpenedPerDiem } | { seq: number; replay: boolean; homeRef: string; owner: OpenMemberAccountInput['owner'] }> => {
+  /** (A) The guards and the attempt marker, committed BEFORE the bank is asked, so a lost answer can never leave the closure blind (T-1337). */
+  private async admit(enrolmentId: string): Promise<{ done: OpenedPerDiem } | OpenPlan> {
+    const { db, provider } = this.d;
+    return db.transaction(async (tx) => {
       const m = await lockEnrolment(tx, enrolmentId);
       const stored = await storedAnswer(tx, enrolmentId, provider);
       if (stored) return { done: stored };
@@ -105,62 +117,78 @@ export class MemberAccountService {
       await putMarker(tx, { kind: PERDIEM_OPEN_ATTEMPT, subjectId: enrolmentId, seq, value: 'attempt' });
       return { seq, replay, homeRef, owner: details.owner };
     });
-    if ('done' in plan) return plan.done;
-    const { seq, replay } = plan;
+  }
 
-    // (B) The bank call and the refs, under the member row lock again. No admission here: (A) decided it.
-    const portErrors: unknown[] = [];
+  /**
+   * (B) The bank call and the refs, under the member row lock again. No admission here: (A) decided it, except that the attempt's outcome is
+   * re-checked under this lock (a replay must never call the bank for an attempt another call has since resolved). A definite refusal on the
+   * FIRST call for a seq writes outcome `refused` inside this transaction, under the lock, and commits it; the error is thrown after. Any other
+   * thrown error rolls back and opens the unconfirmed case afterwards, outside any transaction.
+   */
+  private async call(enrolmentId: string, plan: OpenPlan, now: Date): Promise<CallOutcome> {
+    const { db, provider } = this.d;
+    const port = this.d.port;
+    if (!isMemberAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    const { seq, replay } = plan;
+    const unconfirmed: { error?: unknown; bankAnswered?: 'frozen' | 'closed' } = {};
     try {
-      return await db.transaction(async (tx) => {
+      return await db.transaction(async (tx): Promise<CallOutcome> => {
         await lockEnrolment(tx, enrolmentId);
         const stored = await storedAnswer(tx, enrolmentId, provider);
-        if (stored) return stored;
+        if (stored) return { kind: 'done', value: stored };
+        if (await getMarker(tx, PERDIEM_OPEN_OUTCOME, enrolmentId, seq)) return { kind: 'stale' };
 
         let opened;
         try {
           opened = await port.openAccount({ subjectId: enrolmentId, homeRef: plan.homeRef, owner: plan.owner }, perDiemKey(enrolmentId));
         } catch (e) {
-          portErrors.push(e);
-          throw mapPortError(e);
+          unconfirmed.error = e;
+          const code = e instanceof MemberAccountError ? e.code : undefined;
+          const definite = !replay && (code === 'VALIDATION_FAILED' || code === 'DUPLICATE_MOBILE' || (code === 'IDEMPOTENCY_CONFLICT' && (await earlierAttemptsResolved(tx, enrolmentId, seq))));
+          if (!definite) throw mapPortError(e);
+          await putMarker(tx, { kind: PERDIEM_OPEN_OUTCOME, subjectId: enrolmentId, seq, value: 'refused' });
+          delete unconfirmed.error;
+          return { kind: 'refused', error: mapPortError(e) };
         }
 
         if (opened.status === 'owner_rejected') {
           await linkRef(tx, { entityType: PERDIEM_OWNER_REF, entityId: enrolmentId, provider, externalId: opened.ownerRef });
           await reopenableCase(tx, { kind: OWNER_REJECTED_CASE, dedupeKey: ownerRejectedCaseKey(enrolmentId), severity: 'medium', payload: { enrolmentId }, now });
-          return { ownerRef: opened.ownerRef, status: 'owner_rejected', created: true };
+          return { kind: 'done', value: { ownerRef: opened.ownerRef, status: 'owner_rejected', created: true } };
         }
-        if (opened.status === 'frozen' || opened.status === 'closed') throw new DomainError('FEATURE_OFF', `Your per-diem account is ${opened.status}`);
+        if (opened.status === 'frozen' || opened.status === 'closed') {
+          // An account exists at the bank but no ref is stored: the attempt stays unresolved and blocks; the case says why (T-1338 must not resolve it as `absent`).
+          unconfirmed.bankAnswered = opened.status;
+          throw new DomainError('FEATURE_OFF', `Your per-diem account is ${opened.status}`);
+        }
         await linkRef(tx, { entityType: PERDIEM_OWNER_REF, entityId: enrolmentId, provider, externalId: opened.ownerRef });
         await linkRef(tx, { entityType: PERDIEM_ACCOUNT_REF, entityId: enrolmentId, provider, externalId: opened.accountRef });
-        return { ownerRef: opened.ownerRef, accountRef: opened.accountRef, status: opened.status, created: true };
+        return { kind: 'done', value: { ownerRef: opened.ownerRef, accountRef: opened.accountRef, status: opened.status, created: true } };
       });
     } catch (e) {
-      // (B) has rolled back and holds no lock. Only a thrown PORT error is classified; a crash inside (B) writes nothing (the closure opens the case).
-      if (portErrors.length > 0) await this.afterPortError(enrolmentId, seq, replay, portErrors[0], now);
+      // The transaction has rolled back and no lock is held. A crash inside it that no port error or answer explains writes nothing (the closure opens the case).
+      if (unconfirmed.error !== undefined || unconfirmed.bankAnswered !== undefined) await this.openUnconfirmedCase(enrolmentId, seq, now, unconfirmed.bankAnswered);
       throw e;
     }
   }
 
-  /**
-   * After a port error, outside any transaction, before the error is mapped. A definite refusal on the FIRST call for a seq records outcome
-   * `refused`; everything else (a replay's refusal included) is ambiguous: nothing is written and the unconfirmed case is opened. Both writes
-   * are best effort: if they fail the attempt simply stays unresolved, which blocks, which is the safe side.
-   */
-  private async afterPortError(enrolmentId: string, seq: number, replay: boolean, error: unknown, now: Date): Promise<void> {
-    const { db } = this.d;
+  /** Best effort, outside any transaction: if it fails the attempt stays unresolved, which blocks, and the closure opens the case itself. */
+  private async openUnconfirmedCase(enrolmentId: string, seq: number, now: Date, bankAnswered?: 'frozen' | 'closed'): Promise<void> {
     try {
-      const code = error instanceof MemberAccountError ? error.code : undefined;
-      const definite = !replay && (code === 'VALIDATION_FAILED' || code === 'DUPLICATE_MOBILE' || (code === 'IDEMPOTENCY_CONFLICT' && (await earlierAttemptsResolved(db, enrolmentId, seq))));
-      if (definite) {
-        await putMarker(db, { kind: PERDIEM_OPEN_OUTCOME, subjectId: enrolmentId, seq, value: 'refused' });
-        return;
-      }
-      await openCase(db, { kind: PERDIEM_OPEN_UNCONFIRMED_CASE, dedupeKey: perDiemOpenUnconfirmedKey(enrolmentId, seq), severity: 'medium', payload: { enrolmentId, seq }, now });
+      await openCase(this.d.db, { kind: PERDIEM_OPEN_UNCONFIRMED_CASE, dedupeKey: perDiemOpenUnconfirmedKey(enrolmentId, seq), severity: 'medium', payload: { enrolmentId, seq, ...(bankAnswered ? { bankAnswered } : {}) }, now });
     } catch {
-      // Best effort by design (T-1337): the unresolved attempt still blocks the closure, and the closure opens the case itself.
+      // Best effort by design (T-1337).
     }
   }
 }
+
+interface OpenPlan {
+  seq: number;
+  replay: boolean;
+  homeRef: string;
+  owner: OpenMemberAccountInput['owner'];
+}
+type CallOutcome = { kind: 'done'; value: OpenedPerDiem } | { kind: 'refused'; error: unknown } | { kind: 'stale' };
 
 async function lockEnrolment(tx: SqlClient, enrolmentId: string): Promise<{ institution_id: string; member_party_id: string }> {
   const m = (await tx.query<{ institution_id: string; member_party_id: string | null; status: string }>('select institution_id, member_party_id, status from org.member where id = $1 for update', [enrolmentId])).rows[0];

@@ -26,6 +26,8 @@ const HOME = 'h:chap1';
 interface Step {
   before?: Error;
   after?: Error;
+  /** Answer with this status instead of the account's own (a closed or frozen account). */
+  answer?: 'closed' | 'frozen';
 }
 const err = (code: MemberAccountErrorCode): MemberAccountError => new MemberAccountError(code, 'scripted');
 
@@ -35,15 +37,23 @@ class Bank extends MemberAccountSimulator {
   /** Distinct accounts the simulator answered, by subject (the enrolment id). */
   opened = new Map<string, string[]>();
   script: Step[] = [];
+  /** Called when a scripted error is thrown, before it propagates. */
+  onThrow: (() => void) | undefined;
   private armed: { left: number; run: () => Promise<void> } | undefined;
   override async openAccount(input: OpenMemberAccountInput, key: string): Promise<OpenedMemberAccount> {
     this.calls.push({ key, subjectId: input.subjectId });
     const step = this.script.shift();
-    if (step?.before) throw step.before;
+    if (step?.before) {
+      this.onThrow?.();
+      throw step.before;
+    }
     const r = await super.openAccount(input, key);
     if ('accountRef' in r) this.opened.set(input.subjectId, [...new Set([...(this.opened.get(input.subjectId) ?? []), r.accountRef])]);
-    if (step?.after) throw step.after;
-    return r;
+    if (step?.after) {
+      this.onThrow?.();
+      throw step.after;
+    }
+    return step?.answer && 'accountRef' in r ? { ...r, status: step.answer } : r;
   }
   armOnRead(n: number, run: () => Promise<void>): void {
     this.armed = { left: n, run };
@@ -201,6 +211,7 @@ beforeAll(async () => {
 afterAll(async () => db.close());
 afterEach(() => {
   bank.script = [];
+  bank.onThrow = undefined;
   eligible = true;
   rec.reset();
 });
@@ -379,6 +390,81 @@ describe('TST-WAL-010: an open whose bank answer was lost blocks the closure', (
     expect(await attempts(e)).toEqual([1]);
     expect(bank.callsFor(e)).toHaveLength(1);
     expect(await outcomes(e)).toEqual([]);
+  });
+});
+
+/** A database whose pool queries and transactions can be intercepted; everything else passes through. */
+function hooked(base: Database, h: { beforeQuery?: () => Promise<void>; beforeTx?: (n: number) => Promise<void> }): Database {
+  let txs = 0;
+  return {
+    query: async (t, p) => {
+      await h.beforeQuery?.();
+      return base.query(t, p);
+    },
+    transaction: async (fn) => {
+      txs += 1;
+      await h.beforeTx?.(txs);
+      return base.transaction(fn);
+    },
+  };
+}
+
+describe('TST-WAL-010: a definite refusal is recorded under the lock and a replay re-checks it', () => {
+  it('P2 replays seq 1 while P1 is refused: no closure passes with an account open at the bank', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    // P1's first call is refused (nothing made); P2 runs in the window right after P1's (B) ends, with details freshly edited, opens the
+    // account at the bank and loses the answer. With `refused` written after the lock was released, P1's write then landed after P2's call.
+    bank.script.push({ before: err('DUPLICATE_MOBILE') }, { after: err('PROVIDER_UNAVAILABLE') });
+    let ran = false;
+    const p2 = async (): Promise<void> => {
+      if (ran) return;
+      ran = true;
+      details.set(m.partyId, { ...details.get(m.partyId)!, email: `edited${seq}@example.test` });
+      expect(await codeOf(open(e))).toBe('PROVIDER_UNAVAILABLE');
+    };
+    bank.onThrow = () => {
+      bank.onThrow = undefined;
+      armed = true;
+    };
+    let armed = false;
+    const p1Service = serviceOn(hooked(db, { beforeQuery: async () => (armed ? p2() : undefined) }));
+    expect(await codeOf(open(e, p1Service))).toBe('IDEMPOTENCY_CONFLICT');
+    await p2();
+    expect(bank.openedFor(e)).toHaveLength(1);
+    expect(await unresolvedOpenAttempt(db, e)).toBeDefined();
+    expect((await unconfirmed(e)).length).toBeGreaterThan(0);
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await userStatus(m)).toBe('active');
+  });
+
+  it('(B) of a replay re-checks the outcome under the lock: no bank call for a resolved seq, (A) runs again and writes the next attempt', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    await lose(e);
+    expect(bank.callsFor(e)).toHaveLength(1);
+    // Between this call's (A) and (B), the seq it chose is resolved (what T-1338's staff resolution writes).
+    const racing = serviceOn(hooked(db, { beforeTx: async (n) => void (n === 2 && (await putMarker(db, { kind: PERDIEM_OPEN_OUTCOME, subjectId: e, seq: 1, value: 'absent' }))) }));
+    const r = await open(e, racing);
+    expect(await attempts(e)).toEqual([1, 2]);
+    expect(await outcomes(e)).toEqual(['1:absent']);
+    expect(bank.callsFor(e)).toHaveLength(2);
+    expect(r.created).toBe(true);
+    expect(await unresolvedOpenAttempt(db, e)).toBeUndefined();
+  });
+
+  it.each(['frozen', 'closed'] as const)('a %s answer: FEATURE_OFF, no refs, no outcome, the case names the answer, the closure stays blocked', async (status) => {
+    const m = await member();
+    const e = await enrol(m);
+    bank.script.push({ answer: status });
+    expect(await codeOf(open(e))).toBe('FEATURE_OFF');
+    expect(await refRows(e)).toEqual([]);
+    expect(await attempts(e)).toEqual([1]);
+    expect(await outcomes(e)).toEqual([]);
+    const c = await unconfirmed(e);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.payload).toEqual({ enrolmentId: e, seq: 1, bankAnswered: status });
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
   });
 });
 
