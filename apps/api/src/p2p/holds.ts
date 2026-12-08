@@ -8,6 +8,7 @@ import type { Database, SqlClient } from '../db.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
 import type { Transfer, TransferService } from '../transfers/service.ts';
+import { isLedgerSend } from './send.ts';
 import { holdKey, releaseKey } from '../transfers/journal-keys.ts';
 
 export const HOLD_MS = 2 * 60 * 60_000;
@@ -104,7 +105,7 @@ export class P2pHoldService {
   /** The sender takes it back while it waits: the hold journal is reversed and the transfer cancelled. Idempotent. */
   async cancel(transferId: string, partyId: string, now: Date): Promise<Transfer> {
     const t = await this.transfers.get(transferId);
-    if (!t || t.kind !== 'p2p' || t.fromPartyId !== partyId) throw new DomainError('NOT_FOUND', 'Transfer not found');
+    if (!t || !isLedgerSend(t) || t.fromPartyId !== partyId) throw new DomainError('NOT_FOUND', 'Transfer not found');
     if (t.state === 'cancelled') return t;
     if (t.state !== 'pending_hold') throw new DomainError('IDEMPOTENCY_CONFLICT', `Cannot cancel a transfer that is ${t.state}`);
     if (t.journalId) await this.ledger.reverse(t.journalId, `${holdKey(t.idempotencyKey)}:reversal`);
