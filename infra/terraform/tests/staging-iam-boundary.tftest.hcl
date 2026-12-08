@@ -4,8 +4,8 @@
 # - the permissions boundary zuz-deploy-boundary on every role the staging root creates, other than zuz-deploy and zuz-deploy-record;
 # - in zuz-deploy's zuz-iam-scope, an iam:PermissionsBoundary condition (no zuz-* role may be created or have its policies changed
 #   unless it carries the boundary) and explicit resource denies on zuz-deploy itself and on the boundary policy.
-# Gating: T-0089's guard and the SCP statement exist only when staging_deploy_cutover is true, because deploy.yml still writes the
-# record as zuz-deploy. This card's denies are NOT gated: they refuse no record write and no IAM call that deploy.yml's applies make
+# Gating: T-0089's guard and the SCP statement exist only when staging_deploy_cutover is true (the default since T-0090; before it
+# deploy.yml wrote the record as zuz-deploy). This card's denies are NOT gated: they refuse no record write and no IAM call that deploy.yml's applies make
 # once the guarded set has been applied by an operator (T-0076 decision (e)); the *_before_the_cutover run proves the parts of that a
 # plan can show. Providers are mocked, so nothing reaches AWS; the asserts read the policy documents' `statement` blocks.
 # Not covered here: that AWS accepts iam:CreateRole with a boundary under these statements (T-0090's post-apply check verifies it).
@@ -112,6 +112,7 @@ variables {
   hosted_zone_id          = "Z0000000000000000000"
   ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
   image_tag               = "abc1234"
+  image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
   locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
   temporal_namespace      = "zuz"
@@ -416,9 +417,14 @@ run "nothing_new_refuses_deploy_yml_before_the_cutover" {
     source = "./envs/staging"
   }
 
+  # The default before T-0090; since T-0090 the roll-out's back-out.
+  variables {
+    staging_deploy_cutover = false
+  }
+
   assert {
     condition     = var.staging_deploy_cutover == false && length(aws_iam_role_policy.deploy_guard) == 0
-    error_message = "by default (before T-0090) zuz-deploy carries no zuz-deploy-guard"
+    error_message = "with the cut-over off zuz-deploy carries no zuz-deploy-guard"
   }
 
   assert {

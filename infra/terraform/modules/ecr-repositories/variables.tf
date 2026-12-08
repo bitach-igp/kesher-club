@@ -92,6 +92,27 @@ variable "preview_pull_principal_patterns" {
   }
 }
 
+variable "release_describe_principal_patterns" {
+  description = "Roles that may also describe release images (ecr:DescribeImages; T-1282): the prod pipeline's verify role, whose Verify checks that every release image exists. Each must also be one of release_pull_principal_patterns and none of preview_pull_principal_patterns, and names one role exactly (no wildcard): the ECS execution roles only pull. Empty: no describe statement."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.release_describe_principal_patterns : can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", p))])
+    error_message = "Every release describe pattern must be arn:<partition>:iam::<12 digits>:role/<name>, naming one role exactly (no * or ?)."
+  }
+
+  validation {
+    condition     = alltrue([for p in var.release_describe_principal_patterns : contains(var.release_pull_principal_patterns, p)])
+    error_message = "Every release describe pattern must also be one of release_pull_principal_patterns."
+  }
+
+  validation {
+    condition     = alltrue([for p in var.release_describe_principal_patterns : !contains(var.preview_pull_principal_patterns, p)])
+    error_message = "No release describe pattern may be a preview pull pattern."
+  }
+}
+
 variable "release_pusher_role_arns" {
   description = "IAM roles that alone may push to (and delete from) the release repositories: the release role (T-0086)."
   type        = list(string)
