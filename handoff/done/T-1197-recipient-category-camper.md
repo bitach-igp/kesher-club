@@ -29,3 +29,12 @@ Expected:
 - **Step 18:** `INSERT 0 1` (an old value still passes).
 - **Step 19:** `1 | 1 | 1 | 1`.
 Report back: the output of steps 5 to 19 (trimmed), the date, and whether any refusal differed from the expected one. Then docker rm -f kesher-pg.
+
+## Result
+2026-12-08 04:12 (Asia/Jerusalem), desktop checker, runner worktree on 40fc5363, postgres:16 throwaway container (removed). All steps matched.
+- Steps 5/6: ok for every schema; second run: "No migration files to execute".
+- Step 7: identity 17 migrations, latest 0017; ledger 45, latest 0045.
+- Step 8: four rows, each <table>_category_check (recipient_invite, transfer_recipient_context, recipient_profile, recipient_profile_history), convalidated = f.
+- Step 9: INSERT 0 2. Steps 10-13: INSERT 0 1 each (camper accepted in all four tables).
+- Steps 14-17: refused as expected, with recipient_profile_category_check, recipient_profile_history_category_check, transfer_recipient_context_category_check, recipient_invite_category_check, in that order.
+- Step 18: INSERT 0 1 (old value rabbi still passes). Step 19: 1 | 1 | 1 | 1.
