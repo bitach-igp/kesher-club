@@ -6,7 +6,7 @@
 # policy documents' `statement` blocks, which a mocked plan knows (the rendered `json` is a mock).
 # The guard and the SCP statement exist only when staging_deploy_cutover is true in both roots (default false; T-0090 flips it), because
 # until then deploy.yml writes the record as zuz-deploy. Both values are tested.
-# Not covered here: zuz-deploy can still edit its own policies and zuz-deploy-record's trust until T-0039, and the SCP binds nothing
+# Not covered here: T-0039's self-edit and boundary denies (staging-iam-boundary.tftest.hcl), and the SCP binds nothing
 # until the organization is applied.
 
 mock_provider "aws" {
@@ -315,7 +315,7 @@ run "staging_deploy_record_is_written_only_by_zuz_deploy_record" {
 
   assert {
     condition     = toset([for s in data.aws_iam_policy_document.deploy_guard.statement : s.sid]) == toset(["DenyRecordWrites", "DenyRecordRole"])
-    error_message = "zuz-deploy-guard holds DenyRecordWrites and DenyRecordRole (T-0039 extends it)"
+    error_message = "zuz-deploy-guard holds DenyRecordWrites and DenyRecordRole (T-0039's denies are in zuz-iam-scope)"
   }
 
   # ---- nothing else in the root opens the record ----
@@ -379,11 +379,16 @@ run "staging_nothing_refuses_zuz_deploy_before_the_cutover" {
     error_message = "by default (before T-0090) zuz-deploy carries no zuz-deploy-guard"
   }
 
+  # T-0039's denies in zuz-iam-scope are not gated: they name only IAM actions on zuz-* IAM roles and policies, so none refuses a record
+  # write (tests/staging-iam-boundary.tftest.hcl shows they refuse nothing else deploy.yml does either).
   assert {
-    condition = alltrue([
-      for s in data.aws_iam_policy_document.deploy_iam.statement : s.effect != "Deny"
-    ]) && aws_iam_role_policy_attachment.deploy_power_user.role == "zuz-deploy"
-    error_message = "zuz-deploy's other policies refuse nothing: PowerUserAccess still lets it write the record"
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.deploy_iam.statement : [
+        [for a in(s.actions == null ? [] : tolist(s.actions)) : !startswith(a, "ssm:") && a != "*"],
+        [for r in s.resources : !can(regex("parameter/|^\\*$", r))],
+      ] if s.effect == "Deny"
+    ])) && aws_iam_role_policy_attachment.deploy_power_user.role == "zuz-deploy"
+    error_message = "zuz-deploy's other policies refuse no record write: PowerUserAccess still lets it write the record"
   }
 
   assert {

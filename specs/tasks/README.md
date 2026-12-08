@@ -40,7 +40,7 @@
 | [T-0036](T-0036.md) | SETUP | The mobile layout tests warm their module graph, so CI's first test does not time out | REQ-AUTH-001 | 12 |
 | [T-0037](T-0037.md) | SETUP | The README says where the project stands; the six ADR drafts are recorded as accepted | — | 12 |
 | [T-0038](T-0038.md) | SETUP | The AuthPort contract measures OTP expiry on the port's own clock, not the wall clock | REQ-AUTH-001 | 15 |
-| [T-0039](T-0039.md) | SETUP | Staging's `zuz-deploy` cannot widen its own reach: a permissions boundary on every zuz-* role it creates or changes, and no edits to itself, the boundary or `zuz-deploy-record` (part 4b of 4 of T-0076; after T-0089, T-0019) | — | 16 deploy |
+| [T-0039](T-0039.md) | SETUP | Staging's `zuz-deploy` cannot widen its own reach: a permissions boundary on every zuz-* role it creates or changes, and no edits to itself, the boundary or `zuz-deploy-record` (part 4b of 4 of T-0076; after T-0089, T-0019) | — | 16 deploy · built (branch `claude/t-0039-deploy-boundary`, PR pending) |
 | [T-0040](T-0040.md) | SETUP | Per-port provider binding: PROVIDER_<PORT> picks sim or an adapter, PROVIDER_MODE_DEFAULT may be sandbox | — | 16 deploy |
 | [T-0041](T-0041.md) | SETUP | Bind the Stripe (funding, billing) and notification adapters (Twilio, Postmark, Expo push) by config | — | 16 deploy · RESCOPED by ADR-019 |
 | [T-0042](T-0042.md) | SETUP | Bind the marketplace (Airalo, Cover Genius) and identity (WorkOS, Apple, Google) adapters by config | — | 16 deploy |

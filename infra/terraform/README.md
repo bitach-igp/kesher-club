@@ -67,11 +67,19 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
 
    **The guarded set (T-0089, T-0076 decision (e)).** In `envs/staging` the guarded set is `zuz-deploy-record` and its policy (the only
-   role that may write staging's deploy record), `zuz-deploy` and its policies (`zuz-deploy-guard` included) and T-0039's permissions
-   boundary. It is created, and every later change to it is made, by an operator apply with
-   `-var assume_role_name=OrganizationAccountAccessRole`, before the next deploy; T-0090's deploy refuses a plan that would change it.
-   Nothing in IAM enforces that rule before T-0039: until then `zuz-deploy` can create `zuz-*` roles and edit its own policies, so a CI
-   apply could change the guarded set, and could remove its own guard. T-0039 is what stops `zuz-deploy` editing itself.
+   role that may write staging's deploy record), `zuz-deploy` and its policies (`zuz-iam-scope`, `zuz-deploy-guard`) and the
+   permissions boundary `zuz-deploy-boundary` (`aws_iam_policy.deploy_boundary`, T-0039). It is created, and every later change to it
+   is made, by an operator apply with `-var assume_role_name=OrganizationAccountAccessRole`, before the next deploy; T-0090's deploy
+   refuses a plan that would change it. **The T-0039 pull request itself changes the guarded set: an operator applies `envs/staging`
+   after it merges and before the next staging deploy** (`zuz-deploy` has no `iam:CreatePolicy`, so a CI apply cannot create the
+   boundary, and the roles' boundaries and the new `zuz-iam-scope` wait on it). Once applied, IAM enforces the rule (T-0039, not gated
+   on the cut-over below): every role this root creates other than `zuz-deploy` and `zuz-deploy-record` carries the boundary (no IAM
+   write, no record write, no pass or assume of those two); `zuz-deploy` may not create a `zuz-*` role or change its policies unless it
+   carries the boundary (`DenyUnboundedRoles`, which therefore covers `zuz-deploy` and `zuz-deploy-record`), may not remove a boundary,
+   and may change nothing on itself (`DenySelf`) or on the boundary policy. That `iam:CreateRole` with a boundary succeeds under these
+   statements is verified by the post-apply check (T-0090's docs), not by the tests here. A preview stack created before the boundary
+   existed has unbounded roles that `zuz-deploy` can no longer change or tear down: re-apply it (which sets the boundary) or destroy it
+   by an operator.
    **Cut-over:** `zuz-deploy-guard` (in `envs/staging`) and the SCP statement `ProtectStagingDeployRecord` (in `envs/shared`) exist only
    when `staging_deploy_cutover` is true in each root. The default is false, because `deploy.yml` still writes the record as `zuz-deploy`,
    which both would refuse; while it is false the record protections are inert and applying either root breaks no deploy. T-0090 sets
