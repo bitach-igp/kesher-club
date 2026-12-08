@@ -102,6 +102,10 @@ import { AutoReloadService } from './wallet/auto-reload.ts';
 import { ClosureService } from './wallet/closure.ts';
 import { ErasureService } from './identity/erasure.ts';
 import { walletHandlers } from './wallet/handlers.ts';
+import { memberAccountHandlers } from './wallet/member-account-handlers.ts';
+import { MemberAccountService } from './wallet/member-accounts.ts';
+import type { OwnerDetailsReader } from './wallet/sub-accounts.ts';
+import { perDiemHome } from './wallet/per-diem-home.ts';
 import { perDiemReportHandlers } from './wallet/per-diem-report-handlers.ts';
 import { PerDiemReportService } from './wallet/per-diem-report.ts';
 import { FUNDING_PROVIDER, LoadService } from './wallet/loads.ts';
@@ -158,6 +162,10 @@ export interface AppOptions {
   issuer: string;
   identity?: IdentityRepository;
   clock?: () => Date;
+  /** Test seam (T-1290): the per-diem eligibility rule. Never set in production, where the service keeps its default refusal (open question I4). */
+  memberAccountEligible?: (enrolmentId: string) => Promise<boolean>;
+  /** Test seam (T-1290): the owner-details reader. The real one reads through its own connection, which a single-connection PGlite cannot serve inside the service's locked transaction. */
+  memberAccountOwners?: OwnerDetailsReader;
   /** Public JWKS of the admin console's staff-token key (ADR-013). Without it every /admin/* call is 401. */
   staffJwks?: readonly JWK[];
   /** Feature flags; defaults to the two-person-approved store (FlagService). Tests inject StaticFlags. */
@@ -439,6 +447,10 @@ export function createApp(o: AppOptions): App {
   // T-1227: the per-diem account binding; with none bound the service gets no port and every call is FEATURE_OFF.
   const accountBinding = o.registry.bindingFor('member-account', o.market);
   const perDiemReport = new PerDiemReportService({ db: o.db, flags: s.flags, port: accountBinding ? o.registry.resolve<unknown>('member-account', o.market) : undefined, provider: accountBinding?.provider ?? 'none', ...(o.clock ? { now: o.clock } : {}) });
+  // T-1290: opens a student's per-diem. The home is built once here (T-1287 reuses it). No `eligible` rule is wired: the default refusal stands
+  // until open question I4 (minors) is answered, so the live app answers 422 eligibilityRequired. Tests inject a rule through `memberAccountEligible`.
+  const perDiemHomeOf = perDiemHome({ banking: s.usBanking, kyb: s.kybGate, provider: accountBinding?.provider ?? 'none' });
+  const memberAccounts = new MemberAccountService({ db: o.db, flags: s.flags, port: accountBinding ? o.registry.resolve<unknown>('member-account', o.market) : undefined, provider: accountBinding?.provider ?? 'none', homeOf: perDiemHomeOf, owners: o.memberAccountOwners ?? s.fundingDetails, ...(o.memberAccountEligible ? { eligible: o.memberAccountEligible } : {}) });
   const handlers: HandlerTable = {
     ...authHandlers({ otp: s.otp, passkeys: s.passkeys, recovery: s.recovery, tokens: s.tokens, stepUp: s.stepUp, ceremonyRate: s.ceremonyRate }),
     ...socialHandlers(s.social),
@@ -448,6 +460,7 @@ export function createApp(o: AppOptions): App {
     ...cardHandlers(s.cards, s.jit, s.provisioning, s.stepUp, s.physical),
     ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),
     ...perDiemReportHandlers(s.flags, perDiemReport),
+    ...memberAccountHandlers({ db: o.db, service: memberAccounts, stepUp: s.stepUp, staffOf, audit: s.audit }),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients, o.sendWizardOrganizations),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
