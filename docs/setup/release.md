@@ -149,13 +149,22 @@ policies, and so dropping the guard.
 carries the permissions boundary `zuz-deploy-boundary` (no IAM write, no record write, no pass or assume of `zuz-deploy` or
 `zuz-deploy-record`), may not remove a boundary, and may change nothing on itself or on the boundary; every role `envs/staging`
 creates other than those two carries it. These denies are not gated on `staging_deploy_cutover`: they refuse nothing `deploy.yml`
-does once the operator has applied the guarded set (`infra/terraform/README.md`). **Residual risk.** Neither the SCP nor the boundary
+does once the operator has applied the guarded set. That apply must come after this change merges and before the next staging deploy
+(the first bootstrap apply, an operator apply, satisfies it): a deploy run before it marks `deploy-in-progress`, then `check-plan.sh`
+refuses its migrate-only plan, which now includes the boundary policy, before the migration, and the marker stays. Recovery: the
+operator apply of `envs/staging`, then a new staging deploy, which clears the marker (`infra/terraform/README.md`, `docs/setup/deploy.md`).
+**Residual risk.** Neither the SCP nor the boundary
 restricts service-linked roles: an SCP does not apply to them, and a service-linked role cannot carry a boundary. What is left is an
 AWS service that, at a caller's request, writes an arbitrary SSM parameter through its own service-linked role; none is known, and
 `zuz-deploy` may create only the service-linked roles AWS defines. Signing the record (T-0076 decision (d)) would close it. Two
 smaller ones, by the card's design: a bounded role keeps `iam:PassRole` on roles other than the two (a role that trusts a service and
 is broader than the boundary allows could be handed to that service; this root creates none), and the boundary's `Allow *` does not
-take back the `account:` and `organizations:` actions `PowerUserAccess` withholds (the SCP denies leaving the organization).
+take back the `account:` and `organizations:` actions `PowerUserAccess` withholds (the SCP denies leaving the organization). Two
+more, from review: (a) before the cut-over, `zuz-deploy` can still `UpdateAssumeRolePolicy`, `TagRole` or `PassRole` on
+`zuz-deploy-record`, because T-0089's `DenyRecordRole` is gated (its policies are already covered by `DenyUnboundedRoles`); the
+cut-over's operator apply reverts that drift. (b) `zuz-deploy` can create a bounded `zuz-*` role with `AdministratorAccess` that trusts
+an account outside the organization: that role can write neither IAM nor the record, but it is lasting access to staging outside
+GitHub. T-1271 is the follow-up for both.
 
 `envs/shared` creates two roles in club-shared through one OIDC provider:
 

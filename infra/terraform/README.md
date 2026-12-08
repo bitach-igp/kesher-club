@@ -72,7 +72,12 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    is made, by an operator apply with `-var assume_role_name=OrganizationAccountAccessRole`, before the next deploy; T-0090's deploy
    refuses a plan that would change it. **The T-0039 pull request itself changes the guarded set: an operator applies `envs/staging`
    after it merges and before the next staging deploy** (`zuz-deploy` has no `iam:CreatePolicy`, so a CI apply cannot create the
-   boundary, and the roles' boundaries and the new `zuz-iam-scope` wait on it). Once applied, IAM enforces the rule (T-0039, not gated
+   boundary). A staging deploy run before that apply sets `deploy-in-progress` first; its `-target=module.migrate` plan then pulls in
+   `aws_iam_policy.deploy_boundary` (the migrate role's boundary), and `check-plan.sh` refuses it before the migration: nothing is
+   migrated or rolled, but the deploy stops with the marker set, and the prod gate refuses staging until a staging deploy succeeds.
+   Recovery: the operator apply of `envs/staging`, then a new staging deploy (its record step clears the marker); delete the marker by
+   hand only as `docs/setup/deploy.md` says. The first bootstrap apply of staging is an operator apply already, so it satisfies this.
+   Once applied, IAM enforces the rule (T-0039, not gated
    on the cut-over below): every role this root creates other than `zuz-deploy` and `zuz-deploy-record` carries the boundary (no IAM
    write, no record write, no pass or assume of those two); `zuz-deploy` may not create a `zuz-*` role or change its policies unless it
    carries the boundary (`DenyUnboundedRoles`, which therefore covers `zuz-deploy` and `zuz-deploy-record`), may not remove a boundary,
