@@ -50,6 +50,11 @@ locals {
   preview_pull_principal_patterns = [
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-preview-*-execution",
   ]
+  # T-0078: the prod pipeline's deploy build and starter roles (T-0084's default names), composed from prod's account id exactly as
+  # deploy_role_arns["prod"] is, so they need not exist at plan time. The prod CI role trusts the first alone; the handoff role may
+  # assume the second alone.
+  prod_pipeline_deploy_role_arn  = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-deploy"
+  prod_pipeline_starter_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-start"
   # T-0087: the release record, one String parameter per release tag in club-shared (release.yml's record job writes it). Composed
   # from this root's region and account, so the module names neither.
   release_record_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${var.region}:${var.shared_account_id}:parameter/zuz/release/images/*"
@@ -392,11 +397,19 @@ data "aws_kms_alias" "state" {
   name = "alias/zuz-terraform-state"
 }
 
-# Five roles (T-0070, T-0094, T-0076, T-0086): zuz-github-ci for deploy.yml's verify job on main, pull-request previews and
+# Declared here rather than in variables.tf so T-0078 stays within its card's files.
+variable "prod_pipeline_cutover" {
+  description = "CUT-OVER (T-0078). false (default): zuz-github-ci-prod trusts nobody (T-0074). true: it trusts the prod pipeline's deploy build role alone. Set true only once envs/prod-pipeline, with T-1302, is applied; false is the back-out (docs/setup/release.md, \"Prod pipeline roles\")."
+  type        = bool
+  default     = false
+}
+
+# Six roles (T-0070, T-0094, T-0076, T-0086, T-0078): zuz-github-ci for deploy.yml's verify job on main, pull-request previews and
 # deploy-web.yml on staging (assumes staging's zuz-deploy only; preview state only; pushes only zuz-preview/*, reads zuz/*),
 # zuz-github-release for release.yml on main (the only role that pushes zuz/*; no role to assume, no state),
 # zuz-github-staging-deploy for deploy.yml on environment:staging from main alone (assumes staging's zuz-deploy and zuz-deploy-record,
-# writes staging's state), zuz-github-ci-prod (trusts no GitHub subject; T-0078 re-trusts it to the prod pipeline) and zuz-github-plan
+# writes staging's state), zuz-github-ci-prod (not a GitHub role: after the cut-over it trusts the prod pipeline's deploy build alone, T-0078),
+# zuz-github-prod-handoff (release.yml on main; may only assume the pipeline's starter role, T-0078) and zuz-github-plan
 # (terraform-plan.yml on pull requests, read-only).
 # The non-prod and staging-deploy roles may change DNS records only under staging.<root_domain>: staging's `domain` must stay there
 # (docs/setup/release.md).
@@ -434,6 +447,13 @@ module "oidc" {
 
   # T-0087: only the release role writes the release record (create, never overwrite); the non-prod and prod roles read it.
   release_record_parameter_arn = local.release_record_parameter_arn
+
+  # T-0078: the handoff role may only assume the pipeline's starter. CUT-OVER: with prod_pipeline_cutover true the prod CI role
+  # trusts the prod pipeline's deploy build alone; until then it trusts nobody (T-0074). Set it only once envs/prod-pipeline, with
+  # T-1302, is applied (IAM refuses a trust naming a role that does not exist yet): docs/setup/release.md, "Prod pipeline roles".
+  prod_pipeline_cutover          = var.prod_pipeline_cutover
+  prod_pipeline_deploy_role_arn  = local.prod_pipeline_deploy_role_arn
+  prod_pipeline_starter_role_arn = local.prod_pipeline_starter_role_arn
 }
 
 # ---- Organization CloudTrail -------------------------------------------------------------------
