@@ -176,7 +176,7 @@ export class QualificationService {
   parseDecision(body: unknown, evidenceOn = false): QualificationDecisionInput {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new DomainError('VALIDATION_FAILED', 'send status and the fields it needs');
     const b = body as Record<string, unknown>;
-    for (const k of Object.keys(b)) if (!DECISION_KEYS.has(k)) throw bad(k.slice(0, 40), 'unknown field; send status, basis, evidenceRef, evidenceDocumentId, reasonCode or note');
+    for (const k of Object.keys(b)) if (!DECISION_KEYS.has(k)) throw bad(k.slice(0, 40), 'unknown field; send revision, status, basis, evidenceRef, evidenceDocumentId, reasonCode or note');
     const status = b['status'];
     if (status !== 'verified' && status !== 'rejected' && status !== 'needs_more') throw bad('status', 'status must be verified, rejected or needs_more');
     const rev = b['revision'];
