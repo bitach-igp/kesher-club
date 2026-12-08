@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError } from '@zuz/domain';
 import appConfig, { STAGING_WEBCREDENTIALS } from '../app.config.ts';
+import { APP_LINK_PATHS, LINK_HOST } from './deep-links.ts';
 import { parseMobileConfig, PROD_API_URL, STAGING_API_URL } from './config.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -168,7 +169,7 @@ interface AppJson {
         NSPrivacyAccessedAPITypes?: { NSPrivacyAccessedAPIType: string; NSPrivacyAccessedAPITypeReasons: string[] }[];
       };
     };
-    android?: { package?: string; permissions?: string[]; intentFilters?: { autoVerify?: boolean; data?: { scheme: string; host: string; pathPrefix?: string }[]; category?: string[] }[] };
+    android?: { package?: string; permissions?: string[]; intentFilters?: { autoVerify?: boolean; data?: { scheme: string; host: string; path?: string; pathPrefix?: string; pathPattern?: string }[]; category?: string[] }[] };
   };
 }
 
@@ -193,11 +194,22 @@ describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', 
     expect([...(app.ios?.associatedDomains ?? [])].sort()).toEqual(['applinks:zuzime.com', 'webcredentials:zuzime.com']);
   });
 
-  it('the Android app link is verified, https only, on the launch domain, and only for the request-link path', () => {
+  it('the Android app link is verified, https only, on the launch domain, and only for the deep-link paths (T-1270)', () => {
     const filters = app.android?.intentFilters ?? [];
     expect(filters).toHaveLength(1);
     expect(filters[0]?.autoVerify).toBe(true);
-    expect(filters[0]?.data).toEqual([{ scheme: 'https', host: 'zuzime.com', pathPrefix: '/r' }]);
+    // A bare pathPrefix "/r" would also claim /rx and /register, so /r is an exact path and /r/ a prefix.
+    expect(filters[0]?.data).toEqual([
+      { scheme: 'https', host: 'zuzime.com', path: '/r' },
+      { scheme: 'https', host: 'zuzime.com', pathPrefix: '/r/' },
+      { scheme: 'https', host: 'zuzime.com', path: '/invite' },
+      { scheme: 'https', host: 'zuzime.com', path: '/join' },
+      { scheme: 'https', host: 'zuzime.com', pathPrefix: '/connect/' },
+    ]);
+    expect(filters[0]?.data).toEqual(
+      APP_LINK_PATHS.map((e) => ({ scheme: 'https', host: LINK_HOST, ...(e.kind === 'exact' ? { path: e.path } : { pathPrefix: e.path }) })),
+    );
+    for (const d of filters[0]?.data ?? []) expect(d.pathPattern).toBeUndefined();
     expect([...(filters[0]?.category ?? [])].sort()).toEqual(['BROWSABLE', 'DEFAULT']);
   });
 
