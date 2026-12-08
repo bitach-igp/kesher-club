@@ -183,12 +183,12 @@ staging deploy's guarded-set check refuses while they differ. (b) `zuz-deploy` c
 neither IAM nor the record, but it would be lasting access to staging outside GitHub. **T-1271 closes (b)** once `envs/shared` is
 applied: the organization enables resource control policies and attaches `zuz-staging-external-trust` to the staging member account,
 which denies on staging's `role/zuz-*` `sts:AssumeRole` by any principal outside the organization (`aws:PrincipalOrgID`; AWS service
-principals are left alone, `aws:PrincipalIsAWSService`), `sts:AssumeRoleWithWebIdentity` unless the token is GitHub's and its subject
-is this repository's (`repo:<owner>/<repo>:*`; a web identity has no organization id, so the organization condition alone would
-refuse GitHub's OIDC federation), and `sts:AssumeRoleWithSAML`. Whatever such a role's trust says, nobody outside the organization can
-assume it. It is not gated on `staging_deploy_cutover`: every staging role a workflow reaches is assumed by a club-shared role session,
-inside the organization. What it leaves: roles in prod (a follow-up), and a role that trusts an AWS service which another account's
-resource could point at it (a confused deputy; services are left alone by design).
+principals are left alone, `aws:PrincipalIsAWSService`) and `sts:AssumeRoleWithWebIdentity` and `sts:AssumeRoleWithSAML` outright (no
+staging role is federated: the GitHub OIDC roles live in club-shared, staging has no OIDC provider and `zuz-deploy` cannot create one).
+Whatever such a role's trust says, nobody outside the organization can assume it. It is not gated on `staging_deploy_cutover`: every
+staging role a workflow reaches is assumed by a club-shared role session, inside the organization. What it leaves: roles in prod (a
+follow-up), and a role that trusts an AWS service which another account's resource could point at (a confused deputy; services are
+left alone by design; AWS's `EnforceConfusedDeputyProtection`, `aws:SourceOrgID`, would be the follow-up).
 
 `envs/shared` creates these GitHub roles in club-shared through one OIDC provider (and `zuz-github-plan`, "Terraform plan on pull
 requests" below):
