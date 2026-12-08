@@ -14,6 +14,8 @@ import { DomainError, type Money } from '@zuz/domain';
 import type { SqlClient } from '../../db.ts';
 import { enqueue } from '../../transfers/outbox.ts';
 import { creditPerDiem, type PerDiemCreditDeps } from '../../wallet/per-diem-credit.ts';
+import { lockLeg } from '../../wallet/per-diem-leg.ts';
+import { ENDED_KIND, lockRun, RAIL_KIND, STARTED_KIND, STORED_NOTE } from './activities.ts';
 import type { AllowanceActivities } from './workflow.ts';
 
 export interface ResumeDeps extends PerDiemCreditDeps {
@@ -34,10 +36,6 @@ export interface ResumeResult {
   closed: string[];
 }
 
-const PER_DIEM_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
-const RAIL_KIND = 'allowance_rail';
-const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
-const ENDED_KIND = (runDate: string): string => `allowance_ended:${runDate}`;
 export const NOT_SENT = 'not_sent';
 
 interface PendingRow {
@@ -82,11 +80,11 @@ export async function resumePendingAllowances(deps: ResumeDeps, now: Date, limit
        from org.allowance_run r
        join ops.workflow_marker rail on rail.kind = $1 and rail.subject_id = r.schedule_id and rail.seq = (r.run_date - date '1970-01-01') and rail.value = 'per_diem'
       where r.status = 'running'
-        and exists (select 1 from ops.workflow_marker e where e.kind = 'allowance_ended:' || r.run_date::text and e.subject_id = r.schedule_id
-                      and e.seq = (select max(s.seq) from ops.workflow_marker s where s.kind = 'allowance_started:' || r.run_date::text and s.subject_id = r.schedule_id))
+        and exists (select 1 from ops.workflow_marker e where e.kind = $3 || r.run_date::text and e.subject_id = r.schedule_id
+                      and e.seq = (select max(s.seq) from ops.workflow_marker s where s.kind = $4 || r.run_date::text and s.subject_id = r.schedule_id))
       order by r.workflow_id
       limit $2`,
-    [RAIL_KIND, limit],
+    [RAIL_KIND, limit, ENDED_KIND(''), STARTED_KIND('')],
   );
   for (const e of ended.rows) touched.add(e.workflow_id);
   for (const wf of [...touched].sort()) {
@@ -101,7 +99,7 @@ async function resumeRow(deps: ResumeDeps, row: PendingRow, now: Date): Promise<
   const { workflow_id: wf, member_party_id: member, transfer_key: key } = row;
   const t = await deps.transfers.byKey(key);
   if (!t) return (await markNotSent(deps, row, now)) ? 'notSent' : 'pending';
-  const stored = t.kind === 'allowance' ? PER_DIEM_NOTE.exec(t.note ?? '') : null;
+  const stored = t.kind === 'allowance' ? STORED_NOTE.exec(t.note ?? '') : null;
   // A transfer the ledger path made is never driven here: creditPerDiem would only open a rail-conflict case.
   if (!stored) return 'pending';
   let status: 'paid' | 'failed' | 'pending' = 'pending';
@@ -132,7 +130,7 @@ async function resumeRow(deps: ResumeDeps, row: PendingRow, now: Date): Promise<
 async function markNotSent(deps: ResumeDeps, row: PendingRow, now: Date): Promise<boolean> {
   return deps.db.transaction(async (tx) => {
     // The leg lock `PerDiemLeg.run` takes on the key (T-1284); no run lock is taken here.
-    await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`per-diem-move:${row.transfer_key}`]);
+    await lockLeg(tx, row.transfer_key);
     const t = await tx.query('select 1 from ops.transfer where idempotency_key = $1', [row.transfer_key]);
     if (t.rowCount > 0) return false;
     const u = await tx.query(
@@ -146,8 +144,8 @@ async function markNotSent(deps: ResumeDeps, row: PendingRow, now: Date): Promis
 /** Closes the run when its latest attempt ended with pending rows and they are all final now; true when this call closed it. */
 async function closeRun(deps: ResumeDeps, wf: string, now: Date): Promise<boolean> {
   return deps.db.transaction(async (tx: SqlClient) => {
-    // The run lock `recordRun` takes (T-1292); the prefix is spelled once more here as a parameter, the form the leg lock uses.
-    await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`allowance-run:${wf}`]);
+    // The run lock `recordRun` takes (T-1292).
+    await lockRun(tx, wf);
     const run = await tx.query<{ status: string; schedule_id: string; run_date: string; member_count: number; currency: string }>(
       'select status, schedule_id, run_date::text as run_date, member_count, currency from org.allowance_run where workflow_id = $1',
       [wf],

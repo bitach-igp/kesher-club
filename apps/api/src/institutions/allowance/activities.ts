@@ -29,17 +29,17 @@ export const paymentConflictKey = (key: string): string => `allowance-payment:${
 /** The rail a run pays on, chosen once when it starts (T-1287, REQ-INS-029). */
 export type AllowanceRail = 'per_diem' | 'ledger';
 const PER_DIEM_FLAG = 'wallet.perDiem';
-const RAIL_KIND = 'allowance_rail';
-const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
+export const RAIL_KIND = 'allowance_rail';
+export const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
 /** Written by the latest attempt when it ends with a pending payment; the run stays `running` (T-1292). */
-const ENDED_KIND = (runDate: string): string => `allowance_ended:${runDate}`;
+export const ENDED_KIND = (runDate: string): string => `allowance_ended:${runDate}`;
 /** The case a leg that reached the bank after its run closed opens (T-1292): finance reconciles the closed run's summary. */
 export const LATE_LEG_CASE = 'allowance_late_leg';
 export const lateLegKey = (wf: string, attempt: number | undefined): string => `allowance-late-leg:${wf}:${attempt ?? 0}`;
 /** The note `creditPerDiem` (T-1285) puts on its transfer: a transfer with it was started at the bank. */
 const PER_DIEM_NOTE = 'pda1:';
 /** `pda1:{enrolmentId}:h={digest}`, the shape T-1285 writes. */
-const STORED_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
+export const STORED_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
 
 /** The per-diem dependencies; without them (every ledger-only caller) a run is always on the ledger rail. */
 export interface AllowanceRailOptions {
@@ -54,7 +54,7 @@ export interface AllowanceRailOptions {
 
 /** The marker seq of a run date: whole days since 1970-01-01. */
 // The run lock, always taken second (after `institution-credit`) when both are held; the one place its prefix is spelled (T-1204 P8).
-const lockRun = async (tx: SqlClient, workflowId: string): Promise<void> => {
+export const lockRun = async (tx: SqlClient, workflowId: string): Promise<void> => {
   await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [workflowId]);
 };
 const railSeq = (runDate: string): number => Math.floor(Date.parse(`${runDate}T00:00:00Z`) / 86_400_000);
