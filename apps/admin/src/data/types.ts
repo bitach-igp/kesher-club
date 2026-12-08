@@ -286,6 +286,8 @@ export interface ReferralRow {
 /** One pending qualification request for the reviewer (T-1103). `program` and `israelConnection` are the member's own untrusted text: render as text only. */
 export interface QualificationRow {
   partyId: string;
+  /** The pending revision (T-1237): send it back with the decision, so a decision never lands on a later re-request. */
+  revision: number;
   requestedAt: string;
   category: string | null;
   program: string | null;
@@ -294,6 +296,8 @@ export interface QualificationRow {
 
 export type QualificationDecisionStatus = 'verified' | 'rejected' | 'needs_more';
 export interface QualificationDecisionInput {
+  /** The `revision` of the queue row the reviewer read; a stale one is refused with CONFLICT. */
+  revision: number;
   status: QualificationDecisionStatus;
   basis?: string | undefined;
   evidenceRef?: string | undefined;

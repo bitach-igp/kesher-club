@@ -4526,7 +4526,7 @@ paths:
       summary: Decide a member's pending qualification
       description: >-
         T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request
-        as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404).
+        as `verified`, `rejected` or `needs_more`; the body names the request it decides by `revision` (T-1237, the value the queue showed), and a request that is not pending, or whose pending revision is a later one, answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404).
         `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters,
         untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved
         (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is
@@ -4546,8 +4546,9 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [status]
+              required: [revision, status]
               properties:
+                revision: { type: integer, minimum: 1, description: "The `revision` the queue showed for this request (T-1237). Answers IDEMPOTENCY_CONFLICT (409) when the member's pending request is a later revision (it was decided and re-requested since the reviewer read it); nothing is written" }
                 status: { type: string, enum: [verified, rejected, needs_more] }
                 basis: { type: string, maxLength: 40, description: "One of the evidence kinds the owner approved (T-1112)" }
                 evidenceRef: { type: string, minLength: 8, maxLength: 64, pattern: "^[A-Za-z0-9._:-]{8,64}$", description: "An opaque pointer, never document contents or a number: also refused when it holds a run of 7 digits or more than 6 digits in all" }
@@ -6461,7 +6462,7 @@ components:
     RecipientCategory:
       type: string
       description: What the member is to Israel. `other` is allowed here; whether such a person may receive is an owner decision (T-1106).
-      enum: [soldier, lone_soldier, yeshiva_student, seminary_student, university_student, rabbi, volunteer, program_participant, other]
+      enum: [soldier, lone_soldier, yeshiva_student, seminary_student, university_student, rabbi, camper, volunteer, program_participant, other]
     RecipientProfile:
       type: object
       description: The member's own answer. Personal data, readable only by its owner. Every field is `null` until set.
@@ -6525,9 +6526,10 @@ components:
     AdminQualification:
       type: object
       description: One pending request, with what the reviewer needs. The text fields are the member's own untrusted plain text.
-      required: [partyId, requestedAt, category, program, israelConnection]
+      required: [partyId, revision, requestedAt, category, program, israelConnection]
       properties:
         partyId: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1, description: "The pending revision (T-1237): send it back as `revision` in the decision" }
         requestedAt: { type: string, format: date-time }
         category: { type: [string, "null"] }
         program: { type: [string, "null"], maxLength: 80 }

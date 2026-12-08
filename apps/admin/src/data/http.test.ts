@@ -21,7 +21,7 @@ const case2 = { ...case1, id: '01932e5a-0000-7000-8000-0000000c5002', kind: 'bal
 const plan1 = { planCode: 'club-il', name: 'Zuz Israel', version: 2, market: 'IL', price: { minor: '9007199254740993', currency: 'ILS' }, termMonths: 10, entitlements: { 'esim.dataGb': { limit: '5', unit: 'gb', period: 'month' } }, fxMarkupBps: 75, effectiveFrom: '2026-11-10T00:00:00Z', state: 'proposed', offered: false, proposedBy: 'zvi', reason: 'Second year', createdAt: '2026-11-10T09:00:00Z' };
 const ref1 = { code: 'KM7Q2XDA', ambassadorPartyId: NOA, createdAt: '2026-11-28T09:00:00Z', status: 'active' as const, signUps: 12, verified: 7, firstTransfer: 3 };
 const ANOTHER = '01932e5a-0000-7000-8000-00000000a002';
-const qual1 = { partyId: NOA, requestedAt: '2026-11-29T09:00:00Z', category: 'rabbi', program: 'Mir', israelConnection: 'I teach <i>Torah</i>' };
+const qual1 = { partyId: NOA, revision: 1, requestedAt: '2026-11-29T09:00:00Z', category: 'rabbi', program: 'Mir', israelConnection: 'I teach <i>Torah</i>' };
 const ref2 = { ...ref1, code: 'T4HNW9RB', createdAt: '2026-11-20T09:00:00Z', status: 'revoked' as const, revokedAt: '2026-11-28T09:00:00Z' };
 const problemOf = (status: number, code: string, detail: string) => Response.json({ type: 'about:blank', title: code, status, code, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
 const noaSummary = { partyId: NOA, displayName: 'Noa Example', phoneMasked: '•••• 4567', status: 'active', locale: 'he', mode: 'member', createdAt: '2026-10-01T09:00:00Z' };
@@ -66,6 +66,7 @@ async function setup(clock?: () => Promise<Date>) {
     if (url.pathname === `/admin/complaints/${cmp1.id}/acknowledge`) return Response.json({ ...cmp1, status: 'acknowledged', acknowledgedAt: '2026-11-02T09:00:00Z', acknowledgedBy: 'zvi', owner: 'zvi' });
     if (url.pathname === `/admin/complaints/${cmp2.id}/resolve`) return Response.json({ type: 'about:blank', title: 'Conflict', status: 409, code: 'IDEMPOTENCY_CONFLICT', detail: 'Complaint already closed' }, { status: 409, headers: { 'content-type': 'application/problem+json' } });
     if (url.pathname === '/admin/qualifications') return Response.json(url.searchParams.get('cursor') === 'q2' ? { items: [{ ...qual1, partyId: ANOTHER }] } : { items: [qual1], nextCursor: 'q2' });
+    if (url.pathname === `/admin/qualifications/${NOA}/decisions` && init?.method === 'POST' && JSON.parse(String(init.body)).revision !== 1) return problemOf(409, 'IDEMPOTENCY_CONFLICT', 'This request changed after you read it; reload the queue');
     if (url.pathname === `/admin/qualifications/${NOA}/decisions`) return init?.method === 'POST' && JSON.parse(String(init.body)).basis === 'unlisted' ? problemOf(422, 'VALIDATION_FAILED', 'No evidence kinds are approved yet') : Response.json({ partyId: NOA, status: 'verified', reasonCategory: null, decidedAt: '2026-11-29T10:00:00Z', revision: 2 });
     if (url.pathname === '/admin/referrals') return Response.json(url.searchParams.get('cursor') === 'r2' ? { items: [ref2] } : { items: [ref1], nextCursor: 'r2' });
     if (url.pathname === '/admin/alerts') return Response.json({ items: [alert1] });
@@ -212,9 +213,14 @@ describe('httpAdminData', () => {
     expect(calls.at(-1)?.url).toBe('/admin/qualifications');
     expect((await data.listQualifications('q2')).items[0]?.partyId).toBe(ANOTHER);
     expect(calls.at(-1)?.url).toBe('/admin/qualifications?cursor=q2');
-    expect(await data.decideQualification(NOA, { status: 'verified', basis: 'idf_id', evidenceRef: 'ref_a1b2c3d4' }, { subject: 'zvi', roles: ['compliance'] })).toEqual({ status: 'verified', revision: 2 });
-    expect(calls.at(-1)?.body).toEqual({ status: 'verified', basis: 'idf_id', evidenceRef: 'ref_a1b2c3d4' });
-    await expect(data.decideQualification(NOA, { status: 'verified', basis: 'unlisted', evidenceRef: 'ref_a1b2c3d4' }, { subject: 'zvi', roles: ['compliance'] })).rejects.toMatchObject({ code: 'INVALID' });
+    expect(await data.decideQualification(NOA, { revision: first.items[0]!.revision, status: 'verified', basis: 'idf_id', evidenceRef: 'ref_a1b2c3d4' }, { subject: 'zvi', roles: ['compliance'] })).toEqual({ status: 'verified', revision: 2 });
+    expect(calls.at(-1)?.body).toEqual({ revision: 1, status: 'verified', basis: 'idf_id', evidenceRef: 'ref_a1b2c3d4' });
+    await expect(data.decideQualification(NOA, { revision: 1, status: 'verified', basis: 'unlisted', evidenceRef: 'ref_a1b2c3d4' }, { subject: 'zvi', roles: ['compliance'] })).rejects.toMatchObject({ code: 'INVALID' });
+  });
+
+  it('a decision read at an older revision comes back to the console as CONFLICT (a 409 for staff), never a crash (T-1237)', async () => {
+    const { data } = await setup();
+    await expect(data.decideQualification(NOA, { revision: 2, status: 'verified', basis: 'idf_id', evidenceRef: 'ref_a1b2c3d4' }, { subject: 'zvi', roles: ['compliance'] })).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('reload the queue') });
   });
 
   it('sends club-wide calls to the IL API only, and keeps a client per market for provider actions (T-0913)', async () => {
