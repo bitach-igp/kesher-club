@@ -14,6 +14,11 @@
 #                         only, so prod can never pull a preview image), narrowed by ArnLike aws:PrincipalArn to the set's pull
 #                         principal patterns (the ECS task execution roles and the prod pipeline's verify role, named by T-0086), so
 #                         no other role in those accounts can pull even if its identity policy allows ecr:BatchGetImage.
+#   Describe              Release repositories only (T-1282): Allow of ecr:DescribeImages alone to the roots of the accounts that
+#                         var.release_describe_principal_patterns name, narrowed by ArnLike aws:PrincipalArn to exactly those patterns
+#                         (in envs/shared the prod pipeline's verify role, whose Verify checks that every release image exists). A
+#                         separate statement, not an action added to Pull, so the ECS execution roles keep only what pulling needs.
+#                         Each pattern must be a release pull pattern and none a preview pull pattern, and none may hold a wildcard.
 #
 # RULE: the identity that applies the root calling this module (an administrator user or role, or a future apply role) must NEVER be
 # named zuz-* (more exactly: must never match var.denied_admin_principal_pattern), or it locks itself out of the repositories it
@@ -74,6 +79,9 @@ locals {
     "ecr:BatchCheckLayerAvailability",
   ]
 
+  # What the prod pipeline's Verify calls (aws ecr describe-images by tag and by digest), and nothing more (T-1282).
+  describe_actions = ["ecr:DescribeImages"]
+
   # The ArnLike pattern as one anchored regex: each `*` matches within one ARN component ([^:]*), everything else is literal.
   denied_admin_regex = format("^%s$", join("[^:]*", [
     for part in split("*", var.denied_admin_principal_pattern) : replace(part, "/([\\\\.+?()|\\[\\]{}^$])/", "\\$1")
@@ -92,11 +100,17 @@ locals {
       pushers        = var.release_pusher_role_arns
       pull_principal = [for id in var.release_pull_account_ids : "arn:${local.partition}:iam::${id}:root"]
       pull_patterns  = var.release_pull_principal_patterns
+      # Only the accounts the describe patterns name (prod in envs/shared), not every pull account.
+      describe_principal = distinct([for p in var.release_describe_principal_patterns : "arn:${local.partition}:iam::${split(":", p)[4]}:root"])
+      describe_patterns  = var.release_describe_principal_patterns
     }
     preview = {
       pushers        = var.preview_pusher_role_arns
       pull_principal = [for id in var.preview_pull_account_ids : "arn:${local.partition}:iam::${id}:root"]
       pull_patterns  = var.preview_pull_principal_patterns
+      # Previews are never described from another account.
+      describe_principal = []
+      describe_patterns  = []
     }
   }
 
@@ -219,6 +233,24 @@ data "aws_iam_policy_document" "repository" {
         test     = "ArnLike"
         variable = "aws:PrincipalArn"
         values   = each.value.pull_patterns
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(each.value.describe_patterns) > 0 ? [1] : []
+    content {
+      sid     = "Describe"
+      effect  = "Allow"
+      actions = local.describe_actions
+      principals {
+        type        = "AWS"
+        identifiers = each.value.describe_principal
+      }
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = each.value.describe_patterns
       }
     }
   }

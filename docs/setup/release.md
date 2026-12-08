@@ -599,6 +599,9 @@ that commit's build as "already in ECR". Now:
 - **Pull.** Release images: staging's and prod's ECS task execution roles (`zuz-staging-*-execution`, `zuz-prod-*-execution`) and the
   prod pipeline's verify build (`zuz-prod-pipeline-verify`). Preview images: the preview stacks' execution roles in staging
   (`zuz-preview-*-execution`) only; prod can never pull a preview image. A role renamed outside these patterns can no longer pull.
+  The verify build may also describe release images (`ecr:DescribeImages` alone, T-1282: Verify checks that all five images exist):
+  a separate `Describe` statement on the release repositories names `zuz-prod-pipeline-verify` exactly, so the execution roles
+  still only pull, and no preview repository may be described from another account.
 - **Previews.** `preview.yml` pushes `zuz-preview/<app>:pr-<n>-<head sha>` and `infra/preview` runs `zuz-preview/api` and
   `zuz-preview/worker`. The preview repositories are `IMMUTABLE` too, so a rerun of the same commit finds its tags and skips those
   pushes (the "Which preview images are already in ECR?" step). Previews expire 14 days after push; release images are kept forever.
