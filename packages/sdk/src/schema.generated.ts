@@ -3388,6 +3388,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/p2p/organizations": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The organizations a send may name while the send wizard is on
+         * @description REQ-PAY-010 (T-1184). Bearer, `p2p.enabled`, and both `phase1.sendWizard` and `phase1.recipientContext` (404 FEATURE_OFF unless all are on, as POST /transfers asks for the whole context only then). Answers the organizations from configuration (`SEND_WIZARD_ORGANIZATIONS`), in configured order; an `organizationId` on POST /transfers must be one of these ids. The names are ours, not untrusted text. Moves nothing. No Idempotency-Key and no step-up: it is a read.
+         */
+        readonly get: operations["listSendOrganizations"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/p2p/recipient-invites": {
         readonly parameters: {
             readonly query?: never;
@@ -5854,6 +5874,15 @@ export interface components {
             readonly category: components["schemas"]["RecipientCategory"];
             /** @description One line of plain text */
             readonly israelConnection?: string;
+            /** @description T-1184. The id of one of the organizations GET /p2p/organizations lists. Required with the send wizard; accepted and ignored otherwise. Nothing that decides money reads it. */
+            readonly organizationId?: string;
+            /**
+             * @description T-1184. Why the sender says the recipient qualifies: the sender's claim, a closed list (ASSUMED, pending T-1112). Required with the send wizard; accepted and ignored otherwise. Nothing that decides money reads it.
+             * @enum {string}
+             */
+            readonly qualificationBasis?: "military_service" | "yeshiva_or_seminary_study" | "university_study" | "religious_service" | "youth_program_or_camp" | "volunteering" | "other";
+            /** @description T-1184 (REQ-PAY-010). The recipient's name as the sender writes it: plain text, at most 80 code points after NFC and trim, no control, bidi or zero-width characters. Required on a send while `phase1.sendWizard` and `phase1.recipientContext` are both on; accepted and ignored otherwise. Sealed at rest, never logged. */
+            readonly recipientName?: string;
         };
         /** @description An invitation to someone with no account. Never carries the phone. */
         readonly RecipientInvite: {
@@ -11634,6 +11663,32 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["OAuthError"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listSendOrganizations: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The organizations, possibly none */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly {
+                            readonly id: string;
+                            readonly name: string;
+                        }[];
+                    };
                 };
             };
             readonly default: components["responses"]["Problem"];
