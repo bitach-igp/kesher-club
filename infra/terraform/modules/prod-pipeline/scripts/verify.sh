@@ -21,7 +21,8 @@
 #
 # Env: IMAGE_TAG, CODEBUILD_RESOLVED_SOURCE_VERSION, SHARED_ACCOUNT_ID, GITHUB_REPOSITORY (owner/repo), GITHUB_TOKEN,
 # REVIEW_STATUS_CREATOR, optional PROVENANCE_SINCE_COMMIT (40 hex) and PROVENANCE_ACCEPTED_COMMITS (40-hex shas, comma or space separated).
-# AWS_REGION. AWS credentials are the build role's own: the AWS CLI reads only a config this script writes (region only), with HOME a
+# AWS_REGION (the pipeline's: prod's own records and the replica registry) and SHARED_REGION (club-shared's: the source registry, T-1310; no
+# fallback to AWS_REGION). After the five tag lookups it waits, bounded, for the replica in AWS_REGION to hold every digest. AWS credentials are the build role's own: the AWS CLI reads only a config this script writes (region only), with HOME a
 # fresh directory, every AWS_ENDPOINT_URL* and AWS_PROFILE unset, so AWS CLI config in the inherited environment (~/.aws,
 # AWS_CONFIG_FILE, an endpoint_url or credential_process) cannot answer in AWS's place. It cannot defend against code that ran earlier in
 # the same build (PATH, LD_PRELOAD, PYTHONPATH, AWS_CONTAINER_CREDENTIALS_*_URI, AWS_STS_REGIONAL_ENDPOINTS), so the verify buildspec
@@ -77,6 +78,8 @@ since="${PROVENANCE_SINCE_COMMIT:-}"
 [[ "$shared" =~ ^[0-9]{12}$ ]] || fail "SHARED_ACCOUNT_ID must be a 12-digit account id."
 region="${AWS_REGION:-}"
 [[ "$region" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || fail "AWS_REGION must be a region name."
+shared_region="${SHARED_REGION:-}"
+[[ "$shared_region" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || fail "SHARED_REGION (club-shared's region) must be a region name."
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "GITHUB_REPOSITORY must be owner/repo."
 [[ "${GITHUB_TOKEN:-}" =~ ^[A-Za-z0-9_]+$ ]] || fail "GITHUB_TOKEN is missing or malformed."
 [ -z "$since" ] || [[ "$since" =~ ^[0-9a-f]{40}$ ]] || fail "PROVENANCE_SINCE_COMMIT must be a full commit sha."
@@ -127,7 +130,7 @@ digests='{}'
 for app in api worker admin console migrate; do
   err="$(mktemp)"
   rc=0
-  answer="$(aws ecr describe-images --registry-id "$shared" --repository-name "zuz/${app}" --image-ids "imageTag=${tag}" --output json 2>"$err")" || rc=$?
+  answer="$(aws ecr describe-images --region "$shared_region" --registry-id "$shared" --repository-name "zuz/${app}" --image-ids "imageTag=${tag}" --output json 2>"$err")" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if grep -q ImageNotFoundException "$err"; then
       rm -f "$err"
@@ -145,6 +148,41 @@ for app in api worker admin console migrate; do
   echo "zuz/${app}:${tag} ${digest}"
 done
 image_digests="$(jq -cS . <<<"$digests")"
+
+# --- the replica holds every digest (T-1310) --------------------------------------------------------------------------------------
+
+# The deploy pulls from club-shared's replica in the pipeline's own region (T-1319), which fills a little after the release pushes to the
+# source. Each digest validated above is looked up there by digest, retrying only while the replica answers ImageNotFoundException, at most
+# REPLICA_ATTEMPTS times REPLICA_PAUSE seconds. Any other answer (denied, throttled, a malformed or different image) and the end of the
+# wait both stop the build, so a replica that is not there, or not readable, never lets the pipeline reach the approval.
+REPLICA_ATTEMPTS=30
+REPLICA_PAUSE=30
+for app in api worker admin console migrate; do
+  digest="$(jq -r --arg a "$app" '.[$a]' <<<"$digests")"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "zuz/${app} has no validated digest to look up in the replica."
+  attempt=0
+  while :; do
+    attempt=$((attempt + 1))
+    err="$(mktemp)"
+    rc=0
+    answer="$(aws ecr describe-images --region "$region" --registry-id "$shared" --repository-name "zuz/${app}" --image-ids "imageDigest=${digest}" --output json 2>"$err")" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      rm -f "$err"
+      found="$(jq -r 'if (.imageDetails | length) == 1 then .imageDetails[0].imageDigest else "" end' <<<"$answer" 2>/dev/null)" || found=""
+      [ "$found" = "$digest" ] || fail "the replica answered for zuz/${app}@${digest} with something else."
+      echo "replica zuz/${app}@${digest}"
+      break
+    fi
+    if ! grep -q ImageNotFoundException "$err"; then
+      cat "$err" >&2
+      rm -f "$err"
+      fail "could not describe zuz/${app}@${digest} in the replica registry (the verify role needs ecr:DescribeImages on it)."
+    fi
+    rm -f "$err"
+    [ "$attempt" -lt "$REPLICA_ATTEMPTS" ] || fail "the replica registry does not hold zuz/${app}@${digest} after ${REPLICA_ATTEMPTS} attempts."
+    sleep "$REPLICA_PAUSE"
+  done
+done
 
 # --- the commit prod runs ----------------------------------------------------------------------------------------------------------
 

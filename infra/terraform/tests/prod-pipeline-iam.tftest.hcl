@@ -18,7 +18,7 @@ mock_provider "aws" {
 
   mock_data "aws_region" {
     defaults = {
-      name = "us-east-1"
+      name = "eu-west-1"
     }
   }
 
@@ -72,13 +72,14 @@ override_data {
 }
 
 variables {
+  shared_region                  = "us-east-1"
   shared_account_id              = "222222222222"
   artifact_bucket_arn            = "arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111"
-  artifact_kms_key_arn           = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"
-  terraform_vars_parameter_arn   = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars"
-  pager_endpoint_parameter_arn   = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint"
-  github_token_secret_arn        = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf"
-  codeconnections_connection_arn = "arn:aws:codeconnections:us-east-1:111111111111:connection/00000000-0000-0000-0000-000000000002"
+  artifact_kms_key_arn           = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000001"
+  terraform_vars_parameter_arn   = "arn:aws:ssm:eu-west-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars"
+  pager_endpoint_parameter_arn   = "arn:aws:ssm:eu-west-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint"
+  github_token_secret_arn        = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf"
+  codeconnections_connection_arn = "arn:aws:codeconnections:eu-west-1:111111111111:connection/00000000-0000-0000-0000-000000000002"
 }
 
 run "roles_carry_their_own_documents_under_t0081s_names" {
@@ -144,7 +145,7 @@ run "pipeline_role_trusts_only_codepipeline_for_this_pipeline_in_this_account" {
   assert {
     condition = jsonencode({ for c in one(data.aws_iam_policy_document.trust_pipeline.statement).condition : c.variable => [c.test, c.values] }) == jsonencode({
       "aws:SourceAccount" = ["StringEquals", ["111111111111"]]
-      "aws:SourceArn"     = ["ArnEquals", ["arn:aws:codepipeline:us-east-1:111111111111:zuz-prod-release"]]
+      "aws:SourceArn"     = ["ArnEquals", ["arn:aws:codepipeline:eu-west-1:111111111111:zuz-prod-release"]]
     })
     error_message = "aws:SourceArn is the pipeline's ARN and aws:SourceAccount the account, exact matches only"
   }
@@ -161,9 +162,9 @@ run "pipeline_role_may_do_exactly_its_job" {
     condition = jsonencode({ for s in data.aws_iam_policy_document.pipeline.statement : s.sid => [sort(s.actions), sort(s.resources)] }) == jsonencode({
       ArtifactBucket        = [["s3:GetBucketLocation", "s3:GetBucketVersioning", "s3:ListBucket"], ["arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111"]]
       ArtifactObjects       = [["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"], ["arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111/*"]]
-      ArtifactKey           = [["kms:Decrypt", "kms:GenerateDataKey"], ["arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"]]
-      Connection            = [["codeconnections:UseConnection"], ["arn:aws:codeconnections:us-east-1:111111111111:connection/00000000-0000-0000-0000-000000000002"]]
-      Builds                = [["codebuild:BatchGetBuilds", "codebuild:StartBuild"], ["arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-deploy", "arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-verify"]]
+      ArtifactKey           = [["kms:Decrypt", "kms:GenerateDataKey"], ["arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000001"]]
+      Connection            = [["codeconnections:UseConnection"], ["arn:aws:codeconnections:eu-west-1:111111111111:connection/00000000-0000-0000-0000-000000000002"]]
+      Builds                = [["codebuild:BatchGetBuilds", "codebuild:StartBuild"], ["arn:aws:codebuild:eu-west-1:111111111111:project/zuz-prod-deploy", "arn:aws:codebuild:eu-west-1:111111111111:project/zuz-prod-verify"]]
       PassBuildRolesToBuild = [["iam:PassRole"], ["arn:aws:iam::111111111111:role/zuz-prod-pipeline-deploy", "arn:aws:iam::111111111111:role/zuz-prod-pipeline-verify"]]
     })
     error_message = "the artifact bucket and key, the connection, the two projects and PassRole of the two build roles: nothing else, and no SNS without a topic"
@@ -185,12 +186,12 @@ run "an_approval_topic_adds_publish_on_that_topic_only" {
   }
 
   variables {
-    approval_topic_arn = "arn:aws:sns:us-east-1:111111111111:zuz-prod-approvals"
+    approval_topic_arn = "arn:aws:sns:eu-west-1:111111111111:zuz-prod-approvals"
   }
 
   assert {
     condition = jsonencode([for s in data.aws_iam_policy_document.pipeline.statement : [s.actions, s.resources] if s.sid == "ApprovalTopic"]) == jsonencode([
-      [["sns:Publish"], ["arn:aws:sns:us-east-1:111111111111:zuz-prod-approvals"]],
+      [["sns:Publish"], ["arn:aws:sns:eu-west-1:111111111111:zuz-prod-approvals"]],
     ])
     error_message = "sns:Publish on the approval topic only"
   }
@@ -220,7 +221,7 @@ run "each_build_role_trusts_only_codebuild_for_its_own_project" {
   assert {
     condition = jsonencode({ for c in one(data.aws_iam_policy_document.trust_verify.statement).condition : c.variable => [c.test, c.values] }) == jsonencode({
       "aws:SourceAccount" = ["StringEquals", ["111111111111"]]
-      "aws:SourceArn"     = ["ArnEquals", ["arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-verify"]]
+      "aws:SourceArn"     = ["ArnEquals", ["arn:aws:codebuild:eu-west-1:111111111111:project/zuz-prod-verify"]]
     })
     error_message = "the verify role is usable only by the verify project"
   }
@@ -228,7 +229,7 @@ run "each_build_role_trusts_only_codebuild_for_its_own_project" {
   assert {
     condition = jsonencode({ for c in one(data.aws_iam_policy_document.trust_deploy.statement).condition : c.variable => [c.test, c.values] }) == jsonencode({
       "aws:SourceAccount" = ["StringEquals", ["111111111111"]]
-      "aws:SourceArn"     = ["ArnEquals", ["arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-deploy"]]
+      "aws:SourceArn"     = ["ArnEquals", ["arn:aws:codebuild:eu-west-1:111111111111:project/zuz-prod-deploy"]]
     })
     error_message = "the deploy role is usable only by the deploy project"
   }
@@ -244,11 +245,12 @@ run "verify_role_reads_images_the_record_and_the_token_and_writes_only_its_logs_
   assert {
     condition = jsonencode({ for s in data.aws_iam_policy_document.verify.statement : s.sid => [sort(s.actions), sort(s.resources)] }) == jsonencode({
       Logs = [["logs:CreateLogStream", "logs:PutLogEvents"], [
-        "arn:aws:logs:us-east-1:111111111111:log-group:/aws/codebuild/zuz-prod-verify",
-        "arn:aws:logs:us-east-1:111111111111:log-group:/aws/codebuild/zuz-prod-verify:*",
+        "arn:aws:logs:eu-west-1:111111111111:log-group:/aws/codebuild/zuz-prod-verify",
+        "arn:aws:logs:eu-west-1:111111111111:log-group:/aws/codebuild/zuz-prod-verify:*",
       ]]
       ArtifactObjects = [["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"], ["arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111/*"]]
-      ArtifactKey     = [["kms:Decrypt", "kms:GenerateDataKey"], ["arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"]]
+      ArtifactKey     = [["kms:Decrypt", "kms:GenerateDataKey"], ["arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000001"]]
+      # T-1310: club-shared's registry is in the shared region (us-east-1), the pipeline in eu-west-1; the replica is looked up by digest.
       Images = [["ecr:BatchGetImage", "ecr:DescribeImages"], [
         "arn:aws:ecr:us-east-1:222222222222:repository/zuz/admin",
         "arn:aws:ecr:us-east-1:222222222222:repository/zuz/api",
@@ -256,9 +258,16 @@ run "verify_role_reads_images_the_record_and_the_token_and_writes_only_its_logs_
         "arn:aws:ecr:us-east-1:222222222222:repository/zuz/migrate",
         "arn:aws:ecr:us-east-1:222222222222:repository/zuz/worker",
       ]]
-      DeployedRecord = [["ssm:GetParameter"], ["arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/deployed-image-tag"]]
-      GitHubToken    = [["secretsmanager:GetSecretValue"], ["arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf"]]
-      Connection     = [["codeconnections:UseConnection"], ["arn:aws:codeconnections:us-east-1:111111111111:connection/00000000-0000-0000-0000-000000000002"]]
+      ImagesReplica = [["ecr:DescribeImages"], [
+        "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/admin",
+        "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/api",
+        "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/console",
+        "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/migrate",
+        "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/worker",
+      ]]
+      DeployedRecord = [["ssm:GetParameter"], ["arn:aws:ssm:eu-west-1:111111111111:parameter/zuz/prod/deployed-image-tag"]]
+      GitHubToken    = [["secretsmanager:GetSecretValue"], ["arn:aws:secretsmanager:eu-west-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf"]]
+      Connection     = [["codeconnections:UseConnection"], ["arn:aws:codeconnections:eu-west-1:111111111111:connection/00000000-0000-0000-0000-000000000002"]]
     })
     error_message = "its log group, the artifact bucket and key, the five zuz/* images in the shared account, prod's deployed-image-tag, the token and the connection: nothing else"
   }
@@ -266,6 +275,18 @@ run "verify_role_reads_images_the_record_and_the_token_and_writes_only_its_logs_
   assert {
     condition     = alltrue([for s in data.aws_iam_policy_document.verify.statement : !anytrue([for a in s.actions : startswith(a, "sts:")])])
     error_message = "the verify role assumes no role"
+  }
+
+  # T-1310: the source repositories are named in the shared region and nothing else is (the pipeline's region holds only the replica, and
+  # that only for DescribeImages). The broken version composed the source ARNs from the pipeline's region (eu-west-1): then BatchGetImage
+  # would name the replica and none would name us-east-1.
+  assert {
+    condition = (
+      alltrue([for s in data.aws_iam_policy_document.verify.statement : alltrue([for r in s.resources : !strcontains(r, ":ecr:") || strcontains(r, ":ecr:us-east-1:222222222222:") || (s.sid == "ImagesReplica" && strcontains(r, ":ecr:eu-west-1:222222222222:"))])]) &&
+      alltrue([for s in data.aws_iam_policy_document.verify.statement : !contains(s.actions, "ecr:BatchGetImage") || alltrue([for r in s.resources : strcontains(r, ":ecr:us-east-1:")])]) &&
+      alltrue([for s in data.aws_iam_policy_document.deploy.statement : alltrue([for r in s.resources : !strcontains(r, ":ecr:")])])
+    )
+    error_message = "ecr resources are us-east-1, except the replica's describe-only statement in eu-west-1; the deploy role holds none"
   }
 }
 
@@ -279,17 +300,17 @@ run "deploy_role_assumes_only_prods_ci_role_and_reads_exactly_the_two_parameters
   assert {
     condition = jsonencode({ for s in data.aws_iam_policy_document.deploy.statement : s.sid => [sort(s.actions), sort(s.resources)] }) == jsonencode({
       Logs = [["logs:CreateLogStream", "logs:PutLogEvents"], [
-        "arn:aws:logs:us-east-1:111111111111:log-group:/aws/codebuild/zuz-prod-deploy",
-        "arn:aws:logs:us-east-1:111111111111:log-group:/aws/codebuild/zuz-prod-deploy:*",
+        "arn:aws:logs:eu-west-1:111111111111:log-group:/aws/codebuild/zuz-prod-deploy",
+        "arn:aws:logs:eu-west-1:111111111111:log-group:/aws/codebuild/zuz-prod-deploy:*",
       ]]
       ArtifactObjects = [["s3:GetObject", "s3:GetObjectVersion"], ["arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111/*"]]
-      ArtifactKey     = [["kms:Decrypt"], ["arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"]]
+      ArtifactKey     = [["kms:Decrypt"], ["arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000001"]]
       Parameters = [["ssm:GetParameters"], [
-        "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint",
-        "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars",
+        "arn:aws:ssm:eu-west-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint",
+        "arn:aws:ssm:eu-west-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars",
       ]]
       AssumeProdCiRole = [["sts:AssumeRole"], ["arn:aws:iam::222222222222:role/zuz-github-ci-prod"]]
-      Connection       = [["codeconnections:UseConnection"], ["arn:aws:codeconnections:us-east-1:111111111111:connection/00000000-0000-0000-0000-000000000002"]]
+      Connection       = [["codeconnections:UseConnection"], ["arn:aws:codeconnections:eu-west-1:111111111111:connection/00000000-0000-0000-0000-000000000002"]]
     })
     error_message = "its log group, the artifact bucket (read), the two parameters, sts:AssumeRole on the shared account's prod CI role and UseConnection on the connection (T-1302, for the source clone): nothing else"
   }
@@ -317,7 +338,7 @@ run "starter_role_trusts_exactly_the_handoff_role_and_only_starts_and_reads_the_
     condition = jsonencode({ for s in data.aws_iam_policy_document.starter.statement : s.sid => [sort(s.actions), sort(s.resources)] }) == jsonencode({
       StartPipeline = [
         ["codepipeline:GetPipelineExecution", "codepipeline:ListPipelineExecutions", "codepipeline:StartPipelineExecution"],
-        ["arn:aws:codepipeline:us-east-1:111111111111:zuz-prod-release"],
+        ["arn:aws:codepipeline:eu-west-1:111111111111:zuz-prod-release"],
       ]
     })
     error_message = "start, get and list executions on the pipeline, nothing else"
@@ -332,7 +353,7 @@ run "no_role_can_approve_edit_or_reach_iam" {
   }
 
   variables {
-    approval_topic_arn = "arn:aws:sns:us-east-1:111111111111:zuz-prod-approvals"
+    approval_topic_arn = "arn:aws:sns:eu-west-1:111111111111:zuz-prod-approvals"
   }
 
   assert {
@@ -395,7 +416,7 @@ run "arns_follow_the_name_variables" {
   }
 
   assert {
-    condition     = jsonencode(one([for c in one(data.aws_iam_policy_document.trust_pipeline.statement).condition : c.values if c.variable == "aws:SourceArn"])) == jsonencode(["arn:aws:codepipeline:us-east-1:111111111111:p"])
+    condition     = jsonencode(one([for c in one(data.aws_iam_policy_document.trust_pipeline.statement).condition : c.values if c.variable == "aws:SourceArn"])) == jsonencode(["arn:aws:codepipeline:eu-west-1:111111111111:p"])
     error_message = "the pipeline ARN follows pipeline_name"
   }
 
@@ -403,7 +424,7 @@ run "arns_follow_the_name_variables" {
     condition = jsonencode([
       one([for c in one(data.aws_iam_policy_document.trust_verify.statement).condition : c.values if c.variable == "aws:SourceArn"]),
       one([for c in one(data.aws_iam_policy_document.trust_deploy.statement).condition : c.values if c.variable == "aws:SourceArn"]),
-    ]) == jsonencode([["arn:aws:codebuild:us-east-1:111111111111:project/v"], ["arn:aws:codebuild:us-east-1:111111111111:project/d"]])
+    ]) == jsonencode([["arn:aws:codebuild:eu-west-1:111111111111:project/v"], ["arn:aws:codebuild:eu-west-1:111111111111:project/d"]])
     error_message = "the project ARNs follow the project names"
   }
 

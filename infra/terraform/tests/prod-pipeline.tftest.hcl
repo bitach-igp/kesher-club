@@ -10,7 +10,7 @@ mock_provider "aws" {
     defaults = { account_id = "111111111111" }
   }
   mock_data "aws_region" {
-    defaults = { name = "us-east-1" }
+    defaults = { name = "eu-west-1" }
   }
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{}" }
@@ -18,6 +18,7 @@ mock_provider "aws" {
 }
 
 variables {
+  shared_region                  = "us-east-1"
   shared_account_id              = "222222222222"
   staging_account_id             = "333333333333"
   artifact_bucket_arn            = "arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111"
@@ -323,9 +324,10 @@ run "projects_run_as_t0084s_roles_with_their_logs_and_variables" {
   assert {
     condition = jsonencode({ for p in [aws_codebuild_project.verify, aws_codebuild_project.deploy] : p.name => {
       for v in p.environment[0].environment_variable : v.name => v.value if v.type == "PLAINTEXT" } }) == jsonencode({
-      zuz-prod-verify = { AWS_REGION = "us-east-1", GITHUB_REPOSITORY = "bitach-igp/zuzime", REVIEW_STATUS_CREATOR = "zuz-autopilot[bot]", SHARED_ACCOUNT_ID = "222222222222" }
+      zuz-prod-verify = { AWS_REGION = "eu-west-1", GITHUB_REPOSITORY = "bitach-igp/zuzime", REVIEW_STATUS_CREATOR = "zuz-autopilot[bot]", SHARED_ACCOUNT_ID = "222222222222", SHARED_REGION = "us-east-1" }
       zuz-prod-deploy = {
-        AWS_REGION       = "us-east-1", GITHUB_REPOSITORY = "bitach-igp/zuzime", PROD_ACCOUNT_ID = "111111111111",
+        # T-1310: SHARED_REGION for record.sh; AWS_SHARED_REGION and AWS_WORKLOAD_REGION for configure-profiles.sh --codebuild (no fallback).
+        AWS_REGION       = "eu-west-1", AWS_SHARED_REGION = "us-east-1", AWS_WORKLOAD_REGION = "eu-west-1", SHARED_REGION = "us-east-1", GITHUB_REPOSITORY = "bitach-igp/zuzime", PROD_ACCOUNT_ID = "111111111111",
         PROD_CI_ROLE_ARN = "arn:aws:iam::222222222222:role/zuz-github-ci-prod", SHARED_ACCOUNT_ID = "222222222222", STAGING_ACCOUNT_ID = "333333333333", WAIT_FOR_SOAK = "1"
       }
     })
@@ -401,4 +403,33 @@ run "log_retention_below_the_approval_timeout_is_refused" {
     log_retention_in_days = 5
   }
   expect_failures = [var.log_retention_in_days]
+}
+
+# T-1310: the shared region is required (no default in the module; the root passes it) and must be a region name.
+run "shared_region_is_required_and_a_region_name" {
+  command = plan
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  variables {
+    shared_region = "us east 1"
+  }
+
+  expect_failures = [var.shared_region]
+}
+
+run "shared_region_unset_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  variables {
+    shared_region = null
+  }
+
+  expect_failures = [var.shared_region]
 }

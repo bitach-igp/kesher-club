@@ -26,14 +26,17 @@ locals {
     "arn:${local.partition}:iam::${local.account}:role/${var.verify_role_name}",
     "arn:${local.partition}:iam::${local.account}:role/${var.deploy_role_name}",
   ]
-  ecr_repository_arns       = [for r in var.ecr_repository_names : "arn:${local.partition}:ecr:${local.region}:${var.shared_account_id}:repository/${r}"]
-  deployed_image_tag_arn    = "arn:${local.partition}:ssm:${local.region}:${local.account}:parameter/${trimprefix(var.deployed_image_tag_parameter, "/")}"
-  prod_ci_role_arn          = "arn:${local.partition}:iam::${var.shared_account_id}:role/${var.prod_ci_role_name}"
-  handoff_role_arn          = "arn:${local.partition}:iam::${var.shared_account_id}:role/${var.handoff_role_name}"
-  artifact_objects_arn      = "${var.artifact_bucket_arn}/*"
-  codebuild_service         = "codebuild.amazonaws.com"
-  codepipeline_service      = "codepipeline.amazonaws.com"
-  source_account_conditions = { test = "StringEquals", variable = "aws:SourceAccount", values = [local.account] }
+  # T-1310: club-shared's registry is in the shared region (var.shared_region), not the pipeline's; its release repositories are replicated
+  # to the pipeline's own region (T-1319), where Verify only looks digests up.
+  ecr_repository_arns         = [for r in var.ecr_repository_names : "arn:${local.partition}:ecr:${var.shared_region}:${var.shared_account_id}:repository/${r}"]
+  ecr_replica_repository_arns = [for r in var.ecr_repository_names : "arn:${local.partition}:ecr:${local.region}:${var.shared_account_id}:repository/${r}"]
+  deployed_image_tag_arn      = "arn:${local.partition}:ssm:${local.region}:${local.account}:parameter/${trimprefix(var.deployed_image_tag_parameter, "/")}"
+  prod_ci_role_arn            = "arn:${local.partition}:iam::${var.shared_account_id}:role/${var.prod_ci_role_name}"
+  handoff_role_arn            = "arn:${local.partition}:iam::${var.shared_account_id}:role/${var.handoff_role_name}"
+  artifact_objects_arn        = "${var.artifact_bucket_arn}/*"
+  codebuild_service           = "codebuild.amazonaws.com"
+  codepipeline_service        = "codepipeline.amazonaws.com"
+  source_account_conditions   = { test = "StringEquals", variable = "aws:SourceAccount", values = [local.account] }
 }
 
 # --- Trust ----------------------------------------------------------------------------------------------------------------------
@@ -192,6 +195,14 @@ data "aws_iam_policy_document" "verify" {
     sid       = "Images"
     actions   = ["ecr:BatchGetImage", "ecr:DescribeImages"]
     resources = local.ecr_repository_arns
+  }
+
+  # T-1310: the wait for the replica (verify.sh) describes digests in the replica registry in the pipeline's region; the replica's
+  # repository policy admits this role for ecr:DescribeImages alone (T-1319, the same describe pattern as the source). Describe only.
+  statement {
+    sid       = "ImagesReplica"
+    actions   = ["ecr:DescribeImages"]
+    resources = local.ecr_replica_repository_arns
   }
 
   statement {

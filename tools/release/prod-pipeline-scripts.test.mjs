@@ -20,7 +20,8 @@ const haveTools = ['bash', 'jq', 'git'].every((c) => spawnSync(c, ['--version'],
 const maybe = haveTools ? test : test.skip;
 
 const SHARED = '111111111111';
-const REGION = 'xx-test-1';
+const REGION = 'xx-test-1'; // the pipeline's region (prod's records, the replica registry)
+const SHARED_REGION = 'xx-shared-1'; // club-shared's region (T-1310): the source registry and the release record
 const CI_ROLE = `arn:aws:iam::${SHARED}:role/zuz-github-ci-prod`;
 const STAGING = '222222222222';
 const PROD = '333333333333';
@@ -39,8 +40,15 @@ const PROD_PARAM = '/zuz/prod/deployed-image-tag';
 //   ssm get-parameter[-history] [--profile P] --name N -> the file ssm_<sub>_<P or default>_<N with / as _>; the n-th call of a key reads
 //                                                  "<file>.<n>" when it exists. Missing: ParameterNotFound; DENIED: AccessDenied.
 //   ecr describe-images --registry-id R --repository-name zuz/A --image-ids imageTag=T
-//                                                -> $STUB/ecr_A holds the digest; R must be $STUB/registry; $STUB/ecr_denied answers
-//                                                   AccessDenied (the cross-account grant before T-1282); missing: ImageNotFound.
+//                                                -> $STUB/ecr_A holds the digest; R must be $STUB/registry and the call's region
+//                                                   $STUB/shared_region (T-1310); $STUB/ecr_denied answers AccessDenied (the cross-account
+//                                                   grant before T-1282); missing: ImageNotFound.
+//   ecr describe-images ... --image-ids imageDigest=D (the replica wait, T-1310)
+//                                                -> the call's region must be $STUB/replica_region; $STUB/replica_denied answers
+//                                                   AccessDenied; the n-th call of an app reads "replica_A.n" when it exists, else "replica_A";
+//                                                   the image is there only when the file holds D, otherwise ImageNotFoundException.
+// Every call's effective region (--region, else the region of the profile it uses in the config) is appended to $STUB/regions as
+// "<service> <subcommand> <region>".
 // Like the real CLI, the stub honours what an attacker could plant: when the config it would read (AWS_CONFIG_FILE, else ~/.aws/config) or
 // the credentials file holds an endpoint_url or a credential_process, or any AWS_ENDPOINT_URL* or AWS_PROFILE is set, it answers from
 // $STUB/forged instead (a forged AWS) and logs FORGED. A --profile missing from the config fails. The config it read is kept in
@@ -56,9 +64,11 @@ if env | grep -q '^AWS_ENDPOINT_URL' || [ -n "\${AWS_PROFILE:-}" ] || grep -Eqs 
 fi
 for a in "$@"; do if [ "$prev" = --profile ] && ! grep -qxF "[profile $a]" "$cfg" 2>/dev/null; then echo "The config profile ($a) could not be found" >&2; exit 255; fi; prev="$a"; done
 svc="$1"; sub="$2"; shift 2
-profile=default; name=""; repo=""; ids=""; registry=""
+profile=default; name=""; repo=""; ids=""; registry=""; region=""
+for a in "$@"; do [ "$prev" = --region ] && region="$a"; prev="$a"; done
 while [ $# -gt 0 ]; do
   case "$1" in
+    --region) region="$2" ;;
     --profile) profile="$2" ;;
     --name) name="$2" ;;
     --repository-name) repo="$2" ;;
@@ -67,6 +77,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+hdr="profile $profile"; [ "$profile" = default ] && hdr=default
+cfgregion="$(sed -n "/^\\[$hdr\\]$/,/^\\[.*\\]$/p" "$cfg" 2>/dev/null | sed -n 's/^region = //p' | head -1)"
+echo "$svc $sub \${region:-$cfgregion}" >> "$STUB/regions"
+region="\${region:-$cfgregion}"
 case "$svc $sub" in
   "sts get-caller-identity")
     printf '{"Account":"%s"}\\n' "$(cat "$DATA/account_$profile")"; exit 0 ;;
@@ -81,7 +95,19 @@ case "$svc $sub" in
   "ecr describe-images")
     if [ -f "$DATA/ecr_denied" ]; then echo "An error occurred (AccessDeniedException) when calling the DescribeImages operation" >&2; exit 254; fi
     if [ "$registry" != "$(cat "$DATA/registry")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
-    app="\${repo#zuz/}"; tag="\${ids#imageTag=}"
+    app="\${repo#zuz/}"
+    case "$ids" in
+      imageDigest=*)
+        want="\${ids#imageDigest=}"
+        if [ -f "$DATA/replica_denied" ]; then echo "An error occurred (AccessDeniedException) when calling the DescribeImages operation" >&2; exit 254; fi
+        if [ "$region" != "$(cat "$DATA/replica_region")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
+        key="replica_$app"; n=$(( $(cat "$STUB/count_$key" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/count_$key"
+        f="$DATA/$key"; if [ -f "$f.$n" ]; then f="$f.$n"; fi
+        if [ -f "$f" ] && [ "$(cat "$f")" = "$want" ]; then printf '{"imageDetails":[{"imageDigest":"%s"}]}\\n' "$want"; exit 0; fi
+        echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2; exit 254 ;;
+    esac
+    if [ "$region" != "$(cat "$DATA/shared_region")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
+    tag="\${ids#imageTag=}"
     if [ -f "$DATA/ecr_$app" ]; then printf '{"imageDetails":[{"imageDigest":"%s","imageTags":["%s"]}]}\\n' "$(cat "$DATA/ecr_$app")" "$tag"; exit 0; fi
     echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2; exit 254 ;;
 esac
@@ -200,6 +226,9 @@ function runVerify(setup = () => ({})) {
     const proposed = o.proposed ?? r.c4;
     if (proposed !== r.c4) git(r.repo, 'checkout', '-q', '--detach', proposed);
     sb.write('registry', SHARED);
+    sb.write('shared_region', SHARED_REGION);
+    sb.write('replica_region', REGION);
+    for (const a of APPS) sb.write(`replica_${a}`, DIG[a]);
     const ecr = o.ecr ?? Object.fromEntries(APPS.map((a) => [a, DIG[a]]));
     for (const [a, d] of Object.entries(ecr)) if (d !== undefined) sb.write(`ecr_${a}`, d);
     const prodTag = o.prodTag === undefined ? param(tagOf(r.c2)) : o.prodTag;
@@ -217,6 +246,7 @@ function runVerify(setup = () => ({})) {
       CODEBUILD_RESOLVED_SOURCE_VERSION: proposed,
       SHARED_ACCOUNT_ID: SHARED,
       AWS_REGION: REGION,
+      SHARED_REGION,
       GITHUB_REPOSITORY: REPO,
       GITHUB_TOKEN: TOKEN,
       REVIEW_STATUS_CREATOR: CREATOR,
@@ -232,7 +262,7 @@ function runVerify(setup = () => ({})) {
       exported = Object.fromEntries(s.stdout.split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
     }
     const extra = o.after ? o.after(sb, r) : {};
-    return { ...res, r, exported, exportsExists: fs.existsSync(exportsFile), calls: sb.read('calls'), curlCalls: sb.read('curl_calls'), curlStdin: sb.read('curl_stdin'), configSeen: sb.read('config_seen'), ...extra };
+    return { ...res, r, exported, exportsExists: fs.existsSync(exportsFile), calls: sb.read('calls'), regions: sb.read('regions'), curlCalls: sb.read('curl_calls'), curlStdin: sb.read('curl_stdin'), configSeen: sb.read('config_seen'), ...extra };
   } finally {
     sb.done();
   }
@@ -266,7 +296,7 @@ maybe('verify: a proposal two reviewed pull requests ahead of prod passes and ex
   // the five digests are printed, each looked up by tag in the shared registry
   for (const a of APPS) {
     assert.match(res.stdout, new RegExp(`zuz/${a}:${tagOf(r.c4)} ${DIG[a]}`));
-    assert.match(res.calls, new RegExp(`ecr describe-images --registry-id ${SHARED} --repository-name zuz/${a} --image-ids imageTag=${tagOf(r.c4)}`));
+    assert.match(res.calls, new RegExp(`ecr describe-images --region ${SHARED_REGION} --registry-id ${SHARED} --repository-name zuz/${a} --image-ids imageTag=${tagOf(r.c4)}`));
   }
   assert.match(res.calls, new RegExp(`ssm get-parameter --name ${PROD_PARAM}`));
   // the token travels on curl's stdin, never on its command line
@@ -338,6 +368,75 @@ maybe('verify: a tag missing any of the five images in the shared registry is re
   assert.equal(res.status, 1, 'not the shared registry');
   res = runVerify(() => ({ ecr: { ...DIG, api: 'sha256:abc' } }));
   assert.equal(res.status, 1, 'a malformed digest');
+});
+
+// ---- T-1310: two regions, and the wait for the replica -----------------------------------------------------------------------------------
+
+maybe('verify: every club-shared call carries --region "$SHARED_REGION", the replica and prod calls the pipeline\'s AWS_REGION', () => {
+  const res = runVerify();
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const lines = res.regions.trim().split('\n');
+  const ecr = lines.filter((l) => l.startsWith('ecr describe-images'));
+  assert.equal(ecr.length, 10, 'five by tag in the source, five by digest in the replica');
+  assert.deepEqual(ecr.slice(0, 5).map((l) => l.split(' ')[2]), Array(5).fill(SHARED_REGION), 'the tag lookups are in club-shared\'s region');
+  assert.deepEqual(ecr.slice(5).map((l) => l.split(' ')[2]), Array(5).fill(REGION), 'the digest lookups are in the replica\'s region, the pipeline\'s');
+  assert.deepEqual(lines.filter((l) => l.startsWith('ssm ')), [`ssm get-parameter ${REGION}`], 'prod\'s record is read in the pipeline\'s region');
+  // Broken version: a script that leaves the flag off (so the config region, the pipeline's, answers) is refused by the stub's source registry.
+  const src = fs.readFileSync(VERIFY, 'utf8');
+  assert.equal([...src.matchAll(/aws ecr describe-images (?!--region "\$(shared_region|region)")/g)].length, 0, 'no describe-images without --region');
+  assert.equal([...src.matchAll(/aws ecr describe-images --region "\$shared_region" [^\n]*imageTag=/g)].length, 1);
+  assert.equal([...src.matchAll(/aws ecr describe-images --region "\$region" [^\n]*imageDigest=/g)].length, 1);
+});
+
+maybe('verify: SHARED_REGION missing, empty or not a region name fails before any call (no fallback to AWS_REGION)', () => {
+  for (const bad of [undefined, '', 'nowhere', `${SHARED_REGION}\nendpoint_url = http://x`]) {
+    const res = runVerify(() => ({ env: { SHARED_REGION: bad } }));
+    assert.equal(res.status, 1, JSON.stringify(bad));
+    assert.match(res.stdout, /SHARED_REGION/);
+    assert.equal(res.calls, '', 'no AWS call');
+    assert.equal(res.curlCalls, '', 'no GitHub call');
+    assert.equal(res.exportsExists, false);
+  }
+});
+
+maybe('verify: it waits, bounded, for the replica to hold every digest, then goes on', () => {
+  const res = runVerify((sb) => ({
+    prepare: () => {
+      // api reaches the replica on the third look, worker on the second
+      sb.write('replica_api.1', 'sha256:none');
+      sb.write('replica_api.2', 'sha256:none');
+      sb.write('replica_worker.1', 'sha256:none');
+    },
+    after: () => ({ sleeps: sb.read('sleeps') }),
+  }));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.sleeps.trim().split('\n').length, 3, 'one pause after each miss');
+  for (const a of APPS) assert.match(res.stdout, new RegExp(`replica zuz/${a}@${DIG[a]}`));
+  assert.ok(res.exportsExists);
+  // each digest was asked for by digest, never by a tag
+  assert.match(res.calls, new RegExp(`ecr describe-images --region ${REGION} --registry-id ${SHARED} --repository-name zuz/api --image-ids imageDigest=${DIG.api}`));
+});
+
+maybe('verify: a digest the replica never receives fails the build after the bound, naming it; nothing is exported', () => {
+  const res = runVerify((sb) => ({ prepare: () => sb.write('replica_console', 'sha256:none'), after: () => ({ sleeps: sb.read('sleeps') }) }));
+  assert.equal(res.status, 1, res.stdout);
+  assert.match(res.stdout, new RegExp(`replica registry does not hold zuz/console@${DIG.console} after 30 attempts`));
+  assert.equal(res.sleeps.trim().split('\n').length, 29, 'a bounded number of pauses');
+  assert.equal(res.exportsExists, false, 'nothing reaches the approval');
+  assert.equal(res.curlCalls, '', 'and no GitHub call was made');
+});
+
+maybe('verify: the replica wait fails closed on a denied, wrong-region or other answer, and on a different image', () => {
+  let res = runVerify((sb) => ({ prepare: () => sb.write('replica_denied', '') }));
+  assert.equal(res.status, 1, 'AccessDenied is not retried');
+  assert.match(res.stdout, /could not describe zuz\/api@sha256:/);
+  assert.match(res.stdout, /ecr:DescribeImages/);
+  assert.equal(res.exportsExists, false);
+  res = runVerify((sb) => ({ prepare: () => sb.write('replica_region', 'xx-elsewhere-9') }));
+  assert.equal(res.status, 1, 'not the pipeline\'s region');
+  assert.equal(res.exportsExists, false);
+  res = runVerify((sb) => ({ prepare: () => sb.write('replica_api', 'sha256:' + 'f'.repeat(64)), after: () => ({ sleeps: sb.read('sleeps') }) }));
+  assert.equal(res.status, 1, 'an image with another digest never counts');
 });
 
 maybe('verify: a prod record that does not resolve to exactly one commit in the clone is refused; unreadable fails', () => {
@@ -852,7 +951,7 @@ function runRecord(o = {}) {
       IMAGE_TAG: RTAG,
       IMAGE_DIGESTS: pairs(DIG),
       PROD_CI_ROLE_ARN: CI_ROLE,
-      AWS_REGION: REGION,
+      SHARED_REGION,
       TMPDIR: sb.dir,
       ...(o.env ?? {}),
     });
@@ -866,6 +965,7 @@ function runRecord(o = {}) {
       file: fs.existsSync(target) && fs.statSync(target).isFile() ? fs.readFileSync(target, 'utf8') : undefined,
       left,
       calls: sb.read('calls'),
+      regions: sb.read('regions'),
       config: sb.read('config_seen'),
       before,
       sb: { dir: sb.dir },
@@ -881,11 +981,12 @@ maybe('record.sh: a String record of the tag whose images equal Verify\'s digest
   assert.deepEqual(JSON.parse(r.file), { image_digests: DIG });
   assert.deepEqual(r.left, [], 'no temporary file is left');
   for (const [app, d] of Object.entries(DIG)) assert.ok(r.out.includes(`zuz/${app}@${d}`), app);
-  assert.match(r.calls, new RegExp(`ssm get-parameter --profile ci --name ${RECORD_PARAM.replaceAll('/', '\\/')}`));
+  assert.match(r.calls, new RegExp(`ssm get-parameter --region ${SHARED_REGION} --profile ci --name ${RECORD_PARAM.replaceAll('/', '\\/')}`));
   assert.match(r.config, /\[profile ci\]/);
   assert.match(r.config, /credential_source = EcsContainer/);
   assert.match(r.config, new RegExp(`role_arn = ${CI_ROLE}`));
-  assert.match(r.config, new RegExp(`region = ${REGION}`));
+  assert.match(r.config, new RegExp(`region = ${SHARED_REGION}`));
+  assert.equal(r.regions.trim(), `ssm get-parameter ${SHARED_REGION}`, 'the one call is club-shared\'s, in the shared region');
 });
 
 maybe('record.sh: key order and whitespace in the record do not matter, only the values', () => {
@@ -918,7 +1019,8 @@ maybe('record.sh: refuses, and writes nothing, for a missing, unreadable, Secure
     ['IMAGE_DIGESTS with a quote', { env: { IMAGE_DIGESTS: `${pairs(DIG)}",X="1` } }],
     ...Object.keys(DIG).map((app) => [`${app}'s digest differing in one character`, { env: { IMAGE_DIGESTS: pairs({ ...DIG, [app]: `sha256:${'0'.repeat(64)}` }) } }]),
     ['IMAGE_TAG malformed', { env: { IMAGE_TAG: 'latest' } }],
-    ['AWS_REGION malformed', { env: { AWS_REGION: 'nowhere' } }],
+    ['SHARED_REGION malformed', { env: { SHARED_REGION: 'nowhere' } }],
+    ['SHARED_REGION empty (no fallback to AWS_REGION)', { env: { SHARED_REGION: '', AWS_REGION: REGION } }],
     ['PROD_CI_ROLE_ARN malformed', { env: { PROD_CI_ROLE_ARN: 'zuz-github-ci-prod' } }],
   ];
   for (const [label, o] of cases) {
@@ -949,7 +1051,7 @@ maybe('record.sh: never follows or overwrites something already at the target (f
       sb.write(ssmKey('get-parameter', 'ci', RECORD_PARAM), param(recordValue()));
       prepare(sb, dir, target);
       const res = spawnSync('bash', [RECORD, target], {
-        env: sb.env({ IMAGE_TAG: RTAG, IMAGE_DIGESTS: pairs(DIG), PROD_CI_ROLE_ARN: CI_ROLE, AWS_REGION: REGION, TMPDIR: sb.dir }),
+        env: sb.env({ IMAGE_TAG: RTAG, IMAGE_DIGESTS: pairs(DIG), PROD_CI_ROLE_ARN: CI_ROLE, SHARED_REGION, TMPDIR: sb.dir }),
         encoding: 'utf8',
       });
       assert.equal(res.status, 1, label);
