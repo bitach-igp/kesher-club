@@ -28,6 +28,65 @@ export const CONTEXT_FLAG = 'phase1.recipientContext';
 export type ContextField = 'category' | 'israelConnection';
 
 /**
+ * T-1185: the send wizard's steps 1 to 3 (who the money is for). The `who` step shows only while BOTH this flag and the context flag
+ * are on (T-1183 Decision 1); either off, or no answer, is the flow as it was. The name and the Israel connection are the sender's own
+ * words: held and shown as plain text, never interpreted, never logged.
+ */
+export const WHO_FLAG = 'phase1.sendWizard';
+export const WHO_NAME_MAX = 80;
+/** The ordered steps of the `who` screen; the model exposes them so a later design can split the screen. */
+export const WHO_STEPS = ['name', 'category', 'connection'] as const;
+export type WhoStep = (typeof WHO_STEPS)[number];
+
+export interface WhoState {
+  /** Both flags on. */
+  enabled: boolean;
+  /** The capabilities answered, so the routing needs no second ask. */
+  loaded: boolean;
+  /** Step 1: what the sender calls the recipient. */
+  name: string;
+  /** The `who` step was completed for this recipient, so the confirm sheet does not ask again. */
+  collected: boolean;
+}
+
+/**
+ * What the `who` step typed, kept in memory (never in a URL, so the sender's words are not in a route or a log) for the screens that
+ * follow and for going back. One entry, for one member and one recipient: another member or recipient reads nothing, and a sent
+ * payment clears it.
+ */
+export interface WhoEntry {
+  me: string;
+  recipient: string;
+  name: string;
+  category?: RecipientCategory | undefined;
+  israelConnection: string;
+  done: boolean;
+}
+export interface WhoHandoff {
+  read(me: string, recipient: string): WhoEntry | undefined;
+  write(entry: WhoEntry): void;
+  clear(): void;
+}
+export function createWhoHandoff(): WhoHandoff {
+  let held: WhoEntry | undefined;
+  return {
+    read: (me, recipient) => (held && held.me === me && held.recipient === recipient ? held : undefined),
+    write: (entry) => void (held = entry),
+    clear: () => void (held = undefined),
+  };
+}
+const sharedWhoHandoff = createWhoHandoff();
+
+/** Each step and whether it is answered; Next waits for every one. */
+export function whoStepsOf(s: Pick<PayState, 'who' | 'context'>): { id: WhoStep; valid: boolean }[] {
+  return [
+    { id: 'name', valid: s.who.name.trim() !== '' },
+    { id: 'category', valid: s.context.category !== undefined },
+    { id: 'connection', valid: s.context.israelConnection.trim() !== '' },
+  ];
+}
+
+/**
  * M15 (T-1105): who the sender says the recipient is. The sender writes it; nothing about the recipient's own profile is shown or
  * read. `enabled` comes from the capabilities (flag on); `required` turns on when the API answers that a send of this size needs it.
  * Optional means a send is never blocked by it. The text is plain, one line, the sender's own: held and shown as text.
@@ -62,6 +121,8 @@ export interface PayState {
   canInvite: boolean;
   /** M15 (T-1105): the recipient context step. */
   context: ContextState;
+  /** T-1185: the send wizard's `who` step. */
+  who: WhoState;
   split: { totalText: string; participants: string[]; created?: Split | undefined };
   qrAmountText: string;
   error?: Problem | undefined;
@@ -85,6 +146,8 @@ export interface PayDeps {
   resolveContact?: (phone: string) => Promise<string | undefined>;
   /** The member's capabilities; the context step shows only when `phase1.recipientContext` is on. Absent or failing: no step (the send is never blocked by it). */
   capabilities?: (() => Promise<{ features: Readonly<Record<string, boolean>> }>) | undefined;
+  /** Where the `who` step's answers wait for the next screen; defaults to the app's one in-memory entry. */
+  whoHandoff?: WhoHandoff | undefined;
   locale?: Locale;
 }
 
@@ -244,6 +307,10 @@ export interface PayModel {
   setNote(v: string): void;
   /** M15 (T-1105): reads the capabilities; the step shows only with the flag on. Never throws and never blocks the send. */
   loadContext(): Promise<void>;
+  /** T-1185 step 1: the recipient's name, the sender's own words. */
+  setWhoName(v: string): void;
+  /** T-1185: steps 1 to 3 are answered: on to the amount (M14). */
+  goWhoNext(): void;
   setContextCategory(c: RecipientCategory): void;
   setContextConnection(v: string): void;
   /** Characters used in the statement, as the API counts them (code points). */
@@ -298,6 +365,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     previewing: false,
     canInvite: false,
     context: { enabled: false, required: false, israelConnection: '' },
+    who: { enabled: false, loaded: false, name: '', collected: false },
     split: { totalText: '', participants: [] },
     qrAmountText: '',
   });
@@ -305,6 +373,19 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     const p = problemFor(e, locale);
     if (p === 'stepUp') return store.patch({ busy: false, needsStepUp: true });
     store.patch({ busy: false, error: p });
+  };
+  const handoff = deps.whoHandoff ?? sharedWhoHandoff;
+  /** Keeps what the `who` step holds for the next screen and for going back; only while the wizard is on. */
+  const remember = (done: boolean) => {
+    const s = store.get();
+    if (!s.who.enabled) return;
+    handoff.write({ me: deps.me, recipient: s.recipient.trim(), name: s.who.name, category: s.context.category, israelConnection: s.context.israelConnection, done });
+  };
+  /** An edit reopens the step: the confirm sheet asks again until Next. */
+  const edited = () => {
+    if (!store.get().who.enabled) return;
+    store.set((s) => ({ ...s, who: { ...s.who, collected: false } }));
+    remember(false);
   };
   const clear = () => store.patch({ error: undefined, notice: undefined });
   const amountOrProblem = (): Money | undefined => {
@@ -333,6 +414,11 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
   };
   /** A phone book number to a member id through the API's lookup; anything but a member → undefined. */
   const byPhone = (phone: string): Promise<string | undefined> => deps.pay.resolveRecipient({ phone: phone.replace(/[\s()-]/g, '') }).then((r) => r.partyId, () => undefined);
+  /** Where M13 goes on: the `who` step while the wizard is on (asked once), else M14 as ever. */
+  const afterRecipient = async (): Promise<'/pay/who' | '/pay/amount'> => {
+    if (!store.get().who.loaded) await model.loadContext();
+    return store.get().who.enabled ? '/pay/who' : '/pay/amount';
+  };
   // An explicit currency (the URL, a scanned code, the member's tap) is kept; otherwise M14 picks a purse with money.
   let pinned = initial.currency !== undefined;
   const refreshRequests = async () => {
@@ -340,7 +426,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     store.patch({ requests: [...items] });
   };
 
-  return {
+  const model: PayModel = {
     store,
     async load() {
       store.patch({ mode: 'loading', error: undefined });
@@ -371,16 +457,37 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       if (!deps.capabilities) return;
       try {
         const caps = await deps.capabilities();
-        store.set((s) => ({ ...s, context: { ...s.context, enabled: caps.features[CONTEXT_FLAG] === true } }));
+        const contextOn = caps.features[CONTEXT_FLAG] === true;
+        const wizard = contextOn && caps.features[WHO_FLAG] === true;
+        const kept = wizard ? handoff.read(deps.me, store.get().recipient.trim()) : undefined;
+        store.set((s) => {
+          const fresh = s.who.name === '' && s.context.category === undefined && s.context.israelConnection === '';
+          const restore = kept && fresh ? { who: { ...s.who, name: kept.name, collected: kept.done }, context: { ...s.context, category: kept.category, israelConnection: kept.israelConnection } } : {};
+          return { ...s, context: { ...s.context, ...restore.context, enabled: contextOn }, who: { ...s.who, ...restore.who, enabled: wizard, loaded: true } };
+        });
       } catch {
         // No signal, no step: a send is never blocked by an optional question.
       }
     },
+    setWhoName(v) {
+      store.set((s) => ({ ...s, error: undefined, who: { ...s.who, name: capText(v, WHO_NAME_MAX) } }));
+      edited();
+    },
+    goWhoNext() {
+      clear();
+      const s = store.get();
+      if (!s.who.enabled || !whoStepsOf(s).every((x) => x.valid) || !recipientOk()) return;
+      store.set((cur) => ({ ...cur, who: { ...cur.who, collected: true } }));
+      remember(true);
+      deps.router.push(href('/pay/amount', flowParams()));
+    },
     setContextCategory(c) {
       store.set((s) => ({ ...s, error: undefined, context: { ...s.context, category: c, problem: undefined } }));
+      edited();
     },
     setContextConnection(v) {
       store.set((s) => ({ ...s, error: undefined, context: { ...s.context, israelConnection: capText(v, CONTEXT_CONNECTION_MAX), problem: undefined } }));
+      edited();
     },
     contextCount: () => chars(store.get().context.israelConnection),
     async pickContact() {
@@ -404,7 +511,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       if (!parsed) return store.patch({ error: { key: 'pay.recipient.badCode' } });
       if (parsed.to === deps.me) return store.patch({ error: { key: 'pay.recipient.self' } });
       store.patch({ recipient: parsed.to, ...(parsed.amount ? { amountText: (Number(parsed.amount.minor) / 100).toFixed(2), currency: parsed.amount.currency } : {}) });
-      deps.router.push(href('/pay/amount', flowParams()));
+      deps.router.push(href(await afterRecipient(), flowParams()));
     },
     async goAmount() {
       clear();
@@ -421,7 +528,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
           return store.patch({ error: errorIs(e, { code: 'RATE_LIMITED' }) ? { key: 'pay.recipient.tooMany' } : { key: 'common.error.generic' } });
         }
       }
-      if (recipientOk()) deps.router.push(href('/pay/amount', flowParams()));
+      if (recipientOk()) deps.router.push(href(await afterRecipient(), flowParams()));
     },
     async inviteRecipient() {
       const s = store.get();
@@ -493,6 +600,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         const t = await deps.pay.send({ toPartyId: s.recipient.trim(), amount: toWire(amount), ...(s.note ? { note: s.note } : {}), ...(withContext ? { recipientContext: { category: c.category!, ...(text ? { israelConnection: text } : {}) } } : {}) }, key);
         const received = convertedTo(t);
         const notice: Problem = received ? { key: 'pay.confirm.sentConverted', vars: { amount: formatMoney(t.amount, locale), received: formatMoney(received, locale) } } : { key: 'pay.confirm.sent' };
+        handoff.clear();
         store.patch({ busy: false, result: t, needsStepUp: false, confirmKey: undefined, ...(t.state === 'pending_hold' ? {} : { notice }) });
         await this.load().catch(() => undefined);
       } catch (e) {
@@ -591,4 +699,5 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       store.patch({ needsStepUp: false });
     },
   };
+  return model;
 }

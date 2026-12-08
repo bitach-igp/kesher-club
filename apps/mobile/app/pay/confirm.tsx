@@ -2,7 +2,7 @@
 // tap is one transfer. A held first payment shows the hold banner with cancel. When the recipient
 // receives another currency, the sheet shows what they receive from the server's preview, and the sent
 // sheet shows both amounts from the transfer itself (T-0516). T-0530: the sheet names the recipient as the API
-// resolved them ("Avi E.", or "a Zuz member"), never by id.
+// resolved them ("Avi E.", or "a Zuz member"), never by id. T-1185: the context block is left out when the wizard's `who` step collected it.
 import { useEffect } from 'react';
 import { Banner, Button, Card, ListRow, Screen, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';
@@ -64,7 +64,7 @@ export function ConfirmView({ model }: { model: PayModel }) {
           <Txt variant="headline">{formatMoney(received, locale)}</Txt>
         </Card>
       ) : null}
-      {s.context.enabled && !done && !held ? (
+      {s.context.enabled && !s.who.collected && !done && !held ? (
         <Card testID="confirm-context">
           <Txt variant="headline">{t('pay.context.title', locale)}</Txt>
           <Txt variant="caption" tone="secondary">
