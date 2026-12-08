@@ -28,26 +28,35 @@ export interface RunSummary {
   pending: number;
   failures: number;
   total: Money;
+  /** The attempt (the run's start count for this schedule and date, from 0) that produced this summary (T-1292). */
+  attempt: number;
+  /** Set when a newer attempt took over mid-run: this invocation stopped paying and wrote no end. */
+  superseded?: boolean;
 }
 
 /** The side effects, each idempotent by the ids it receives. */
 export interface AllowanceActivities {
   loadSchedule(scheduleId: string): Promise<{ institutionId: string; amount: Money; memberFilter: readonly string[]; active: boolean }>;
   listMembers(institutionId: string, filter: readonly string[]): Promise<readonly AllowanceMember[]>;
-  recordRun(preview: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra?: { failures?: number }): Promise<void>;
+  /**
+   * Records the run's status. With `extra.attempt` on the per-diem rail the END is decided from the payment rows, only for the latest attempt (T-1292):
+   * pending rows keep the run `running`, whatever `status` says.
+   */
+  recordRun(preview: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra?: { failures?: number; attempt?: number }): Promise<void>;
   isApproved(workflowId: string, total: Money, requestedBy: string): Promise<boolean>;
   /**
    * Records the run as running only if the institution can cover what it still owes (T-0616, REQ-INS-008):
    * the check and the record commit together, so two runs cannot both pass on the same headroom.
-   * Throws INSUFFICIENT_FUNDS otherwise, and nobody is paid.
+   * Throws INSUFFICIENT_FUNDS otherwise, and nobody is paid. Answers the attempt's seq (0, 1, ...), which travels with the run (T-1292).
    */
-  startRun(preview: Preview): Promise<void>;
+  startRun(preview: Preview): Promise<number>;
   /**
    * Pays one member under `transferKey`. Answers `paid` (a per-diem payment has no journal) or `pending` (the bank has not decided; the
    * money may land). Throws `PaymentRejected` for a final refusal (never retried) or any other error (retried).
+   * On the per-diem rail it throws `AttemptSuperseded` before any bank call when `attempt` is no longer the latest (T-1292).
    */
-  payMember(workflowId: string, transferKey: string, memberPartyId: string, amount: Money): Promise<{ status: 'paid'; journalId?: string } | { status: 'pending' }>;
-  recordPayment(workflowId: string, memberPartyId: string, transferKey: string, status: 'paid' | 'failed' | 'pending', attempts: number, journalId?: string, error?: string): Promise<void>;
+  payMember(workflowId: string, transferKey: string, memberPartyId: string, amount: Money, attempt?: number): Promise<{ status: 'paid'; journalId?: string } | { status: 'pending' }>;
+  recordPayment(workflowId: string, memberPartyId: string, transferKey: string, status: 'paid' | 'failed' | 'pending', attempts: number, journalId?: string, error?: string, attempt?: number): Promise<void>;
   emitSummary(summary: RunSummary): Promise<void>;
 }
 
@@ -58,6 +67,16 @@ export class PaymentRejected extends Error {
     super(reason);
     this.name = 'PaymentRejected';
     this.reason = reason;
+  }
+}
+
+/** A newer attempt of the same run exists: this one pays nobody else. Never retried, never recorded as a failure (T-1292). */
+export class AttemptSuperseded extends Error {
+  readonly attempt: number;
+  constructor(attempt: number) {
+    super('attempt_superseded');
+    this.name = 'AttemptSuperseded';
+    this.attempt = attempt;
   }
 }
 
@@ -86,7 +105,8 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
     await a.recordRun(p, 'awaiting_second_approval');
     throw new DomainError('FORBIDDEN', 'Awaiting second approval', { workflowId: p.workflowId });
   }
-  await a.startRun(p);
+  const attempt = await a.startRun(p);
+  let superseded = false;
   let paid = 0;
   let pending = 0;
   let failures = 0;
@@ -100,18 +120,24 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
       while (attempts < CHILD_RETRIES) {
         attempts += 1;
         try {
-          const answer = await a.payMember(p.workflowId, key, m.memberPartyId, s.amount);
+          const answer = await a.payMember(p.workflowId, key, m.memberPartyId, s.amount, attempt);
           if (answer.status === 'pending') {
-            await a.recordPayment(p.workflowId, m.memberPartyId, key, 'pending', attempts);
+            await a.recordPayment(p.workflowId, m.memberPartyId, key, 'pending', attempts, undefined, undefined, attempt);
             pending += 1;
           } else {
-            await a.recordPayment(p.workflowId, m.memberPartyId, key, 'paid', attempts, answer.journalId);
+            await a.recordPayment(p.workflowId, m.memberPartyId, key, 'paid', attempts, answer.journalId, undefined, attempt);
             paid += 1;
           }
           failed = false;
           lastError = '';
           break;
         } catch (e) {
+          // A superseded attempt stops at once: no retry, no failure, and the queue is dropped so nobody else is paid by this invocation.
+          if (e instanceof AttemptSuperseded) {
+            superseded = true;
+            queue.length = 0;
+            return;
+          }
           failed = true;
           // An empty reason or message must still fail the payment, so it gets a fallback.
           lastError = (e instanceof PaymentRejected ? e.reason : (e as Error).message) || (e instanceof PaymentRejected ? 'rejected' : 'error');
@@ -121,14 +147,15 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
       }
       if (failed) {
         failures += 1;
-        await a.recordPayment(p.workflowId, m.memberPartyId, key, 'failed', attempts, undefined, lastError);
+        await a.recordPayment(p.workflowId, m.memberPartyId, key, 'failed', attempts, undefined, lastError, attempt);
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL, Math.max(1, p.members.length)) }, worker));
+  if (superseded) return { workflowId: p.workflowId, status: 'running', superseded: true, attempt, paid, pending, failures, total: money(s.amount.minor * BigInt(paid), s.amount.currency) };
   const status = pending > 0 ? 'running' : failures === 0 ? 'completed' : 'failed';
-  const summary: RunSummary = { workflowId: p.workflowId, status, paid, pending, failures, total: money(s.amount.minor * BigInt(paid), s.amount.currency) };
-  await a.recordRun(p, status, { failures });
+  const summary: RunSummary = { workflowId: p.workflowId, status, paid, pending, failures, attempt, total: money(s.amount.minor * BigInt(paid), s.amount.currency) };
+  await a.recordRun(p, status, { failures, attempt });
   // The run's one completion event goes out only when nothing is pending (and the activity sends it at most once).
   if (status !== 'running') await a.emitSummary(summary);
   return summary;
