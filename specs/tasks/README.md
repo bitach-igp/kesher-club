@@ -60,7 +60,7 @@
 | [T-0056](T-0056.md) | SETUP | Secrets: a tool that generates and loads key material without printing it, and the rotation steps | — | 16 deploy |
 | [T-0057](T-0057.md) | SETUP | Mail and domain records in Terraform: SPF, DKIM, DMARC, CAA, return path | — | 16 deploy |
 | [T-0058](T-0058.md) | SETUP | Mobile release plumbing: bundle ids, EAS profiles, associated domains and build-time config per environment | — | 16 deploy · built (branch `claude/t-0058-mobile-release`, merged #480); the Apple Team ID, the Android signing fingerprint, `EXPO_TOKEN`, the protected GitHub environments and the store accounts are still a person's; a `production` build is blocked on T-1174 and T-0059 on T-1178 (`docs/setup/mobile-release.md`) |
-| [T-0059](T-0059.md) | SETUP | Mobile native bindings: passkeys, secure token store, device facts, push registration | — | 16 deploy |
+| [T-0059](T-0059.md) | SETUP | Mobile native bindings: passkeys, secure token store, device facts, push registration | — | 16 deploy · SLICED 2026-12-08, folded into T-1250 to T-1259 |
 | [T-0060](T-0060.md) | SETUP | Staging acceptance: a full deploy from nothing, the sandbox end-to-end run and a restore drill | — | 16 deploy |
 | [T-0061](T-0061.md) | BIL | The legal documents over HTTP: current versions, accept, re-accept gate | — | 16 deploy |
 | [T-0063](T-0063.md) | SETUP | A JIT process: SERVICE_ROLE=jit serves only the card authorisation route and the status | — | 16 deploy |
@@ -654,3 +654,13 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1237](T-1237.md) | ID | Qualification decision names the revision it decides: 409 when the member re-requested after the reviewer read the queue (T-1204 finding P3-F1; after T-1204) | — | later · SCOPED |
 | [T-1238](T-1238.md) | AUTH | **HIGH**: passkey sign-up all or nothing (account, attribution, passkey, device in one transaction; tokens after the commit); a lost phone race answers the pre-check's 409, not 500 (T-1204 finding P5-F1; after T-1204; reviewer-money) | REQ-AUTH-001 | before go-live (must land before passkey sign-up or `growth.referral` is live) · SCOPED, priority high |
 | [T-1239](T-1239.md) | GRO | Referral code issue: `on conflict (code) do nothing`, so a generation conflict surfaces instead of 8 draws and a 500 (T-1204 finding P6-F1; after T-1204) | — | later · BUILT 2026-12-08 |
+| [T-1250](T-1250.md) | AUTH | Native session store: tokens and install id in `expo-secure-store` behind `Session` / `InstallIdStore`, plus the native composition seam (from T-0059; reviewer-money) | REQ-AUTH-002, REQ-AUTH-007 | 16 deploy |
+| [T-1251](T-1251.md) | AUTH | Restore the stored session on launch and refresh before expiry, single-flight; a refused refresh signs out and clears the store (after T-1250; reviewer-money) | REQ-AUTH-007 | 16 deploy |
+| [T-1252](T-1252.md) | AUTH | Native passkeys (`react-native-passkey`) behind `Authenticator`, refusing any rpId but the build's (`zuzime.com` prod, `staging.zuzime.com` review) (after T-1250; reviewer-money) | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-006 | 16 deploy |
+| [T-1253](T-1253.md) | AUTH | Needs owner decision: the relying party of the `preview` and `development` builds against staging (from T-0059; reviewer-money) | REQ-AUTH-001, REQ-AUTH-002 | 16 deploy · needs owner |
+| [T-1254](T-1254.md) | SETUP | Native device facts: `expo-device`, `expo-location`, `expo-clipboard` behind `Device`; model name as the passkey device label (after T-1250) | REQ-ESIM-001 | 16 deploy |
+| [T-1255](T-1255.md) | NOT | Native push token (`expo-notifications`): registered after sign-in, removed on sign-out through a `PushRegistrar` seam; no TST id, no REQ covers push registration (after T-1251; reviewer-money) | — | 16 deploy |
+| [T-1256](T-1256.md) | SETUP | Deep links and universal links on native: `+native-intent` allowlist, request-link tokens kept out of routes; no TST id, no REQ covers links (from T-0059; reviewer-money) | — | 16 deploy |
+| [T-1257](T-1257.md) | AUTH | API: `POST` / `DELETE /me/push-token` for the access token's device, sealed at rest (after T-1238; reviewer-money) | — | 16 deploy |
+| [T-1258](T-1258.md) | NOT | Bind the app's `PushRegistrar` to the push-token operations through the SDK (after T-1255 and T-1257; reviewer-money) | — | 16 deploy |
+| [T-1259](T-1259.md) | SETUP | Desktop handoff: real-device TST-AUTH-001 and TST-ESIM-001 with two Maestro flows (after T-1252, T-1254 and T-1256) | REQ-AUTH-001, REQ-ESIM-001 | 16 deploy |
