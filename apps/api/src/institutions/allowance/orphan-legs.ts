@@ -8,12 +8,12 @@
 // checked again, and the status is DERIVED from the transfer as it is now: `settled` is `paid`, `failed` is `failed` with its code, anything
 // else `pending` (a leg that may still land is never `failed`); T-1289's next pass resolves a `pending` row like any other.
 //
-// ROTATION: a leg this sweep cannot write a row for (a key that does not parse, a run that does not exist, a row that cannot be inserted, an
-// unexpected error) opens ONE case under its own dedupe key and the read skips every transfer that already has it, so such legs never hold the
-// front of the oldest-first queue. The payload is the transfer key and a reason code only.
+// ROTATION: a leg this sweep cannot write a row for (a key that does not parse, a run that does not exist, a run not on the per-diem rail, a row
+// that cannot be inserted) opens ONE case under its own dedupe key and the read skips the leg while that case is open or investigated (closing
+// it brings the leg back), so such legs never hold the front of the oldest-first queue. An unexpected error opens a case too but never skips. The payload is the transfer key and a reason code only.
 import type { Database } from '../../db.ts';
 import { openCase } from '../../ops/cases.ts';
-import { ALLOWANCE_ATTEMPT_STALE_MS, LATE_LEG_CASE, lateLegKey, lockRun, PER_DIEM_NOTE, STARTED_KIND } from './activities.ts';
+import { ALLOWANCE_ATTEMPT_STALE_MS, LATE_LEG_CASE, lateLegKey, lockRun, PER_DIEM_NOTE, RAIL_KIND, STARTED_KIND } from './activities.ts';
 
 export interface OrphanLegDeps {
   db: Database;
@@ -51,10 +51,11 @@ export async function sweepOrphanLegs(deps: OrphanLegDeps, now: Date, limit = 50
         and t.note like $1
         and t.created_at < $2
         and not exists (select 1 from org.allowance_payment ap where ap.transfer_key = t.idempotency_key)
-        and not exists (select 1 from ops.case c where c.dedupe_key = $3 || t.idempotency_key)
+        -- A leg a person owns (its structural case is open or being investigated) is skipped; an \`error\` case never skips: the next pass retries.
+        and not exists (select 1 from ops.case c where c.dedupe_key = $3 || t.idempotency_key and c.status in ('open', 'investigating') and c.payload->>'reason' <> $5)
       order by t.created_at, t.idempotency_key
       limit $4`,
-    [`${PER_DIEM_NOTE}%`, cutoff, orphanBlockedKey(''), limit],
+    [`${PER_DIEM_NOTE}%`, cutoff, orphanBlockedKey(''), limit, ERROR_REASON],
   );
   let fault: unknown;
   for (const row of rows.rows) {
@@ -64,17 +65,27 @@ export async function sweepOrphanLegs(deps: OrphanLegDeps, now: Date, limit = 50
       else if (r === 'blocked') out.blocked += 1;
     } catch (e) {
       // One bad leg never stops the pass; the first unexpected error is raised once the pass is done.
+      // The leg is NOT blocked: its case is opened for a person to read, and the next pass retries it.
       fault ??= e;
-      await block(deps.db, row.idempotency_key, 'error', now).catch(() => undefined);
-      out.blocked += 1;
+      await block(deps.db, row.idempotency_key, ERROR_REASON, now).catch(() => undefined);
     }
   }
   if (fault !== undefined) throw fault;
   return out;
 }
 
+const ERROR_REASON = 'error';
+
 async function block(db: Pick<Database, 'query'>, key: string, reason: string, now: Date): Promise<void> {
-  await openCase(db, { kind: LATE_LEG_CASE, dedupeKey: orphanBlockedKey(key), severity: 'high', payload: { transferKey: key, reason }, now });
+  const dedupeKey = orphanBlockedKey(key);
+  await openCase(db, { kind: LATE_LEG_CASE, dedupeKey, severity: 'high', payload: { transferKey: key, reason }, now });
+  // A structural reason puts a closed (or merely `error`) case back to open, so the leg is skipped again until a person closes it once more.
+  if (reason !== ERROR_REASON) {
+    await db.query(
+      `update ops.case set status = 'open', payload = $2 where dedupe_key = $1 and (status in ('resolved', 'dismissed') or payload->>'reason' = $3)`,
+      [dedupeKey, JSON.stringify({ transferKey: key, reason }), ERROR_REASON],
+    );
+  }
 }
 
 /** `recorded`, `blocked`, or `skipped` (a row appeared first, or the leg is gone: nothing to do). */
@@ -99,6 +110,15 @@ async function handle(db: Database, row: OrphanRow, now: Date): Promise<'recorde
     const r = run.rows[0];
     if (!r) {
       await block(tx, key, 'run_not_found', now);
+      return 'blocked';
+    }
+    // A run on the ledger rail is never resumed by T-1289 and its `recordPayment` overwrites without conditions: no row is written for it.
+    const rail = await tx.query<{ value: string }>(
+      `select value from ops.workflow_marker where kind = $1 and subject_id = $2 and seq = ($3::date - date '1970-01-01')`,
+      [RAIL_KIND, r.schedule_id, r.run_date.slice(0, 10)],
+    );
+    if (rail.rows[0]?.value !== 'per_diem') {
+      await block(tx, key, 'rail_conflict', now);
       return 'blocked';
     }
     const status: 'paid' | 'failed' | 'pending' = t.state === 'settled' ? 'paid' : t.state === 'failed' ? 'failed' : 'pending';

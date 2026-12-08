@@ -140,12 +140,12 @@ beforeEach(async () => {
 });
 
 /** The run as a crashed attempt left it: its attempts started (markers 0..attempts-1), the per-diem rail chosen, the status as given. */
-async function seedRun(s: School, status: 'running' | 'completed' | 'failed', attempts = 1): Promise<void> {
+async function seedRun(s: School, status: 'running' | 'completed' | 'failed', attempts = 1, rail = 'per_diem'): Promise<void> {
   await db.query(
     `insert into org.allowance_run (workflow_id, schedule_id, run_date, status, member_count, total_minor, currency, failures, started_at) values ($1, $2, $3, $4, 1, 2500, 'USD', 0, $5)`,
     [s.wf, s.scheduleId, DATE, status, AGO(5 * HOUR)],
   );
-  await putMarker(db, { kind: RAIL_KIND, subjectId: s.scheduleId, seq: Math.floor(Date.parse(`${DATE}T00:00:00Z`) / 86_400_000), value: 'per_diem' });
+  await putMarker(db, { kind: RAIL_KIND, subjectId: s.scheduleId, seq: Math.floor(Date.parse(`${DATE}T00:00:00Z`) / 86_400_000), value: rail });
   for (let i = 0; i < attempts; i += 1) await putMarker(db, { kind: STARTED_KIND(DATE), subjectId: s.scheduleId, seq: i, value: String(AGO(5 * HOUR).getTime()) });
 }
 
@@ -324,5 +324,52 @@ describe('sweepOrphanLegs (TST-INS-029)', () => {
     expect(await sweepOrphanLegs(racing, NOW)).toEqual({ recorded: 0, blocked: 0 });
     expect(await row(s, a)).toMatchObject({ status: 'paid', error: null, attempts: 1 });
     expect(await cases(s)).toHaveLength(0);
+  });
+  it('a transient error never strands a leg: the first pass throws and opens one case, the next pass records the leg', async () => {
+    const s = await school();
+    const a = await student(s);
+    await seedRun(s, 'completed');
+    await orphan(s, a, AGO(2 * HOUR));
+    let first = true;
+    const flaky = {
+      db: Object.assign(Object.create(db) as TestDatabase, {
+        transaction: async <T,>(fn: Parameters<TestDatabase['transaction']>[0]) => {
+          if (first) {
+            first = false;
+            throw new Error('connection reset');
+          }
+          return db.transaction(fn) as Promise<T>;
+        },
+      }),
+    };
+    await expect(sweepOrphanLegs(flaky, NOW)).rejects.toThrow('connection reset');
+    expect(await row(s, a)).toBeUndefined();
+    expect(await blockedCases(keyOf(s, a))).toEqual([{ kind: LATE_LEG_CASE, severity: 'high', payload: { transferKey: keyOf(s, a), reason: 'error' } }]);
+    expect(await sweepOrphanLegs(flaky, NOW)).toEqual({ recorded: 1, blocked: 0 });
+    expect((await row(s, a))?.status).toBe('paid');
+    expect(await blockedCases(keyOf(s, a))).toHaveLength(1);
+  });
+
+  it('a structurally blocked leg is skipped while its case is open and looked at again once a person closes it (and blocked again if still unhandleable)', async () => {
+    const bad = `allowance:not-a-run:${uuidv7(NOW)}`;
+    await rawLeg(bad, AGO(2 * HOUR));
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 1 });
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 0 });
+    await db.query(`update ops.case set status = 'resolved' where dedupe_key = $1`, [orphanBlockedKey(bad)]);
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 1 });
+    expect((await db.query<{ status: string }>('select status from ops.case where dedupe_key = $1', [orphanBlockedKey(bad)])).rows).toEqual([{ status: 'open' }]);
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 0 });
+  });
+
+  it('a leg under a run on the ledger rail gets no row: blocked with rail_conflict', async () => {
+    const s = await school();
+    const a = await student(s);
+    await seedRun(s, 'completed', 1, 'ledger');
+    await orphan(s, a, AGO(2 * HOUR));
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 1 });
+    expect(await row(s, a)).toBeUndefined();
+    expect(await cases(s)).toHaveLength(0);
+    expect(await blockedCases(keyOf(s, a))).toEqual([{ kind: LATE_LEG_CASE, severity: 'high', payload: { transferKey: keyOf(s, a), reason: 'rail_conflict' } }]);
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 0 });
   });
 });
