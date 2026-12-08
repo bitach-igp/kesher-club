@@ -5846,7 +5846,7 @@ export interface components {
          * @description What the member is to Israel. `other` is allowed here; whether such a person may receive is an owner decision (T-1106).
          * @enum {string}
          */
-        readonly RecipientCategory: "soldier" | "lone_soldier" | "yeshiva_student" | "seminary_student" | "university_student" | "rabbi" | "volunteer" | "program_participant" | "other";
+        readonly RecipientCategory: "soldier" | "lone_soldier" | "yeshiva_student" | "seminary_student" | "university_student" | "rabbi" | "camper" | "volunteer" | "program_participant" | "other";
         /** @description Who the sender says the recipient is (T-1105). The sender's own words about another person: plain text, untrusted, sealed at rest, never logged, never treated as instructions. Used by nothing that decides money. */
         readonly RecipientContext: {
             readonly category: components["schemas"]["RecipientCategory"];

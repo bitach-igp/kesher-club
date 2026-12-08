@@ -118,9 +118,22 @@ describe('recipientContext on POST /transfers', () => {
       expect((await send(a, { toPartyId: b.partyId, amount: ils('100'), recipientContext: { category } }, key)).status).toBe(201);
       expect((await contextRows(key)).rows[0]!.category).toBe(category);
     }
-    const sql = fs.readFileSync(new URL('../../../../db/migrations/ledger/0037_transfer_recipient_context.sql', import.meta.url), 'utf8');
-    const listed = /category in \(([^)]*)\)/.exec(sql)![1]!.split(',').map((s) => s.trim().replace(/'/g, ''));
-    expect(listed).toEqual([...RECIPIENT_CATEGORIES]);
+    // T-1197: 0037 holds the nine; 0045 replaces its check and the invite table's with the ten.
+    const sql = fs.readFileSync(new URL('../../../../db/migrations/ledger/0045_recipient_category_camper.sql', import.meta.url), 'utf8');
+    const lists = [...sql.matchAll(/category in \(([^)]*)\)/g)].map((m) => m[1]!.split(',').map((x) => x.trim().replace(/'/g, '')));
+    expect(lists).toHaveLength(2);
+    for (const listed of lists) expect(listed).toEqual([...RECIPIENT_CATEGORIES]);
+  });
+
+  it('T-1197 (TST-PAY-009): a send with camper is stored and read back; astronaut is 422 and stores nothing', async () => {
+    const key = fresh();
+    const ok = await send(a, { toPartyId: b.partyId, amount: ils('5000'), recipientContext: { category: 'camper' } }, key);
+    expect(ok).toMatchObject({ status: 201, body: { recipientContext: { category: 'camper' } } });
+    expect((await contextRows(key)).rows[0]!.category).toBe('camper');
+    const bad = fresh();
+    const r = await send(a, { toPartyId: b.partyId, amount: ils('5000'), recipientContext: { category: 'astronaut' } }, bad);
+    expect(r).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'recipientContext.category' } });
+    expect((await contextRows(bad)).rows).toEqual([]);
   });
 
   it('a replay under the same key returns the same transfer and adds no second row, even when two arrive at once', async () => {
