@@ -33,6 +33,8 @@ const RAIL_KIND = 'allowance_rail';
 const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
 /** The note `creditPerDiem` (T-1285) puts on its transfer: a transfer with it was started at the bank. */
 const PER_DIEM_NOTE = 'pda1:';
+/** `pda1:{enrolmentId}:h={digest}`, the shape T-1285 writes. */
+const STORED_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
 
 /** The per-diem dependencies; without them (every ledger-only caller) a run is always on the ledger rail. */
 export interface AllowanceRailOptions {
@@ -232,14 +234,22 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
    */
   private async payPerDiem(wf: string, key: string, memberPartyId: string, amount: Money): Promise<{ status: 'paid' } | { status: 'pending' }> {
     const r = this.rails;
-    const institutionId = await this.institutionOf(wf);
-    if (!r || !institutionId) throw new PaymentRejected('per_diem_off');
-    const enrol = await this.db.query<{ id: string }>(
-      `select id from org.member where institution_id = $1 and member_party_id = $2 order by (status in ('verified', 'active')) desc, id limit 1`,
-      [institutionId, memberPartyId],
-    );
-    const enrolmentId = enrol.rows[0]?.id;
-    if (!enrolmentId) throw new PaymentRejected('not_enrolled');
+    // A per-diem rail stored for a run whose options are gone is a wiring fault, not a refusal: a plain error, so the normal retries apply.
+    if (!r) throw new Error('The per-diem rail has no options');
+    // RESUME FIRST: a leg already started under the key names its own enrolment in its note; the member rows are not consulted for it.
+    const started = await this.transfers.byKey(key);
+    const stored = started?.kind === 'allowance' ? STORED_NOTE.exec(started.note ?? '') : null;
+    let enrolmentId = stored?.[1];
+    if (!enrolmentId) {
+      const institutionId = await this.institutionOf(wf);
+      if (!institutionId) throw new DomainError('NOT_FOUND', 'The run names no institution');
+      const enrol = await this.db.query<{ id: string }>(
+        `select id from org.member where institution_id = $1 and member_party_id = $2 order by (status in ('verified', 'active')) desc, id limit 1`,
+        [institutionId, memberPartyId],
+      );
+      enrolmentId = enrol.rows[0]?.id;
+      if (!enrolmentId) throw new PaymentRejected('not_enrolled');
+    }
     const now = this.clock();
     try {
       const o = await creditPerDiem(

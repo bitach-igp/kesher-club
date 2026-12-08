@@ -275,4 +275,55 @@ describe('payMember on the per-diem rail (TST-INS-029)', () => {
     expect(row.state).toBe('created');
     expect(BigInt(row.amount_minor)).toBe(900n);
   });
+
+  it('not_enrolled: a new payment for a party with no enrolment row is failed not_enrolled with no port call', async () => {
+    const s = await school();
+    const a = await student(s);
+    await go(s); // the run has started and the per-diem rail is stored
+    const ghost = uuidv7(NOW);
+    sim.moves = [];
+    await acts.recordRun({ workflowId: s.wf, scheduleId: s.scheduleId, runDate: DATE, memberCount: 1, total: usd(2_500n), members: [{ memberPartyId: ghost }], requiresSecondApproval: false }, 'running');
+    await expect(acts.payMember(s.wf, transferKey(s.wf, ghost), ghost, usd(2_500n))).rejects.toMatchObject({ name: 'PaymentRejected', reason: 'not_enrolled' });
+    expect(movesFor(s)).toHaveLength(0);
+    expect(await payment(s, a)).toMatchObject({ status: 'paid' });
+  });
+
+  it('resume first: the enrolment row is gone after the leg was sent: the payment stays pending, never failed', async () => {
+    const s = await school();
+    const a = await student(s);
+    sim.pendingPayment(keyOf(s, a));
+    await go(s);
+    expect(await payment(s, a)).toMatchObject({ status: 'pending' });
+    sim.moves = [];
+    await db.query('delete from org.member where id = $1', [a.enrolment]);
+    // The preview lists no one now, so the payment is asked for directly, as the workflow would.
+    await expect(acts.payMember(s.wf, keyOf(s, a), a.party, usd(2_500n))).resolves.toEqual({ status: 'pending' });
+    expect(movesFor(s)).toHaveLength(0);
+    expect(await payment(s, a)).toMatchObject({ status: 'pending', error: null });
+  });
+
+  it('resume first: the student re-enrolled during a pending leg: the stored enrolment finishes it, paid, one move', async () => {
+    const s = await school();
+    const a = await student(s);
+    sim.pendingPayment(keyOf(s, a));
+    await go(s);
+    sim.moves = [];
+    await db.query(`update org.member set status = 'removed' where id = $1`, [a.enrolment]);
+    await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Noa Example', $3, 'active')`, [uuidv7(NOW), s.id, a.party]);
+    await go(s);
+    expect(await payment(s, a)).toMatchObject({ status: 'paid', error: null });
+    expect(movesFor(s)).toHaveLength(0);
+    expect(await bal(a.account!)).toBe(2_500n);
+    expect(await runRow(s)).toMatchObject({ status: 'completed' });
+  });
+
+  it('a stored per_diem rail with no rail options is a plain error (retried), not a final per_diem_off', async () => {
+    const s = await school();
+    const a = await student(s);
+    await go(s);
+    const bare = new PostgresAllowanceActivities(db, new PostgresLedger(db), new AccountService(db, new PostgresLedger(db)), new ApprovalService(db), transfers, new InstitutionCredit(db, new ApprovalService(db), new AuditService(db), new KybGate(new InstitutionKyb(db, new ApprovalService(db), new AuditService(db)))), () => clock);
+    const err = await bare.payMember(s.wf, keyOf(s, a), a.party, usd(2_500n)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).name).not.toBe('PaymentRejected');
+  });
 });
