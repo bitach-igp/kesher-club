@@ -1,0 +1,221 @@
+{
+  "description": "The phase 1 store screenshots (T-1263): each entry is one screen in one language at every listed size, written as {locale}/{size}/{name}.png under the output directory. The committed set under apps/mobile/store/screenshots comes only from the staging run (T-1264), which turns entries to recorded. waitFor is the screen test id (a prefix is enough).",
+  "entries": [
+    {
+      "name": "01-sign-in",
+      "locale": "en",
+      "route": "/sign-in",
+      "waitFor": "screen-signin",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "02-consent",
+      "locale": "en",
+      "route": "/consent",
+      "waitFor": "screen-consent",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "03-profile",
+      "locale": "en",
+      "route": "/profile",
+      "waitFor": "screen-profile-onboarding",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "04-intent",
+      "locale": "en",
+      "route": "/intent",
+      "waitFor": "screen-intent",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "05-home",
+      "locale": "en",
+      "route": "/home",
+      "waitFor": "screen-home",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "06-request-link",
+      "locale": "en",
+      "route": "/pay/request-link",
+      "waitFor": "screen-pay-request-link",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "07-invite",
+      "locale": "en",
+      "route": "/invite",
+      "waitFor": "screen-invite",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "08-help",
+      "locale": "en",
+      "route": "/help",
+      "waitFor": "screen-help",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "09-close-account",
+      "locale": "en",
+      "route": "/settings/close",
+      "waitFor": "screen-close",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "01-sign-in",
+      "locale": "he",
+      "route": "/sign-in",
+      "waitFor": "screen-signin",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "02-consent",
+      "locale": "he",
+      "route": "/consent",
+      "waitFor": "screen-consent",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "03-profile",
+      "locale": "he",
+      "route": "/profile",
+      "waitFor": "screen-profile-onboarding",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "04-intent",
+      "locale": "he",
+      "route": "/intent",
+      "waitFor": "screen-intent",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "05-home",
+      "locale": "he",
+      "route": "/home",
+      "waitFor": "screen-home",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "06-request-link",
+      "locale": "he",
+      "route": "/pay/request-link",
+      "waitFor": "screen-pay-request-link",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "07-invite",
+      "locale": "he",
+      "route": "/invite",
+      "waitFor": "screen-invite",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "08-help",
+      "locale": "he",
+      "route": "/help",
+      "waitFor": "screen-help",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    },
+    {
+      "name": "09-close-account",
+      "locale": "he",
+      "route": "/settings/close",
+      "waitFor": "screen-close",
+      "sizes": [
+        "iphone-6.9",
+        "iphone-6.5",
+        "android-phone"
+      ],
+      "status": "planned"
+    }
+  ]
+}

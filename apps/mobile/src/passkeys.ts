@@ -1,5 +1,5 @@
 // Passkey seam. The root layout binds the browser's WebAuthn, or in a development build a demo persona's
-// seeded passkey (T-0033); the native app will bind expo-passkeys; tests use `fakeAuthenticator`.
+// seeded passkey (T-0033); the native app binds react-native-passkey through `nativeAuthenticator` (T-1252); tests use `fakeAuthenticator`.
 // Options and responses are opaque WebAuthn JSON from the API; the app never inspects them.
 import { createContext, useContext } from 'react';
 
@@ -10,6 +10,7 @@ export interface Authenticator {
   get(options: unknown): Promise<unknown>;
 }
 
+/** The member dismissed the system sheet. Shared by every authenticator. */
 export class PasskeyCancelled extends Error {
   readonly code = 'PASSKEY_CANCELLED';
   constructor() {
@@ -18,6 +19,7 @@ export class PasskeyCancelled extends Error {
   }
 }
 
+/** No passkey can be made or used here: unsupported, none for this account, or the options are not for this build's relying party. */
 export class NoPasskey extends Error {
   readonly code = 'NO_PASSKEY';
   constructor() {
@@ -29,7 +31,7 @@ export class NoPasskey extends Error {
 /**
  * The platform authenticator through the browser's WebAuthn (T-0033): options arrive as WebAuthn JSON
  * and responses leave as `PublicKeyCredential.toJSON()`. A dismissed prompt is a cancel; a browser
- * without WebAuthn has no passkey. The native app binds expo-passkeys here instead.
+ * without WebAuthn has no passkey. The native app uses `nativeAuthenticator` (src/native-passkeys.ts) instead.
  */
 export function webAuthnAuthenticator(credentials: CredentialsContainer | undefined = globalThis.navigator?.credentials): Authenticator {
   const ceremony = async (run: (c: CredentialsContainer) => Promise<Credential | null>): Promise<unknown> => {
