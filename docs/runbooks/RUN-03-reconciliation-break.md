@@ -17,10 +17,13 @@ Related: REQ-LED-001, REQ-LED-004; flags `payouts.nium`, `wallet.enabled`; ports
 - Close the case with the disposition and the journal id of the correction.
 
 ## An unclear FX conversion (`fx_conversion_unclear`, T-1206)
-- Meaning: the sweep asked the FX vendor to fill a conversion over an hour ago and has no definite answer (`reason: vendor_unanswered`), or cannot price a replay because no member quote carries it (`unpriceable`). The conversion is still `submitted` and the member's reserve stays held until a definite vendor answer; nothing was failed, returned or settled by the case.
+- Meaning: the sweep asked the FX vendor to fill a conversion over an hour ago and it is still `submitted` (the member's reserve stays held until a definite vendor answer). The case moves no money: it failed, returned and settled nothing. `reason` says why:
+  - `vendor_unanswered`: the vendor gave no definite answer to the replay. A fill may exist.
+  - `unpriceable`: no member quote or party to price a settlement from. No replay can ever end it, because the sweep returns before calling the vendor: page the engineer on call.
+  - `replay_failed`: the replay itself threw (a database error, or a failed post after a fill). A fill may already exist: page the engineer on call.
 - Read the vendor's statement for the conversion: the payload's `transferId` names it, its `ops.fx_hedge_attempt` rows give the provider and attempt, and `hedgeAttemptId` is the highest attempt's `ops.fx_hedge_attempt` id, the `entity_id` of its vendor quote's `ops.external_ref` row (look the vendor's id up there, never copy it into the case).
-- No fill: wait for the sweep's next replay to close it, or dismiss the case with a note once the conversion has ended.
-- A fill: the correcting journal through the existing reconciliation path (`ledger_correction`, two approvers), never a second hedge.
+- A fill, `vendor_unanswered`: do not post anything. A fill on a still-`submitted` conversion settles through the sweep's replay once the vendor answers. A `ledger_correction` (two approvers) applies only after the conversion has ended without booking that fill, for example after it was failed; posting one while it is `submitted` would book the fill twice. Never a second hedge.
+- No fill: leave the case open while the transfer is `submitted`. Dismissing it then would not help: the dedupe key means no new case would ever open, and the reserve stays held. Dismiss it, with a note, only once the transfer has settled or failed.
 - The case is never closed automatically; close it with the disposition.
 
 ## Member message

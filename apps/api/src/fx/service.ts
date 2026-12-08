@@ -34,7 +34,13 @@ export const FX_FLAG = 'fx.enabled';
 export const FX_JOURNAL_KIND = 'fx';
 export const QUOTE_TTL_MS = 30_000;
 /** A submitted conversion this long after it was submitted has outlived its quote by a wide margin: void it. */
-export type UnclearReason = 'vendor_unanswered' | 'unpriceable';
+/** Why a hedged conversion is unresolved: the vendor gave no definite answer; nothing to price a settlement from; or the replay itself threw (a fill may exist). */
+const SUMMARY: Record<UnclearReason, (transferId: string, provider: string) => string> = {
+  vendor_unanswered: (id, provider) => `Conversion ${id} asked of ${provider} and unanswered; the reserve is held until a definite vendor answer`,
+  unpriceable: (id, provider) => `Conversion ${id} asked of ${provider} has no member quote or party to price a settlement from; the sweep cannot replay it`,
+  replay_failed: (id, provider) => `Conversion ${id} asked of ${provider}: the sweep's replay failed, so a fill may exist; the reserve is held`,
+};
+export type UnclearReason = 'vendor_unanswered' | 'unpriceable' | 'replay_failed';
 export const STALE_CONVERSION_MS = QUOTE_TTL_MS + 5 * 60_000;
 /** Most hedged conversions one sweep run replays, so no run makes more vendor calls than this (T-1235). */
 export const HEDGED_REPLAYS_PER_RUN = 20;
@@ -435,7 +441,7 @@ export class FxService {
         else await this.flagUnclear(row.id, r.reason, now);
       } catch {
         // One conversion's failure (a vendor or database error) never stops the others; it is replayed again on its next lap.
-        await this.flagUnclear(row.id, 'vendor_unanswered', now);
+        await this.flagUnclear(row.id, 'replay_failed', now);
       }
     }
     if (page.rows.length < hedgedPerRun) this.hedgedCursor = undefined;
@@ -529,7 +535,7 @@ export class FxService {
           provider: last.provider,
           // The highest attempt's ops.fx_hedge_attempt id, which is the entity_id of its vendor quote's ops.external_ref row; the vendor id never leaves it.
           hedgeAttemptId: last.id,
-          summary: `Conversion ${transferId} asked of ${last.provider} and unanswered; the reserve is held until a definite vendor answer`,
+          summary: SUMMARY[reason](transferId, last.provider),
         },
       });
     } catch {

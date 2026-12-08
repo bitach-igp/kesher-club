@@ -1586,8 +1586,33 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
             const c = await cases(f);
             expect(c).toHaveLength(1);
             expect(c[0]!.payload).toMatchObject({ reason: 'unpriceable', from: { minor: '1000', currency: 'USD' } });
+            expect(String(c[0]!.payload['summary'])).toContain('no member quote or party');
             expect(await stateOf(f, 'c06-unp')).toBe('submitted');
             expect(await usdAvailable(f)).toBe(usdBefore);
+          } finally {
+            await f.db.close();
+          }
+        }, 30_000);
+
+        it('a replay that throws after the fill (the journal post fails) opens one case with reason replay_failed; the conversion stays submitted and reserved', async () => {
+          const f = await freshFx();
+          try {
+            const sc = script(f);
+            await attempt(f, 'c06-throw', 'down', sc);
+            sc.modes.delete('c06-throw');
+            internals(f.svc).post = async () => {
+              throw new Error('db down while posting the fill');
+            };
+            const usdBefore = await usdAvailable(f);
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS));
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS + 1_000));
+            const c = await cases(f);
+            expect(c).toHaveLength(1);
+            expect(c[0]!.payload).toMatchObject({ reason: 'replay_failed', from: { minor: '1000', currency: 'USD' } });
+            expect(String(c[0]!.payload['summary'])).toContain('a fill may exist');
+            expect(await stateOf(f, 'c06-throw')).toBe('submitted');
+            expect(await usdAvailable(f)).toBe(usdBefore);
+            expect(await jcount(f, settleKey('c06-throw'))).toBe(0);
           } finally {
             await f.db.close();
           }
