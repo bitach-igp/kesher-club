@@ -315,12 +315,14 @@ describe('replay (REQ-PAY-005)', () => {
     const key = await leftCreated({ category: 'rabbi' });
     const before = await available(a.partyId);
     const body = { toPartyId: b.partyId, amount: ils('2500') };
-    for (const ctx of [undefined, five()]) {
-      const r = await send(a, { ...body, ...(ctx ? { recipientContext: ctx } : {}) }, key);
-      expect(r).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } });
-      expect(JSON.stringify(r.body)).not.toContain('Cohen');
-    }
-    expect(await stateOf(key)).toBe('created');
+    // The first answer closes the key (created -> failed); the carrying-all-five retry then finds a failed transfer and is answered as made.
+    const r = await send(a, body, key);
+    expect(r).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } });
+    const again = await send(a, { ...body, recipientContext: five() }, key);
+    expect(again.body).toMatchObject({ state: 'failed' });
+    expect(again.body).not.toHaveProperty('reason');
+    expect(JSON.stringify([r.body, again.body])).not.toContain('Cohen');
+    expect(await stateOf(key)).toBe('failed');
     expect((await wizardRows(key)).rows).toHaveLength(0);
     expect(await journalsOf(key)).toBe(0);
     expect(await available(a.partyId)).toBe(before);
@@ -328,7 +330,48 @@ describe('replay (REQ-PAY-005)', () => {
     const ok = await send(a, { ...body, recipientContext: five() }, fresh2);
     expect(ok).toMatchObject({ status: 201, body: { state: 'settled' } });
     expect(await available(a.partyId)).toBe(before - 2_500n);
-    expect(await stateOf(key)).toBe('created');
+    expect(await stateOf(key)).toBe('failed');
+  });
+
+  it('T-1283: after start_new_send the key is failed with no hold or journal; a later wizard-off request on it moves no money', async () => {
+    const key = await leftCreated({ category: 'rabbi' });
+    const before = await available(a.partyId);
+    const body = { toPartyId: b.partyId, amount: ils('2500') };
+    expect((await send(a, body, key)).body).toMatchObject({ reason: 'start_new_send' });
+    expect(await stateOf(key)).toBe('failed');
+    expect(await journalsOf(key)).toBe(0);
+    wizardFlag = false;
+    try {
+      const r = await send(a, { ...body, recipientContext: { category: 'rabbi', israelConnection: 'x' } }, key);
+      expect(r.body).not.toMatchObject({ state: 'settled' });
+    } finally {
+      wizardFlag = true;
+    }
+    expect(await stateOf(key)).toBe('failed');
+    expect(await journalsOf(key)).toBe(0);
+    expect(await available(a.partyId)).toBe(before);
+    expect(await count(`select count(*)::int as n from ops.transfer where idempotency_key = $1`, [key])).toBe(1);
+  });
+
+  it('T-1283: interleaving: the in-flight wizard-off request R1 cannot submit once the wizard-on retry has failed the key', async () => {
+    const key = await leftCreated({ category: 'rabbi' });
+    const before = await available(a.partyId);
+    const t = (await app.services.transfers.byKey(key))!;
+    expect((await send(a, { toPartyId: b.partyId, amount: ils('2500') }, key)).body).toMatchObject({ reason: 'start_new_send' });
+    await expect(app.services.p2p.submit(t, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await stateOf(key)).toBe('failed');
+    expect(await journalsOf(key)).toBe(0);
+    expect(await available(a.partyId)).toBe(before);
+  });
+
+  it('T-1283: a key already past created is replayed as made by a wizard-on retry, never start_new_send', async () => {
+    const key = fresh();
+    const body = { toPartyId: b.partyId, amount: ils('2500'), recipientContext: five() };
+    expect((await send(a, body, key)).body).toMatchObject({ state: 'settled' });
+    const r = await send(a, { toPartyId: b.partyId, amount: ils('2500') }, key);
+    expect(r.status).toBe(201);
+    expect(r.body).not.toHaveProperty('reason');
+    expect(r.body).toMatchObject({ state: 'settled' });
   });
 
   it('T-1283: only that 409 carries a reason; a key naming another operation answers 409 without one', async () => {
