@@ -15,7 +15,9 @@ import { FundingError, RATE_SCALE, type FundingPort, type Refund } from '@zuz/po
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { SocialTokenRevoker } from '../auth/social.ts';
 import type { AuditService } from '../audit/service.ts';
+import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
+import { ERASURE_FLAG, type ErasureService } from '../identity/erasure.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
 import { linkRef } from '../ops/external-ref.ts';
@@ -45,6 +47,9 @@ interface Deps {
   provider: string;
   /** Revokes the member's Apple token once the account is closed (T-0692). */
   revoker: SocialTokenRevoker;
+  /** Erases the closed member's contact data (T-1261); used only while phase1.accountErasure is on. */
+  erasure?: ErasureService;
+  flags?: FeatureFlags;
 }
 
 export const refundKey = (partyId: string, loadTransferId: string): string => `closure:${partyId}:${loadTransferId}`;
@@ -63,6 +68,7 @@ export class ClosureService {
     if (user.status === 'closed') {
       // A retry mends a closure that stopped between the status and the revoke or the erase (T-0692); with no token left it is a no-op.
       await this.d.revoker.revokeForClosure(partyId, now);
+      await this.eraseIfOn(partyId, now);
       return this.status(partyId, now);
     }
     const purses = await this.d.accounts.purses(partyId);
@@ -184,10 +190,17 @@ export class ClosureService {
       await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
       // Only now that the account is closed: a refund that failed above never reaches here, so it never revokes Apple access.
       await this.d.revoker.revokeForClosure(partyId, now);
+      await this.eraseIfOn(partyId, now);
       return this.view(partyId, 'closed', now);
     }
     const lastFailed = refunds.filter((t) => t.state === 'failed').sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
     return this.blocked(partyId, lastFailed && Date.parse(lastFailed.updatedAt) >= now.getTime() - 60_000 ? 'REFUND_FAILED' : 'NO_REFUND_SOURCE', now);
+  }
+
+  /** T-1261: erases the closed member's contact data, once, while phase1.accountErasure is on. A failure surfaces; the retry path mends it. */
+  private async eraseIfOn(partyId: string, now: Date): Promise<void> {
+    if (!this.d.erasure || !this.d.flags || !(await this.d.flags.isOn(ERASURE_FLAG, { partyId }))) return;
+    await this.d.erasure.eraseClosed(partyId, now);
   }
 
   private async blocked(partyId: string, reason: BlockedReason, now: Date): Promise<ClosureView> {
