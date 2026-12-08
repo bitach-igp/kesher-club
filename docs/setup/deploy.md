@@ -23,7 +23,7 @@ The decisions are small scripts in `tools/release/deploy/` that the workflow cal
 
 | # | Job / step | What |
 |---|---|---|
-| 1 | `verify` | The tag is valid, the run is from `main`; the release record `/zuz/release/images/<tag>` is read as the non-prod CI role (`zuz-github-ci`, the only grant it needs: `ReleaseRecordRead`, T-0087). The record must name this tag and exactly the five repositories, each `sha256:<64 hex>`, and each digest must exist (`aws ecr describe-images --repository-name zuz/<app> --image-ids imageDigest=<digest>`). No record: "Run release.yml for that commit first" (but see "Roll-out gate" below). The compact `images` JSON is the job output `digests`. |
+| 1 | `verify` | The tag is valid, the run is from `main`; the release record `/zuz/release/images/<tag>` is read as the non-prod CI role (`zuz-github-ci`, the only grant it needs: `ReleaseRecordRead`, T-0087). The record must name this tag and exactly the five repositories, each `sha256:<64 hex>`, and each digest must exist (`aws ecr describe-images --repository-name zuz/<app> --image-ids imageDigest=<digest>`). No record, or any error reading it: the run fails naming the tag and the parameter ("Run release.yml for that commit first"); there is no fallback to the tag. The compact `images` JSON is the job output `digests`. |
 | 2 | `deploy` starts | Runs on the GitHub environment `staging` or `prod`. For prod, GitHub holds the job until the environment's required reviewers approve and its wait timer ends. |
 | 3 | prod gate (prod only, `prod-gate.sh`) | Runs once the reviewers approved, before anything changes (the `verify` job's role cannot reach prod, so the gate no longer runs there: a tag that has not soaked now fails after the approval, not before it). The tag must be one staging has run, **alone**, for an hour: staging has no `/zuz/staging/deploy-in-progress` marker, `/zuz/staging/deployed-image-tag` names this tag, and that parameter was last written at least 3600 seconds ago (its own `LastModifiedDate`). Staging's record is read through the staging deploy role, prod's own history through the prod deploy role; any read error other than "no such parameter" (AccessDenied...) fails the gate. One exception, for rollback: a tag in the history of prod's own `deployed-image-tag` (written only after a deploy passed its smoke suite) needs no staging soak. |
 | 4 | credentials | The environment's CI role through GitHub OIDC, no access key anywhere (T-0070): `AWS_CI_ROLE_PROD_ARN` for prod (since T-0074 it trusts no GitHub OIDC subject in any shape, whatever the repository's subject template, so the prod path fails here: `docs/setup/release.md`, "OIDC subject"; prod deploys go through the AWS pipeline, T-0096), `AWS_CI_ROLE_ARN` for staging and for `verify` (which has no environment; that role reaches no prod role and, since T-0074, trusts only named workflows: here `deploy.yml` run from `main`; the subject shapes are inferred and verified by the owner before any apply). Terraform's providers then assume `zuz-deploy` in the environment's account. The AWS CLI steps use a profile chained to the same deploy role (`--profile deploy`). |
@@ -94,22 +94,17 @@ These need an owner or admin; the workflow cannot do them. Nothing was verified 
    and the reviewers are the only gate (T-0076). `docs/setup/release.md`, "Two CI roles", lists these with the roll-out (it needs an AWS admin and a fixed order).
 6. Actions minutes (a run with none fails every job at once).
 
-## Roll-out gate: `RELEASE_RECORD_REQUIRED` (T-0088)
+## No record, no deploy (T-0088)
 
-The workflow change and the Terraform change ship together (the roots require `image_digests`, the workflow writes it), so no deploy plans
-without digests. Two things can still be missing on the first runs after the merge, and neither should make a deploy fail that would have
-passed before: a tag released before T-0087 has no record (and cannot get one: a rerun of `release.yml` refuses an image without a revision
-label), and `envs/shared` may not yet be re-applied with T-0087's `ReleaseRecordRead` (an `AccessDenied`).
+`verify` never falls back to the tag. A missing record, an unreadable one (`AccessDenied`, for example `envs/shared` not yet applied with
+T-0087's `ReleaseRecordRead`), a record of another tag, other keys, a malformed digest or a digest not in ECR each fail the run with a
+message naming the tag and `/zuz/release/images/<tag>`, before anything changes. This is deliberate: `release.yml` writes the record only
+after every image passed its scan gate, so a release that failed a gate (its images pushed, no record) must never be deployable; an
+immutable repository does not make such an image safe. The roots and the workflow ship together, so no deploy plans without digests.
 
-So while the repository variable **`RELEASE_RECORD_REQUIRED`** is not `true`, `verify` treats exactly those two answers (`ParameterNotFound`,
-`AccessDenied`) as "no record yet": it warns, resolves each image's digest from the tag once (`describe-images --image-ids imageTag=<tag>`,
-what the old check already read), and the rest of the run deploys those digests exactly as if they came from a record. Any other error
-fails, and a record that exists is always used and checked. The fallback is no weaker than the deploy it replaces: the repositories are
-`IMMUTABLE` and only the release role may push to `zuz/*` (T-0086), and the digests are pinned once, in `verify`, for the whole run.
-
-**Owner, once:** after `envs/shared` is applied with T-0087's grants and every tag you may still roll back to has a record (one deploy of a
-post-T-0087 release to each environment is enough), set `RELEASE_RECORD_REQUIRED=true` (Settings, Secrets and variables, Actions,
-Variables). From then on a missing or unreadable record fails the run with "Run release.yml for that commit first".
+**Roll-out (owner):** apply `envs/shared` with T-0087's grants before the first deploy (`docs/setup/release.md`, "The release record");
+deploy only tags whose `release.yml` run is green and printed its digests. If a deploy says "Run release.yml for that commit first", do
+that (or pick a tag whose release finished).
 
 Prod: `zuz-github-ci-prod` trusts no GitHub subject (T-0074), so `deploy.yml`'s prod path stops at its credentials step, as before.
 Prod's own path to the digests is the AWS pipeline's deploy build (T-0096): it reads `/zuz/release/images/<IMAGE_TAG>` after assuming

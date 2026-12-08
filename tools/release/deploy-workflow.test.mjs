@@ -762,7 +762,7 @@ fi
 echo "unexpected: $*" >&2; exit 2
 `;
 
-function verifyRecord({ record, ecr = Object.values(DIG), tags = {}, required = 'true' } = {}) {
+function verifyRecord({ record, ecr = Object.values(DIG), tags = {} } = {}) {
   return withSandbox(VERIFY_STUB, (sb) => {
     if (record !== undefined) sb.write('record', record);
     sb.write('ecr_digests', `${ecr.join('\n')}\n`);
@@ -770,7 +770,7 @@ function verifyRecord({ record, ecr = Object.values(DIG), tags = {}, required = 
     sb.write('out', '');
     sb.write('summary', '');
     const r = spawnSync('bash', ['-e', '-c', recordStep().props['run']], {
-      env: sb.env({ TAG, REGISTRY_ID: '111111111111', REQUIRE_RECORD: required, GITHUB_OUTPUT: path.join(sb.dir, 'out'), GITHUB_STEP_SUMMARY: path.join(sb.dir, 'summary') }),
+      env: sb.env({ TAG, REGISTRY_ID: '111111111111', GITHUB_OUTPUT: path.join(sb.dir, 'out'), GITHUB_STEP_SUMMARY: path.join(sb.dir, 'summary') }),
       encoding: 'utf8',
     });
     const out = Object.fromEntries(fs.readFileSync(path.join(sb.dir, 'out'), 'utf8').split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
@@ -782,7 +782,9 @@ test('T-0088: verify reads the record with the non-prod CI role and hands the di
   const step = recordStep();
   assert.equal(step.props['id'], 'record');
   assert.match(step.props['run'], /name="\/zuz\/release\/images\/\$\{TAG\}"/);
-  assert.match(step.text, /REQUIRE_RECORD: \$\{\{ vars\.RELEASE_RECORD_REQUIRED \}\}/);
+  // No switch turns the record off (reviewer-money, #647): nothing in the workflow reads a variable that could.
+  assert.doesNotMatch(text, /RELEASE_RECORD_REQUIRED|REQUIRE_RECORD/);
+  assert.doesNotMatch(step.props['run'], /imageTag=/, 'no image is resolved from the tag');
   assert.match(verify.lines.join('\n'), /^ {4}outputs:\n {6}digests: \$\{\{ steps\.record\.outputs\.digests \}\}$/m);
   assert.ok(stepIndex(verify, /Assume the CI role/) < stepIndex(verify, /Read the release record/));
   // The old "every image exists for the tag" check is gone: the record's digests are what is checked, and what is deployed.
@@ -798,11 +800,15 @@ maybe('T-0088 verify: a good record passes; its compact images JSON is the job o
   assert.doesNotMatch(r.calls, /imageTag=/, 'no image is looked up by tag');
 });
 
-maybe('T-0088 verify: no record fails with "Run release.yml for that commit first"', () => {
-  const r = verifyRecord({ record: 'NOTFOUND' });
+maybe('T-0088 verify: no record fails with "Run release.yml for that commit first", naming the tag and the parameter, even when the tag is in ECR', () => {
+  // A release that failed its scan gate pushed its images but wrote no record: those images must never deploy.
+  const tags = Object.fromEntries(APPS.map((a) => [a, DIG[a]]));
+  const r = verifyRecord({ record: 'NOTFOUND', tags });
   assert.equal(r.status, 1);
   assert.match(r.stdout, /Run release\.yml for that commit first/);
+  assert.match(r.stdout, new RegExp(`/zuz/release/images/${TAG} for ${TAG}`));
   assert.equal(r.out.digests, undefined);
+  assert.doesNotMatch(r.calls, /ecr describe-images/, 'nothing is looked up, by tag or otherwise');
 });
 
 maybe('T-0088 verify: a record of another tag, with other keys, or with a malformed digest fails', () => {
@@ -834,37 +840,15 @@ maybe('T-0088 verify: every recorded digest must exist in its repository', () =>
   assert.equal(r.out.digests, undefined);
 });
 
-maybe('T-0088 verify: an AccessDenied or any other error reading the record fails when the record is required', () => {
-  for (const record of ['DENIED', 'THROTTLED']) {
-    const r = verifyRecord({ record });
-    assert.equal(r.status, 1, record);
-    assert.equal(r.out.digests, undefined);
-  }
-});
-
-// The roll-out gate (docs/setup/deploy.md): until the owner sets RELEASE_RECORD_REQUIRED=true, a tag released before T-0087 (no record) or
-// a club-shared not yet re-applied (AccessDenied) still deploys, by the digests its tag resolves to NOW, once, in verify. A record that
-// exists is always used and always checked, gate or not.
-maybe('T-0088 verify, gate unset: a missing or unreadable record falls back to the tag\'s digests, resolved once, with a warning', () => {
+maybe('T-0088 verify: an AccessDenied or any other error reading the record fails, naming the tag and the parameter', () => {
   const tags = Object.fromEntries(APPS.map((a) => [a, DIG[a]]));
-  for (const record of ['NOTFOUND', 'DENIED']) {
-    const r = verifyRecord({ record, tags, required: '' });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /::warning::/);
-    assert.equal(r.out.digests, JSON.stringify(Object.fromEntries(APPS.map((a) => [a, DIG[a]]))));
-    for (const app of APPS) assert.match(r.calls, new RegExp(`--repository-name zuz/${app} --image-ids imageTag=${TAG}`));
+  for (const record of ['DENIED', 'THROTTLED']) {
+    const r = verifyRecord({ record, tags });
+    assert.equal(r.status, 1, record);
+    assert.match(r.stdout, new RegExp(`Could not read the release record /zuz/release/images/${TAG} for ${TAG}`), record);
+    assert.equal(r.out.digests, undefined);
+    assert.doesNotMatch(r.calls, /ecr describe-images/, record);
   }
-  // a tag that is not in ECR still fails, as before
-  const missing = verifyRecord({ record: 'NOTFOUND', tags: { ...tags, admin: undefined }, required: '' });
-  assert.equal(missing.status, 1);
-  assert.match(missing.stdout, /zuz\/admin:sha-0123456789ab is not in ECR/);
-  // another error is never a reason to fall back
-  assert.equal(verifyRecord({ record: 'THROTTLED', tags, required: '' }).status, 1);
-  // a record that exists is checked whatever the gate says
-  assert.equal(verifyRecord({ record: RECORD({ tag: OTHER }), tags, required: '' }).status, 1);
-  const ok = verifyRecord({ record: RECORD(), tags: {}, required: '' });
-  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.doesNotMatch(ok.calls, /imageTag=/);
 });
 
 const digestsStep = () => deploy.steps[stepIndex(deploy, /Check the release digests and write them for Terraform/)];

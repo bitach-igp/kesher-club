@@ -104,14 +104,10 @@ jobs:
       # non-prod CI role may only read it. The record must be of this tag, with exactly the five repositories, each sha256:<64 hex>,
       # and each digest must exist in zuz/<app>. Its compact images JSON is the job output `digests`, which the deploy job checks again
       # and hands to Terraform (image_digests) and to run-migrate.sh and check-services.sh (DIGESTS).
-      # Roll-out gate (docs/setup/deploy.md): until the repository variable RELEASE_RECORD_REQUIRED is `true`, a missing record (a tag
-      # released before T-0087) or an AccessDenied (envs/shared not yet re-applied) falls back, with a warning, to the digests the tag
-      # points to now, resolved here once; the repositories are IMMUTABLE and only the release role may push to them (T-0086). Any other
-      # error fails, and a record that exists is always checked.
+      # No record, no deploy: a missing record (the release has not finished, or failed a gate before its record job) and an
+      # unreadable one (AccessDenied) fail here, as does any other error. There is no fallback to the tag.
       - name: Read the release record and check every digest is in ECR
         id: record
-        env:
-          REQUIRE_RECORD: ${{ vars.RELEASE_RECORD_REQUIRED }}
         run: |
           set -euo pipefail
           apps='["admin","api","console","migrate","worker"]'
@@ -120,42 +116,17 @@ jobs:
           err="$(mktemp)"
           rc=0
           record="$(aws ssm get-parameter --name "$name" --query Parameter.Value --output text 2>"$err")" || rc=$?
-          source="record"
           if [ "$rc" -eq 0 ]; then
             if ! digests="$(jq -ce --arg tag "$TAG" --argjson apps "$apps" "if (type == \"object\") and (.tag == \$tag) and (.images | ${valid}) then .images else error(\"bad\") end" <<<"$record" 2>/dev/null)"; then
               echo "::error::The release record ${name} is not a record of ${TAG} with exactly the digests of admin, api, console, migrate and worker (sha256:<64 hex>). Refusing to deploy."
               exit 1
             fi
-          elif grep -q -e ParameterNotFound -e AccessDenied "$err" && [ "$REQUIRE_RECORD" != "true" ]; then
-            cat "$err"
-            echo "::warning::No readable release record ${name}: deploying the digests ${TAG} points to now, resolved once. Set RELEASE_RECORD_REQUIRED=true once every deployable tag has a record (docs/setup/deploy.md)."
-            source="tag"
-            digests="{}"
-            missing=0
-            for app in $(jq -r '.[]' <<<"$apps"); do
-              if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageTag=${TAG}" --query 'imageDetails[0].imageDigest' --output text 2>&1)"; then
-                digests="$(jq -c --arg app "$app" --arg d "$out" '. + {($app): $d}' <<<"$digests")"
-              elif grep -q ImageNotFoundException <<<"$out"; then
-                echo "::error::zuz/${app}:${TAG} is not in ECR. Run release.yml for that commit first."
-                missing=$((missing + 1))
-              else
-                echo "$out"
-                exit 1
-              fi
-            done
-            if [ "$missing" -gt 0 ]; then
-              exit 1
-            fi
-            if ! jq -e --argjson apps "$apps" "$valid" <<<"$digests" >/dev/null; then
-              echo "::error::The digests ${TAG} resolves to are not five sha256:<64 hex> values: ${digests}"
-              exit 1
-            fi
           elif grep -q ParameterNotFound "$err"; then
-            echo "::error::There is no release record ${name}. Run release.yml for that commit first (its record job writes it)."
+            echo "::error::There is no release record ${name} for ${TAG}. Run release.yml for that commit first (its record job writes it once every image passed its gates); a tag is never deployed without one."
             exit 1
           else
             cat "$err"
-            echo "::error::Could not read the release record ${name}; check zuz-github-ci's ReleaseRecordRead grant (envs/shared, docs/setup/release.md)."
+            echo "::error::Could not read the release record ${name} for ${TAG}; check zuz-github-ci's ReleaseRecordRead grant (apply envs/shared, docs/setup/release.md). A tag is never deployed without its record."
             exit 1
           fi
           # Each digest must exist in its repository: the image the record names is the image the deploy runs.
@@ -165,7 +136,7 @@ jobs:
             if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz/${app}" --image-ids "imageDigest=${digest}" --query 'imageDetails[0].imageDigest' --output text 2>&1)" && [ "$out" = "$digest" ]; then
               echo "zuz/${app}@${digest} is in ECR."
             elif grep -q ImageNotFoundException <<<"$out"; then
-              echo "::error::zuz/${app}@${digest} (the ${source} of ${TAG}) is not in ECR."
+              echo "::error::zuz/${app}@${digest} (recorded in ${name} for ${TAG}) is not in ECR."
               missing=$((missing + 1))
             else
               echo "$out"
@@ -178,7 +149,7 @@ jobs:
           digests="$(jq -cS . <<<"$digests")"
           echo "digests=${digests}" >> "$GITHUB_OUTPUT"
           {
-            echo "Deploying ${TAG} by digest (from its ${source}):"
+            echo "Deploying ${TAG} by digest (from ${name}):"
             jq -r 'to_entries[] | "- zuz/\(.key)@\(.value)"' <<<"$digests"
           } >> "$GITHUB_STEP_SUMMARY"
 
