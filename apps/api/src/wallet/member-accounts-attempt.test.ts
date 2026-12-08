@@ -12,11 +12,11 @@ import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import type { Database, QueryResult, SqlClient } from '../db.ts';
-import { putMarker } from '../ops/workflow-marker.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey } from './closure.ts';
-import { MemberAccountService, OPEN_OUTCOMES, PERDIEM_OPEN_ATTEMPT, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemKey, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
+import { MemberAccountService, OPEN_OUTCOMES, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_ATTEMPT, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemKey, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
 import type { OwnerDetailsReader } from './sub-accounts.ts';
 
 const NOW = new Date('2026-12-08T09:00:00Z');
@@ -453,6 +453,25 @@ describe('TST-WAL-010: a definite refusal is recorded under the lock and a repla
     expect(await unresolvedOpenAttempt(db, e)).toBeUndefined();
   });
 
+  it.each(['IDEMPOTENCY_CONFLICT', 'DUPLICATE_MOBILE'] as const)('a replay runs between a first call\'s (A) and (B): the first call refused with %s is not definite', async (code) => {
+    const m = await member();
+    const e = await enrol(m);
+    // P2's full open (a replay of seq 1) opens the account and loses the answer; then P1's (B) is refused with details older than P2's.
+    bank.script.push({ after: err('PROVIDER_UNAVAILABLE') }, { before: err(code) });
+    const p1 = serviceOn(hooked(db, { beforeTx: async (n) => void (n === 2 && (await codeOf(open(e))) === 'PROVIDER_UNAVAILABLE') }));
+    expect(await codeOf(open(e, p1))).toBeDefined();
+    expect(bank.callsFor(e)).toHaveLength(2);
+    expect(bank.openedFor(e)).toHaveLength(1);
+    expect(await getMarker(db, PERDIEM_OPEN_REPLAY, e, 1)).toBe('replay');
+    expect(await attempts(e)).toEqual([1]);
+    expect(await outcomes(e)).toEqual([]);
+    expect(await unresolvedOpenAttempt(db, e)).toBe(1);
+    const c = await unconfirmed(e);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.status).toBe('open');
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+  });
+
   it.each(['frozen', 'closed'] as const)('a %s answer: FEATURE_OFF, no refs, no outcome, the case names the answer, the closure stays blocked', async (status) => {
     const m = await member();
     const e = await enrol(m);
@@ -464,6 +483,7 @@ describe('TST-WAL-010: a definite refusal is recorded under the lock and a repla
     const c = await unconfirmed(e);
     expect(c).toHaveLength(1);
     expect(c[0]!.payload).toEqual({ enrolmentId: e, seq: 1, bankAnswered: status });
+    expect(await getMarker(db, PERDIEM_OPEN_BANK_ANSWERED, e, 1)).toBe(status);
     expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
   });
 });
