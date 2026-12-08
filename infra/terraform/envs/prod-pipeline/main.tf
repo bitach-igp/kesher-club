@@ -129,10 +129,10 @@ locals {
         )
       },
       {
-        # Nor the approvers (or administrator users): no new key, password, MFA change or policy on them.
+        # Nor the approvers (or administrator users): no new key, password, MFA change, policy, service-specific credential or SSH key on them.
         actions = [
-          "iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:DeactivateMFADevice",
-          "iam:PutUserPolicy", "iam:AttachUserPolicy",
+          "iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:EnableMFADevice", "iam:DeactivateMFADevice", "iam:ResyncMFADevice",
+          "iam:PutUserPolicy", "iam:AttachUserPolicy", "iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey",
         ]
         resources = concat(module.base.approver_user_arns, [for a in var.secret_admin_principal_arns : a if strcontains(a, ":user/")])
       },

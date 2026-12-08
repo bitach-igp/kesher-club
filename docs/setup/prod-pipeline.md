@@ -103,7 +103,7 @@ policy of `Deny` statements only (an explicit deny wins over any allow), and att
 | `ArtifactKey`, `ArtifactKeyAlias` | `PutKeyPolicy`, `ScheduleKeyDeletion`, `DisableKey`; `DeleteAlias`, `UpdateAlias` | the artifact key; its alias |
 | `GitHubTokenSecret` | `PutSecretValue`, `UpdateSecret`, `Put`/`DeleteResourcePolicy`, `DeleteSecret` | the GitHub read-token secret |
 | `ExemptRoles` | `sts:AssumeRole`, `PassRole` and every role write (trust, inline and attached policies, boundary, update, delete, tags) | `zuz-deploy`, `OrganizationAccountAccessRole`, `zuz-break-glass` and the roles in `secret_admin_principal_arns` |
-| `ApproverAndAdminUserCredentials` | `Create`/`UpdateAccessKey`, `Create`/`UpdateLoginProfile`, `Enable`/`Deactivate`/`ResyncMFADevice`, `PutUserPolicy`, `AttachUserPolicy` | each approver group member (read from the group at every plan) and the users in `secret_admin_principal_arns` |
+| `ApproverAndAdminUserCredentials` | `Create`/`UpdateAccessKey`, `Create`/`UpdateLoginProfile`, `Enable`/`Deactivate`/`ResyncMFADevice`, `PutUserPolicy`, `AttachUserPolicy`, `CreateServiceSpecificCredential`, `UploadSSHPublicKey` | each approver group member (read from the group at every plan) and the users in `secret_admin_principal_arns` |
 | `SourceConnection` | `UpdateConnectionInstallation`, `DeleteConnection` (both the `codeconnections` and `codestar-connections` prefixes) | the connection |
 
 Nothing here denies a read, and nothing names a resource outside the pipeline's own, so a legacy workload keeps everything else it does.
@@ -128,7 +128,7 @@ club-shared's Identity Center roles (`break_glass_principal_arns`, MFA enforced 
 the management account, and the Identity Center administrators sign in through SAML. The guard is attached only to principals of this
 account. If you ever trust a principal of this account to assume `zuz-break-glass`, do not guard it: it would lose break-glass.
 The approver list is read when the root is planned, so **re-apply after adding an approver**; each one adds about 50 characters, and the
-plan fails if the guard passes the 6,144 characters of a managed policy (about a dozen approvers more than one; past that, move the
+plan fails if the guard passes the 6,144 characters of a managed policy (about eleven approvers more than one, with 574 characters of headroom at one approver after T-1300; past that, move the
 approvers to a permission set).
 
 **Attaching it.** Run T-0083's audit (`tools/release/pipeline/audit-iam.sh`), paste its `guarded_*` lines into the apply, and apply:
