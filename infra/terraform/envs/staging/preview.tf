@@ -58,8 +58,9 @@ data "aws_iam_policy_document" "ecs_tasks_trust" {
 }
 
 resource "aws_iam_role" "db_tool_execution" {
-  name               = "${local.name}-db-tool-execution"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
+  name                 = "${local.name}-db-tool-execution"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_trust.json
+  permissions_boundary = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 resource "aws_iam_role_policy_attachment" "db_tool_execution" {

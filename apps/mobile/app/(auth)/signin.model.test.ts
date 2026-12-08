@@ -20,6 +20,8 @@ class ApiProblem extends Error {
 
 function fakeAuthApi(opts: { otpCode?: string; attempts?: number; fail?: 'locked' | 'rate_limited'; restricted?: boolean } = {}) {
   const calls: string[] = [];
+  /** Every registerPasskey input exactly as the model sent it, so a test can see which keys were present. */
+  const inputs: Parameters<AuthApi['registerPasskey']>[0][] = [];
   const registered: { purpose: OtpPurpose; response: boolean; referralCode: string | undefined }[] = [];
   let attemptsLeft = opts.attempts ?? 5;
   const tokens = (purpose: OtpPurpose | 'passkey') => ({
@@ -43,7 +45,9 @@ function fakeAuthApi(opts: { otpCode?: string; attempts?: number; fail?: 'locked
       if (attemptsLeft <= 0) throw new ApiProblem('RATE_LIMITED', 429);
       return { verified: false, attemptsLeft };
     },
-    async registerPasskey({ purpose, response, referralCode }) {
+    async registerPasskey(input) {
+      const { purpose, response, referralCode } = input;
+      inputs.push(input);
       registered.push({ purpose, response: response !== undefined, referralCode });
       calls.push(`registerPasskey:${purpose}:${response ? 'response' : 'options'}`);
       return response ? { credentialId: 'cred-1', tokens: tokens(lastPurpose) } : { options: { challenge: 'c1' } as unknown as Record<string, never> };
@@ -54,17 +58,17 @@ function fakeAuthApi(opts: { otpCode?: string; attempts?: number; fail?: 'locked
       return response ? { tokens: tokens('passkey') } : { options: { challenge: 'a1' } as unknown as Record<string, never> };
     },
   };
-  return { api, calls, registered };
+  return { api, calls, registered, inputs };
 }
 
 const now = () => new Date('2026-11-01T09:00:00Z');
 
-function setup(opts: Parameters<typeof fakeAuthApi>[0] = {}, authenticator = fakeAuthenticator(), referralCode?: string) {
-  const { api, calls, registered } = fakeAuthApi(opts);
+function setup(opts: Parameters<typeof fakeAuthApi>[0] = {}, authenticator = fakeAuthenticator(), referralCode?: string, deviceName?: string) {
+  const { api, calls, registered, inputs } = fakeAuthApi(opts);
   const session = memorySession('test-install');
   const router = memoryRouter('/sign-in');
-  const model = createSignInModel({ api, authenticator, session, router, now, locale: 'en', ...(referralCode !== undefined ? { referralCode } : {}) });
-  return { model, calls, registered, session, router, authenticator };
+  const model = createSignInModel({ api, authenticator, session, router, now, locale: 'en', ...(referralCode !== undefined ? { referralCode } : {}), ...(deviceName !== undefined ? { deviceName } : {}) });
+  return { model, calls, registered, inputs, session, router, authenticator };
 }
 
 describe('M03 sign-in: passkey first (TST-AUTH-002)', () => {
@@ -98,6 +102,29 @@ describe('M03 sign-in: passkey first (TST-AUTH-002)', () => {
     const { model } = setup({ fail: 'locked' });
     await model.signInWithPasskey();
     expect(model.store.get().error).toBe('signin.error.locked');
+  });
+
+  it('registerPasskey carries the device name when there is one, and has no such key when there is none (T-1254)', async () => {
+    const withName = setup({}, fakeAuthenticator(), undefined, 'iPhone 15');
+    withName.model.cantUsePasskey();
+    withName.model.setPhone('+972501234567');
+    await withName.model.sendCode();
+    withName.model.setCode('123456');
+    await withName.model.submitCode();
+    await withName.model.createPasskey();
+    // The name rides the first call (the options request), where the server records the device; the signed response needs none.
+    expect(withName.inputs).toHaveLength(2);
+    expect(withName.inputs[0]).toMatchObject({ purpose: 'recovery', deviceName: 'iPhone 15' });
+
+    const without = setup();
+    without.model.cantUsePasskey();
+    without.model.setPhone('+972501234567');
+    await without.model.sendCode();
+    without.model.setCode('123456');
+    await without.model.submitCode();
+    await without.model.createPasskey();
+    expect(without.inputs).toHaveLength(2);
+    expect(without.inputs.some((input) => 'deviceName' in input)).toBe(false);
   });
 
   it('recovery sign-in ends in a passkey enrolment and surfaces the 24 h hold', async () => {

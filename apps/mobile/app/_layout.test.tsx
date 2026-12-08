@@ -9,6 +9,7 @@ import { AuthSimulator, type PasskeyAuthenticationOptions, type PasskeyRegistrat
 import type * as ReactNative from 'react-native';
 import type * as SessionRefresh from '../src/session-refresh.ts';
 import { COPY } from '../src/i18n.ts';
+import { fakeDevice } from '../src/device.ts';
 import { memoryRouter } from '../src/navigation.ts';
 import { memorySession } from '../src/session.ts';
 import type { NativeBindings } from '../src/native-bindings.ts';
@@ -28,6 +29,9 @@ function fakePasskey() {
   };
   return { passkey, calls, credential };
 }
+
+/** A stand-in for the phone's device facts (T-1254), distinct from what the browser would say. */
+const nativeDevice = fakeDevice({ platform: 'android', osVersion: '14', esimCapable: true, model: 'Pixel 8' });
 
 const nav = vi.hoisted(() => ({ router: {} as Record<string, unknown>, native: undefined as unknown, rejectRestore: false, useApi: undefined as (() => unknown) | undefined, api: undefined as { preferences: { get(): Promise<unknown> } } | undefined }));
 vi.mock('../src/session-refresh.ts', async (orig) => {
@@ -277,7 +281,7 @@ describe('the authenticator follows the build, never the API', () => {
 function fakeNativeStore() {
   const items = new Map<string, string>();
   const secureStore: SecureKeyStore = { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), deleteItemAsync: async (k) => void items.delete(k) };
-  return { secureStore };
+  return { secureStore, device: nativeDevice };
 }
 
 describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', () => {
@@ -290,7 +294,7 @@ describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', 
       setItem: (key, value) => void items.set(key, value),
       deleteItemAsync: async (key) => void items.delete(key),
     };
-    return { items, native: { secureStore, passkey: fakePasskey().passkey } satisfies NativeBindings };
+    return { items, native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice } satisfies NativeBindings };
   }
   const tokens = { accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: '2026-12-08T10:00:00.000Z' };
 
@@ -327,6 +331,20 @@ describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', 
     expect(createRootDeps(config, { storage: storage as unknown as Storage }).session.deviceId()).toBe(deps.session.deviceId());
   });
 
+  it('with native bindings the device is the phone\'s own; web keeps the browser\'s unchanged (T-1254)', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const { webDevice } = await import('../src/web-device.ts');
+    const navigator = { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)' };
+    const phone = createRootDeps(config, { native: fakeNative().native, navigator });
+    expect(phone.device).toBe(nativeDevice);
+    expect(phone.device.info).toEqual({ platform: 'android', osVersion: '14', esimCapable: true, model: 'Pixel 8' });
+    const web = createRootDeps(config, { navigator });
+    expect(web.device.info).toEqual(webDevice(navigator).info);
+    expect(web.device.info).toEqual({ platform: 'ios', osVersion: '17.4', esimCapable: true });
+    expect('model' in web.device.info).toBe(false);
+    expect(createRootDeps(config).device.info.platform).toBe('web');
+  });
+
   it('the web and test build of the seam answers no native bindings', async () => {
     const { nativeBindings } = await import('../src/native-bindings.ts');
     expect(nativeBindings()).toBeUndefined();
@@ -353,7 +371,7 @@ describe('launch restores the stored session (T-1251, TST-AUTH-007)', () => {
       calls.push({ path: new URL(url).pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined });
       return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
     }) as typeof globalThis.fetch;
-    return { items, calls, reply, platform: { native: { secureStore, passkey: fakePasskey().passkey } satisfies NativeBindings, fetch, now } };
+    return { items, calls, reply, platform: { native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice } satisfies NativeBindings, fetch, now } };
   }
   const api = { apiUrl: 'http://localhost:3000/v1', appEnv: 'preview' as const };
 
@@ -435,6 +453,7 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
     nav.native = {
       secureStore: { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), deleteItemAsync: async (k: string) => void items.delete(k) },
       passkey: fakePasskey().passkey,
+      device: nativeDevice,
     };
     nav.router = { replace: vi.fn(), push: vi.fn(), back: vi.fn() };
     vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://api.staging.zuzime.com/v1');
