@@ -39,12 +39,14 @@ async function attempt<T>(work: () => Promise<T> | T): Promise<T | undefined> {
 export function withPush(session: Session, registrar: PushRegistrar, push: PushSource): Session {
   /** The registration in flight or done for the current sign-in; absent until the registrar has been called. */
   let registration: Promise<unknown> | undefined;
+  /** Changes on a sign-out and on a sign-in from signed out, never on a refresh rotating the pair (which bumps `session.generation()`). */
+  let epoch = 0;
 
-  /** Gets the token and registers it, unless the member signed out or in again meanwhile (the generation moved). */
+  /** Gets the token and registers it, unless the member signed out or in again meanwhile (the epoch moved); a rotation of the pair does not drop it. */
   const start = async (): Promise<void> => {
-    const began = session.generation();
+    const began = epoch;
     const token = await attempt(() => push.token());
-    if (!token || session.generation() !== began) return;
+    if (!token || epoch !== began) return;
     const done = attempt(() => registrar.register(token));
     registration = done;
     await done;
@@ -59,12 +61,16 @@ export function withPush(session: Session, registrar: PushRegistrar, push: PushS
     signIn(tokens: TokenPair) {
       const wasSignedIn = session.current() !== undefined;
       session.signIn(tokens);
-      if (!wasSignedIn) void start();
+      if (!wasSignedIn) {
+        epoch += 1;
+        void start();
+      }
     },
     signOut() {
       const access = session.accessToken();
       const pending = registration;
       registration = undefined;
+      epoch += 1;
       session.signOut();
       if (access === undefined || pending === undefined) return;
       // After the registration has settled, so a removal never overtakes the registration it undoes.

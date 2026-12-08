@@ -95,6 +95,20 @@ describe('registered after sign-in (T-1255 a)', () => {
     expect(calls).toEqual([]);
   });
 
+  it('a refresh rotating the pair while the token is pending keeps the registration: exactly one register', async () => {
+    const { registrar, calls } = fakeRegistrar();
+    let arrive!: (t: string) => void;
+    const { push } = fakePush(() => new Promise<string>((resolve) => void (arrive = resolve)));
+    const session = withPush(memorySession('install-1'), registrar, push);
+    session.signIn(tokens(1));
+    await flush();
+    session.signIn(tokens(2));
+    arrive(PUSH_TOKEN);
+    await flush();
+    expect(session.accessToken()).toBe('ACCESS-SECRET-2');
+    expect(calls).toEqual([{ method: 'register', arg: PUSH_TOKEN }]);
+  });
+
   it('a sign-in that is replaced before the token arrives does not register for the old sign-in', async () => {
     const { registrar, calls } = fakeRegistrar();
     const arrivals: ((t: string) => void)[] = [];
