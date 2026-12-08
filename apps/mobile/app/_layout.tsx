@@ -11,7 +11,7 @@ import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Slot, useGlobalSearchParams, useRootNavigationState, useRouter as useExpoRouter, useSegments, type Href as ExpoHref } from 'expo-router';
 import { uuidv7 } from '@zuz/domain';
 import { createClient } from '@zuz/sdk';
-import { ApiProvider, sdkApi, subjectOf, type Api, type SavedPaymentMethod } from '../src/api.ts';
+import { ApiProvider, sdkApi, subjectOf, surfaceOn, type Api, type Capabilities, type SavedPaymentMethod, type ServiceStatus } from '../src/api.ts';
 import { Banner, Skeleton, TabBar, Txt } from '../src/components/index.ts';
 import { buildEnv, parseMobileConfig, type MobileConfig } from '../src/config.ts';
 import { DeviceProvider, type Device } from '../src/device.ts';
@@ -19,7 +19,7 @@ import { LocaleProvider, t, useLocale, type Locale } from '../src/i18n.ts';
 import { OpenerProvider, type Opener } from '../src/linking.ts';
 import { CONSENT_HREF, ConsentGateProvider, createConsentGate, legalBuild, type ConsentGate } from '../src/consent.ts';
 import { useStore } from '../src/model.ts';
-import { activeTab, ParamsProvider, RouterProvider, TABS, type Router } from '../src/navigation.ts';
+import { activeTab, ParamsProvider, RouterProvider, visibleTabs, type Router, type TabDef } from '../src/navigation.ts';
 import { AuthenticatorProvider, seededAuthenticator, webAuthnAuthenticator, type Authenticator, type SeededDevice } from '../src/passkeys.ts';
 import { installId, memorySession, SessionProvider, type Session } from '../src/session.ts';
 import { ThemeOverrideProvider, useTheme } from '../src/theme.ts';
@@ -167,6 +167,14 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
     };
   }, [signedIn, shared, deps.api]);
   const held = signedIn && !released;
+  // The tab bar (T-1266): Card, Club and Pay show only while something behind them is on. A deep link to a hidden tab goes Home
+  // once the reads are in; until then only Home and Help show.
+  const tabs = useTabs(deps.api, account);
+  const here = activeTab(segments);
+  const hiddenHere = signedIn && tabs.read && here !== undefined && !tabs.shown.some((x) => x.key === here);
+  useEffect(() => {
+    if (ready && hiddenHere) router.replace(HOME_HREF);
+  }, [ready, hiddenHere, router]);
   // expo-router refuses to navigate before its root navigator has mounted.
   useEffect(() => {
     if (!ready || !target) return;
@@ -194,7 +202,7 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
                           >
                             {entry ? <LinkNotice entry={entry} /> : null}
                             {deps.personas && segments[0] === '(auth)' ? <PersonaBar picker={deps.personas} /> : null}
-                            <Chrome signedIn={signedIn} segments={segments} router={router}>
+                            <Chrome signedIn={signedIn} segments={segments} router={router} tabs={tabs.shown}>
                               {children}
                             </Chrome>
                           </View>
@@ -212,6 +220,42 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
       </LocaleProvider>
     </ThemeOverrideProvider>
   );
+}
+
+/**
+ * Which tabs to show for this account: the status, the club features and the two surface probes, each read once per sign-in (not per
+ * tab press). A failed read counts as off. `read` turns true once all four have answered or failed, so a hidden tab's deep link is
+ * not sent Home before it is known to be hidden.
+ */
+function useTabs(api: Api, account: string | undefined): { shown: readonly TabDef[]; read: boolean } {
+  const [state, setState] = useState<{ account: string; shown: readonly TabDef[] } | undefined>(undefined);
+  useEffect(() => {
+    if (!account) {
+      setState(undefined);
+      return;
+    }
+    let live = true;
+    // A stub or demo double may throw at once or lack a read: that is a failed read.
+    const ask = <T,>(read: () => Promise<T>): Promise<T | undefined> => {
+      try {
+        return read().then((v) => v, () => undefined);
+      } catch {
+        return Promise.resolve(undefined);
+      }
+    };
+    const on = (read: () => Promise<unknown>) => surfaceOn(read).catch(() => false);
+    void Promise.all([
+      ask<ServiceStatus>(() => api.status.get()),
+      ask<Capabilities>(() => api.club.getCapabilities()),
+      on(() => api.requestLinks.list()),
+      on(() => api.recipientInvites.list()),
+    ]).then(([status, caps, requestLinkOn, inviteOn]) => {
+      if (live) setState({ account, shown: visibleTabs({ status, features: caps?.features, requestLinkOn, inviteOn }) });
+    });
+    return () => void (live = false);
+  }, [api, account]);
+  const read = state !== undefined && state.account === account;
+  return { shown: read ? state.shown : visibleTabs({ status: undefined, features: undefined, requestLinkOn: false, inviteOn: false }), read };
 }
 
 /** The request-link entry for this app instance: it listens for URLs and holds the one request link until it can be claimed. */
@@ -267,7 +311,7 @@ function HeldFrame() {
 }
 
 /** The screen, with the five-tab bar under it for a signed-in member on a tab screen (T-0673); anywhere else the screen alone. */
-function Chrome({ signedIn, segments, router, children }: { signedIn: boolean; segments: readonly string[]; router: Router; children?: ReactNode }) {
+function Chrome({ signedIn, segments, router, tabs, children }: { signedIn: boolean; segments: readonly string[]; router: Router; tabs: readonly TabDef[]; children?: ReactNode }) {
   const locale = useLocale();
   const active = activeTab(segments);
   if (!signedIn || !active) return <>{children}</>;
@@ -277,9 +321,9 @@ function Chrome({ signedIn, segments, router, children }: { signedIn: boolean; s
       <TabBar
         testID="tab-bar"
         active={active}
-        items={TABS.map((x) => ({ key: x.key, label: t(x.label, locale), glyph: x.glyph }))}
+        items={tabs.map((x) => ({ key: x.key, label: t(x.label, locale), glyph: x.glyph }))}
         onSelect={(key) => {
-          const tab = TABS.find((x) => x.key === key);
+          const tab = tabs.find((x) => x.key === key);
           if (tab) router.replace(tab.href);
         }}
       />
