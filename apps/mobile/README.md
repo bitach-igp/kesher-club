@@ -15,7 +15,7 @@ Expo app: member mode and funder mode. Screens M01-M34 and P01-P18 (Tab 2).
   `@zuz/tokens` (light/dark, Dynamic Type, RTL for Hebrew).
 - `src/i18n.ts` — en + he screen copy; `{placeholders}` are filled as text, never interpreted.
 - Seams the root layout (`app/_layout.tsx`, T-0033) binds: `navigation.ts` (expo-router), `passkeys.ts`
-  (WebAuthn on web, seeded passkeys in a development build; expo-passkeys on native later), `linking.ts`
+  (WebAuthn on web, seeded passkeys in a development build; `native-passkeys.ts` on a phone), `linking.ts`
   (Linking), `session.ts` (install id in localStorage on web). Still to bind with the native build: `device.ts` (expo-device, expo-location, clipboard) and `support.ts`
   (public contact numbers).
 
@@ -69,9 +69,39 @@ On iOS and Android the token pair and the install id live in the platform secure
 - Android: `app.json` adds the `expo-secure-store` plugin with `configureAndroidBackup: true`, whose backup rules keep the secure store out
   of Auto Backup, and `faceIDPermission: false` so no `NSFaceIDUsageDescription` is declared (nothing uses biometrics).
   `src/config.test.ts` fails if either option goes.
-- Known narrow race: `signOut` and the bad-pair delete at start are async, so one that lands after a quick synchronous `signIn` write
-  could remove the new pair. T-1251 should serialize the store operations.
-- A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone: restoring it is T-1251.
+- Every operation on the session key runs in order (T-1251): a write made while a delete is pending waits behind it, so a late sign-out
+  or bad-pair delete cannot erase a newer pair. With nothing pending, `signIn` still writes before it returns, and writes before the new access token is in memory.
+- A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone and offered through `session.stored()` for the restore below.
+
+## Native passkeys (T-1252)
+
+`src/native-passkeys.ts` is the phone's `Authenticator` over `react-native-passkey` (pinned exactly, 3.6.2): iOS AuthenticationServices,
+Android Credential Manager. It imports only types from the library; `native-bindings.native.ts` wraps the module (`passkey` in `NativeBindings`).
+
+- The relying party is the build's own: `expectedRpId(appEnv)` is `zuzime.com` for `prod` and `staging.zuzime.com` for every other build
+  (`staging`, and `preview` and `development` until T-1253 decides). A test reads `AUTH_RP_IDS` in `apps/api/src/config.ts` and
+  `STAGING_WEBCREDENTIALS` in `app.config.ts` and fails if they drift.
+- Options whose `rp.id` (create) or `rpId` (get) is another host, or missing, are `NoPasskey` before the system sheet or the module is touched.
+  Otherwise the server's options go to the module unchanged.
+- The answer leaves as `PublicKeyCredential.toJSON()` (base64url, `type: 'public-key'`, `clientExtensionResults` an object).
+- Dismissed sheet: `PasskeyCancelled`. Unsupported, no credential, no create option, bad configuration or a domain the OS refuses: `NoPasskey`.
+  Anything else is an `Error` that names only the library's code, never the options, the response or the native message.
+- `chooseAuthenticator` picks it when native bindings are present and the build is not `development`; web keeps the browser's WebAuthn.
+  The step-up signs with whichever is chosen. The web bundle contains none of the library's code.
+
+## Restoring and refreshing the session (T-1251)
+
+`src/session-refresh.ts` (`createSessionRefresher`) is wired by `createRootDeps` when the native secure store is present; web keeps
+`memorySession` and restores nothing.
+
+- Launch: `deps.restore` reads the stored pair. A still-valid access token signs in with no network call; one past `accessExpiresAt`, or
+  within 60 s of it, makes one `refreshToken` call (the refresh token as bearer, `{ deviceId: <install id> }`) and signs in with the new
+  pair. The root layout holds the screen covered and makes no redirect until `restore` settles.
+- The SDK's `getAccessToken` is the refresher: a call within 60 s of expiry refreshes first, single-flight (ten concurrent calls, one refresh).
+- A refused refresh (401 or 403, including reuse of a rotated token) signs the member out and deletes the stored pair; the install id stays.
+  A network error or 5xx keeps the stored pair and leaves this launch signed out (next launch retries); a signed-in session waits 30 s
+  before it tries again. Nothing loops.
+- The rotated refresh token is stored before the new access token is in memory. No token goes to `console`, an error or a route.
 
 ## Deep links (T-1256)
 
