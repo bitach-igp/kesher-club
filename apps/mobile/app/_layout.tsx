@@ -27,6 +27,7 @@ import { AuthenticatorProvider, seededAuthenticator, webAuthnAuthenticator, type
 import { nativeBindings, type NativeBindings } from '../src/native-bindings';
 import { expectedRpId, nativeAuthenticator } from '../src/native-passkeys.ts';
 import { secureInstallIdStore, secureSession } from '../src/secure-session.ts';
+import { withPush, type PushRegistrar } from '../src/push.ts';
 import { createSessionRefresher, sdkRefresh } from '../src/session-refresh.ts';
 import { installId, memorySession, SessionProvider, type Session } from '../src/session.ts';
 import { ThemeOverrideProvider, useTheme } from '../src/theme.ts';
@@ -422,12 +423,19 @@ export interface Platform {
   native?: NativeBindings | undefined;
   /** The clock the session refresh reads expiry from (T-1251); the real one when absent. */
   now?: Now | undefined;
+  /** The server side of push registration (T-1255); absent: the unbound entry, until T-1258 binds it to the API. Only used when native bindings are present. */
+  pushRegistrar?: PushRegistrar | undefined;
 }
 
 export function createRootDeps(config: MobileConfig, platform: Platform = {}): RootDeps {
   // On a phone the tokens and the install id live in the secure store; on web and in tests (no native bindings) it is memory plus localStorage.
   const secure = platform.native?.secureStore;
-  const session = secure ? secureSession(secure, installId(secureInstallIdStore(secure), () => uuidv7())) : memorySession(installId(platform.storage, () => uuidv7()));
+  const stored = secure ? secureSession(secure, installId(secureInstallIdStore(secure), () => uuidv7())) : memorySession(installId(platform.storage, () => uuidv7()));
+  // Not available in this build yet: the API has no push-token operation until T-1257, and T-1258 binds it. Same pattern as `extras` below.
+  const unbound = () => Promise.reject(new Error('Not available in this build yet'));
+  // On a phone the push token follows the session (T-1255): registered after sign-in and a restored session, removed on sign-out. Never on web.
+  // The wrapper is the session everything else sees (the refresh, the client, the screens), so no sign-in or sign-out goes around it.
+  const session = platform.native ? withPush(stored, platform.pushRegistrar ?? { register: unbound, remove: unbound }, platform.native.push) : stored;
   // On a phone the stored session is restored at launch and refreshed before it expires (T-1251); on web nothing is restored (refresh on web is out of scope).
   const signOutListeners = new Set<() => void>();
   const refresher = secure
@@ -455,7 +463,6 @@ export function createRootDeps(config: MobileConfig, platform: Platform = {}): R
     },
     ...(platform.fetch ? { fetch: platform.fetch } : {}),
   });
-  const unbound = () => Promise.reject(new Error('Not available in this build yet'));
   const api = sdkApi(client, session, { esim: { usage: unbound }, concierge: { start: unbound }, ...(simulatorCard ? { paymentMethods: simulatorCard } : {}) } as unknown as Parameters<typeof sdkApi>[2]);
   const opener: Opener = { openURL: (url) => Linking.openURL(url).then(() => undefined), openSettings: () => Linking.openSettings() };
   return {
