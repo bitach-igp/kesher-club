@@ -48,6 +48,12 @@ mock_provider "aws" {
   alias = "dns"
 }
 
+# T-1307: the roots' aws.edge provider (CloudFront, us-east-1), mocked so it never looks for real credentials.
+mock_provider "aws" {
+  alias = "edge"
+  mock_data "aws_region" { defaults = { name = "us-east-1" } }
+}
+
 variables {
   secret_admin_principal_arns    = ["arn:aws:iam::111111111111:role/owner-admin", "arn:aws:iam::111111111111:user/ops-*"]
   approver_iam_group_name        = "zuz-prod-approvers"

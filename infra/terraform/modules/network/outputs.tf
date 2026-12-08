@@ -34,3 +34,8 @@ output "client_vpn_source_cidrs" {
   description = "Where Client VPN traffic comes from inside the VPC: its own subnets, after source NAT. Empty without a VPN."
   value       = aws_subnet.vpn[*].cidr_block
 }
+
+# T-1307: the Client VPN's server certificate (null without a VPN), so a root test can check it is the regional certificate.
+output "client_vpn_server_certificate_arn" {
+  value = one(aws_ec2_client_vpn_endpoint.this[*].server_certificate_arn)
+}
