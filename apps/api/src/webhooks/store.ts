@@ -71,8 +71,18 @@ export class InboundEventStore {
     return r.rows[0] ? toEvent(r.rows[0]) : undefined;
   }
 
+  /**
+   * Success sets `processed_at`; an error leaves the event pending with the reason recorded. An error never reaches an event that is already
+   * processed (T-0795): a replay that read the row as pending, losing a race with the worker job that applied it, must not un-apply it.
+   */
   async markProcessed(provider: string, eventId: string, at: Date, error?: string): Promise<void> {
-    await this.db.query('update ops.inbound_event set processed_at = $3, error = $4 where provider = $1 and event_id = $2', [provider, eventId, error ? null : at, error ?? null]);
+    if (error) await this.db.query('update ops.inbound_event set processed_at = null, error = $3 where provider = $1 and event_id = $2 and processed_at is null', [provider, eventId, error]);
+    else await this.db.query('update ops.inbound_event set processed_at = $3, error = null where provider = $1 and event_id = $2', [provider, eventId, at]);
+  }
+
+  /** Processed for good with a note kept (T-0795): an event that can never apply (unknown subscription) leaves the pending set, its reason recorded. */
+  async markSkipped(provider: string, eventId: string, at: Date, note: string): Promise<void> {
+    await this.db.query('update ops.inbound_event set processed_at = $3, error = $4 where provider = $1 and event_id = $2', [provider, eventId, at, note]);
   }
 
   /** Verified events never processed or processed with an error, oldest first (the replay tool and the backlog alarm read this). */

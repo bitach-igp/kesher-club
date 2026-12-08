@@ -6,6 +6,7 @@
 import { DomainError, toWire } from '@zuz/domain';
 import { BillingError, type BillingEvent, type BillingPort } from '@zuz/ports';
 import type { Processor } from '../webhooks/handler.ts';
+import type { InboundEventStore } from '../webhooks/store.ts';
 import type { Verified, WebhookVerifier } from '../webhooks/verify.ts';
 import type { FeatureFlags } from './capabilities.ts';
 
@@ -62,10 +63,19 @@ export function billingWebhookVerifier(port: BillingPort, flags: Pick<FeatureFla
   };
 }
 
-/** Leaves the event unprocessed (the router records the reason and keeps it pending): the worker's T-0795 job applies it. */
-export const leaveForBillingJob: Processor = async () => {
-  throw new DomainError('FEATURE_OFF', 'Billing events are applied by the worker job (T-0795)');
-};
+/**
+ * The router's processor for `stripe` (T-0795). DunningService lives in the worker, so the API and the `webhook-replay` job never apply a
+ * billing event: this answers "not here" for a pending one (the router keeps it pending, repeating the reason
+ * the worker job last recorded so a replay never overwrites it) and returns quietly for one the job already applied, so a replay that lost
+ * a race with the job can only confirm it processed. Applying stays on the one idempotent path, `DunningService.onBillingEvent`.
+ */
+export function stripeEventProcessor(store: Pick<InboundEventStore, 'get'>): Processor {
+  return async (event) => {
+    const current = await store.get(event.provider, event.eventId);
+    if (current?.processedAt) return;
+    throw new DomainError('FEATURE_OFF', current?.error ?? 'Billing events are applied by the worker job (T-0795)');
+  };
+}
 
 /** The event id and type as the delivery states them, used only to record a refusal or an unmapped event; bounded, never interpreted. */
 function peekEvent(rawBody: string): { eventId: string; type: string | undefined } {

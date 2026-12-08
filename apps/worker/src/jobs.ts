@@ -13,12 +13,14 @@ import { cardIssuingProcessor } from '@zuz/api/cards/settlement';
 import type { Database } from '@zuz/api/db';
 import { US_BANKING_FLAG } from '@zuz/api/institutions/us-banking';
 import { PostgresPreferenceStore } from '@zuz/api/notify/preferences';
-import { FundingError, type BankPort, type EsimPort, type FundingPort, type FundingStatementPort, type FxPort, type InstitutionBankingPort, type InsurancePort, type KybPort, type Market, type MemberAccountPort, type NotifyPort, NotifyService, type OrgIdPPort, type ProviderRegistry } from '@zuz/ports';
+import { FundingError, type BankPort, type BillingPort, type EsimPort, type FundingPort, type FundingStatementPort, type FxPort, type InstitutionBankingPort, type InsurancePort, type KybPort, type Market, type MemberAccountPort, type NotifyPort, NotifyService, type OrgIdPPort, type ProviderRegistry } from '@zuz/ports';
 import { guarded, minorToNumber, stdoutMetrics, type Metrics } from '@zuz/domain';
 import { z } from 'zod';
 import { EXPIRE_INTENTS_CYCLE_MS, ExpireIntentsJob } from './agent/expire-intents.ts';
 import { CardHoldReleaseJob, CYCLE_MS as CARD_HOLD_RELEASE_CYCLE_MS } from './cards/release-holds.ts';
 import { CYCLE_MS as TOKEN_EVENTS_CYCLE_MS, TokenEventsJob } from './cards/token-events.ts';
+import { BILLING_EVENTS_CYCLE_MS, BillingEventsJob } from './billing/billing-events-job.ts';
+import { DunningService } from './billing/dunning.ts';
 import { CatalogueSync } from './catalogue/sync.ts';
 import { EsimUsagePoller } from './esim/usage.ts';
 import { REFRESH_CYCLE_MS, RefreshRatesJob } from './fx/refresh-rates.ts';
@@ -142,6 +144,17 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
   const s = app.services;
   const metrics = guarded(injected ?? stdoutMetrics);
   const tokenEvents = new TokenEventsJob(s.inbound, cardIssuingProcessor({ provisioning: s.provisioning, settlement: s.settlement }), clock);
+  // Billing events (T-0795): stored Stripe deliveries feed DunningService. Idle unless `billing.stripe` is on and billing is bound to a real vendor
+  // (read on every run); the notice goes to the funder's most recently seen device with a push token, and nowhere when there is none.
+  const dunning = new DunningService(db, s.memberships, registry.resolve<BillingPort>('billing', market), registry.resolve<NotifyPort>('notify', market), async (partyId) => {
+    const devices = await s.identity.listDevices(partyId);
+    const to = devices.filter((d) => d.pushToken).sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt))[0]?.pushToken;
+    return to ? { channel: 'push', to } : undefined;
+  }, market);
+  const billingEvents = new BillingEventsJob(s.inbound, dunning, async () => {
+    const mode = registry.bindingFor('billing', market)?.mode;
+    return mode !== undefined && mode !== 'sim' && (await s.flags.isOn('billing.stripe'));
+  }, clock);
   const cardHolds = new CardHoldReleaseJob(s.settlement, clock);
   const loads = new LoadWorkflow(s.loads, registry.resolve<FundingPort>('funding', market), clock);
   const sends = new SendWorkflow(s.p2p, clock);
@@ -215,6 +228,7 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     { name: 'metrics-market', scope: 'market', everyMs: METRICS_SWEEP_CYCLE_MS, run: async () => ({ lagMs: await s.inbound.reportLag(clock()), stuck: (await s.transfers.reportStuck(clock())).length }) },
     { name: 'metrics-recon', scope: 'club', everyMs: METRICS_SWEEP_CYCLE_MS, run: () => reportReconBreaks(db, metrics, clock()) },
     { name: 'card-token-events', scope: 'market', everyMs: TOKEN_EVENTS_CYCLE_MS, run: () => tokenEvents.run() },
+    { name: 'billing-events', scope: 'market', everyMs: BILLING_EVENTS_CYCLE_MS, run: () => billingEvents.run() },
     { name: 'outbox-publish', scope: 'club', everyMs: OUTBOX_PUBLISH_CYCLE_MS, run: () => outbox.publishBatch() },
     // New-device and passkey-added alerts from the durable auth-event outbox (T-1127); counts and error classes only.
     { name: 'auth-event-deliver', scope: 'club', everyMs: AUTH_EVENT_CYCLE_MS, run: () => s.authEventDelivery.run() },
