@@ -84,9 +84,12 @@ through the same DNS records (T-1307).
    terraform init -backend-config=backend.hcl
    terraform apply -var assume_role_name=OrganizationAccountAccessRole \
      -var account_id=<member id> -var shared_account_id=<id> -var hosted_zone_id=<zone> \
-     -var ecr_registry=<id>.dkr.ecr.<club-shared region, us-east-1>.amazonaws.com -var image_tag=<sha> \
+     -var ecr_registry=<envs/shared output ecr_replica_registry: <id>.dkr.ecr.<this stack's region>.amazonaws.com> -var image_tag=<sha> \
      -var locked_backup_vault_arn=<from shared> -var temporal_address=<…> -var temporal_namespace=<…> -var pager_endpoint=<https pager integration URL>
    ```
+   `ecr_registry` is the `ecr_replica_registry` output of `envs/shared` (T-1319): the release repositories replicate to `ecr_replica_region`
+   (default eu-west-1) and the stack fails its plan if the registry's region is not its own `region`. The source registry (`ecr_registry`
+   output) stays where `release.yml` pushes and scans.
    Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
    assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
 

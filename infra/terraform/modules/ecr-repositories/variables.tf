@@ -129,12 +129,13 @@ variable "release_pusher_role_arns" {
 }
 
 variable "preview_pusher_role_arns" {
-  description = "IAM roles that alone may push to (and delete from) the preview repositories: the non-prod CI role. Never a release pusher."
+  description = "IAM roles that alone may push to (and delete from) the preview repositories: the non-prod CI role. Never a release pusher. May be empty only when preview_apps is empty (the replica, T-1319)."
   type        = list(string)
+  default     = []
 
   validation {
-    condition     = length(var.preview_pusher_role_arns) > 0
-    error_message = "At least one preview pusher role is required: an empty list would leave the push Deny with no exception."
+    condition     = length(var.preview_apps) == 0 || length(var.preview_pusher_role_arns) > 0
+    error_message = "At least one preview pusher role is required when there are preview apps: an empty list would leave the push Deny with no exception."
   }
 
   validation {
@@ -145,6 +146,22 @@ variable "preview_pusher_role_arns" {
   validation {
     condition     = length(setintersection(toset(var.preview_pusher_role_arns), toset(var.release_pusher_role_arns))) == 0
     error_message = "A role may not push to both sets: a release pusher must not also be a preview pusher."
+  }
+}
+
+variable "replication_principal_arns" {
+  description = "T-1319, the replica instance only: roles excepted from the release push Deny for ecr:ReplicateImage alone (the registry's replication service-linked role, which no zuz-* pattern names); every other push action stays denied to them. A separate list from release_pusher_role_arns, so the pusher check (every pusher matches denied_admin_principal_pattern) is not loosened. Empty (default): the policy is exactly the single push Deny."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.replication_principal_arns : can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/.+$", arn))])
+    error_message = "Every replication principal must be an IAM role ARN (arn:<partition>:iam::<account>:role/<path and name>)."
+  }
+
+  validation {
+    condition     = length(setintersection(toset(var.replication_principal_arns), toset(concat(var.release_pusher_role_arns, var.preview_pusher_role_arns)))) == 0
+    error_message = "A replication principal is not also a pusher."
   }
 }
 

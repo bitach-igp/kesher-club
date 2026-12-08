@@ -14,6 +14,8 @@ is already on `main`. It pushes them to club-shared's ECR as `sha-<first 12 char
   it in the `x-zuz-version` header, so the deploy smoke check `api-tag` can prove the new image is the one serving.
 That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{api,worker,admin,console}:${image_tag}`; the database task runs `zuz/migrate:${image_tag}`.
 
+**Replica (T-1319).** The release repositories (`zuz/*`; not `zuz-preview/*`) replicate from club-shared's registry to `ecr_replica_region` (default eu-west-1), where staging and prod run: `envs/shared` creates the replica repositories first (same push and admin Deny, pull and describe grants, immutability, a key in that region) and then the registry's replication rule. Replication writes as `AWSServiceRoleForECRReplication`, which the replica's push Deny excepts for `ecr:ReplicateImage` alone. Staging's and prod's `ecr_registry`, and the repository variable the workflows use for the staging registry, are the `ecr_replica_registry` output of `envs/shared`; their roots refuse a registry outside their own region. Images keep their digests, so the release record stays valid; only the host changes. A deploy must wait until every digest exists in the replica (`aws ecr describe-images --region <replica>`): T-1309 and T-1310 add that step.
+
 - **Credentials.** The workflow gets them from GitHub OIDC, so no access key exists anywhere. It runs as the release role,
   `zuz-github-release` (`AWS_RELEASE_ROLE_ARN`, T-0086), the only role that may push to the release repositories `zuz/*`; a
   pull-request job cannot get it ("Release images: only the release role pushes" below).

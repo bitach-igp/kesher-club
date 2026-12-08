@@ -27,6 +27,19 @@ provider "aws" {
     }
   }
 }
+# T-1319: the release repositories' replica lives in var.ecr_replica_region (eu-west-1), where staging and prod run.
+provider "aws" {
+  alias               = "ecr_replica"
+  region              = var.ecr_replica_region
+  allowed_account_ids = [var.shared_account_id]
+  default_tags {
+    tags = {
+      Project     = "zuz"
+      Environment = "shared"
+      ManagedBy   = "terraform"
+    }
+  }
+}
 
 data "aws_partition" "current" {}
 
@@ -403,6 +416,15 @@ module "kms_backup" {
   providers = { aws = aws.vault }
 }
 
+module "kms_ecr_replica" {
+  source      = "../../modules/kms"
+  name        = "zuz-shared-ecr"
+  description = "Container images in the ECR replica"
+
+  # T-1319: a key in the replica region encrypts the replica repositories.
+  providers = { aws = aws.ecr_replica }
+}
+
 # ---- ECR ---------------------------------------------------------------------------------------
 
 # T-0086 (T-0075's module): release repositories zuz/<app>, pushable only by zuz-github-release (release.yml on main), and pull-request
@@ -427,6 +449,61 @@ module "ecr" {
   release_pusher_role_arns       = [local.release_role_arn]
   preview_pusher_role_arns       = [local.ci_role_arn]
   denied_admin_principal_pattern = local.denied_admin_principal_pattern
+}
+
+# T-1319: the release repositories replicate to var.ecr_replica_region, where staging and prod run, so they pull in their own region
+# (through the VPC's ECR endpoints, not the NAT) and a deploy does not depend on us-east-1. The replica repositories are created here
+# first, by a second module.ecr on aws.ecr_replica: same pull, describe, push Deny, admin Deny and immutability as the source, so replication
+# never creates a repository without them. Replication writes as the registry's replication service-linked role, which module.ecr_replica
+# alone excepts, for ecr:ReplicateImage only. The filter is the release prefix: zuz-preview/* is not replicated. Images keep their digests.
+locals {
+  ecr_release_prefix       = "zuz"
+  ecr_replication_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/aws-service-role/replication.ecr.amazonaws.com/AWSServiceRoleForECRReplication"
+}
+
+module "ecr_replica" {
+  source    = "../../modules/ecr-repositories"
+  providers = { aws = aws.ecr_replica }
+
+  release_apps   = var.ecr_repositories
+  preview_apps   = []
+  release_prefix = local.ecr_release_prefix
+  kms_key_arn    = module.kms_ecr_replica.key_arn
+
+  release_pull_account_ids            = local.release_pull_account_ids
+  release_pull_principal_patterns     = local.release_pull_principal_patterns
+  release_describe_principal_patterns = local.release_describe_principal_patterns
+  preview_pull_account_ids            = []
+  preview_pull_principal_patterns     = []
+
+  release_pusher_role_arns       = [local.release_role_arn]
+  preview_pusher_role_arns       = []
+  replication_principal_arns     = [local.ecr_replication_role_arn]
+  denied_admin_principal_pattern = local.denied_admin_principal_pattern
+}
+
+resource "aws_ecr_replication_configuration" "this" {
+  replication_configuration {
+    rule {
+      destination {
+        region      = var.ecr_replica_region
+        registry_id = var.shared_account_id
+      }
+      repository_filter {
+        filter      = "${local.ecr_release_prefix}/"
+        filter_type = "PREFIX_MATCH"
+      }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = contains(var.allowed_regions, var.ecr_replica_region) && var.ecr_replica_region != var.region
+      error_message = "ecr_replica_region must be one of allowed_regions and differ from region (club-shared's own)."
+    }
+  }
+
+  depends_on = [module.ecr_replica]
 }
 
 # Enhanced scanning (T-0049): Amazon Inspector scans every image in the registry when it is pushed (the rule is
