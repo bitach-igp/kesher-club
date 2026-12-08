@@ -12,6 +12,7 @@
 // `allowance_ended` marker exists, the run is still `running`, there are at least `member_count` rows and none is pending.
 import { DomainError, type Money } from '@zuz/domain';
 import type { SqlClient } from '../../db.ts';
+import { openCase } from '../../ops/cases.ts';
 import { enqueue } from '../../transfers/outbox.ts';
 import { creditPerDiem, type PerDiemCreditDeps } from '../../wallet/per-diem-credit.ts';
 import { lockLeg } from '../../wallet/per-diem-leg.ts';
@@ -37,6 +38,9 @@ export interface ResumeResult {
 }
 
 export const NOT_SENT = 'not_sent';
+/** The case a pending row opens when this worker cannot drive it (never a failure of the payment): finance or engineering looks at the key. */
+export const RESUME_BLOCKED_CASE = 'allowance_resume_blocked';
+export const resumeBlockedKey = (transferKey: string): string => `allowance-resume:${transferKey}`;
 
 interface PendingRow {
   workflow_id: string;
@@ -70,6 +74,7 @@ export async function resumePendingAllowances(deps: ResumeDeps, now: Date, limit
       // One bad row never stops the pass or the closing of the others; the first unexpected error is raised once the pass is done.
       fault ??= e;
       out.pending += 1;
+      await block(deps, row, now, 'error').catch(() => undefined);
     }
   }
 
@@ -80,6 +85,9 @@ export async function resumePendingAllowances(deps: ResumeDeps, now: Date, limit
        from org.allowance_run r
        join ops.workflow_marker rail on rail.kind = $1 and rail.subject_id = r.schedule_id and rail.seq = (r.run_date - date '1970-01-01') and rail.value = 'per_diem'
       where r.status = 'running'
+        -- Only runs that can close now, so a run that cannot (a pending row, too few rows) never holds a place in the scan.
+        and not exists (select 1 from org.allowance_payment p where p.workflow_id = r.workflow_id and p.status = 'pending')
+        and (select count(*) from org.allowance_payment p where p.workflow_id = r.workflow_id) >= r.member_count
         and exists (select 1 from ops.workflow_marker e where e.kind = $3 || r.run_date::text and e.subject_id = r.schedule_id
                       and e.seq = (select max(s.seq) from ops.workflow_marker s where s.kind = $4 || r.run_date::text and s.subject_id = r.schedule_id))
       order by r.workflow_id
@@ -101,7 +109,10 @@ async function resumeRow(deps: ResumeDeps, row: PendingRow, now: Date): Promise<
   if (!t) return (await markNotSent(deps, row, now)) ? 'notSent' : 'pending';
   const stored = t.kind === 'allowance' ? STORED_NOTE.exec(t.note ?? '') : null;
   // A transfer the ledger path made is never driven here: creditPerDiem would only open a rail-conflict case.
-  if (!stored) return 'pending';
+  if (!stored) {
+    await block(deps, row, now, 'ledger_transfer');
+    return 'pending';
+  }
   let status: 'paid' | 'failed' | 'pending' = 'pending';
   let reason: string | undefined;
   try {
@@ -114,12 +125,24 @@ async function resumeRow(deps: ResumeDeps, row: PendingRow, now: Date): Promise<
   } catch (e) {
     // PROVIDER_UNAVAILABLE is a leg that may still land; any other refusal of a leg already at the bank changes nothing here.
     if (!(e instanceof DomainError)) throw e;
-    if (e.code !== 'PROVIDER_UNAVAILABLE') return 'pending';
+    if (e.code !== 'PROVIDER_UNAVAILABLE') {
+      await block(deps, row, now, e.code);
+      return 'pending';
+    }
   }
   await deps.payments.recordPayment(wf, member, key, status, row.attempts, undefined, reason);
   const after = await deps.db.query<{ status: string }>('select status from org.allowance_payment where workflow_id = $1 and member_party_id = $2', [wf, member]);
   const written = after.rows[0]?.status;
   return written === 'paid' ? 'paid' : written === 'failed' ? 'failed' : 'pending';
+}
+
+/**
+ * A pending row this worker cannot drive stays pending (never failed), but it rotates to the back of the queue (`updated_at` bumped) and
+ * opens ONE case per key, so the oldest blocked rows never hold the front of the queue. The payload is the key and a reason code only.
+ */
+async function block(deps: ResumeDeps, row: PendingRow, now: Date, reason: string): Promise<void> {
+  await deps.db.query(`update org.allowance_payment set updated_at = $3 where workflow_id = $1 and member_party_id = $2 and status = 'pending'`, [row.workflow_id, row.member_party_id, now]);
+  await openCase(deps.db, { kind: RESUME_BLOCKED_CASE, dedupeKey: resumeBlockedKey(row.transfer_key), severity: 'high', payload: { transferKey: row.transfer_key, reason }, now });
 }
 
 /**

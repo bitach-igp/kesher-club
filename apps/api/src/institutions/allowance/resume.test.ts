@@ -24,7 +24,7 @@ import { KybGate } from '../kyb-gate.ts';
 import { InstitutionKyb } from '../kyb.ts';
 import { InstitutionUsBanking } from '../us-banking.ts';
 import { PostgresAllowanceActivities } from './activities.ts';
-import { resumePendingAllowances, type ResumeDeps } from './resume.ts';
+import { RESUME_BLOCKED_CASE, resumeBlockedKey, resumePendingAllowances, type ResumeDeps } from './resume.ts';
 import { preview, run, transferKey, workflowId, type Preview } from './workflow.ts';
 
 const NOW = new Date('2026-12-08T08:00:00Z');
@@ -238,11 +238,12 @@ describe('resumePendingAllowances (TST-INS-029)', () => {
     await pay(s, b, first.attempt);
     sim.pendingPayment(keyOf(s, a));
     await pay(s, a, first.attempt);
+    await endAttempt(first.p, first.attempt);
     await db.query(`update org.member set status = 'removed' where id = $1`, [b.enrolment]);
     const second = await begin(s);
     expect(second).toMatchObject({ attempt: 1, p: { memberCount: 1 } });
     await endAttempt(second.p, second.attempt);
-    expect(await ended(s)).toEqual([1]);
+    expect(await ended(s)).toEqual([0, 1]);
     expect(await pass()).toMatchObject({ paid: 1, closed: [s.wf] });
     expect(await events(s)).toMatchObject([{ attempt: 1, status: 'completed', paid: '2', failures: '0', total: { minor: '5000' } }]);
   });
@@ -449,5 +450,58 @@ describe('resumePendingAllowances (TST-INS-029)', () => {
     expect((await row(s, c))?.status).toBe('failed');
     expect((await row(s, a))?.status).toBe('failed');
     expect((await row(s, b))?.status).toBe('pending');
+  });
+
+  it('blocked rows rotate and open one case each: with limit 2 and two older blocked rows, the good row is resumed on the next pass', async () => {
+    const s = await school();
+    const [x, y, good] = [await student(s), await student(s), await student(s)];
+    const { attempt } = await begin(s);
+    await rowNoLeg(s, x, attempt);
+    await rowNoLeg(s, y, attempt);
+    // A transfer the ledger path made under their keys: this worker never drives it.
+    for (const st of [x, y]) await transfers.create({ idempotencyKey: keyOf(s, st), kind: 'allowance', toPartyId: st.party, amount: usd(2_500n) }, NOW);
+    sim.pendingPayment(keyOf(s, good));
+    await pay(s, good, attempt);
+    const stamp = (st: Student, at: string) => db.query('update org.allowance_payment set updated_at = $3 where workflow_id = $1 and member_party_id = $2', [s.wf, st.party, at]);
+    await stamp(x, '2026-12-01T00:00:00Z');
+    await stamp(y, '2026-12-02T00:00:00Z');
+    await stamp(good, '2026-12-03T00:00:00Z');
+    const first = await pass(NOW, 2);
+    expect(first).toMatchObject({ paid: 0, pending: 2 });
+    expect((await row(s, x))?.status).toBe('pending');
+    expect((await row(s, y))?.status).toBe('pending');
+    expect(await pass(NOW, 2)).toMatchObject({ paid: 1 });
+    expect((await row(s, good))?.status).toBe('paid');
+    await pass(NOW, 2);
+    for (const st of [x, y]) {
+      const cases = await db.query<{ severity: string; payload: Record<string, unknown> }>('select severity, payload from ops.case where kind = $1 and dedupe_key = $2', [RESUME_BLOCKED_CASE, resumeBlockedKey(keyOf(s, st))]);
+      expect(cases.rows).toHaveLength(1);
+      expect(cases.rows[0]).toMatchObject({ severity: 'high', payload: { transferKey: keyOf(s, st), reason: 'ledger_transfer' } });
+      expect((await row(s, st))?.status).toBe('pending');
+    }
+  });
+
+  it('the close scan skips runs that cannot close: more than limit still-pending runs never hide a run that crashed before closing', async () => {
+    const still = Object.assign(Object.create(sim) as SpySim, { moveStatus: async () => ({ status: 'pending' as const }) });
+    const stuckDeps = { ...deps, port: still };
+    for (let i = 0; i < 3; i += 1) {
+      const t = await school();
+      const st = await student(t);
+      sim.pendingPayment(keyOf(t, st));
+      await run(acts, t.scheduleId, DATE, uuidv7());
+    }
+    // The last run: its leg settled and its row is paid, but the worker crashed before closing it.
+    const c = await school();
+    const ca = await student(c);
+    sim.pendingPayment(keyOf(c, ca));
+    await run(acts, c.scheduleId, DATE, uuidv7());
+    await creditPerDiem(deps, { key: keyOf(c, ca), enrolmentId: ca.enrolment, amount: usd(2_500n) }, NOW);
+    await acts.recordPayment(c.wf, ca.party, keyOf(c, ca), 'paid', 1);
+    expect((await row(c, ca))?.status).toBe('paid');
+    expect(await runRow(c)).toMatchObject({ status: 'running' });
+    const r = await pass(NOW, 2, stuckDeps);
+    expect(r.closed).toEqual([c.wf]);
+    expect(await runRow(c)).toMatchObject({ status: 'completed' });
+    expect(await events(c)).toMatchObject([{ attempt: 0, paid: '1' }]);
   });
 });
