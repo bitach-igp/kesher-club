@@ -1,0 +1,507 @@
+// TST-INS-029 (T-1289, REQ-INS-029): `resumePendingAllowances` finishes pending per-diem payments under their own keys and closes the latest
+// ended attempt once. Over PGlite, the MemberAccountSimulator and the real activities. A bank call holds a PGlite transaction, so the race with a
+// rerun is driven at its seams: a hook that runs right after the worker's "no transfer" read (the rerun creating the leg), and the two orders of
+// commit. Money asserts compare bigint.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { money, uuidv7 } from '@zuz/domain';
+import { MemberAccountError, MemberAccountSimulator, type MoveInput, type MoveResult } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
+import { ApprovalService } from '../../approvals/service.ts';
+import { AuditService } from '../../audit/service.ts';
+import { StaticFlags } from '../../billing/capabilities.ts';
+import { AccountService } from '../../ledger/accounts.ts';
+import { PostgresLedger } from '../../ledger/post.ts';
+import { linkRef } from '../../ops/external-ref.ts';
+import { putMarker } from '../../ops/workflow-marker.ts';
+import { createTestDatabase, type TestDatabase } from '../../test-db.ts';
+import { decideKyb } from '../../test-institution.ts';
+import { TransferService } from '../../transfers/service.ts';
+import { PERDIEM_ACCOUNT_REF } from '../../wallet/member-accounts.ts';
+import { creditPerDiem } from '../../wallet/per-diem-credit.ts';
+import { perDiemHome } from '../../wallet/per-diem-home.ts';
+import { InstitutionCredit } from '../credit.ts';
+import { KybGate } from '../kyb-gate.ts';
+import { InstitutionKyb } from '../kyb.ts';
+import { InstitutionUsBanking } from '../us-banking.ts';
+import { PostgresAllowanceActivities } from './activities.ts';
+import { RESUME_BLOCKED_CASE, resumeBlockedKey, resumePendingAllowances, type ResumeDeps } from './resume.ts';
+import { preview, run, transferKey, workflowId, type Preview } from './workflow.ts';
+
+const NOW = new Date('2026-12-08T08:00:00Z');
+const PROVIDER = 'simulator';
+const usd = (minor: bigint) => money(minor, 'USD');
+const DATE = '2026-12-10';
+
+class SpySim extends MemberAccountSimulator {
+  calls = 0;
+  down = false;
+  override async move(input: MoveInput, key: string): Promise<MoveResult> {
+    this.calls += 1;
+    if (this.down) throw new MemberAccountError('PROVIDER_UNAVAILABLE', 'Simulated outage');
+    return super.move(input, key);
+  }
+  override async moveStatus(ref: string) {
+    this.calls += 1;
+    return super.moveStatus(ref);
+  }
+}
+
+let db: TestDatabase;
+let host: SimulatorHost;
+let banking: InstitutionUsBanking;
+let acts: PostgresAllowanceActivities;
+let transfers: TransferService;
+let sim: SpySim;
+let deps: ResumeDeps;
+let n = 0;
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  host = new SimulatorHost();
+  const approvals = new ApprovalService(db);
+  const audit = new AuditService(db);
+  const kyb = new KybGate(new InstitutionKyb(db, approvals, audit));
+  const bank = host.simulators['institution-banking'];
+  const platform = await bank.createEntity({ holder: 'platform', institutionId: uuidv7(NOW), legalName: 'holder_platform_subaccounts Israel Global Pay, LLC', ein: '98-7654321', idempotencyKey: 'platform-setup-0001' });
+  bank.decide(platform.entityRef);
+  banking = new InstitutionUsBanking({ db, flags: new StaticFlags(undefined, { 'institutions.usBanking': true }), audit, kyb, registry: host.registry, platformEntityRef: () => platform.entityRef });
+  const ledger = new PostgresLedger(db);
+  const accounts = new AccountService(db, ledger);
+  transfers = new TransferService(db);
+  sim = new SpySim();
+  const flags = { isOn: async (k: string) => k === 'wallet.perDiem', keys: () => ['wallet.perDiem'] } as unknown as StaticFlags;
+  const homeOf = perDiemHome({ banking, kyb, provider: PROVIDER });
+  acts = new PostgresAllowanceActivities(db, ledger, accounts, approvals, transfers, new InstitutionCredit(db, approvals, audit, kyb), () => NOW, { flags, port: sim, provider: PROVIDER, kyb, homeOf });
+  deps = { db, flags, transfers, port: sim, provider: PROVIDER, homeOf, payments: acts };
+}, 60_000);
+afterAll(async () => db.close());
+// A pass reads every pending row in the database, so a test starts with none left over from another one.
+beforeEach(async () => {
+  await db.query(`update org.allowance_payment set status = 'failed', error = 'residue' where status = 'pending'`);
+  await db.query(`update org.allowance_run set status = 'failed' where status = 'running'`);
+});
+
+interface School {
+  id: string;
+  scheduleId: string;
+  home: string;
+  wf: string;
+}
+interface Student {
+  party: string;
+  enrolment: string;
+}
+
+async function school(funds = 100_000n): Promise<School> {
+  n += 1;
+  const id = uuidv7(NOW);
+  await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [id]);
+  await decideKyb(db, id);
+  await banking.link(id, uuidv7(NOW), { holder: 'institution', usEntity: { legalName: `ent_ok Friends ${n}`, ein: '12-3456789' } }, `own-link-${n}-0001`, '198.51.100.4', NOW);
+  const ref = (await banking.account(id))!.ref!;
+  await banking.onProviderApplication(ref, host.simulators['institution-banking'].decide(ref), NOW);
+  const home = `h:${ref}`;
+  sim.fundHome(home, usd(funds));
+  const scheduleId = uuidv7();
+  await db.query(`insert into org.allowance_schedule (id, institution_id, name, amount_minor, currency, cadence, member_filter, created_by) values ($1, $2, 'Weekly', 2500, 'USD', 'weekly', '[]', $3)`, [scheduleId, id, uuidv7()]);
+  return { id, scheduleId, home, wf: workflowId(scheduleId, DATE) };
+}
+
+async function student(s: School): Promise<Student> {
+  n += 1;
+  const party = uuidv7(NOW);
+  const enrolment = uuidv7(NOW);
+  await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Noa Example', $3, 'active')`, [enrolment, s.id, party]);
+  const opened = await sim.openAccount({ subjectId: enrolment, homeRef: s.home, owner: { firstName: 'Test', lastName: 'Owner', email: 'owner@example.test', mobile: `+1415557${String(1000 + n)}` } }, `open-${enrolment}`);
+  if (!('accountRef' in opened)) throw new Error('no account');
+  await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: enrolment, provider: PROVIDER, externalId: opened.accountRef });
+  return { party, enrolment };
+}
+
+const keyOf = (s: School, st: Student) => transferKey(s.wf, st.party);
+const row = async (s: School, st: Student) => (await db.query<{ status: string; error: string | null }>('select status, error from org.allowance_payment where workflow_id = $1 and member_party_id = $2', [s.wf, st.party])).rows[0];
+const runRow = async (s: School) => (await db.query<{ status: string; failures: number }>('select status, failures from org.allowance_run where workflow_id = $1', [s.wf])).rows[0]!;
+const events = async (s: School) => (await db.query<{ payload: { attempt: number; status: string; paid: string; failures: string; total: { minor: string; currency: string } } }>(`select payload from ops.outbox where type = 'allowance.run.completed' and payload->>'workflowId' = $1 order by (payload->>'attempt')::int`, [s.wf])).rows.map((r) => r.payload);
+const ended = async (s: School) => (await db.query<{ seq: number }>('select seq from ops.workflow_marker where kind = $1 and subject_id = $2 order by seq', [`allowance_ended:${DATE}`, s.scheduleId])).rows.map((r) => r.seq);
+const bal = async (st: Student) => {
+  const ref = (await db.query<{ external_id: string }>('select external_id from ops.external_ref where entity_type = $1 and entity_id = $2', [PERDIEM_ACCOUNT_REF, st.enrolment])).rows[0]!.external_id;
+  return (await sim.account(ref)).balance.minor;
+};
+const pass = (now = NOW, limit = 50, d: ResumeDeps = deps) => resumePendingAllowances(d, now, limit);
+
+async function begin(s: School): Promise<{ p: Preview; attempt: number }> {
+  const p = await preview(acts, s.scheduleId, DATE);
+  return { p, attempt: await acts.startRun(p) };
+}
+async function pay(s: School, st: Student, attempt: number) {
+  const answer = await acts.payMember(s.wf, keyOf(s, st), st.party, usd(2_500n), attempt);
+  await acts.recordPayment(s.wf, st.party, keyOf(s, st), answer.status, 1, undefined, undefined, attempt);
+  return answer;
+}
+/** A payment row raised pending with no transfer under its key (a PROVIDER_UNAVAILABLE before the leg was created). */
+const rowNoLeg = (s: School, st: Student, attempt: number) => acts.recordPayment(s.wf, st.party, keyOf(s, st), 'pending', 1, undefined, undefined, attempt);
+const endAttempt = (p: Preview, attempt: number) => acts.recordRun(p, 'running', { attempt });
+
+describe('resumePendingAllowances (TST-INS-029)', () => {
+  it('an ended run with two pending payments: both paid, the run completed, ONE event with the counts; a second pass calls nobody', async () => {
+    const s = await school();
+    const a = await student(s);
+    const b = await student(s);
+    sim.pendingPayment(keyOf(s, a));
+    sim.pendingPayment(keyOf(s, b));
+    const r = await run(acts, s.scheduleId, DATE, uuidv7());
+    expect(r).toMatchObject({ status: 'running', pending: 2 });
+    expect(await ended(s)).toEqual([0]);
+    expect(await events(s)).toHaveLength(0);
+    const first = await pass();
+    expect(first).toMatchObject({ paid: 2, failed: 0, notSent: 0, pending: 0, closed: [s.wf] });
+    expect((await row(s, a))?.status).toBe('paid');
+    expect((await row(s, b))?.status).toBe('paid');
+    expect(await runRow(s)).toMatchObject({ status: 'completed', failures: 0 });
+    expect(await events(s)).toEqual([{ institutionId: s.id, workflowId: s.wf, attempt: 0, status: 'completed', paid: '2', failures: '0', total: { minor: '5000', currency: 'USD' } }]);
+    expect(await bal(a)).toBe(2_500n);
+    const calls = sim.calls;
+    const second = await pass();
+    expect(second).toMatchObject({ paid: 0, closed: [] });
+    expect(sim.calls).toBe(calls);
+    expect(await events(s)).toHaveLength(1);
+  });
+
+  it('a LIVE run (no ended marker): the pending row is resolved but the run is not closed; the workflow\'s end then closes it once', async () => {
+    const s = await school();
+    const [a, b, c] = [await student(s), await student(s), await student(s)];
+    const { p, attempt } = await begin(s);
+    expect(p.memberCount).toBe(3);
+    sim.pendingPayment(keyOf(s, a));
+    expect((await pay(s, a, attempt)).status).toBe('pending');
+    expect((await pay(s, b, attempt)).status).toBe('paid');
+    const live = await pass();
+    expect(live).toMatchObject({ paid: 1, closed: [] });
+    expect((await row(s, a))?.status).toBe('paid');
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await events(s)).toHaveLength(0);
+    sim.pendingPayment(keyOf(s, c));
+    expect((await pay(s, c, attempt)).status).toBe('pending');
+    // Written, but the workflow has not ended: still not closed.
+    expect(await pass()).toMatchObject({ paid: 1, closed: [] });
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await ended(s)).toEqual([]);
+    await row(s, c);
+    // The workflow's end with every row final closes the run itself, once.
+    const end = await endAttempt(p, attempt);
+    expect(end).toMatchObject({ status: 'completed', paid: 3 });
+    expect(await events(s)).toHaveLength(1);
+    expect(await pass()).toMatchObject({ closed: [] });
+    expect(await events(s)).toHaveLength(1);
+    expect(await events(s)).toMatchObject([{ attempt: 0, paid: '3', failures: '0' }]);
+  });
+
+  it('the workflow ends with a pending row the pass later settles: closed once with the counts from the rows', async () => {
+    const s = await school();
+    const [a, b, c] = [await student(s), await student(s), await student(s)];
+    const { p, attempt } = await begin(s);
+    sim.pendingPayment(keyOf(s, a));
+    await pay(s, a, attempt);
+    await pay(s, b, attempt);
+    expect(await pass()).toMatchObject({ paid: 1, closed: [] });
+    sim.pendingPayment(keyOf(s, c));
+    await pay(s, c, attempt);
+    await endAttempt(p, attempt);
+    expect(await ended(s)).toEqual([0]);
+    expect(await pass()).toMatchObject({ paid: 1, closed: [s.wf] });
+    expect(await events(s)).toMatchObject([{ attempt: 0, status: 'completed', paid: '3', failures: '0', total: { minor: '7500' } }]);
+  });
+
+  it('the marker with fewer rows than member_count is not closed; the missing row written final later closes it (no pending row left to find)', async () => {
+    const s = await school();
+    const a = await student(s);
+    const b = await student(s);
+    const { p, attempt } = await begin(s);
+    sim.pendingPayment(keyOf(s, a));
+    await pay(s, a, attempt);
+    await endAttempt(p, attempt);
+    expect(await pass()).toMatchObject({ paid: 1, closed: [] });
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await events(s)).toHaveLength(0);
+    await pay(s, b, attempt);
+    expect(await pass()).toMatchObject({ paid: 0, closed: [s.wf] });
+    expect(await runRow(s)).toMatchObject({ status: 'completed' });
+    expect(await events(s)).toMatchObject([{ attempt: 0, paid: '2' }]);
+  });
+
+  it('MORE rows than member_count (a superseded attempt paid a student the latest did not list) and none pending: closed, the counts include that row', async () => {
+    const s = await school();
+    const a = await student(s);
+    const b = await student(s);
+    const first = await begin(s);
+    expect(first.p.memberCount).toBe(2);
+    await pay(s, b, first.attempt);
+    sim.pendingPayment(keyOf(s, a));
+    await pay(s, a, first.attempt);
+    await endAttempt(first.p, first.attempt);
+    await db.query(`update org.member set status = 'removed' where id = $1`, [b.enrolment]);
+    const second = await begin(s);
+    expect(second).toMatchObject({ attempt: 1, p: { memberCount: 1 } });
+    await endAttempt(second.p, second.attempt);
+    expect(await ended(s)).toEqual([0, 1]);
+    expect(await pass()).toMatchObject({ paid: 1, closed: [s.wf] });
+    expect(await events(s)).toMatchObject([{ attempt: 1, status: 'completed', paid: '2', failures: '0', total: { minor: '5000' } }]);
+  });
+
+  it('A RERUN AFTER A CLOSE: attempt 0 closes with one event; the rerun is not closed by attempt 0\'s marker; its own end closes it once with attempt 1', async () => {
+    const s = await school();
+    const a = await student(s);
+    const b = await student(s);
+    const zero = await begin(s);
+    await pay(s, a, zero.attempt);
+    await rowNoLeg(s, b, zero.attempt);
+    await endAttempt(zero.p, zero.attempt);
+    expect(await ended(s)).toEqual([0]);
+    expect(await pass()).toMatchObject({ notSent: 1, closed: [s.wf] });
+    expect(await runRow(s)).toMatchObject({ status: 'failed', failures: 1 });
+    expect(await events(s)).toMatchObject([{ attempt: 0, status: 'failed', paid: '1', failures: '1' }]);
+    // Finance reruns the date: attempt 1, running again, every row final with member_count rows present.
+    const one = await begin(s);
+    expect(one.attempt).toBe(1);
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await pass()).toMatchObject({ closed: [] });
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await events(s)).toHaveLength(1);
+    // The rerun re-asks the not_sent row as a new payment under its key; the leg answers pending.
+    sim.pendingPayment(keyOf(s, b));
+    expect((await pay(s, b, one.attempt)).status).toBe('pending');
+    await endAttempt(one.p, one.attempt);
+    expect(await ended(s)).toEqual([0, 1]);
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await pass()).toMatchObject({ paid: 1, closed: [s.wf] });
+    expect(await runRow(s)).toMatchObject({ status: 'completed', failures: 0 });
+    expect(await events(s)).toMatchObject([{ attempt: 0, status: 'failed' }, { attempt: 1, status: 'completed', paid: '2', failures: '0', total: { minor: '5000' } }]);
+    expect(await pass()).toMatchObject({ closed: [] });
+    expect(await events(s)).toHaveLength(2);
+  });
+
+  it('a pending row with NO transfer under its key: failed not_sent, no port call', async () => {
+    const s = await school();
+    const a = await student(s);
+    const { p, attempt } = await begin(s);
+    await rowNoLeg(s, a, attempt);
+    await endAttempt(p, attempt);
+    const calls = sim.calls;
+    expect(await pass()).toMatchObject({ notSent: 1, closed: [s.wf] });
+    expect(sim.calls).toBe(calls);
+    expect(await row(s, a)).toMatchObject({ status: 'failed', error: 'not_sent' });
+    expect(await runRow(s)).toMatchObject({ status: 'failed', failures: 1 });
+  });
+
+  it('THE RACE, one order: a rerun creates the leg after the worker\'s read; the re-check under the leg lock sees it and leaves the row', async () => {
+    const s = await school();
+    const a = await student(s);
+    const { p, attempt } = await begin(s);
+    await rowNoLeg(s, a, attempt);
+    await endAttempt(p, attempt);
+    let fired = false;
+    const racing = Object.create(transfers) as TransferService;
+    racing.byKey = async (key: string) => {
+      const found = await transfers.byKey(key);
+      if (!fired) {
+        fired = true;
+        // The rerun's leg: created and sent after the worker saw nothing.
+        await creditPerDiem(deps, { key: keyOf(s, a), enrolmentId: a.enrolment, amount: usd(2_500n) }, NOW);
+      }
+      return found;
+    };
+    const r = await pass(NOW, 50, { ...deps, transfers: racing });
+    expect(fired).toBe(true);
+    expect(r).toMatchObject({ notSent: 0, failed: 0 });
+    expect((await row(s, a))?.status).toBe('pending');
+    expect(await bal(a)).toBe(2_500n);
+    // The row follows the leg that is at the bank.
+    expect(await pass()).toMatchObject({ paid: 1, closed: [s.wf] });
+    expect((await row(s, a))?.status).toBe('paid');
+  });
+
+  it('THE RACE, the other order: the worker commits not_sent first; the rerun\'s bank call and recordPayment follow and the row ends paid, never failed over a leg', async () => {
+    const s = await school();
+    const a = await student(s);
+    const zero = await begin(s);
+    await rowNoLeg(s, a, zero.attempt);
+    await endAttempt(zero.p, zero.attempt);
+    expect(await pass()).toMatchObject({ notSent: 1 });
+    expect((await row(s, a))?.status).toBe('failed');
+    const one = await begin(s);
+    expect((await pay(s, a, one.attempt)).status).toBe('paid');
+    expect((await row(s, a))?.status).toBe('paid');
+    expect(await bal(a)).toBe(2_500n);
+    expect(await pass()).toMatchObject({ notSent: 0 });
+    expect((await row(s, a))?.status).toBe('paid');
+  });
+
+  it('a row that is no longer pending when the not_sent update runs is left as it is', async () => {
+    const s = await school();
+    const a = await student(s);
+    const { p, attempt } = await begin(s);
+    await rowNoLeg(s, a, attempt);
+    await endAttempt(p, attempt);
+    const flipping = Object.create(transfers) as TransferService;
+    flipping.byKey = async (key: string) => {
+      const found = await transfers.byKey(key);
+      await db.query(`update org.allowance_payment set status = 'paid' where transfer_key = $1`, [key]);
+      return found;
+    };
+    const r = await pass(NOW, 50, { ...deps, transfers: flipping });
+    expect(r.notSent).toBe(0);
+    expect((await row(s, a))?.status).toBe('paid');
+    expect((await row(s, a))?.error).toBeNull();
+  });
+
+  it('a schedule edited after the run: the retry uses the stored transfer\'s amount and settles', async () => {
+    const s = await school();
+    const a = await student(s);
+    sim.pendingPayment(keyOf(s, a));
+    await run(acts, s.scheduleId, DATE, uuidv7());
+    await db.query('update org.allowance_schedule set amount_minor = 4000 where id = $1', [s.scheduleId]);
+    expect(await pass()).toMatchObject({ paid: 1, closed: [s.wf] });
+    expect((await row(s, a))?.status).toBe('paid');
+    expect(await bal(a)).toBe(2_500n);
+    expect((await events(s))[0]?.total).toEqual({ minor: '2500', currency: 'USD' });
+  });
+
+  it('PROVIDER_UNAVAILABLE stays pending (the run stays running, no event); the next pass pays', async () => {
+    const s = await school();
+    const a = await student(s);
+    sim.down = true;
+    await run(acts, s.scheduleId, DATE, uuidv7());
+    expect((await row(s, a))?.status).toBe('pending');
+    expect(await pass()).toMatchObject({ paid: 0, pending: 1, closed: [] });
+    sim.down = false;
+    expect((await row(s, a))?.status).toBe('pending');
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await events(s)).toHaveLength(0);
+    expect(await pass()).toMatchObject({ paid: 1, closed: [s.wf] });
+    expect(await bal(a)).toBe(2_500n);
+  });
+
+  it('a stuck leg stays pending with its case; the run stays running, no event', async () => {
+    const s = await school();
+    const a = await student(s);
+    sim.pendingPayment(keyOf(s, a));
+    await run(acts, s.scheduleId, DATE, uuidv7());
+    // The same leg, read by a port that never settles it, 25 hours on.
+    const r = await pass(new Date(NOW.getTime() + 25 * 3_600_000), 50, { ...deps, port: Object.assign(Object.create(sim) as SpySim, { moveStatus: async () => ({ status: 'pending' as const }) }) });
+    expect(r).toMatchObject({ paid: 0, pending: 1, closed: [] });
+    expect((await row(s, a))?.status).toBe('pending');
+    expect((await db.query('select 1 from ops.case where dedupe_key = $1', [`per-diem-credit:${keyOf(s, a)}`])).rowCount).toBe(1);
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await events(s)).toHaveLength(0);
+  });
+
+  it('a leg now rejected INSUFFICIENT_FUNDS: failed with that reason, the run failed', async () => {
+    const s = await school(1_000n);
+    const a = await student(s);
+    sim.down = true;
+    await run(acts, s.scheduleId, DATE, uuidv7());
+    sim.down = false;
+    expect((await row(s, a))?.status).toBe('pending');
+    expect(await pass()).toMatchObject({ failed: 1, paid: 0, closed: [s.wf] });
+    expect(await row(s, a)).toMatchObject({ status: 'failed', error: 'INSUFFICIENT_FUNDS' });
+    expect(await runRow(s)).toMatchObject({ status: 'failed', failures: 1 });
+    expect(await events(s)).toMatchObject([{ attempt: 0, status: 'failed', paid: '0', failures: '1' }]);
+    expect(await bal(a)).toBe(0n);
+  });
+
+  it('a leg still pending at the bank: stays pending, the run stays running, no event', async () => {
+    const s = await school();
+    const a = await student(s);
+    sim.pendingPayment(keyOf(s, a));
+    await run(acts, s.scheduleId, DATE, uuidv7());
+    const still = Object.assign(Object.create(sim) as SpySim, { moveStatus: async () => ({ status: 'pending' as const }) });
+    expect(await pass(NOW, 50, { ...deps, port: still })).toMatchObject({ paid: 0, pending: 1, closed: [] });
+    expect((await row(s, a))?.status).toBe('pending');
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    expect(await events(s)).toHaveLength(0);
+  });
+
+  it('a ledger-rail run\'s pending row is not touched', async () => {
+    const s = await school();
+    const a = await student(s);
+    const wf = workflowId(s.scheduleId, '2026-12-11');
+    await db.query(`insert into org.allowance_run (workflow_id, schedule_id, run_date, status, member_count, total_minor, currency) values ($1, $2, '2026-12-11', 'running', 1, 2500, 'USD')`, [wf, s.scheduleId]);
+    await putMarker(db, { kind: 'allowance_rail', subjectId: s.scheduleId, seq: Math.floor(Date.parse('2026-12-11T00:00:00Z') / 86_400_000), value: 'ledger' });
+    await db.query(`insert into org.allowance_payment (workflow_id, member_party_id, transfer_key, status, attempts) values ($1, $2, $3, 'pending', 1)`, [wf, a.party, transferKey(wf, a.party)]);
+    const calls = sim.calls;
+    const r = await pass();
+    expect(r.notSent + r.paid + r.failed).toBe(0);
+    expect(sim.calls).toBe(calls);
+    const after = await db.query<{ status: string }>('select status from org.allowance_payment where workflow_id = $1', [wf]);
+    expect(after.rows[0]?.status).toBe('pending');
+  });
+
+  it('limit is honoured, oldest updated_at first', async () => {
+    const s = await school();
+    const [a, b, c] = [await student(s), await student(s), await student(s)];
+    const { attempt } = await begin(s);
+    for (const st of [a, b, c]) await rowNoLeg(s, st, attempt);
+    // c is the oldest, then a, then b.
+    const stamp = (st: Student, at: string) => db.query('update org.allowance_payment set updated_at = $3 where workflow_id = $1 and member_party_id = $2', [s.wf, st.party, at]);
+    await stamp(c, '2026-12-01T00:00:00Z');
+    await stamp(a, '2026-12-02T00:00:00Z');
+    await stamp(b, '2026-12-03T00:00:00Z');
+    expect(await pass(NOW, 2)).toMatchObject({ notSent: 2 });
+    expect((await row(s, c))?.status).toBe('failed');
+    expect((await row(s, a))?.status).toBe('failed');
+    expect((await row(s, b))?.status).toBe('pending');
+  });
+
+  it('blocked rows rotate and open one case each: with limit 2 and two older blocked rows, the good row is resumed on the next pass', async () => {
+    const s = await school();
+    const [x, y, good] = [await student(s), await student(s), await student(s)];
+    const { attempt } = await begin(s);
+    await rowNoLeg(s, x, attempt);
+    await rowNoLeg(s, y, attempt);
+    // A transfer the ledger path made under their keys: this worker never drives it.
+    for (const st of [x, y]) await transfers.create({ idempotencyKey: keyOf(s, st), kind: 'allowance', toPartyId: st.party, amount: usd(2_500n) }, NOW);
+    sim.pendingPayment(keyOf(s, good));
+    await pay(s, good, attempt);
+    const stamp = (st: Student, at: string) => db.query('update org.allowance_payment set updated_at = $3 where workflow_id = $1 and member_party_id = $2', [s.wf, st.party, at]);
+    await stamp(x, '2026-12-01T00:00:00Z');
+    await stamp(y, '2026-12-02T00:00:00Z');
+    await stamp(good, '2026-12-03T00:00:00Z');
+    const first = await pass(NOW, 2);
+    expect(first).toMatchObject({ paid: 0, pending: 2 });
+    expect((await row(s, x))?.status).toBe('pending');
+    expect((await row(s, y))?.status).toBe('pending');
+    expect(await pass(NOW, 2)).toMatchObject({ paid: 1 });
+    expect((await row(s, good))?.status).toBe('paid');
+    await pass(NOW, 2);
+    for (const st of [x, y]) {
+      const cases = await db.query<{ severity: string; payload: Record<string, unknown> }>('select severity, payload from ops.case where kind = $1 and dedupe_key = $2', [RESUME_BLOCKED_CASE, resumeBlockedKey(keyOf(s, st))]);
+      expect(cases.rows).toHaveLength(1);
+      expect(cases.rows[0]).toMatchObject({ severity: 'high', payload: { transferKey: keyOf(s, st), reason: 'ledger_transfer' } });
+      expect((await row(s, st))?.status).toBe('pending');
+    }
+  });
+
+  it('the close scan skips runs that cannot close: more than limit still-pending runs never hide a run that crashed before closing', async () => {
+    const still = Object.assign(Object.create(sim) as SpySim, { moveStatus: async () => ({ status: 'pending' as const }) });
+    const stuckDeps = { ...deps, port: still };
+    for (let i = 0; i < 3; i += 1) {
+      const t = await school();
+      const st = await student(t);
+      sim.pendingPayment(keyOf(t, st));
+      await run(acts, t.scheduleId, DATE, uuidv7());
+    }
+    // The last run: its leg settled and its row is paid, but the worker crashed before closing it.
+    const c = await school();
+    const ca = await student(c);
+    sim.pendingPayment(keyOf(c, ca));
+    await run(acts, c.scheduleId, DATE, uuidv7());
+    await creditPerDiem(deps, { key: keyOf(c, ca), enrolmentId: ca.enrolment, amount: usd(2_500n) }, NOW);
+    await acts.recordPayment(c.wf, ca.party, keyOf(c, ca), 'paid', 1);
+    expect((await row(c, ca))?.status).toBe('paid');
+    expect(await runRow(c)).toMatchObject({ status: 'running' });
+    const r = await pass(NOW, 2, stuckDeps);
+    expect(r.closed).toEqual([c.wf]);
+    expect(await runRow(c)).toMatchObject({ status: 'completed' });
+    expect(await events(c)).toMatchObject([{ attempt: 0, paid: '1' }]);
+  });
+});

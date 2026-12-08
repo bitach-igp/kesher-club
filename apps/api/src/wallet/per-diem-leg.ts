@@ -16,11 +16,16 @@
 import { createHash } from 'node:crypto';
 import { DomainError, type Money } from '@zuz/domain';
 import { MemberAccountError, type MemberAccountPort, type MoveRejection } from '@zuz/ports';
-import type { Database } from '../db.ts';
+import type { Database, SqlClient } from '../db.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';
 import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import type { Transfer, TransferService } from '../transfers/service.ts';
 import type { TransferEvent } from '../transfers/state-machine.ts';
+
+/** The leg lock on a transfer key: the one place its prefix is spelled; the claim of a bank call and the resume worker's `not_sent` write both take it. */
+export const lockLeg = async (tx: SqlClient, key: string): Promise<void> => {
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`per-diem-move:${key}`]);
+};
 
 export const PAYMENT_REF = 'perdiem_payment';
 export const REJECTION_MARKER = 'perdiem_rejection';
@@ -114,7 +119,7 @@ export class PerDiemLeg {
       const port = await this.s.port();
       const memo = this.s.memo;
       const answer = await db.transaction(async (tx) => {
-        await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`per-diem-move:${key}`]);
+        await lockLeg(tx, key);
         // Re-read under the claim: a run that waited for the lock finds the first run's work and calls nobody.
         const cur = (await tx.query<{ state: string }>('select state from ops.transfer where id = $1', [t.id])).rows[0];
         if (!cur || cur.state !== 'submitted') return { done: true as const };
