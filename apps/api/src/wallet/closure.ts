@@ -16,21 +16,25 @@ import type { IdentityRepository } from '../auth/repository.ts';
 import type { SocialTokenRevoker } from '../auth/social.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
-import type { Database } from '../db.ts';
+import type { Database, SqlClient } from '../db.ts';
 import { ERASURE_FLAG, type ErasureService } from '../identity/erasure.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
+import { PER_DIEM_NOTE, STORED_NOTE } from '../institutions/allowance/activities.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
 import { reopenableCase } from './load-cases.ts';
 import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
+import { RAIL_CASE, railCaseKey as creditRailCaseKey, STUCK_CASE as CREDIT_STUCK_CASE, stuckCaseKey as creditStuckCaseKey } from './per-diem-credit.ts';
+import { NOTE_PREFIX, legKey, parseMoveNote, STUCK_CASE as MOVE_STUCK_CASE, stuckCaseKey as moveStuckCaseKey } from './per-diem-move.ts';
+import { RESUME_BLOCKED_CASE, resumeBlockedKey } from './per-diem-move-resume.ts';
 
 export const REFUND_JOURNAL_KIND = 'refund';
 export type ClosureState = 'open' | 'refunding' | 'blocked' | 'closed';
 export type BlockedReason = 'HOLDS_OUTSTANDING' | 'OVERDRAWN' | 'NO_REFUND_SOURCE' | 'REFUND_FAILED' | 'PER_DIEM_OPEN';
 /** T-1332 (REQ-WAL-010): why a per-diem account stops the closure. */
-export type PerDiemBlockWhy = 'account_open' | 'unreadable' | 'unknown_account';
+export type PerDiemBlockWhy = 'account_open' | 'unreadable' | 'unknown_account' | 'money_in_flight';
 export const PER_DIEM_CLOSURE_CASE = 'per_diem_closure_blocked';
 export const perDiemClosureCaseKey = (partyId: string): string => `per-diem-closure:${partyId}`;
 
@@ -44,6 +48,71 @@ export interface PerDiemRef {
 export interface PerDiemBlock {
   why: PerDiemBlockWhy;
   enrolmentIds: string[];
+}
+
+/**
+ * T-1333 (REQ-WAL-011): true while per-diem money to or from one of the member's enrolments is not proven ended, read from Zuz's own rows
+ * (`ops.transfer`, `ops.case`) only, so a bank outage cannot hide it. A SQL client in (T-1335 passes its transaction), a boolean out; no
+ * enrolment, no query. Two-party ledger sends are never per-diem legs: a move's first leg has no `to_party_id`, a credit has no `from_party_id`.
+ *  - A MOVE (a first leg whose note `parseMoveNote` reads, naming one of the enrolments as sender or recipient) ends only when its `in` leg or
+ *    its `undo` leg settled, or its `out` leg failed (a recorded bank rejection, or T-1336's refusal: the sender's money never left). Siblings
+ *    match as T-1321 matches them: the same note and the sides of the leg; a foreign row under a sibling key is not a leg. Everything else is
+ *    unresolved (held, cancelled, reversed and a missing sibling included); a resolved case does not end it.
+ *  - A CREDIT (kind `allowance`, to the member, a `PER_DIEM_NOTE` note naming one of the enrolments) ends only when `settled` or `failed`.
+ *  - An open or investigating case on a move (stuck, resume-blocked) or on a credit (stuck, rail conflict) blocks even when the leg reads ended.
+ */
+export async function unresolvedPerDiemMoney(db: Pick<SqlClient, 'query'>, partyId: string, enrolmentIds: readonly string[]): Promise<boolean> {
+  if (enrolmentIds.length === 0) return false;
+  const mine = new Set(enrolmentIds);
+  const out = legKey('', 'out');
+  // The note filters are literals from the owning modules (a literal lets the planner use T-1322's partial index on the move note).
+  // The enrolment ids are read from the note by `parseMoveNote` / `STORED_NOTE` below; the SQL only narrows to rows naming one of them.
+  const lateral = (leg: string, alias: string): string =>
+    `left join lateral (select t.state, t.kind = 'p2p' and t.from_party_id is null and t.to_party_id is not null and t.note = o.note as ok from ops.transfer t where t.idempotency_key = left(o.idempotency_key, -length($2::text)) || ${leg}::text and right(o.idempotency_key, length($2::text)) = $2::text) ${alias} on true`;
+  const columns = `o.id, o.idempotency_key as key, o.kind::text as kind, o.state::text as state, o.note`;
+  const rows = await db.query<TransferRow>(
+    `select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where o.kind = 'p2p' and o.from_party_id is not null and o.to_party_id is null and o.note like '${NOTE_PREFIX}%'
+        and (split_part(o.note, ':', 2) = any($1::text[]) or split_part(o.note, ':', 3) = any($1::text[]))
+     union all
+     select ${columns}, null, false, null, false
+       from ops.transfer o
+      where o.kind = 'allowance' and o.to_party_id = $5 and o.note like '${PER_DIEM_NOTE}%' and split_part(o.note, ':', 2) = any($1::text[])`,
+    [[...mine], out, legKey('', 'in'), legKey('', 'undo'), partyId],
+  );
+  const caseKeys: string[] = [];
+  for (const r of rows.rows) {
+    if (r.kind === 'allowance') {
+      const named = STORED_NOTE.exec(r.note ?? '')?.[1];
+      if (named === undefined || !mine.has(named)) continue;
+      if (r.state !== 'settled' && r.state !== 'failed') return true;
+      caseKeys.push(creditStuckCaseKey(r.key), creditRailCaseKey(r.key));
+      continue;
+    }
+    const m = parseMoveNote(r.note);
+    if (!m || (!mine.has(m.senderEnrolmentId) && !mine.has(m.recipientEnrolmentId))) continue;
+    const ended = r.state === 'failed' || (r.in_ok && r.in_state === 'settled') || (r.undo_ok && r.undo_state === 'settled');
+    if (!ended) return true;
+    const workflowId = r.key.endsWith(out) ? r.key.slice(0, -out.length) : undefined;
+    caseKeys.push(resumeBlockedKey(workflowId, r.id));
+    if (workflowId !== undefined) caseKeys.push(moveStuckCaseKey(workflowId));
+  }
+  if (caseKeys.length === 0) return false;
+  const open = await db.query(`select 1 from ops.case where dedupe_key = any($1::text[]) and kind = any($2::text[]) and status in ('open', 'investigating') limit 1`, [caseKeys, [MOVE_STUCK_CASE, RESUME_BLOCKED_CASE, CREDIT_STUCK_CASE, RAIL_CASE]]);
+  return open.rows.length > 0;
+}
+
+interface TransferRow {
+  id: string;
+  key: string;
+  kind: string;
+  state: string;
+  note: string | null;
+  in_state: string | null;
+  in_ok: boolean;
+  undo_state: string | null;
+  undo_ok: boolean;
 }
 
 export interface ClosureView {
@@ -224,7 +293,8 @@ export class ClosureService {
   /** T-1332: the gate, then (only when it blocks) the case write and the blocked view. An outage throws PROVIDER_UNAVAILABLE and writes no case. */
   private async perDiemBlocked(partyId: string, now: Date): Promise<ClosureView | undefined> {
     const { enrolmentIds, refs } = await this.perDiemRefs(partyId);
-    const block = await this.perDiemGate(refs);
+    // T-1333: Zuz's own rows first, before any port call, so an outage cannot hide money in flight.
+    const block: PerDiemBlock | undefined = (await unresolvedPerDiemMoney(this.d.db, partyId, enrolmentIds)) ? { why: 'money_in_flight', enrolmentIds } : await this.perDiemGate(refs);
     if (!block) return undefined;
     await reopenableCase(this.d.db, { kind: PER_DIEM_CLOSURE_CASE, dedupeKey: perDiemClosureCaseKey(partyId), severity: 'medium', payload: { partyId, enrolmentIds: block.enrolmentIds.length > 0 ? block.enrolmentIds : enrolmentIds, why: block.why }, now });
     return this.blocked(partyId, 'PER_DIEM_OPEN', now);
