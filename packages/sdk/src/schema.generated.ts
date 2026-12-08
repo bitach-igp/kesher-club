@@ -6367,12 +6367,16 @@ export interface components {
          *     `allowance.run.completed` is sent when an allowance run for one schedule and date ends (REQ-INS-029). Its payload:
          *     - `institutionId` (uuid): the institution the schedule belongs to. Omitted if the run's institution cannot be read.
          *     - `workflowId`: `allowance:{scheduleId}:{runDate}`.
-         *     - `status`: `completed` or `failed`. A run with a payment still pending at the bank sends nothing until it ends.
+         *     - `status`: `completed` or `failed`. While a payment is pending at the bank, no event is sent. The event is sent once the run closes: when a later attempt ends with no pending payment, or when pending per-diem payments are resumed and finished (T-1289). If neither happens, no event is sent.
          *     - `paid` and `failures`: counts, as strings (for example `"12"`).
-         *     - `total`: a Money, the sum of the payments that were paid.
+         *     - `total`: a Money, the sum of the payments paid at the moment the run closes. A leg that lands after that sends no new event; it opens an ops case instead.
          *     - `attempt` (integer, from 0): the run's start count for that schedule and date. Present on the per-diem rail only; the ledger rail does not send it.
          *
-         *     On the per-diem rail a rerun of a date can send a later event with a higher `attempt` for the same `workflowId`. The later event supersedes the earlier one; the same attempt never sends twice. On the ledger rail one event is sent per `workflowId`.
+         *     On the per-diem rail a rerun of a date can send a later event with a higher `attempt` for the same `workflowId`. The event with the higher `attempt` wins, not the later arrival, because deliveries can be retried out of order. The same attempt never sends twice.
+         *
+         *     On the ledger rail an event is normally sent once per `workflowId`. Once an event has been sent for a `workflowId`, a later rerun sends nothing, even if the first event said `failed` and the rerun completes. Overlapping runs can each send one, with different `webhook-id`s.
+         *
+         *     Consumers therefore de-duplicate on `workflowId` (ledger rail) or on `workflowId` plus `attempt` (per-diem rail), as well as on `webhook-id`.
          * @enum {string}
          */
         readonly WebhookEventType: "member.onboarded" | "membership.status_changed" | "allowance.run.completed" | "collection.paid" | "payout.status_changed" | "roster.import.completed";
