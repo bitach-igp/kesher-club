@@ -68,6 +68,7 @@ Stays on `ubuntu-latest` (a fresh VM per run, never shared with pull-request cod
 | `deploy-web.yml:deploy` | assumes the prod CI role and publishes the prod web site |
 | `release.yml:resolve` | decides which commit becomes a release image; a tampered host could hand the build a commit not on `main` |
 | `release.yml:image` | builds and pushes the images prod runs; a shared Docker daemon and layer cache could poison them |
+| `release.yml:record` | mints an AWS OIDC token (the release role) and writes the release record of digests deploys trust (T-0087) |
 | `release.yml:summary` | part of the release chain; kept with it so `release.yml` is one trust domain |
 | `mobile-build.yml:build` | reads the `mobile-prod` environment's `EXPO_TOKEN` and submits store builds |
 

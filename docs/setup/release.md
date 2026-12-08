@@ -17,8 +17,11 @@ That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{
 - **Credentials.** The workflow gets them from GitHub OIDC, so no access key exists anywhere. It runs as the release role,
   `zuz-github-release` (`AWS_RELEASE_ROLE_ARN`, T-0086), the only role that may push to the release repositories `zuz/*`; a
   pull-request job cannot get it ("Release images: only the release role pushes" below).
-- **Reruns.** The repositories are `IMMUTABLE`, so a second run for the same commit skips the push for
-  each image already there.
+- **Reruns (T-0087).** The repositories are `IMMUTABLE`, so a tag can be pushed once. When the tag is already there, the run reads the
+  `org.opencontainers.image.revision` label of the image it points to (by digest): this run's commit means a rerun of the same commit,
+  and the push is skipped; another commit, or no label, fails the run with an error naming the repository, the tag, the label found and
+  the commit expected, and nothing is built. A rerun also fails if the release record (below) already names another digest for that
+  image. See "The release record" below.
 - **Scan gate, SBOM and base images (T-0049).** After each push (and on a rerun that skipped the push) the job
   generates a CycloneDX SBOM with Syft, uploads it as the run artifact `sbom-<app>` and attaches it to the ECR image as an OCI
   referrer (`application/vnd.cyclonedx+json`, `oras attach`). It then waits up to 20 minutes for the Amazon Inspector enhanced scan
@@ -207,10 +210,10 @@ and what the roll-out and the follow-up cards below deal with:
    request job could push a malicious image under the tag `sha-<12 hex>` of a main commit not yet released; `release.yml` would then
    skip it as "already in ECR". **T-0086 closes that path** once `envs/shared` is applied: only `zuz-github-release` (`release.yml`
    on `main`) may push to `zuz/*`, by its own policy and by each release repository's `Deny` of every other principal (T-0075); the
-   non-prod role pushes previews to `zuz-preview/*` only, and reads `zuz/*`. What stays open: whoever can push to `main` can still
-   change `release.yml` (no branch protection on this plan), a release rerun still skips an existing tag without checking which commit
-   built it (T-0087 stamps each image with its commit and refuses a tag of another commit, and records the digests), and deploys still
-   go by tag rather than by digest (T-0088).
+   non-prod role pushes previews to `zuz-preview/*` only, and reads `zuz/*`. T-0087 refuses an existing tag whose image carries another
+   commit's revision label and records each release's digests once, in a parameter only the release role can write ("The release
+   record" below). What stays open: whoever can push to `main` can still change `release.yml` (no branch protection on this plan), and
+   deploys still go by tag rather than by digest (T-0088).
 3. **The soak gate can be forged.** `/zuz/staging/deployed-image-tag` and `deploy-in-progress` are written by staging's `zuz-deploy`,
    which any pull request job can assume, so the staging-soak check is not evidence. Required reviewers are the only remaining gate for
    prod. Follow-up: T-0076.
@@ -549,6 +552,56 @@ module.ecr fails the plan), and their policies admit only `zuz-github-release` a
 forward by a reviewed pull request (the role, its policy, or `release_pusher_role_arns` in `envs/shared`); previews and deploys do not
 depend on it.
 
+## The release record (T-0087)
+
+Every successful release writes the digests its tag points to, once, to an SSM parameter in club-shared. Deploys read digests from it
+(T-0088), never from a tag, so the image a tag named when it was released is the image that is deployed.
+
+- **Name and format.** `/zuz/release/images/<tag>` (for example `/zuz/release/images/sha-0123456789ab`), a `String` parameter (no
+  secret in it), Standard tier, in club-shared's region (`AWS_REGION`). Its value is one line of JSON with sorted keys (`jq -S -c`):
+  `{"commit":"<40 hex>","images":{"admin":"sha256:<64 hex>","api":"…","console":"…","migrate":"…","worker":"…"},"tag":"sha-<12 hex>"}`.
+- **When it is written.** By `release.yml`'s `record` job, after all five image jobs passed (pushed or skipped, scanned, no blocking
+  finding). Each image job uploads its digest as the run artifact `digest-<app>`; the job checks that all five are there and each is
+  `sha256:<64 hex>` before it assumes any role, then creates the parameter (`put-parameter` without `--overwrite`). A rerun that finds
+  the same value writes nothing; a different value fails the run. The record is never overwritten or deleted by any workflow, and
+  release images are kept forever (T-0075), so every record stays deployable.
+- **The rerun rule.** On a tag already in ECR, the image job compares the image's revision label with the commit (above), and fails
+  if the record already names another digest for that image.
+- **Who may read and write it** (`infra/terraform/modules/oidc`):
+
+  | Role | On `/zuz/release/images/*` |
+  | --- | --- |
+  | `zuz-github-release` (`release.yml` on `main`) | `ssm:GetParameter`, `ssm:PutParameter`; an explicit `Deny` of `PutParameter` with `ssm:Overwrite` = `true`, so it creates a record and can never change one |
+  | `zuz-github-ci` (`deploy.yml`'s `verify`) | `ssm:GetParameter` only |
+  | `zuz-github-ci-prod` (prod deploy, T-0078) | `ssm:GetParameter` only |
+  | `zuz-github-plan`, `zuz-github-staging-deploy` | nothing |
+
+  No CI role has a delete, label, tag or policy action on it, nor `ssm:*`. The parameters are Standard tier, which carries no
+  resource policy, and club-shared is the organization's management account, where no SCP applies. So the remaining writers are
+  club-shared's account administrators (and the break-glass role): out of scope here, as for the repositories' policies.
+- **What it proves, and what it does not.** The revision label is set by whoever pushes, so it is not proof on its own. What keeps a
+  pull request out is T-0086: only the release role may push to `zuz/*`. The label check catches an image under this tag from another
+  commit (two commits sharing a 12-hex prefix, or a push by an administrator), and the record pins the digests the first successful
+  run saw. Signing the images (cosign or Notation), so the label becomes proof, is a later card if the owner wants it.
+- **Reading one.** `aws ssm get-parameter --name /zuz/release/images/<tag> --query Parameter.Value --output text | jq .`
+
+### Roll-out (owner, AWS admin; the pull request applies nothing)
+
+1. Merge the pull request. The workflow change and the grants ship together. While the AWS variables are unset, every release still
+   stops at `resolve`'s variables check, as today.
+2. Apply `envs/shared` (club-shared administrator session, not a `zuz-*` role), as in "One-time setup", step 3: the plan adds the
+   `ReleaseRecordWrite` and `ReleaseRecordNeverOverwritten` statements to `zuz-github-release`'s policy and `ReleaseRecordRead` to
+   `zuz-github-ci`'s and `zuz-github-ci-prod`'s. Nothing else changes.
+3. **If `envs/shared` was already applied from an earlier commit and `AWS_RELEASE_ROLE_ARN` is set**, apply it again before the next
+   release: until then the release role has no SSM grant, the `record` job fails with `AccessDenied` (the images are pushed and
+   gated; only the record is missing) and a rerun of an existing tag fails reading the record. After the apply, use "Re-run failed
+   jobs" on that run: the image jobs that passed are kept, and `record` writes the parameter.
+4. Check: after the next release, `aws ssm get-parameter --name /zuz/release/images/<tag>` prints the five digests the run's summary
+   shows; a second `gh workflow run release.yml --ref main -f ref=<same sha>` reports each image "a rerun of the same commit" and
+   "already records these digests". `aws iam simulate-principal-policy --policy-source-arn "$(terraform output -raw release_role_arn)"
+   --action-names ssm:PutParameter --resource-arns "arn:aws:ssm:<region>:<shared id>:parameter/zuz/release/images/sha-000000000000"
+   --context-entries ContextKeyName=ssm:Overwrite,ContextKeyValues=true,ContextKeyType=string` must print `explicitDeny`.
+
 ## Release a commit
 
 Merging to `main` releases the merged commit on its own (T-0095); start it by hand only to rebuild an older commit or retry a failed run.
@@ -561,7 +614,8 @@ gh workflow run release.yml --repo bitach-igp/zuzime --ref main -f ref=<commit s
 
 In the Actions tab, this is release → Run workflow, with "Use workflow from" set to `main`. The run's
 summary prints the tag (and an older `terraform apply -var image_tag=…` line: deploy with `deploy.yml` and that `image_tag` instead, `docs/setup/deploy.md`).
-The `tag to deploy` job also exposes it as its job output `tag`.
+The `tag to deploy` job also exposes it as its job output `tag`, and the five digests recorded for it (T-0087) as its job output
+`digests` (the record's JSON, below), and prints them in the summary.
 
 The run needs GitHub Actions minutes. While the account's minutes are used up, every job fails at once,
 with no runner and no log.

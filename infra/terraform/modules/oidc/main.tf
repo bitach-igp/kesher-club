@@ -11,8 +11,10 @@
 #                          and staging's state, transitionally.
 #   zuz-github-release  (var.release_role_name)  subject: release.yml on main, exactly one StringEquals value (T-0086). The only role
 #                          that may push to the release repositories (var.release_repository_arns, zuz/*); it reads them for the scan
-#                          gate and the SBOM, logs in to ECR, reads Inspector findings and the registry's scan type, and nothing else:
-#                          no role to assume, no state, no DNS, no KMS. A pull-request job cannot get it, so a pull request can no longer
+#                          gate and the SBOM, logs in to ECR, reads Inspector findings and the registry's scan type, and creates (never
+#                          overwrites) the release record /zuz/release/images/<tag> (T-0087), and nothing else: no role to assume, no
+#                          state, no DNS, no KMS. The only role that may write the record; zuz-github-ci and zuz-github-ci-prod only
+#                          read it, and the plan and staging-deploy roles have nothing on it. A pull-request job cannot get it, so a pull request can no longer
 #                          push an image under a release tag (sha-<12 hex>) before release-on-merge reaches that commit. The release
 #                          repositories' own policy (modules/ecr-repositories) denies every other principal the push as well.
 #   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): an Allow to the account root, overridden by a Deny of all.
@@ -321,6 +323,13 @@ data "aws_iam_policy_document" "ci" {
     resources = var.release_repository_arns
   }
 
+  # T-0087: reads the release record (the digests of a release tag) for deploy.yml; never writes it.
+  statement {
+    sid       = "ReleaseRecordRead"
+    actions   = ["ssm:GetParameter"]
+    resources = [var.release_record_parameter_arn]
+  }
+
   # GetAuthorizationToken is account-scoped and only accepts "*" as a resource.
   #tfsec:ignore:aws-iam-no-policy-wildcards
   statement {
@@ -413,6 +422,13 @@ resource "aws_iam_role_policy" "ci" {
 # ---- the prod role ---------------------------------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "ci_prod" {
+  # T-0087: reads the release record (the digests of a release tag) for the prod deploy; never writes it.
+  statement {
+    sid       = "ReleaseRecordRead"
+    actions   = ["ssm:GetParameter"]
+    resources = [var.release_record_parameter_arn]
+  }
+
   statement {
     sid       = "AssumeDeployRoles"
     actions   = ["sts:AssumeRole", "sts:TagSession"]
@@ -841,6 +857,28 @@ data "aws_iam_policy_document" "release" {
     sid       = "EcrRegistryScanningRead"
     actions   = ["ecr:GetRegistryScanningConfiguration"]
     resources = ["*"]
+  }
+
+  # The release record (T-0087): release.yml's record job creates /zuz/release/images/<tag> once and reads it back; the image job reads
+  # it on a rerun. The only write grant on the record in this module. No delete, label, tag or policy action.
+  statement {
+    sid       = "ReleaseRecordWrite"
+    actions   = ["ssm:GetParameter", "ssm:PutParameter"]
+    resources = [var.release_record_parameter_arn]
+  }
+
+  # Create, never overwrite: PutParameter with Overwrite=true is refused (ssm:Overwrite, which AWS documents for exactly this), so the
+  # release role cannot change a record once written, even from a changed release.yml on main.
+  statement {
+    sid       = "ReleaseRecordNeverOverwritten"
+    effect    = "Deny"
+    actions   = ["ssm:PutParameter"]
+    resources = [var.release_record_parameter_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "ssm:Overwrite"
+      values   = ["true"]
+    }
   }
 }
 
