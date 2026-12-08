@@ -64,7 +64,8 @@ jobs:
   verify:
     name: verify the images
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The replica wait alone may take ten minutes (40 x 15 s), on top of the record and digest checks.
+    timeout-minutes: 25
     outputs:
       digests: ${{ steps.record.outputs.digests }}
     env:
@@ -173,6 +174,11 @@ jobs:
           DIGESTS: ${{ steps.record.outputs.digests }}
         run: |
           set -euo pipefail
+          # Fail closed: no digests means nothing was verified, and an empty list would pass the wait vacuously.
+          if [ -z "$DIGESTS" ] || ! jq -e 'type == "object" and length > 0' <<<"$DIGESTS" >/dev/null 2>&1; then
+            echo "::error::The record step handed over no release digests, so there is nothing to look for in the replica."
+            exit 1
+          fi
           attempts="${REPLICA_WAIT_ATTEMPTS:-40}"
           interval="${REPLICA_WAIT_INTERVAL:-15}"
           pending="$(jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$DIGESTS")"
@@ -228,6 +234,8 @@ jobs:
       # T-0090: the profile every record write uses (the in-progress mark, the tag, the time, the mark's delete). Staging's record is
       # writable only by zuz-deploy-record (T-0089: zuz-deploy-guard and the SCP statement ProtectStagingDeployRecord deny everyone else).
       RECORD_PROFILE: record
+    # T-1309: after configure-aws-credentials below, AWS_REGION in this job is the WORKLOAD region (the action exports its aws-region). It
+    # is not club-shared's here: nothing in this job may read AWS_REGION as the shared region (the checks read it before the first action).
     defaults:
       run:
         shell: bash

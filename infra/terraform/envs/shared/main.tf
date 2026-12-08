@@ -681,6 +681,8 @@ module "oidc" {
   release_role_name       = local.release_role_name
   release_repository_arns = values(module.ecr.release_repository_arns)
   preview_repository_arns = values(module.ecr.preview_repository_arns)
+  # T-1309: the replica of the release repositories, which deploy.yml's verify job describes (nothing else) before staging rolls.
+  release_replica_repository_arns = values(module.ecr_replica.release_repository_arns)
 
   # T-0087: only the release role writes the release record (create, never overwrite); the non-prod and prod roles read it.
   release_record_parameter_arn = local.release_record_parameter_arn

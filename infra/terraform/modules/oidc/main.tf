@@ -337,6 +337,18 @@ data "aws_iam_policy_document" "ci" {
     resources = var.release_repository_arns
   }
 
+  # T-1309: deploy.yml's verify job waits until every digest of the release record is in the replica of the release repositories
+  # (T-1319), in another region, so those repositories are other ARNs. Describe only (the wait looks digests up and does nothing else);
+  # never a push, and never on the pull-request previews. Absent while no replica is configured.
+  dynamic "statement" {
+    for_each = length(var.release_replica_repository_arns) > 0 ? [1] : []
+    content {
+      sid       = "EcrReleaseReplicaDescribe"
+      actions   = ["ecr:DescribeImages"]
+      resources = var.release_replica_repository_arns
+    }
+  }
+
   # T-0087: reads the release record (the digests of a release tag) for deploy.yml; never writes it.
   statement {
     sid       = "ReleaseRecordRead"

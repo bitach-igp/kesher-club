@@ -1455,6 +1455,15 @@ maybe('T-1309: a digest still missing at the bound fails the job, naming it; the
   assert.equal(waitReplica({ notYet: 5, attempts: '5' }).status, 1);
 });
 
+maybe('T-1309: the replica wait fails closed on no digests, and verify has time for the wait', () => {
+  for (const digests of ['', '{}', 'null']) {
+    const r = withSandbox(waitStub(0), (sb) => spawnSync('bash', ['-e', '-c', waitStep().props['run']], { env: sb.env({ TAG, DIGESTS: digests, REGISTRY_ID: '111111111111', AWS_WORKLOAD_REGION: 'eu-west-1', REPLICA_WAIT_INTERVAL: '0' }), encoding: 'utf8' }));
+    assert.equal(r.status, 1, JSON.stringify(digests));
+  }
+  assert.match(verify.lines.join('\n'), /^ {4}timeout-minutes: 25$/m);
+  assert.match(deploy.lines.join('\n'), /AWS_REGION in this job is the WORKLOAD region/);
+});
+
 maybe('T-1309: an error other than "not found" (access denied, no replica repository) fails at once instead of waiting', () => {
   const r = waitReplica({ other: true });
   assert.equal(r.status, 1);
