@@ -780,6 +780,9 @@ resource "aws_backup_global_settings" "this" {
   global_settings = {
     isCrossAccountBackupEnabled = "true"
   }
+
+  # Cross-account backup needs the organization and its trusted access for backup.amazonaws.com first (nothing else orders them).
+  depends_on = [aws_organizations_organization.this]
 }
 
 # T-1317: zuz-locked, its lock, policy and key are in var.locked_vault_region (aws.vault); prod's copy from eu-west-1 is one cross-Region,
