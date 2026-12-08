@@ -448,7 +448,7 @@ export function createApp(o: AppOptions): App {
     ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),
     ...perDiemReportHandlers(s.flags, perDiemReport),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
-    ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
+    ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients, o.sendWizardOrganizations),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
     ...phoneOptOutHandlers(s.phoneOptOuts, s.flags),
     ...requestLinkHandlers(s.requestLinks, s.flags, o.requestLinkWebOrigin),
