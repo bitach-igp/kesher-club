@@ -3,6 +3,19 @@ variable "region" {
   default = "us-east-1"
 }
 
+# T-1307: CloudFront's certificate and WAF web ACL live here. An AWS requirement, not a choice: CloudFront reads ACM certificates and
+# CLOUDFRONT-scope web ACLs only in us-east-1, so this does not follow var.region.
+variable "edge_region" {
+  description = "Region of the aws.edge provider (CloudFront's ACM certificate and WAF web ACL). Must be us-east-1."
+  type        = string
+  default     = "us-east-1"
+
+  validation {
+    condition     = var.edge_region == "us-east-1"
+    error_message = "CloudFront takes certificates and CLOUDFRONT-scope WAF only in us-east-1."
+  }
+}
+
 variable "dr_region" {
   description = "Region that receives the daily snapshot copy."
   type        = string

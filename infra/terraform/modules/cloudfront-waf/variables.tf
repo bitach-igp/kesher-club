@@ -13,7 +13,7 @@ variable "domain_names" {
 }
 
 variable "certificate_arn" {
-  description = "ACM certificate in us-east-1."
+  description = "ACM certificate in us-east-1 (CloudFront takes no other region); the root makes it with its aws.edge provider."
   type        = string
 }
 

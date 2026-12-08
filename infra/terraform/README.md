@@ -22,6 +22,7 @@ modules/
   ecs-service/        Fargate service + task def + roles + CMK log group + SG + CPU autoscaling + ALB rule
   alb/                HTTPS-only ALB (TLS 1.3 policy), access logs, regional WAF, webhook listener with IP allow-list
   cloudfront-waf/     Private KMS S3 origin + OAC + CloudFront (TLS 1.2_2021, logging) + CLOUDFRONT WAF + security headers
+                      (WAF and CloudFront on the `aws.edge` provider, us-east-1; the bucket on the stack's region, T-1307)
   kms/                CMK with rotation, alias and service/cross-account policy
   secrets/            Secrets Manager containers (values set out of band) + read policy document
   oidc/               GitHub OIDC provider and the CI role
@@ -32,6 +33,11 @@ tests/                terraform test (plan mode, mocked provider): network, rds,
 Sizing in `envs/prod` follows the spec: api 2 × 1 vCPU/2 GB (2–8, CPU 60 %), jit same image
 (2–6), worker 2 × 0.5 vCPU/1 GB (2–6), RDS db.r7g.large Multi-AZ gp3 200 GB PITR 35 d + read
 replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one NAT, no replica.
+
+Certificates: one ACM certificate per environment in the stack's region (ALBs, Client VPN) and one with the
+same names in us-east-1 for CloudFront (`aws_acm_certificate.edge` on the `aws.edge` provider; `edge_region`
+admits us-east-1 only, an AWS requirement for CloudFront certificates and CLOUDFRONT-scope WAF). Both validate
+through the same DNS records (T-1307).
 
 ## Bootstrap order
 

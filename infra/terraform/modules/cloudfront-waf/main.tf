@@ -1,8 +1,17 @@
 # Static web app (Next.js export) on a private, KMS-encrypted S3 bucket served through
 # CloudFront with Origin Access Control, a CLOUDFRONT-scope WAF web ACL, security headers,
-# TLS 1.2_2021 and standard logging. Must be instantiated in us-east-1 (CloudFront WAF scope).
+# TLS 1.2_2021 and standard logging.
+#
+# Two providers (T-1307). The origin bucket, its encryption and its access logging use the default (workload) provider, because S3
+# needs its SSE-KMS key and its access-log target bucket in the bucket's own region. The WAF web ACL and the CloudFront resources use
+# `aws.edge`, which must be in us-east-1: AWS creates a CLOUDFRONT-scope web ACL only there, and CloudFront takes an ACM certificate
+# only from there. The preconditions below refuse any other region instead of letting the apply fail half way.
 
 data "aws_caller_identity" "current" {}
+
+data "aws_region" "edge" {
+  provider = aws.edge
+}
 
 # ---- origin bucket -----------------------------------------------------------------------------
 
@@ -102,9 +111,18 @@ resource "aws_s3_bucket_policy" "site" {
 # ---- WAF ---------------------------------------------------------------------------------------
 
 resource "aws_wafv2_web_acl" "this" {
+  provider = aws.edge
+
   name  = var.name
   scope = "CLOUDFRONT"
   tags  = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = data.aws_region.edge.name == "us-east-1"
+      error_message = "The aws.edge provider must be in us-east-1: CloudFront takes certificates and CLOUDFRONT-scope WAF only in us-east-1."
+    }
+  }
 
   default_action {
     allow {}
@@ -161,6 +179,8 @@ resource "aws_wafv2_web_acl" "this" {
 # ---- CloudFront --------------------------------------------------------------------------------
 
 resource "aws_cloudfront_origin_access_control" "this" {
+  provider = aws.edge
+
   name                              = var.name
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
@@ -168,6 +188,8 @@ resource "aws_cloudfront_origin_access_control" "this" {
 }
 
 resource "aws_cloudfront_response_headers_policy" "this" {
+  provider = aws.edge
+
   name = "${var.name}-security-headers"
 
   security_headers_config {
@@ -196,6 +218,8 @@ resource "aws_cloudfront_response_headers_policy" "this" {
 }
 
 resource "aws_cloudfront_distribution" "this" {
+  provider = aws.edge
+
   enabled             = true
   comment             = var.name
   aliases             = var.domain_names
@@ -253,5 +277,13 @@ resource "aws_cloudfront_distribution" "this" {
     bucket          = var.cloudfront_log_bucket_domain_name
     prefix          = "cloudfront/${var.name}/"
     include_cookies = false
+  }
+
+  lifecycle {
+    # Unknown until the certificate exists, so on a first apply this is checked just before the distribution is created.
+    precondition {
+      condition     = split(":", var.certificate_arn)[3] == "us-east-1"
+      error_message = "CloudFront takes certificates and CLOUDFRONT-scope WAF only in us-east-1: certificate_arn must be an ACM certificate in us-east-1."
+    }
   }
 }

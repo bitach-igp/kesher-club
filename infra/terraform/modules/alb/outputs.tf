@@ -40,3 +40,8 @@ output "waf_rule_names" {
   description = "The web ACL's rule names, sorted (T-1133: the env tests check which ALBs carry the SSO rate rules)."
   value       = sort([for r in aws_wafv2_web_acl.this.rule : r.name])
 }
+
+# T-1307: the certificates the HTTPS listeners serve, so a root test can check they are the regional certificate.
+output "listener_certificate_arns" {
+  value = concat([aws_lb_listener.https.certificate_arn], aws_lb_listener.webhooks[*].certificate_arn)
+}

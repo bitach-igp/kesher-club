@@ -43,8 +43,11 @@ a redirect. The entitlements and the Android filter name the apex `zuzime.com`, 
 | prod | `zuzime.com` | `https://zuzime.com/.well-known/...` (and `app.zuzime.com`, unchanged) |
 | staging | `staging.zuzime.com` | `https://staging.zuzime.com/.well-known/...` (the host the `review` build uses; `app.staging.zuzime.com`, unchanged) |
 
-- **Certificate.** No new certificate: the one ACM certificate per environment (us-east-1, DNS-validated) already has `domain_name = var.domain`
-  (the apex) with the SAN `*.<domain>`, so it covers both the apex and `app.`. A wildcard alone would not cover the apex; the certificate's own name does.
+- **Certificates (T-1307).** Each environment has two ACM certificates with the same names, `domain_name = var.domain` (the apex) and the SAN
+  `*.<domain>`: one in the stack's region (`var.region`) for the ALBs and the Client VPN, and one in us-east-1 (`var.edge_region`, the `aws.edge`
+  provider) for CloudFront, which takes certificates (and CLOUDFRONT-scope WAF) only there. Both cover the apex and `app.`; a wildcard alone would
+  not cover the apex, the certificate's own name does. ACM's DNS validation CNAME is per domain and account and works in any region, so both
+  certificates validate through the one set of records (`aws_route53_record.acm_validation`).
 - **Records.** `aws_route53_record.web_apex`: an `A` and an `AAAA` alias to the distribution, in the zone in `club-shared`. The apex keeps its
   SPF, CAA and any other records; an alias A/AAAA beside them is fine, but the apex must not hold a CNAME.
 - **No redirect.** There is no apex-to-`app.` redirect and no CloudFront function on `/.well-known/*`. The only redirect is CloudFront's
