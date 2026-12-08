@@ -673,6 +673,10 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       store.patch({ busy: true, error: undefined, notice: undefined });
       try {
         const t = await deps.pay.send({ toPartyId: s.recipient.trim(), amount: toWire(amount), ...(s.note ? { note: s.note } : {}), ...(wizard ? { recipientContext: { recipientName: w.name.trim(), category: c.category!, israelConnection: text, qualificationBasis: w.basis!, organizationId: w.organizationId! } } : withContext ? { recipientContext: { category: c.category!, ...(text ? { israelConnection: text } : {}) } } : {}) }, key);
+        // T-1283: a 201 can answer a failed transfer (a retry under the kept key after a timeout): never "sent". The key is spent either way.
+        if (t.state === 'failed') {
+          return store.patch({ busy: false, result: undefined, needsStepUp: false, confirmKey: undefined, error: { key: t.failureCode === 'RESTART_REQUIRED' ? 'pay.send.restart' : 'pay.send.failed' } });
+        }
         const received = convertedTo(t);
         const notice: Problem = received ? { key: 'pay.confirm.sentConverted', vars: { amount: formatMoney(t.amount, locale), received: formatMoney(received, locale) } } : { key: 'pay.confirm.sent' };
         handoff.clear();

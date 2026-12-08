@@ -382,6 +382,36 @@ describe('replay (REQ-PAY-005)', () => {
     expect(other.body).not.toHaveProperty('reason');
   });
 
+  // T-1283: R1 moves the transfer past `created` after R2 read it and before R2 takes the row lock; R2's fail must be refused under the lock.
+  for (const stage of ['submitted', 'pending_hold', 'submitted with its settle journal posted'] as const) {
+    it(`T-1283: R1 already at ${stage} when the wizard-on retry takes the lock: replayed as made, never failed, no reason`, async () => {
+      const key = await leftCreated({ category: 'rabbi' });
+      const t = (await app.services.transfers.byKey(key))!;
+      const real = app.services.transfers.apply.bind(app.services.transfers);
+      const spy = vi.spyOn(app.services.transfers, 'apply').mockImplementationOnce(async (id, event, at, extra) => {
+        await real(id, 'submit', at);
+        if (stage === 'pending_hold') await real(id, 'hold', at, { holdReleasesAt: new Date(at.getTime() + 7_200_000) });
+        if (stage.startsWith('submitted with')) await app.services.p2p.post((await app.services.transfers.get(id))!, key, at);
+        return real(id, event, at, extra);
+      });
+      let r: Awaited<ReturnType<typeof send>>;
+      try {
+        r = await send(a, { toPartyId: b.partyId, amount: ils('2500') }, key);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(r.body).not.toHaveProperty('reason');
+      const state = await stateOf(key);
+      expect(state).not.toBe('failed');
+      expect((r.body as { state?: string }).state).not.toBe('failed');
+      const journals = await journalsOf(key);
+      if (stage === 'submitted with its settle journal posted') expect(journals).toBe(1);
+      if (state === 'settled') expect(journals).toBe(1);
+      if (state === 'pending_hold') expect(journals).toBe(0);
+      void t;
+    });
+  }
+
   it('the worker sweep never picks up a created transfer (stale reads submitted and pending only)', async () => {
     const key = await leftCreated({ category: 'rabbi', israelConnection: 'x' });
     const id = (await app.services.transfers.byKey(key))!.id;

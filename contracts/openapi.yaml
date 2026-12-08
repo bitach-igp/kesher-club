@@ -6276,6 +6276,7 @@ components:
         holdReleasesAt: { type: string, format: date-time }
         received: { $ref: "#/components/schemas/Money", description: "The recipient's leg when their receiving currency differs from the sent one: converted at the club rate at send time, less their plan markup (REQ-PAY-006). Absent for a same-currency send." }
         rateVersion: { type: integer, description: The club rate version the send was priced from; present with `received` }
+        failureCode: { type: string, description: "Why a send failed (T-1283); present only with state `failed`. RESTART_REQUIRED: the send could not finish under its key; start a new one." }
         recipientContext: { $ref: "#/components/schemas/RecipientContext", description: "What the sender stated about the recipient (T-1105), the FIRST one stored under the key. Only POST /transfers answers it, and only to the sender; the cancel answer and every other view of a transfer omit it." }
     PaymentRequestCreate:
       type: object

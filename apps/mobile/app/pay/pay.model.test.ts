@@ -38,6 +38,8 @@ function fakePay(
     /** T-1186: what GET /p2p/organizations answers (default: one), or the failure it throws. */
     orgs?: readonly { id: string; name: string }[];
     orgsFail?: unknown;
+    /** T-1283: answer a failed transfer (a 201 with state failed), with this failure code. */
+    failed?: { failureCode?: string };
   } = {},
 ) {
   const orgCalls: number[] = [];
@@ -85,8 +87,9 @@ function fakePay(
       sends.push({ key, toPartyId: input.toPartyId, amount: input.amount.minor, ...(input.note ? { note: input.note } : {}) });
       const t: Transfer = {
         id: `t-${sends.length}`,
-        state: opts.hold ? 'pending_hold' : 'settled',
+        state: opts.failed ? 'failed' : opts.hold ? 'pending_hold' : 'settled',
         amount: input.amount,
+        ...(opts.failed?.failureCode ? { failureCode: opts.failed.failureCode } : {}),
         ...(opts.hold ? { holdReleasesAt: new Date(NOW.getTime() + 2 * 3_600_000).toISOString() } : {}),
         ...(opts.received ? { received: opts.received, rateVersion: 1 } : {}),
       };
@@ -1184,6 +1187,19 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
     s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }));
     await s.m.send();
     expect(s.m.store.get()).toMatchObject({ confirmKey: undefined, error: { key: 'pay.send.restart' } });
+  });
+
+  it('T-1283: a 201 with state failed is never "sent": RESTART_REQUIRED shows pay.send.restart, any other failure pay.send.failed, the key is dropped and the answers kept', async () => {
+    for (const [failureCode, key] of [['RESTART_REQUIRED', 'pay.send.restart'], [undefined, 'pay.send.failed']] as const) {
+      const a = flow();
+      await answer(a);
+      const s = await sheet(a, { failed: { ...(failureCode ? { failureCode } : {}) } });
+      const real = s.m;
+      await real.send();
+      expect(real.store.get()).toMatchObject({ busy: false, confirmKey: undefined, result: undefined, error: { key } });
+      expect(real.store.get().notice).toBeUndefined();
+      expect(real.store.get().who).toMatchObject({ name: '  Avi Cohen  ', collected: true });
+    }
   });
 
   it('pay.send.restart is mirrored in English and Hebrew and never claims nothing was sent', () => {
