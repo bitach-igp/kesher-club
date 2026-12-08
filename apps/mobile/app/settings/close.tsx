@@ -5,9 +5,9 @@ import { useEffect, useMemo } from 'react';
 import { fromWire, uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { Banner, Button, Card, Screen, Skeleton, Txt } from '../../src/components/index.ts';
-import { t, useLocale, type CopyKey } from '../../src/i18n.ts';
+import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
-import { amountsText, createCloseModel, fmt, phaseOf, refundPlan, type CloseModel } from './close.model.ts';
+import { amountsText, blockedCopy, createCloseModel, fmt, phaseOf, refundPlan, type CloseModel } from './close.model.ts';
 
 export function useCloseModel(): CloseModel {
   const api = useApi();
@@ -49,7 +49,7 @@ export function CloseView({ model }: { model: CloseModel }) {
       {s.notice ? <Banner tone="info" body={t(s.notice.key, locale, s.notice.vars)} testID="close-notice" /> : null}
       {s.error ? <Banner tone="danger" body={t(s.error.key, locale, s.error.vars)} testID="close-error" /> : null}
       {phase === 'closed' ? <Banner tone="success" body={t('close.closed', locale)} testID="close-closed" /> : null}
-      {phase === 'blocked' && c.blockedReason ? <Banner tone="warning" body={t(`close.blocked.${c.blockedReason}` as CopyKey, locale)} testID="close-blocked" /> : null}
+      {phase === 'blocked' && c.blockedReason ? <Banner tone="warning" body={t(blockedCopy(c.blockedReason), locale)} testID="close-blocked" /> : null}
       {phase === 'refunding' ? <Banner tone="info" body={t('close.refunding', locale, { amounts: amountsText(c.refunds.map((r) => fromWire(r.amount)), locale) })} testID="close-refunding" /> : null}
 
       {phase !== 'closed' ? (
