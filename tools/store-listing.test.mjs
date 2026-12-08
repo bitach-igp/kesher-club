@@ -33,13 +33,25 @@ const allShipped = [
 ];
 
 // Phrases a reviewer could read as an off feature or a promise (rollout plan 3.9). `card` stays banned until the card gate passes.
+// The one sentence allowed to name money: it says money features are not in this release.
+const DISCLAIMERS = [/Features that move money are not in this release\./g, /יכולות שמעבירות כסף אינן כלולות בגרסה הזו\./g];
+const MONEY = [[/\bmoney\b/i, 'money'], [/כסף/, 'כסף']];
+export const violations = (text) => {
+  const bare = DISCLAIMERS.reduce((t, re) => t.replace(re, ''), text);
+  return [...BANNED.filter(([re]) => re.test(text)), ...MONEY.filter(([re]) => re.test(bare))].map(([, label]) => label);
+};
 const BANNED = [
   [/coming soon/i, 'coming soon'], [/\bsoon\b/i, 'soon'], [/בקרוב/, 'בקרוב'],
   [/e-?sim/i, 'eSIM'], [/insurance/i, 'insurance'], [/ביטוח/, 'ביטוח'],
   [/concierge/i, 'concierge'], [/קונסיירז/, 'קונסיירז'],
   [/\bcards?\b/i, 'card'], [/כרטיס/, 'כרטיס'],
-  [/\bAI\b/, 'AI'], [/assistant/i, 'assistant'], [/עוזר(?![א-ת])|עוזרת/, 'עוזר'], [/בינה מלאכותית/, 'AI (he)'],
+  [/\bAI\b/, 'AI'], [/assistant/i, 'assistant'], [/(?<![א-ת])[הולבכמש]?עוזר(?:ת|ים|ות)?(?![א-ת])/, 'עוזר'], [/בינה מלאכותית/, 'AI (he)'],
   [/\d/, 'a digit (a number could read as a rate, fee or limit)'], [/[%$€₪£]/, 'a currency or percent sign'],
+  [/\bwallets?\b/i, 'wallet'], [/ארנק/, 'ארנק'],
+  [/\binvit/i, 'invite'], [/הזמי?נ/, 'הזמנ'],
+  [/request links?/i, 'request link'], [/\breferrals?\b/i, 'referral'], [/הפני|הפנו/, 'הפני'],
+  [/\bpay(?:s|ing|ment|ments)?\b/i, 'pay or payment'], [/תשלום|תשלומ/, 'תשלום'],
+  [/\btransfer/i, 'transfer'], [/העבר/, 'העבר'],
   [/\bTODO\b/, 'TODO'], [/\bTBD\b/, 'TBD'], [/\[|\]/, 'a bracket'], [/lorem/i, 'Lorem'],
 ];
 
@@ -100,7 +112,7 @@ test('URLs: https://zuzime.com only, no query, no fragment', () => {
 test('copy rules: no off feature, promise, number or placeholder in anything a store shows', () => {
   for (const [where, text] of allShipped) {
     assert.ok(text.length > 0, `${where} is empty`);
-    for (const [re, label] of BANNED) assert.ok(!re.test(text), `${where} contains ${label}`);
+    assert.deepEqual(violations(text), [], `${where} contains a banned phrase`);
   }
 });
 
@@ -118,4 +130,11 @@ test('the deletion sentence names the in-app path T-1260 builds, and both descri
     assert.ok(listing.en[k].includes(listing.accountDeletion.en), `en.${k} carries the sentence`);
     assert.ok(listing.he[k].includes(listing.accountDeletion.he), `he.${k} carries the sentence`);
   }
+});
+
+test('the ban list catches pasted copy and lets the disclaimer through', () => {
+  for (const bad of ['Invite friends', 'Open your wallet', 'Share your referral code', 'Create a request link', 'Make a payment', 'Pay a friend', 'Transfer funds', 'Send money', 'הזמינו חברים', 'ארנק דיגיטלי', 'קוד הפניה', 'תשלום מהיר', 'העברה בנקאית', 'שלחו כסף', 'העוזר שלכם'])
+    assert.notDeepEqual(violations(bad), [], `"${bad}" must fail`);
+  for (const good of ['Features that move money are not in this release.', 'יכולות שמעבירות כסף אינן כלולות בגרסה הזו.'])
+    assert.deepEqual(violations(good), [], `"${good}" must pass`);
 });
