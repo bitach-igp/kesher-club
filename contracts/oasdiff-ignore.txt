@@ -58,3 +58,37 @@ POST /admin/cases/{id}/decisions added the new `fx_conversion_unclear` enum valu
 
 # T-1237 (race audit P3-F1): a qualification decision names the request revision it decides, so the body gains a required `revision` (the queue item carries it). The feature is dark behind phase1.qualification, whose evidence list ships empty (T-1112), so no decision has ever been accepted and no client sends the old body; the admin console, the only client, sends the revision in the same change.
 POST /admin/qualifications/{id}/decisions added the new required request property 'revision'
+
+# T-1340 (REQ-ADM-005): the per-diem and allowance money paths' cases join the ops queue, so OpsCaseKind gains `per_diem_move_stuck`, `per_diem_move_resume_blocked`, `per_diem_credit_stuck`, `allowance_rail_conflict`, `allowance_resume_blocked`, `allowance_payment_conflict`, `allowance_late_leg`, `perdiem_owner_rejected`. OpsCase is read only by the admin console, which is ours (ADR-013), ships with the API and gains the kinds' words in the same change.
+GET /admin/cases added the new `per_diem_move_stuck` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `per_diem_move_stuck` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `per_diem_move_stuck` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `per_diem_move_stuck` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `per_diem_move_resume_blocked` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `per_diem_move_resume_blocked` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `per_diem_move_resume_blocked` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `per_diem_move_resume_blocked` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `per_diem_credit_stuck` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `per_diem_credit_stuck` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `per_diem_credit_stuck` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `per_diem_credit_stuck` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `allowance_rail_conflict` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `allowance_rail_conflict` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `allowance_rail_conflict` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `allowance_rail_conflict` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `allowance_resume_blocked` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `allowance_resume_blocked` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `allowance_resume_blocked` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `allowance_resume_blocked` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `allowance_payment_conflict` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `allowance_payment_conflict` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `allowance_payment_conflict` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `allowance_payment_conflict` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `allowance_late_leg` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `allowance_late_leg` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `allowance_late_leg` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `allowance_late_leg` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `perdiem_owner_rejected` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `perdiem_owner_rejected` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `perdiem_owner_rejected` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `perdiem_owner_rejected` enum value to the `kind` response property for the response status `200`

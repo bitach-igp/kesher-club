@@ -11,22 +11,127 @@
 // delivered, so what is left in the purse goes back at the rate before markup, rounded down, and never
 // more than the load paid. No second markup is charged on the way back.
 import { DomainError, money, toWire, type Currency, type Money, type Posting } from '@zuz/domain';
-import { FundingError, RATE_SCALE, type FundingPort, type Refund } from '@zuz/ports';
+import { FundingError, isMemberAccountPort, MemberAccountError, RATE_SCALE, type FundingPort, type Refund } from '@zuz/ports';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { SocialTokenRevoker } from '../auth/social.ts';
 import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
-import type { Database } from '../db.ts';
+import type { Database, SqlClient } from '../db.ts';
 import { ERASURE_FLAG, type ErasureService } from '../identity/erasure.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
+import { PER_DIEM_NOTE, STORED_NOTE } from '../institutions/allowance/activities.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
+import { reopenableCase } from './load-cases.ts';
+import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
+import { RAIL_CASE, railCaseKey as creditRailCaseKey, STUCK_CASE as CREDIT_STUCK_CASE, stuckCaseKey as creditStuckCaseKey } from './per-diem-credit.ts';
+import { NOTE_PREFIX, legKey, parseMoveNote, STUCK_CASE as MOVE_STUCK_CASE, stuckCaseKey as moveStuckCaseKey } from './per-diem-move.ts';
+import { RESUME_BLOCKED_CASE, resumeBlockedKey } from './per-diem-move-resume.ts';
 
 export const REFUND_JOURNAL_KIND = 'refund';
 export type ClosureState = 'open' | 'refunding' | 'blocked' | 'closed';
-export type BlockedReason = 'HOLDS_OUTSTANDING' | 'OVERDRAWN' | 'NO_REFUND_SOURCE' | 'REFUND_FAILED';
+export type BlockedReason = 'HOLDS_OUTSTANDING' | 'OVERDRAWN' | 'NO_REFUND_SOURCE' | 'REFUND_FAILED' | 'PER_DIEM_OPEN';
+/** T-1332 (REQ-WAL-010): why a per-diem account stops the closure. */
+export type PerDiemBlockWhy = 'account_open' | 'unreadable' | 'unknown_account' | 'money_in_flight';
+export const PER_DIEM_CLOSURE_CASE = 'per_diem_closure_blocked';
+export const perDiemClosureCaseKey = (partyId: string): string => `per-diem-closure:${partyId}`;
+
+/** One per-diem account ref stored for an enrolment (any provider). */
+export interface PerDiemRef {
+  enrolmentId: string;
+  provider: string;
+  externalId: string;
+}
+/** The gate's decision: pass (undefined) or block, with why and the enrolments whose account blocks. Separate from the case write (T-1335 writes it after its commit). */
+export interface PerDiemBlock {
+  why: PerDiemBlockWhy;
+  enrolmentIds: string[];
+}
+
+/**
+ * T-1333 (REQ-WAL-011): true while per-diem money to or from one of the member's enrolments is not proven ended, read from Zuz's own rows
+ * (`ops.transfer`, `ops.case`) only, so a bank outage cannot hide it. A SQL client in (T-1335 passes its transaction), a boolean out; no
+ * enrolment, no query. Two-party ledger sends are never per-diem legs: a move's first leg has no `to_party_id`, a credit has no `from_party_id`.
+ *  - A MOVE (a first leg whose note `parseMoveNote` reads, naming one of the enrolments as sender or recipient) ends only when its `in` leg or
+ *    its `undo` leg settled with the `out` leg settled, or its `out` leg failed (a recorded bank rejection, or T-1336's refusal: the sender's
+ *    money never left), and no leg of it reads `reversed` (a staff reversal after the move settled reopens it). Siblings match as T-1321
+ *    matches them: the same note and the sides of the leg; a foreign row under a sibling key is not a leg. Everything else is unresolved
+ *    (held, cancelled, reversed and a missing sibling included); a resolved case does not end it.
+ *  - A CREDIT (kind `allowance`, to the member, a `PER_DIEM_NOTE` note naming one of the enrolments) ends only when `settled` or `failed`.
+ *  - An open or investigating case on a move (stuck, resume-blocked) or on a credit (stuck, rail conflict) blocks even when the leg reads ended.
+ *    The rail arm reads every `allowance` to the member, whatever its note: `railConflict` opens its case on the ledger-made row under the key.
+ */
+export async function unresolvedPerDiemMoney(db: Pick<SqlClient, 'query'>, partyId: string, enrolmentIds: readonly string[]): Promise<boolean> {
+  if (enrolmentIds.length === 0) return false;
+  const mine = new Set(enrolmentIds);
+  const out = legKey('', 'out');
+  // The note filters are literals from the owning modules. T-1322's partial index (0047) is limited to `state in ('submitted', 'settled')`, so
+  // this query cannot use it: the recipient arm of the moves is a filtered scan of `ops.transfer` (a recipient has no leg to bound by until
+  // `in` exists, and the `out` leg names only the sender's party). The sender arm is bounded by `from_party_id` (index
+  // `(from_party_id, created_at)`), and the credit arms by `to_party_id` (index `(to_party_id, created_at)`). The enrolment ids are read
+  // from the note by `parseMoveNote` / `STORED_NOTE` below; the SQL only narrows to rows naming one of them.
+  const lateral = (leg: string, alias: string): string =>
+    `left join lateral (select t.state, t.kind = 'p2p' and t.from_party_id is null and t.to_party_id is not null and t.note = o.note as ok from ops.transfer t where t.idempotency_key = left(o.idempotency_key, -length($2::text)) || ${leg}::text and right(o.idempotency_key, length($2::text)) = $2::text) ${alias} on true`;
+  const columns = `o.id, o.idempotency_key as key, o.kind::text as kind, o.state::text as state, o.note`;
+  const rows = await db.query<TransferRow>(
+    `select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where o.kind = 'p2p' and o.from_party_id = $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 2) = any($1::text[])
+     union all
+     select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where o.kind = 'p2p' and o.from_party_id is not null and o.from_party_id <> $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 3) = any($1::text[])
+     union all
+     select ${columns}, null, false, null, false
+       from ops.transfer o
+      where o.kind = 'allowance' and o.to_party_id = $5`,
+    [[...mine], out, legKey('', 'in'), legKey('', 'undo'), partyId],
+  );
+  const caseKeys: string[] = [];
+  for (const r of rows.rows) {
+    if (r.kind === 'allowance') {
+      // A ledger-path allowance under a key a per-diem credit then used (no per-diem note) is the one an `allowance_rail_conflict` case names:
+      // `railConflict` writes that case for the row under the key, found here by `to_party_id` = the member (a conflicting row addressed to
+      // anyone else is not found: the case can only be matched through the member's own rows).
+      if (!(r.note ?? '').startsWith(PER_DIEM_NOTE)) {
+        caseKeys.push(creditRailCaseKey(r.key));
+        continue;
+      }
+      const named = STORED_NOTE.exec(r.note ?? '')?.[1];
+      if (named === undefined || !mine.has(named)) continue;
+      if (r.state !== 'settled' && r.state !== 'failed') return true;
+      caseKeys.push(creditStuckCaseKey(r.key), creditRailCaseKey(r.key));
+      continue;
+    }
+    const m = parseMoveNote(r.note);
+    if (!m || (!mine.has(m.senderEnrolmentId) && !mine.has(m.recipientEnrolmentId))) continue;
+    // Ended only when no leg was reversed (`settled` to `reversed` is allowed) and `out` is final: failed (the sender's money never left), or
+    // settled with `in` or `undo` settled. A foreign row under a sibling key (`ok` false) is not a leg.
+    const reversed = r.state === 'reversed' || (r.in_ok && r.in_state === 'reversed') || (r.undo_ok && r.undo_state === 'reversed');
+    const ended = !reversed && (r.state === 'failed' || (r.state === 'settled' && ((r.in_ok && r.in_state === 'settled') || (r.undo_ok && r.undo_state === 'settled'))));
+    if (!ended) return true;
+    const workflowId = r.key.endsWith(out) ? r.key.slice(0, -out.length) : undefined;
+    caseKeys.push(resumeBlockedKey(workflowId, r.id));
+    if (workflowId !== undefined) caseKeys.push(moveStuckCaseKey(workflowId));
+  }
+  if (caseKeys.length === 0) return false;
+  const open = await db.query(`select 1 from ops.case where dedupe_key = any($1::text[]) and kind = any($2::text[]) and status in ('open', 'investigating') limit 1`, [caseKeys, [MOVE_STUCK_CASE, RESUME_BLOCKED_CASE, CREDIT_STUCK_CASE, RAIL_CASE]]);
+  return open.rows.length > 0;
+}
+
+interface TransferRow {
+  id: string;
+  key: string;
+  kind: string;
+  state: string;
+  note: string | null;
+  in_state: string | null;
+  in_ok: boolean;
+  undo_state: string | null;
+  undo_ok: boolean;
+}
 
 export interface ClosureView {
   state: ClosureState;
@@ -50,8 +155,11 @@ interface Deps {
   /** Erases the closed member's contact data (T-1261); used only while phase1.accountErasure is on. */
   erasure?: ErasureService;
   flags?: FeatureFlags;
+  /** The `member-account` binding, when one exists (T-1332): the port is checked with `isMemberAccountPort` before it is read. */
+  perDiem?: { port: unknown; provider: string };
 }
 
+const refKey = (r: PerDiemRef): string => `${r.enrolmentId}|${r.provider}|${r.externalId}`;
 export const refundKey = (partyId: string, loadTransferId: string): string => `closure:${partyId}:${loadTransferId}`;
 export const refundSettleKey = settleKey;
 
@@ -71,6 +179,8 @@ export class ClosureService {
       await this.eraseIfOn(partyId, now);
       return this.status(partyId, now);
     }
+    const gated = await this.perDiemBlocked(partyId, now);
+    if (gated) return gated;
     const purses = await this.d.accounts.purses(partyId);
     if (purses.some((p) => p.holds.minor !== 0n)) return this.blocked(partyId, 'HOLDS_OUTSTANDING', now);
     if (purses.some((p) => p.available.minor < 0n)) return this.blocked(partyId, 'OVERDRAWN', now);
@@ -180,14 +290,59 @@ export class ClosureService {
     ];
   }
 
-  /** Closes when every purse is empty and nothing is pending; otherwise reports why not. */
+  /**
+   * Closes when every purse is empty and nothing is pending; otherwise reports why not.
+   *
+   * The close is ONE transaction under a row lock (T-1335, REQ-WAL-012). The bank gate (T-1332) and Zuz's own money check (T-1333) run first,
+   * outside any transaction: the gate calls the bank port, and no port call is ever made while a lock is held. Then, in one transaction:
+   *  1. `select status from identity.user_account ... for update`. Already `closed`: another call closed it first; commit, then revoke and erase
+   *     from here (both idempotent) and answer the closed view. Nothing is written twice.
+   *  2. Under the lock, re-read the member's enrolments and per-diem refs on `tx`. A ref the gate did not read as `closed` (opened since the bank
+   *     read) blocks with `account_open`.
+   *  3. Under the lock, `unresolvedPerDiemMoney(tx, ...)`. True blocks with `money_in_flight`.
+   *  4. Otherwise `status = 'closed'` on `tx`.
+   * A block writes NOTHING inside the transaction: it records what it found, commits, and only then, holding no lock, writes the case. If the
+   * process dies in between, the member's next try blocks again and writes it. The audit row, the Apple revoke and the erasure also follow the commit.
+   *
+   * Lock order (every path takes its locks left to right):
+   *  - `decide` (ops queue): the `ops.case` row, then `org.member` `for update`.
+   *  - `MemberAccountService.open`: `org.member` `for update`, then `identity.user_account` `for share`.
+   *  - the per-diem leg claim: the advisory lock on the leg key, then `identity.user_account` `for share`.
+   *  - this closure: `identity.user_account` `for update`, and nothing after it.
+   * So `identity.user_account` is always taken LAST and nothing is awaited while it is held: no path waits for a lock while holding the user row,
+   * and no cycle can form. It is a row lock, not an advisory lock, so the T-1204 P8 table does not change.
+   *
+   * Why the pair is race-free: a start that reaches the bank holds `for share` on the member's row from before its bank call until the call's
+   * outcome is written, and its leg row (or ref) is written before that. If it commits first, step 2 or 3 sees its ref or unended leg and blocks.
+   * If this commit comes first, the start's `for share` read sees `closed` and refuses before any bank call (T-1336).
+   */
   private async settle(partyId: string, now: Date): Promise<ClosureView> {
     const purses = await this.d.accounts.purses(partyId);
     const refunds = await this.refundTransfers(partyId);
     if (refunds.some((t) => t.state === 'submitted')) return this.view(partyId, 'refunding', now);
     if (purses.every((p) => p.available.minor === 0n && p.holds.minor === 0n)) {
-      await this.d.identity.setUserStatus(partyId, 'closed');
-      await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
+      const read = await this.perDiemRead(partyId);
+      if (read.block) return this.perDiemBlockedView(partyId, read.block, read.enrolmentIds, now);
+      const known = new Set(read.refs.map(refKey));
+      const outcome = await this.d.db.transaction(async (tx): Promise<'closed' | 'already' | { block: PerDiemBlock }> => {
+        const locked = await tx.query<{ status: string }>(`select status::text as status from identity.user_account where party_id = $1 for update`, [partyId]);
+        const row = locked.rows[0];
+        if (!row) throw new DomainError('NOT_FOUND', 'Account not found');
+        if (row.status === 'closed') return 'already';
+        const now2 = await this.perDiemRefs(partyId, tx);
+        const late = now2.refs.filter((r) => !known.has(refKey(r)));
+        if (late.length > 0) return { block: { why: 'account_open', enrolmentIds: [...new Set(late.map((r) => r.enrolmentId))] } };
+        if (await unresolvedPerDiemMoney(tx, partyId, now2.enrolmentIds)) return { block: { why: 'money_in_flight', enrolmentIds: now2.enrolmentIds } };
+        // This is `identity.setUserStatus(partyId, 'closed')` inside the lock: the repository writes through the pool, and PGlite runs one
+        // transaction at a time, so a pool write here would wait on this transaction forever.
+        await tx.query(`update identity.user_account set status = 'closed' where party_id = $1`, [partyId]);
+        return 'closed';
+      });
+      // ---- after the commit: no lock is held from here ----
+      if (typeof outcome === 'object') return this.perDiemBlockedView(partyId, outcome.block, outcome.block.enrolmentIds, now);
+      if (outcome === 'closed') {
+        await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
+      }
       // Only now that the account is closed: a refund that failed above never reaches here, so it never revokes Apple access.
       await this.d.revoker.revokeForClosure(partyId, now);
       await this.eraseIfOn(partyId, now);
@@ -195,6 +350,57 @@ export class ClosureService {
     }
     const lastFailed = refunds.filter((t) => t.state === 'failed').sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
     return this.blocked(partyId, lastFailed && Date.parse(lastFailed.updatedAt) >= now.getTime() - 60_000 ? 'REFUND_FAILED' : 'NO_REFUND_SOURCE', now);
+  }
+
+  /** T-1332: the gate, then (only when it blocks) the case write and the blocked view. An outage throws PROVIDER_UNAVAILABLE and writes no case. */
+  private async perDiemBlocked(partyId: string, now: Date): Promise<ClosureView | undefined> {
+    const read = await this.perDiemRead(partyId);
+    return read.block ? this.perDiemBlockedView(partyId, read.block, read.enrolmentIds, now) : undefined;
+  }
+
+  /** What the gate found: Zuz's own money first (T-1333, before any port call, so an outage cannot hide it), then the bank. Writes nothing. */
+  private async perDiemRead(partyId: string): Promise<{ block: PerDiemBlock | undefined; enrolmentIds: string[]; refs: PerDiemRef[] }> {
+    const { enrolmentIds, refs } = await this.perDiemRefs(partyId, this.d.db);
+    const block: PerDiemBlock | undefined = (await unresolvedPerDiemMoney(this.d.db, partyId, enrolmentIds)) ? { why: 'money_in_flight', enrolmentIds } : await this.perDiemGate(refs);
+    return { block, enrolmentIds, refs };
+  }
+
+  /** The reopenable case for a block, written on the pool and never inside the closure transaction, then the blocked view. */
+  private async perDiemBlockedView(partyId: string, block: PerDiemBlock, enrolmentIds: readonly string[], now: Date): Promise<ClosureView> {
+    await reopenableCase(this.d.db, { kind: PER_DIEM_CLOSURE_CASE, dedupeKey: perDiemClosureCaseKey(partyId), severity: 'medium', payload: { partyId, enrolmentIds: block.enrolmentIds.length > 0 ? block.enrolmentIds : enrolmentIds, why: block.why }, now });
+    return this.blocked(partyId, 'PER_DIEM_OPEN', now);
+  }
+
+  /** The member's enrolments (any status) and the per-diem account refs stored for them under any provider; owner-only refs are not accounts. */
+  private async perDiemRefs(partyId: string, db: Pick<SqlClient, 'query'>): Promise<{ enrolmentIds: string[]; refs: PerDiemRef[] }> {
+    const m = await db.query<{ id: string }>(`select id from org.member where member_party_id = $1 order by id`, [partyId]);
+    const enrolmentIds = m.rows.map((r) => r.id);
+    if (enrolmentIds.length === 0) return { enrolmentIds, refs: [] };
+    const r = await db.query<{ entity_id: string; provider: string; external_id: string }>(`select entity_id, provider, external_id from ops.external_ref where entity_type = $1 and entity_id = any($2::uuid[]) order by entity_id, provider`, [PERDIEM_ACCOUNT_REF, enrolmentIds]);
+    return { enrolmentIds, refs: r.rows.map((x) => ({ enrolmentId: x.entity_id, provider: x.provider, externalId: x.external_id })) };
+  }
+
+  /** The decision: undefined passes; a ref that reads other than `closed` (or cannot be read, fail secure) blocks. No refs, no port call. */
+  private async perDiemGate(refs: readonly PerDiemRef[]): Promise<PerDiemBlock | undefined> {
+    const bound = this.d.perDiem;
+    const port = bound && isMemberAccountPort(bound.port) ? bound.port : undefined;
+    const blocking: { enrolmentId: string; why: PerDiemBlockWhy }[] = [];
+    for (const ref of refs) {
+      if (!bound || !port || ref.provider !== bound.provider) {
+        blocking.push({ enrolmentId: ref.enrolmentId, why: 'unreadable' });
+        continue;
+      }
+      try {
+        if ((await port.account(ref.externalId)).status !== 'closed') blocking.push({ enrolmentId: ref.enrolmentId, why: 'account_open' });
+      } catch (e) {
+        if (!(e instanceof MemberAccountError)) throw e;
+        if (e.code === 'UNKNOWN_ACCOUNT') blocking.push({ enrolmentId: ref.enrolmentId, why: 'unknown_account' });
+        else if (e.code === 'PROVIDER_UNAVAILABLE') throw new DomainError('PROVIDER_UNAVAILABLE', 'Per-diem accounts are unavailable right now. Please try again later.');
+        else throw e;
+      }
+    }
+    const first = blocking[0];
+    return first ? { why: first.why, enrolmentIds: [...new Set(blocking.map((b) => b.enrolmentId))] } : undefined;
   }
 
   /** T-1261: erases the closed member's contact data, once, while phase1.accountErasure is on. A failure surfaces; the retry path mends it. */

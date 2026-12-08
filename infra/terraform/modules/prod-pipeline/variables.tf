@@ -45,6 +45,15 @@ variable "shared_account_id" {
   type        = string
 }
 
+variable "shared_region" {
+  description = "T-1310: club-shared's region, where its ECR repositories and the release record (/zuz/release/images/*) live. Required, no default: the pipeline runs in prod's region, which differs."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]+$", var.shared_region))
+    error_message = "shared_region is a region name such as the one club-shared runs in."
+  }
+}
+
 variable "prod_ci_role_name" {
   description = "The shared account's prod CI role the deploy build assumes (T-0078 re-trusts it to the deploy build role alone)."
   type        = string
@@ -58,7 +67,7 @@ variable "handoff_role_name" {
 }
 
 variable "ecr_repository_names" {
-  description = "The release images the verify build checks, in the shared account's registry (same region as the pipeline)."
+  description = "The release images the verify build checks, in the shared account's registry (in var.shared_region; the replica in the pipeline's region is looked up by digest)."
   type        = list(string)
   default     = ["zuz/api", "zuz/worker", "zuz/admin", "zuz/console", "zuz/migrate"]
 }

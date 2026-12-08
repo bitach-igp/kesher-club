@@ -41,6 +41,7 @@ module "pipeline" {
   source = "../../modules/prod-pipeline"
 
   shared_account_id              = var.shared_account_id
+  shared_region                  = var.shared_region
   codeconnections_connection_arn = var.codeconnections_connection_arn
   approval_topic_arn             = var.approval_topic_arn
   artifact_bucket_arn            = module.base.artifact_bucket_arn

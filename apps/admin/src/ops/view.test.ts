@@ -24,7 +24,7 @@ const SUPPORT = { subject: 'sup-1', roles: ['admin', 'support'] };
 
 describe('T-0931 ops queue model', () => {
   it('names every kind in plain words and groups the queue in its order, skipping empty kinds', () => {
-    for (const k of KINDS) expect(KIND_WORDS[k].label, k).toMatch(/^[A-Z][A-Za-z ,]+$/);
+    for (const k of KINDS) expect(KIND_WORDS[k].label, k).toMatch(/^[A-Z][A-Za-z ,-]+$/);
     const breakCase = suspense({ id: 'b', kind: 'balance_break', payload: {} });
     expect(groupByKind([breakCase, suspense()]).map((g) => [g.kind, g.cases.length])).toEqual([
       ['suspense', 1],
@@ -32,6 +32,25 @@ describe('T-0931 ops queue model', () => {
     ]);
     expect(reasonWords('no_reference')).toMatch(/no payment reference/);
     expect(reasonWords({ toString: () => 'no_reference' })).toBeUndefined();
+  });
+
+  it('T-1340: the per-diem and allowance kinds follow fx_conversion_unclear, each in words that name no provider and say what resolving does', () => {
+    const eight = ['per_diem_move_stuck', 'per_diem_move_resume_blocked', 'per_diem_credit_stuck', 'allowance_rail_conflict', 'allowance_resume_blocked', 'allowance_payment_conflict', 'allowance_late_leg', 'perdiem_owner_rejected'] as const;
+    expect(KINDS.slice(KINDS.indexOf('fx_conversion_unclear') + 1)).toEqual(eight);
+    for (const k of KINDS) {
+      expect(KIND_WORDS[k].label.length, k).toBeGreaterThan(0);
+      expect(KIND_WORDS[k].hint.length, k).toBeGreaterThan(0);
+    }
+    for (const k of eight) expect(`${KIND_WORDS[k].label} ${KIND_WORDS[k].hint}`, k).not.toMatch(/crowded|stripe/i);
+    expect(KIND_WORDS.per_diem_move_resume_blocked.hint).toContain("reopens on the job's next run");
+    expect(KIND_WORDS.per_diem_move_stuck.hint).toContain('No staff action can clear a held leg yet');
+    expect(KIND_WORDS.allowance_late_leg.hint).toContain('may send it to the bank');
+    const fx = suspense({ id: 'f', kind: 'fx_conversion_unclear', payload: {} });
+    const move = suspense({ id: 'm', kind: 'per_diem_move_stuck', payload: {} });
+    expect(groupByKind([move, fx]).map((g) => g.kind)).toEqual(['fx_conversion_unclear', 'per_diem_move_stuck']);
+    const late = suspense({ id: 'l', kind: 'allowance_late_leg', payload: {} });
+    expect(actionsFor(late, OPS)).toEqual({ assign: true, resolve: true, dismiss: true, record: false });
+    expect(actionsFor(late, SUPPORT)).toEqual({ assign: false, resolve: false, dismiss: false, record: false });
   });
 
   it('offers actions by kind, status and role: support nothing, a suspense credit no Resolve, Record to finance only', () => {
