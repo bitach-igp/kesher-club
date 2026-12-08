@@ -149,6 +149,8 @@ The owner's order (T-1305):
 5. Only after T-1316's audit and a before-and-after prod plan: `-var attach_region_scp_to_prod=true` (with `prod_account_joined=true`)
    attaches `zuz-guardrails` to prod.
 
+**Apply order (T-1306):** `envs/staging` and `envs/prod` still default `dr_region` to a region outside `allowed_regions`, which this SCP denies: apply `envs/shared` now, but do NOT apply `envs/staging` (or `envs/prod`) until T-1308 has moved `dr_region` to eu-central-1.
+
 **Who may change the account public-access block and `OrganizationAccountAccessRole` (T-1306).** In every account the SCP binds,
 `s3:PutAccountPublicAccessBlock` is denied to every principal but `OrganizationAccountAccessRole` (`ProtectAccountPublicAccessBlock`),
 the operator role that applies `envs/staging` and `envs/prod`; `zuz-deploy`'s CI applies only read the block. And only that role may
