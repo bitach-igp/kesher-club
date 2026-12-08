@@ -181,3 +181,25 @@ variable "log_retention_in_days" {
     error_message = "log_retention_in_days is a CloudWatch retention value of at least 7 (the approval's timeout)."
   }
 }
+
+variable "terraform_version" {
+  description = "Terraform release the deploy build downloads (T-1302); keep it equal to deploy.yml's TERRAFORM_VERSION."
+  type        = string
+  default     = "1.9.8"
+  nullable    = false
+  validation {
+    condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.terraform_version))
+    error_message = "terraform_version must look like 1.9.8."
+  }
+}
+
+variable "terraform_zip_sha256" {
+  description = "SHA256 of terraform_<terraform_version>_linux_amd64.zip from HashiCorp's SHA256SUMS; the deploy build refuses a download that differs. The default is for 1.9.8: change both together."
+  type        = string
+  default     = "186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8"
+  nullable    = false
+  validation {
+    condition     = can(regex("^[0-9a-f]{64}$", var.terraform_zip_sha256))
+    error_message = "terraform_zip_sha256 must be 64 lowercase hex characters."
+  }
+}

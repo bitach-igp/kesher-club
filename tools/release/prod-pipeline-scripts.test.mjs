@@ -826,3 +826,318 @@ maybe('gate: staging\'s record must have been last written by staging\'s zuz-dep
   // the rollback path does not read staging at all
   assert.equal(runGate({ [STAGING_TAG]: param(OTHER, ago(5 * MIN)), [STAGING_HISTORY]: 'DENIED', [PROD_HISTORY]: hist(TAG) }).status, 0);
 });
+
+// ---- record.sh (T-1302) --------------------------------------------------------------------------------------------------------------
+
+const RECORD = path.join(scriptDir, 'record.sh');
+const RTAG = 'sha-0123456789ab';
+const RECORD_PARAM = `/zuz/release/images/${RTAG}`;
+const pairs = (d) => Object.keys(d).sort().map((k) => `${k}=${d[k]}`).join(',');
+const recordValue = (images = DIG, tag = RTAG) => JSON.stringify({ tag, images });
+
+/**
+ * Runs record.sh in a fresh sandbox against the target `<dir>/envs/prod/digests.auto.tfvars.json`. `o`: { param (the stored answer, default a
+ * good String record; undefined with `missing`), env (overrides), prepare(sb, targetDir, target) }.
+ */
+function runRecord(o = {}) {
+  const sb = sandbox();
+  try {
+    const targetDir = path.join(sb.dir, 'envs', 'prod');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const target = path.join(targetDir, 'digests.auto.tfvars.json');
+    if (!o.missing) sb.write(ssmKey('get-parameter', 'ci', RECORD_PARAM), o.param ?? param(recordValue()));
+    sb.write('account_ci', SHARED);
+    const before = o.prepare?.(sb, targetDir, target);
+    const env = sb.env({
+      IMAGE_TAG: RTAG,
+      IMAGE_DIGESTS: pairs(DIG),
+      PROD_CI_ROLE_ARN: CI_ROLE,
+      AWS_REGION: REGION,
+      TMPDIR: sb.dir,
+      ...(o.env ?? {}),
+    });
+    const res = spawnSync('bash', [RECORD, o.target ?? target], { env, encoding: 'utf8' });
+    const left = fs.readdirSync(targetDir).filter((f) => f !== 'digests.auto.tfvars.json');
+    return {
+      status: res.status,
+      out: res.stdout,
+      err: res.stderr,
+      exists: fs.existsSync(target) || (() => { try { fs.lstatSync(target); return true; } catch { return false; } })(),
+      file: fs.existsSync(target) && fs.statSync(target).isFile() ? fs.readFileSync(target, 'utf8') : undefined,
+      left,
+      calls: sb.read('calls'),
+      config: sb.read('config_seen'),
+      before,
+      sb: { dir: sb.dir },
+    };
+  } finally {
+    sb.done();
+  }
+}
+
+maybe('record.sh: a String record of the tag whose images equal Verify\'s digests is written for Terraform and printed', () => {
+  const r = runRecord();
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.deepEqual(JSON.parse(r.file), { image_digests: DIG });
+  assert.deepEqual(r.left, [], 'no temporary file is left');
+  for (const [app, d] of Object.entries(DIG)) assert.ok(r.out.includes(`zuz/${app}@${d}`), app);
+  assert.match(r.calls, new RegExp(`ssm get-parameter --profile ci --name ${RECORD_PARAM.replaceAll('/', '\\/')}`));
+  assert.match(r.config, /\[profile ci\]/);
+  assert.match(r.config, /credential_source = EcsContainer/);
+  assert.match(r.config, new RegExp(`role_arn = ${CI_ROLE}`));
+  assert.match(r.config, new RegExp(`region = ${REGION}`));
+});
+
+maybe('record.sh: key order and whitespace in the record do not matter, only the values', () => {
+  const shuffled = `{ "images": { "worker": "${DIG.worker}", "api": "${DIG.api}",\n "migrate": "${DIG.migrate}", "admin": "${DIG.admin}", "console": "${DIG.console}" },\n "tag": "${RTAG}" }`;
+  const r = runRecord({ param: param(shuffled) });
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.deepEqual(JSON.parse(r.file), { image_digests: DIG });
+});
+
+maybe('record.sh: refuses, and writes nothing, for a missing, unreadable, SecureString, mistagged or malformed record', () => {
+  const noWorker = { ...DIG };
+  delete noWorker.worker;
+  const cases = [
+    ['missing', { missing: true }],
+    ['AccessDenied', { param: 'DENIED' }],
+    ['SecureString', { param: param(recordValue(), undefined, 'SecureString') }],
+    ['wrong tag', { param: param(recordValue(DIG, 'sha-ffffffffffff')) }],
+    ['a missing digest', { param: param(recordValue(noWorker)) }],
+    ['an extra digest', { param: param(recordValue({ ...DIG, jit: hex('f') })) }],
+    ['a short digest', { param: param(recordValue({ ...DIG, api: `sha256:${'a'.repeat(63)}` })) }],
+    ['an uppercase digest', { param: param(recordValue({ ...DIG, api: `sha256:${'A'.repeat(64)}` })) }],
+    ['a non-string digest', { param: param(recordValue({ ...DIG, api: 5 })) }],
+    ['no tag', { param: param(JSON.stringify({ images: DIG })) }],
+    ['images not an object', { param: param(JSON.stringify({ tag: RTAG, images: [] })) }],
+    ['a value that is not JSON', { param: param('nonsense') }],
+    ['IMAGE_DIGESTS empty', { env: { IMAGE_DIGESTS: '' } }],
+    ['IMAGE_DIGESTS as JSON', { env: { IMAGE_DIGESTS: JSON.stringify(DIG) } }],
+    ['IMAGE_DIGESTS unsorted', { env: { IMAGE_DIGESTS: Object.keys(DIG).reverse().map((k) => `${k}=${DIG[k]}`).join(',') } }],
+    ['IMAGE_DIGESTS with a missing app', { env: { IMAGE_DIGESTS: pairs(noWorker) } }],
+    ['IMAGE_DIGESTS with a quote', { env: { IMAGE_DIGESTS: `${pairs(DIG)}",X="1` } }],
+    ...Object.keys(DIG).map((app) => [`${app}'s digest differing in one character`, { env: { IMAGE_DIGESTS: pairs({ ...DIG, [app]: `sha256:${'0'.repeat(64)}` }) } }]),
+    ['IMAGE_TAG malformed', { env: { IMAGE_TAG: 'latest' } }],
+    ['AWS_REGION malformed', { env: { AWS_REGION: 'nowhere' } }],
+    ['PROD_CI_ROLE_ARN malformed', { env: { PROD_CI_ROLE_ARN: 'zuz-github-ci-prod' } }],
+  ];
+  for (const [label, o] of cases) {
+    const r = runRecord(o);
+    assert.equal(r.status, 1, `${label}: ${r.out}${r.err}`);
+    assert.match(r.out, /^DEPLOY REFUSED: /m, label);
+    assert.equal(r.exists, false, `${label}: nothing at the target`);
+    assert.deepEqual(r.left, [], `${label}: no temporary file left`);
+  }
+});
+
+maybe('record.sh: never follows or overwrites something already at the target (file, directory, symlink, dangling symlink)', () => {
+  const cases = {
+    file: (sb, dir, target) => fs.writeFileSync(target, 'committed\n'),
+    directory: (sb, dir, target) => fs.mkdirSync(target),
+    symlink: (sb, dir, target) => {
+      fs.writeFileSync(path.join(sb.dir, 'victim'), 'untouched\n');
+      fs.symlinkSync(path.join(sb.dir, 'victim'), target);
+    },
+    dangling: (sb, dir, target) => fs.symlinkSync(path.join(sb.dir, 'not-there'), target),
+  };
+  for (const [label, prepare] of Object.entries(cases)) {
+    const sb = sandbox();
+    try {
+      const dir = path.join(sb.dir, 'envs', 'prod');
+      fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, 'digests.auto.tfvars.json');
+      sb.write(ssmKey('get-parameter', 'ci', RECORD_PARAM), param(recordValue()));
+      prepare(sb, dir, target);
+      const res = spawnSync('bash', [RECORD, target], {
+        env: sb.env({ IMAGE_TAG: RTAG, IMAGE_DIGESTS: pairs(DIG), PROD_CI_ROLE_ARN: CI_ROLE, AWS_REGION: REGION, TMPDIR: sb.dir }),
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 1, label);
+      assert.match(res.stdout, /^DEPLOY REFUSED: /m, label);
+      assert.equal(fs.readdirSync(dir).length, 1, `${label}: only the planted entry, no temporary file`);
+      if (label === 'file') assert.equal(fs.readFileSync(target, 'utf8'), 'committed\n');
+      if (label === 'symlink') assert.equal(fs.readFileSync(path.join(sb.dir, 'victim'), 'utf8'), 'untouched\n');
+      if (label === 'dangling') assert.equal(fs.existsSync(path.join(sb.dir, 'not-there')), false);
+    } finally {
+      sb.done();
+    }
+  }
+});
+
+maybe('record.sh: a target whose directory is missing, a symlink or relative is refused', () => {
+  assert.equal(runRecord({ target: path.join(os.tmpdir(), 'no-such-dir-zuz', 'x.json') }).status, 1);
+  assert.equal(runRecord({ target: 'relative.json' }).status, 1);
+  const r = runRecord({
+    prepare: (sb, dir) => {
+      fs.renameSync(dir, path.join(sb.dir, 'real'));
+      fs.symlinkSync(path.join(sb.dir, 'real'), dir);
+    },
+  });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /^DEPLOY REFUSED: /m);
+});
+
+maybe('record.sh: reads only its own AWS config (endpoint and profile variables, a planted config and a credential_process are ignored)', () => {
+  const r = runRecord({
+    env: { AWS_PROFILE: 'evil', AWS_ENDPOINT_URL: 'http://evil.invalid', AWS_ENDPOINT_URL_SSM: 'http://evil.invalid' },
+    prepare: (sb) => {
+      sb.write('.aws/config', '[default]\ncredential_process = /bin/false\nendpoint_url = http://evil.invalid\n');
+    },
+  });
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.ok(!r.calls.includes('FORGED'), 'the stub saw no forged configuration');
+});
+
+test('the deploy build pins the same Terraform as deploy.yml, and the module names no account id or region', () => {
+  const vars = fs.readFileSync(path.join(root, 'infra/terraform/modules/prod-pipeline/variables.tf'), 'utf8');
+  const wf = fs.readFileSync(path.join(root, '.github/workflows/deploy.yml'), 'utf8');
+  const pinned = /variable "terraform_version" \{[^}]*?default\s*=\s*"([0-9.]+)"/s.exec(vars)?.[1];
+  const workflow = /TERRAFORM_VERSION:\s*"([0-9.]+)"/.exec(wf)?.[1];
+  assert.ok(pinned && workflow);
+  assert.equal(pinned, workflow, 'the deploy build and deploy.yml run the same Terraform');
+  assert.match(/variable "terraform_zip_sha256" \{[^}]*?default\s*=\s*"([0-9a-f]{64})"/s.exec(vars)?.[1] ?? '', /^[0-9a-f]{64}$/);
+  const dir = path.join(root, 'infra/terraform/modules/prod-pipeline');
+  const files = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(d, e.name));
+      else files.push(path.join(d, e.name));
+    }
+  };
+  walk(dir);
+  for (const f of files) {
+    const text = fs.readFileSync(f, 'utf8');
+    assert.doesNotMatch(text, /(?<![0-9A-Za-z])[0-9]{12}(?![0-9A-Za-z])/, `${f} holds a 12-digit number`);
+    assert.doesNotMatch(text, /\b(us|eu|ap|sa|ca|me|af|il)-(east|west|north|south|central|northeast|southeast|northwest|southwest)-[0-9]\b/, `${f} names a region`);
+    const code = text.split('\n').filter((l) => !l.trim().startsWith('#') || f.endsWith('.tftpl')).join('\n');
+    assert.ok(!code.includes('#{variables.'), `${f} reads a pipeline variable`);
+  }
+});
+
+// ---- guard.sh (T-1302): prod's guarded set ---------------------------------------------------------------------------------------
+
+const GUARD = path.join(scriptDir, 'guard.sh');
+const guardedList = () => {
+  const text = fs.readFileSync(GUARD, 'utf8');
+  const block = /guarded=\(\n([^)]*)\)/.exec(text)?.[1] ?? '';
+  return block.split('\n').map((l) => l.trim()).filter(Boolean);
+};
+
+test('guard.sh: every guarded address exists in envs/prod, and the list holds the deploy role, its policies and T-0085\'s guard', () => {
+  const prod = fs.readFileSync(path.join(root, 'infra/terraform/envs/prod/main.tf'), 'utf8');
+  const listed = guardedList();
+  assert.deepEqual(
+    [...listed].sort(),
+    [
+      'aws_iam_role.break_glass', 'aws_iam_role.deploy', 'aws_iam_role_policy.deploy_iam', 'aws_iam_role_policy.deploy_pipeline_guard',
+      'aws_iam_role_policy_attachment.break_glass', 'aws_iam_role_policy_attachment.deploy_power_user',
+    ],
+  );
+  const roles = /guarded_roles=\(([^)]*)\)/.exec(fs.readFileSync(GUARD, 'utf8'))?.[1].trim().split(/\s+/);
+  assert.deepEqual(roles, ['zuz-deploy', 'zuz-break-glass']);
+  for (const r of roles) assert.match(prod, new RegExp(`^\\s*name\\s*=\\s*"${r}"`, 'm'), `envs/prod declares the role ${r}`);
+  for (const addr of listed) {
+    const [type, name] = addr.split('.');
+    assert.match(prod, new RegExp(`^resource "${type}" "${name}" \\{`, 'm'), `${addr} is declared in envs/prod`);
+  }
+});
+
+function runGuard(changes, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-'));
+  try {
+    const planFile = path.join(dir, 'plan.json');
+    if (changes !== undefined) fs.writeFileSync(planFile, typeof changes === 'string' ? changes : JSON.stringify({ resource_changes: changes }));
+    return spawnSync('bash', [GUARD, extra.noArg ? '' : planFile], { encoding: 'utf8' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const rc = (type, name, actions, extra = {}) => ({
+  address: `${extra.module ? `${extra.module}.` : ''}${type}.${name}${extra.index ?? ''}`,
+  type,
+  name,
+  mode: 'managed',
+  ...(extra.module ? { module_address: extra.module } : {}),
+  ...(extra.previous ? { previous_address: extra.previous } : {}),
+  change: { actions, before: extra.before ?? null, after: extra.after ?? null, after_unknown: extra.unknown ?? {} },
+});
+
+maybe('guard.sh: a plan that creates, updates, replaces or deletes a guarded resource is refused, naming envs/prod', () => {
+  for (const addr of guardedList()) {
+    const [type, name] = addr.split('.');
+    for (const actions of [['create'], ['update'], ['delete'], ['delete', 'create'], ['create', 'delete'], ['forget']]) {
+      const res = runGuard([rc(type, name, actions)]);
+      assert.equal(res.status, 1, `${addr} ${actions}`);
+      assert.match(res.stdout, /^DEPLOY REFUSED: /m);
+      assert.match(res.stdout, /envs\/prod/);
+      assert.doesNotMatch(res.stdout, /staging/);
+    }
+  }
+  assert.equal(runGuard([rc('aws_iam_role_policy', 'deploy_pipeline_guard', ['update'], { index: '[0]' })]).status, 1, 'at any index');
+});
+
+maybe('guard.sh: no-op, read and unrelated resources pass; an unreadable or missing plan fails', () => {
+  assert.equal(runGuard([rc('aws_iam_role', 'deploy', ['no-op']), rc('aws_iam_role_policy', 'deploy_iam', ['read']), rc('aws_ecs_service', 'api', ['update']),
+    rc('aws_iam_role', 'task', ['update'], { before: { name: 'zuz-api-task' }, after: { name: 'zuz-api-task' } }),
+    rc('aws_iam_role_policy_attachment', 'task', ['create'], { after: { role: 'zuz-api-task', policy_arn: 'arn:aws:iam::aws:policy/ReadOnlyAccess' } }),
+    rc('aws_iam_policy_attachment', 'many', ['create'], { after: { roles: ['zuz-a', 'zuz-b'] }, unknown: { roles: [false, false] } }),
+    rc('aws_iam_role', 'other', ['update'], { after: { arn: 'arn:aws:iam::123456789012:role/zuz-deploy-record' }, before: { arn: 'arn:aws:iam::123456789012:role/zuz-deploy-record' } })]).status, 0);
+  assert.equal(runGuard([]).status, 0);
+  assert.equal(runGuard('not json').status, 1);
+  assert.equal(runGuard(undefined).status, 1);
+  assert.equal(runGuard([], { noArg: true }).status, 1);
+});
+
+maybe('guard.sh: a guarded resource inside a module, or moved from or to a guarded address, is refused', () => {
+  const inModule = runGuard([rc('aws_iam_role', 'deploy', ['update'], { module: 'module.x' })]);
+  assert.equal(inModule.status, 1, 'a guarded type.name at any module depth');
+  const moved = runGuard([rc('aws_iam_role_policy', 'renamed', ['no-op'], { previous: 'aws_iam_role_policy.deploy_pipeline_guard' })]);
+  assert.equal(moved.status, 1, 'moved away from a guarded address');
+  assert.match(moved.stdout, /deploy_pipeline_guard/);
+  const movedIn = runGuard([rc('aws_iam_role_policy', 'deploy_iam', ['no-op'], { previous: 'aws_iam_role_policy.elsewhere' })]);
+  assert.equal(movedIn.status, 1, 'moved to a guarded address');
+  const deep = runGuard([rc('aws_iam_role_policy', 'deploy_iam', ['delete'], { module: 'module.a.module.b', index: '["k"]' })]);
+  assert.equal(deep.status, 1, 'nested module with a keyed index');
+});
+
+maybe('guard.sh: a policy attached to or written on a guarded role under any resource name is refused, wherever it sits', () => {
+  const admin = 'arn:aws:iam::aws:policy/AdministratorAccess';
+  const cases = [
+    ['AdministratorAccess on zuz-deploy under another name', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { after: { role: 'zuz-deploy', policy_arn: admin } })],
+    ['a new inline policy on zuz-deploy', rc('aws_iam_role_policy', 'extra', ['create'], { after: { role: 'zuz-deploy', name: 'x', policy: '{}' } })],
+    ['an inline policy deleted from break-glass', rc('aws_iam_role_policy', 'extra', ['delete'], { before: { role: 'zuz-break-glass', name: 'x' } })],
+    ['aws_iam_policy_attachment naming the role in roles', rc('aws_iam_policy_attachment', 'many', ['create'], { after: { roles: ['zuz-api-task', 'zuz-deploy'], policy_arn: admin } })],
+    ['aws_iam_role_policies_exclusive', rc('aws_iam_role_policies_exclusive', 'x', ['update'], { after: { role_name: 'zuz-deploy', policy_names: [] } })],
+    ['aws_iam_role_policy_attachments_exclusive', rc('aws_iam_role_policy_attachments_exclusive', 'x', ['update'], { after: { role_name: 'zuz-break-glass', policy_arns: [] } })],
+    ['the role itself under another name', rc('aws_iam_role', 'copy', ['update'], { before: { name: 'zuz-deploy' }, after: { name: 'zuz-deploy' } })],
+    ['the role by arn', rc('aws_iam_role', 'copy', ['update'], { after: { name: 'x', arn: 'arn:aws:iam::123456789012:role/zuz-deploy' } })],
+    ['the role by arn with a path', rc('aws_iam_role', 'copy', ['update'], { after: { name: 'x', arn: 'arn:aws:iam::123456789012:role/p/zuz-break-glass' } })],
+    ['a break-glass trust change', rc('aws_iam_role', 'break_glass', ['update'], { module: undefined, index: '[0]', before: { name: 'zuz-break-glass', assume_role_policy: '{"a":1}' }, after: { name: 'zuz-break-glass', assume_role_policy: '{"a":2}' } })],
+    ['inside a module', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { module: 'module.m', after: { role: 'zuz-deploy', policy_arn: admin } })],
+    ['a mixed-case role name (IAM role names are case-insensitive)', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { after: { role: 'ZUZ-Deploy', policy_arn: admin } })],
+    ['a mixed-case name in roles', rc('aws_iam_policy_attachment', 'many', ['create'], { after: { roles: ['Zuz-Break-Glass'], policy_arn: admin } })],
+    ['a role arn given in role', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { after: { role: 'arn:aws:iam::123456789012:role/zuz-deploy', policy_arn: admin } })],
+    ['a mixed-case role arn given in role_name', rc('aws_iam_role_policies_exclusive', 'x', ['update'], { after: { role_name: 'arn:aws:iam::123456789012:role/ZUZ-BREAK-GLASS', policy_names: [] } })],
+  ];
+  for (const [label, change] of cases) {
+    const res = runGuard([change]);
+    assert.equal(res.status, 1, label);
+    assert.match(res.stdout, /^DEPLOY REFUSED: .*envs\/prod/m, label);
+  }
+});
+
+maybe('guard.sh: when the plan cannot say which role an IAM resource applies to, it refuses (fail closed)', () => {
+  for (const field of ['role', 'roles', 'name', 'role_name', 'arn']) {
+    const res = runGuard([rc('aws_iam_role_policy_attachment', 'later', ['create'], { after: { policy_arn: 'arn:aws:iam::aws:policy/X' }, unknown: { [field]: true } })]);
+    assert.equal(res.status, 1, field);
+    assert.match(res.stdout, /unknown until apply/, field);
+  }
+  assert.equal(runGuard([rc('aws_iam_policy_attachment', 'later', ['create'], { after: {}, unknown: { roles: [true] } })]).status, 1, 'an unknown element of roles');
+  assert.equal(runGuard([rc('aws_s3_bucket', 'b', ['create'], { after: {}, unknown: { name: true, arn: true } })]).status, 0, 'not an IAM resource');
+});
+
+test('the deploy buildspec runs guard.sh (the module\'s), not the revision\'s check-plan.sh, for the guarded set', () => {
+  const spec = fs.readFileSync(path.join(root, 'infra/terraform/modules/prod-pipeline/buildspec/deploy.yml.tftpl'), 'utf8');
+  assert.ok(spec.includes('${indent(8, guard_sh)}'));
+  assert.ok(!spec.includes('--refuse-guarded'));
+});

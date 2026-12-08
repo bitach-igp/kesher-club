@@ -289,8 +289,9 @@ run "deploy_role_assumes_only_prods_ci_role_and_reads_exactly_the_two_parameters
         "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars",
       ]]
       AssumeProdCiRole = [["sts:AssumeRole"], ["arn:aws:iam::222222222222:role/zuz-github-ci-prod"]]
+      Connection       = [["codeconnections:UseConnection"], ["arn:aws:codeconnections:us-east-1:111111111111:connection/00000000-0000-0000-0000-000000000002"]]
     })
-    error_message = "its log group, the artifact bucket (read), the two parameters and sts:AssumeRole on the shared account's prod CI role: nothing else"
+    error_message = "its log group, the artifact bucket (read), the two parameters, sts:AssumeRole on the shared account's prod CI role and UseConnection on the connection (T-1302, for the source clone): nothing else"
   }
 }
 
