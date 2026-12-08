@@ -1,7 +1,7 @@
 # T-0019 (part 4a of T-0076): the four modules that create IAM roles for envs/staging, envs/prod and infra/preview
 # (ecs-service, migrate-task, network, rds) take an optional permissions boundary and put it on every role they create.
-# The variable defaults to null, so envs/staging and envs/prod plan exactly as before (asserted below on whole-root plans);
-# T-0039 creates the boundary policy and passes it from envs/staging. infra/preview already names staging's boundary,
+# The variable defaults to null, so envs/prod plans exactly as before (asserted below on a whole-root plan); T-0039
+# creates the boundary policy in envs/staging and passes it to every module there (asserted below too). infra/preview already names staging's boundary,
 # arn:aws:iam::<staging_account_id>:policy/zuz-deploy-boundary, on its api and worker roles. Providers are mocked and every
 # run is a plan (or, for the ACM certificate the roots need first, an apply against the mocks), so nothing reaches AWS.
 
@@ -593,7 +593,7 @@ run "preview_puts_staging_boundary_on_the_api_and_worker_roles" {
   }
 }
 
-# ---- envs/staging and envs/prod: unchanged, no boundary on any module role ----------------------
+# ---- envs/staging: every module role bounded (T-0039); envs/prod: unchanged, no boundary --------
 
 # A real plan knows the database's security group from state; the services' count on it needs a known id. markets.tftest.hcl
 # overrides the whole rds module for this, which would hide its monitoring role. Here each root's first run applies the group
@@ -602,6 +602,14 @@ override_resource {
   target = module.rds.aws_security_group.this
   values = {
     id = "sg-0000000000000000d"
+  }
+}
+
+# T-0039: envs/staging now creates its boundary and passes it to every module; a real apply knows its ARN.
+override_resource {
+  target = aws_iam_policy.deploy_boundary
+  values = {
+    arn = "arn:aws:iam::111111111111:policy/zuz-deploy-boundary"
   }
 }
 
@@ -628,11 +636,11 @@ run "staging_certificate_and_database_group" {
   }
 
   plan_options {
-    target = [aws_acm_certificate.this, module.rds.aws_security_group.this]
+    target = [aws_acm_certificate.this, module.rds.aws_security_group.this, aws_iam_policy.deploy_boundary]
   }
 }
 
-run "staging_module_roles_have_no_boundary" {
+run "staging_module_roles_carry_staging_boundary" {
   command = plan
 
   module {
@@ -660,9 +668,9 @@ run "staging_module_roles_have_no_boundary" {
       for m in concat(
         [module.network, module.rds, module.migrate, module.admin, module.console],
         values(module.api), values(module.jit), values(module.worker),
-      ) : [for b in values(m.iam_role_permissions_boundaries) : b == null]
+      ) : [for b in values(m.iam_role_permissions_boundaries) : b == "arn:aws:iam::111111111111:policy/zuz-deploy-boundary"]
     ]))
-    error_message = "T-0019: envs/staging passes no boundary to any module yet (T-0039 does)"
+    error_message = "T-0039: envs/staging passes its zuz-deploy-boundary to every module role (tests/staging-iam-boundary.tftest.hcl has the rest)"
   }
 
   assert {

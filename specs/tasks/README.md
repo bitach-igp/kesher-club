@@ -40,7 +40,7 @@
 | [T-0036](T-0036.md) | SETUP | The mobile layout tests warm their module graph, so CI's first test does not time out | REQ-AUTH-001 | 12 |
 | [T-0037](T-0037.md) | SETUP | The README says where the project stands; the six ADR drafts are recorded as accepted | — | 12 |
 | [T-0038](T-0038.md) | SETUP | The AuthPort contract measures OTP expiry on the port's own clock, not the wall clock | REQ-AUTH-001 | 15 |
-| [T-0039](T-0039.md) | SETUP | Staging's `zuz-deploy` cannot widen its own reach: a permissions boundary on every zuz-* role it creates or changes, and no edits to itself, the boundary or `zuz-deploy-record` (part 4b of 4 of T-0076; after T-0089, T-0019) | — | 16 deploy |
+| [T-0039](T-0039.md) | SETUP | Staging's `zuz-deploy` cannot widen its own reach: a permissions boundary on every zuz-* role it creates or changes, and no edits to itself, the boundary or `zuz-deploy-record` (part 4b of 4 of T-0076; after T-0089, T-0019) | — | 16 deploy · built (branch `claude/t-0039-deploy-boundary`, PR pending) |
 | [T-0040](T-0040.md) | SETUP | Per-port provider binding: PROVIDER_<PORT> picks sim or an adapter, PROVIDER_MODE_DEFAULT may be sandbox | — | 16 deploy |
 | [T-0041](T-0041.md) | SETUP | Bind the Stripe (funding, billing) and notification adapters (Twilio, Postmark, Expo push) by config | — | 16 deploy · RESCOPED by ADR-019 |
 | [T-0042](T-0042.md) | SETUP | Bind the marketplace (Airalo, Cover Genius) and identity (WorkOS, Apple, Google) adapters by config | — | 16 deploy |
@@ -675,3 +675,4 @@ Scoped 2026-11-30 from `docs/ops/phase-1-decisions.md` (section C: buildable wit
 | [T-1268](T-1268.md) | MOBILE | Dead-end sweep, screens and copy: Club hub hides off add-ons, no raw keys or "soon" copy, an i18n guard test, and the screen-by-screen record (after T-1260, T-1266, T-1267) | — | phase 1 · BUILT 2026-12-08 (PR pending) |
 | [T-1269](T-1269.md) | SETUP | `docs/ops/store-review-log.md`: one line per store message, template and rules, with a format test (after T-1265) | — | phase 1 · BUILT 2026-12-08, PR pending (rollout plan 4.3) |
 | [T-1270](T-1270.md) | SETUP | App links claim exactly the deep-link paths on both platforms: Android filter and iOS `applinks` cover `/r`, `/invite`, `/join`, `/connect/*` only (after T-1256; absorbs T-1177; reviewer-money) | — | phase 1 · BUILT 2026-12-08, PR pending |
+| [T-1271](T-1271.md) | SETUP | No staging role trusts a principal outside the organization (RCP), and the cut-over proves `zuz-deploy-record` undrifted (follow-up to the T-0039 review; after T-0039, T-0090) | — | 16 deploy · SCOPED |

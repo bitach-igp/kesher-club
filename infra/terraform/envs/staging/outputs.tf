@@ -61,3 +61,8 @@ output "migrate_task" {
     container             = module.migrate.container_name
   }
 }
+
+output "deploy_boundary_arn" {
+  description = "zuz-deploy-boundary (T-0039), the permissions boundary every zuz-* role zuz-deploy creates or changes must carry; infra/preview composes the same ARN."
+  value       = aws_iam_policy.deploy_boundary.arn
+}
