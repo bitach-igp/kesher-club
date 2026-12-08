@@ -46,7 +46,7 @@ const PROD_PARAM = '/zuz/prod/deployed-image-tag';
 //   ecr describe-images ... --image-ids imageDigest=D (the replica wait, T-1310)
 //                                                -> the call's region must be $STUB/replica_region; $STUB/replica_denied answers
 //                                                   AccessDenied; the n-th call of an app reads "replica_A.n" when it exists, else "replica_A";
-//                                                   the image is there only when the file holds D, otherwise ImageNotFoundException.
+//                                                   a file holding sha256:none (or none) answers ImageNotFoundException; any other digest is answered as found, so a digest other than D is a different image.
 // Every call's effective region (--region, else the region of the profile it uses in the config) is appended to $STUB/regions as
 // "<service> <subcommand> <region>".
 // Like the real CLI, the stub honours what an attacker could plant: when the config it would read (AWS_CONFIG_FILE, else ~/.aws/config) or
@@ -103,7 +103,8 @@ case "$svc $sub" in
         if [ "$region" != "$(cat "$DATA/replica_region")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
         key="replica_$app"; n=$(( $(cat "$STUB/count_$key" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/count_$key"
         f="$DATA/$key"; if [ -f "$f.$n" ]; then f="$f.$n"; fi
-        if [ -f "$f" ] && [ "$(cat "$f")" = "$want" ]; then printf '{"imageDetails":[{"imageDigest":"%s"}]}\\n' "$want"; exit 0; fi
+        got="$(cat "$f" 2>/dev/null || true)"
+        if [ -n "$got" ] && [ "$got" != sha256:none ]; then printf '{"imageDetails":[{"imageDigest":"%s"}]}\\n' "$got"; exit 0; fi
         echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2; exit 254 ;;
     esac
     if [ "$region" != "$(cat "$DATA/shared_region")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
@@ -410,7 +411,7 @@ maybe('verify: it waits, bounded, for the replica to hold every digest, then goe
     after: () => ({ sleeps: sb.read('sleeps') }),
   }));
   assert.equal(res.status, 0, res.stdout + res.stderr);
-  assert.equal(res.sleeps.trim().split('\n').length, 3, 'one pause after each miss');
+  assert.equal(res.sleeps.trim().split('\n').length, 2, 'one pause per round that still has a miss: the budget is shared');
   for (const a of APPS) assert.match(res.stdout, new RegExp(`replica zuz/${a}@${DIG[a]}`));
   assert.ok(res.exportsExists);
   // each digest was asked for by digest, never by a tag
@@ -426,6 +427,23 @@ maybe('verify: a digest the replica never receives fails the build after the bou
   assert.equal(res.curlCalls, '', 'and no GitHub call was made');
 });
 
+maybe('verify: one budget covers all five apps: a late first app leaves less for the rest, and every digest still missing is named', () => {
+  const res = runVerify((sb) => ({
+    prepare: () => {
+      for (let n = 1; n <= 28; n++) sb.write(`replica_api.${n}`, 'sha256:none'); // api arrives on the 29th round
+      sb.write('replica_worker', 'sha256:none');
+      sb.write('replica_migrate', 'sha256:none');
+    },
+    after: () => ({ sleeps: sb.read('sleeps') }),
+  }));
+  assert.equal(res.status, 1, res.stdout);
+  assert.equal(res.sleeps.trim().split('\n').length, 29, 'at most 29 pauses in all, not 29 per app');
+  assert.match(res.stdout, new RegExp(`replica zuz/api@${DIG.api}`));
+  assert.match(res.stdout, new RegExp(`does not hold zuz/worker@${DIG.worker} zuz/migrate@${DIG.migrate} after 30 attempts`));
+  assert.doesNotMatch(res.stdout, /does not hold[^\n]*zuz\/(api|admin|console)@/);
+  assert.equal(res.exportsExists, false);
+});
+
 maybe('verify: the replica wait fails closed on a denied, wrong-region or other answer, and on a different image', () => {
   let res = runVerify((sb) => ({ prepare: () => sb.write('replica_denied', '') }));
   assert.equal(res.status, 1, 'AccessDenied is not retried');
@@ -437,6 +455,8 @@ maybe('verify: the replica wait fails closed on a denied, wrong-region or other 
   assert.equal(res.exportsExists, false);
   res = runVerify((sb) => ({ prepare: () => sb.write('replica_api', 'sha256:' + 'f'.repeat(64)), after: () => ({ sleeps: sb.read('sleeps') }) }));
   assert.equal(res.status, 1, 'an image with another digest never counts');
+  assert.match(res.stdout, /answered for zuz\/api@sha256:a+ with something else/);
+  assert.equal(res.sleeps, '', 'and it fails at once, without waiting');
 });
 
 maybe('verify: a prod record that does not resolve to exactly one commit in the clone is refused; unreadable fails', () => {

@@ -152,17 +152,21 @@ image_digests="$(jq -cS . <<<"$digests")"
 # --- the replica holds every digest (T-1310) --------------------------------------------------------------------------------------
 
 # The deploy pulls from club-shared's replica in the pipeline's own region (T-1319), which fills a little after the release pushes to the
-# source. Each digest validated above is looked up there by digest, retrying only while the replica answers ImageNotFoundException, at most
-# REPLICA_ATTEMPTS times REPLICA_PAUSE seconds. Any other answer (denied, throttled, a malformed or different image) and the end of the
-# wait both stop the build, so a replica that is not there, or not readable, never lets the pipeline reach the approval.
+# source. Each digest validated above is looked up there by digest, in rounds over the apps still missing, retrying only while the replica
+# answers ImageNotFoundException. One budget covers all five apps: at most REPLICA_ATTEMPTS rounds REPLICA_PAUSE seconds apart (about 15
+# minutes, well inside the build's timeout). Any other answer (denied, throttled, a malformed or different image) stops the build at once;
+# at the end of the budget the build stops naming every digest still missing, so a replica that is not there, or not readable, never lets
+# the pipeline reach the approval.
 REPLICA_ATTEMPTS=30
 REPLICA_PAUSE=30
-for app in api worker admin console migrate; do
-  digest="$(jq -r --arg a "$app" '.[$a]' <<<"$digests")"
-  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "zuz/${app} has no validated digest to look up in the replica."
-  attempt=0
-  while :; do
-    attempt=$((attempt + 1))
+pending=(api worker admin console migrate)
+attempt=0
+while [ "${#pending[@]}" -gt 0 ]; do
+  attempt=$((attempt + 1))
+  still=()
+  for app in "${pending[@]}"; do
+    digest="$(jq -r --arg a "$app" '.[$a]' <<<"$digests")"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "zuz/${app} has no validated digest to look up in the replica."
     err="$(mktemp)"
     rc=0
     answer="$(aws ecr describe-images --region "$region" --registry-id "$shared" --repository-name "zuz/${app}" --image-ids "imageDigest=${digest}" --output json 2>"$err")" || rc=$?
@@ -171,17 +175,23 @@ for app in api worker admin console migrate; do
       found="$(jq -r 'if (.imageDetails | length) == 1 then .imageDetails[0].imageDigest else "" end' <<<"$answer" 2>/dev/null)" || found=""
       [ "$found" = "$digest" ] || fail "the replica answered for zuz/${app}@${digest} with something else."
       echo "replica zuz/${app}@${digest}"
-      break
-    fi
-    if ! grep -q ImageNotFoundException "$err"; then
+    elif grep -q ImageNotFoundException "$err"; then
+      rm -f "$err"
+      still+=("$app")
+    else
       cat "$err" >&2
       rm -f "$err"
       fail "could not describe zuz/${app}@${digest} in the replica registry (the verify role needs ecr:DescribeImages on it)."
     fi
-    rm -f "$err"
-    [ "$attempt" -lt "$REPLICA_ATTEMPTS" ] || fail "the replica registry does not hold zuz/${app}@${digest} after ${REPLICA_ATTEMPTS} attempts."
-    sleep "$REPLICA_PAUSE"
   done
+  pending=("${still[@]+"${still[@]}"}")
+  [ "${#pending[@]}" -eq 0 ] && break
+  if [ "$attempt" -ge "$REPLICA_ATTEMPTS" ]; then
+    missing=""
+    for app in "${pending[@]}"; do missing="${missing} zuz/${app}@$(jq -r --arg a "$app" '.[$a]' <<<"$digests")"; done
+    fail "the replica registry does not hold${missing} after ${REPLICA_ATTEMPTS} attempts."
+  fi
+  sleep "$REPLICA_PAUSE"
 done
 
 # --- the commit prod runs ----------------------------------------------------------------------------------------------------------

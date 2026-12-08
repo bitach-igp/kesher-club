@@ -433,3 +433,17 @@ run "shared_region_unset_is_refused" {
 
   expect_failures = [var.shared_region]
 }
+
+# T-1310: the module declares no default for shared_region (a run that leaves it out fails with the missing-variable error).
+run "shared_region_has_no_default" {
+  command = plan
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  assert {
+    condition     = aws_codepipeline.this.name != "" && !can(regex("variable \"shared_region\" \\{[^}]*default\\s*=", file("./modules/prod-pipeline/variables.tf"))) && !can(regex("variable \"shared_region\" \\{[^}]*default\\s*=", file("./envs/prod-pipeline/variables.tf")))
+    error_message = "shared_region has no default in the module or the root"
+  }
+}
