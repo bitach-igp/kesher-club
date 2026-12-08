@@ -259,6 +259,10 @@ What the reviewer sees:
 
 Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout plan 4.3).
 
+### Listing text (T-1262)
+
+The store text (name, subtitle, promotional text, description, keywords, Play short and full description, in English and Hebrew) and the support, privacy and marketing URLs are one file, `apps/mobile/store/listing.json`. `tools/store-listing.test.mjs` checks it against the store limits (one table at the top of the test; **verify** each number against the current App Store Connect and Play Console help before the first submission) and bans anything a reviewer could read as an off feature or a promise. **H pastes it into both consoles and owns any change**: edit the file first, run `node --test tools/store-listing.test.mjs`, then paste. The text claims only what the phase 1 build shows with every money flag off, and says money features are not in this release. The Hebrew is a draft, unreviewed by a native speaker. Open owner questions are in the PR for T-1262 (subtitle and one-sentence pitch, the support URL and whether that page is served on the apex, the account-deletion web link Google asks for, deletion wording while `phase1.accountErasure` is off).
+
 ## 9. Verify before the first submission
 
 - Current App Store Review Guidelines and Play policy on: financial apps and money transmission declarations, hidden or dormant
