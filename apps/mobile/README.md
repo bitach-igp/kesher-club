@@ -106,8 +106,11 @@ from them and takes each module as an argument; `native-bindings.native.ts` is t
 - A change of the device's push token (`addPushTokenListener`) fetches the Expo token again and re-registers while signed in; signed out it is ignored.
 - Push is never on the sign-in critical path: the permission, the token and the registrar run after the session is set, and whatever they do
   is swallowed. No push token reaches a log, an error message or a route.
-- The registrar is an unbound entry until T-1258 binds it to the API (T-1257 adds the operations): it rejects, so a phone build asks for the
-  permission and registers nothing yet. `Platform.pushRegistrar` lets a test (and T-1258) pass a bound one.
+- The registrar is `api.push` (T-1258), bound through the SDK: `register(pushToken)` is `POST /me/push-token { pushToken }` with the client's
+  current access token; `remove(accessToken)` is `DELETE /me/push-token` sent with the token it is given (a client made for that one token, `clientFor`),
+  because the session is already cleared by then. A 401 or a network error on either is swallowed by `withPush`. `Platform.pushRegistrar` lets a test pass a fake.
+- Known gap: the server's DELETE clears the device's token by device, not by push token, so a late removal from the old session can land after
+  the new session's registration on the same device and clear it. Closing it needs the API to match on the push token (a recommendation for a later API card).
 - APNs key and FCM credentials are a person's, set in Expo (`docs/setup/mobile-release.md` section 7).
 
 ## Native device facts (T-1254)
