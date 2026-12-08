@@ -55,6 +55,7 @@ mock_provider "aws" {
 }
 
 variables {
+  shared_region                  = "us-east-1"
   secret_admin_principal_arns    = ["arn:aws:iam::111111111111:role/owner-admin", "arn:aws:iam::111111111111:user/ops-*"]
   approver_iam_group_name        = "zuz-prod-approvers"
   codeconnections_connection_arn = "arn:aws:codeconnections:us-east-1:111111111111:connection/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

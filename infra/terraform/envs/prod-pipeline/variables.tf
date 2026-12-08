@@ -30,6 +30,11 @@ variable "shared_account_id" {
   type        = string
 }
 
+variable "shared_region" {
+  description = "T-1310: club-shared's region (envs/shared's region), where its ECR and release record are. Required: the pipeline runs in var.region, which differs."
+  type        = string
+}
+
 variable "codeconnections_connection_arn" {
   description = "The CodeConnections connection to the GitHub organisation, created and completed by the owner (AVAILABLE)."
   type        = string

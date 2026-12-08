@@ -14,7 +14,8 @@
 #     followed or overwritten.
 # On success it writes {"image_digests": {...}} to the target through a mktemp file in the target's directory and moves it into place,
 # so no partial file is left, and prints the five digests. Every refusal starts with `DEPLOY REFUSED:` and writes nothing.
-# Env: IMAGE_TAG, IMAGE_DIGESTS, PROD_CI_ROLE_ARN, AWS_REGION. The AWS CLI reads only a config this script writes (HOME is a fresh
+# Env: IMAGE_TAG, IMAGE_DIGESTS, PROD_CI_ROLE_ARN, SHARED_REGION (club-shared's region, where the record lives; T-1310: there is no
+# fallback to the pipeline's AWS_REGION). The AWS CLI reads only a config this script writes (HOME is a fresh
 # directory, AWS_PROFILE and every AWS_ENDPOINT_URL* are unset); `ci` is the prod CI role from the build role's container credentials.
 set -euo pipefail
 umask 077
@@ -29,13 +30,13 @@ out="${1:-}"
 [[ "$out" == /* ]] || fail "the target must be an absolute path."
 tag="${IMAGE_TAG:-}"
 digests_in="${IMAGE_DIGESTS:-}"
-region="${AWS_REGION:-}"
+region="${SHARED_REGION:-}"
 ci_role="${PROD_CI_ROLE_ARN:-}"
 [[ "$tag" =~ ^sha-[0-9a-f]{12}$ ]] || fail "IMAGE_TAG must be sha- and 12 lowercase hex characters."
 pair='sha256:[0-9a-f]{64}'
 [[ "$digests_in" =~ ^admin=${pair},api=${pair},console=${pair},migrate=${pair},worker=${pair}$ ]] ||
   fail "IMAGE_DIGESTS must be admin, api, console, migrate and worker as app=sha256:<64 hex> pairs sorted by app."
-[[ "$region" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || fail "AWS_REGION must be a region name."
+[[ "$region" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || fail "SHARED_REGION (club-shared's region) must be a region name."
 [[ "$ci_role" =~ ^arn:(aws|aws-cn|aws-us-gov):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$ ]] || fail "PROD_CI_ROLE_ARN must be an IAM role ARN."
 
 out_dir="$(dirname -- "$out")"
@@ -68,7 +69,7 @@ export AWS_CONFIG_FILE="$work/config"
 name="/zuz/release/images/${tag}"
 err="$work/err"
 rc=0
-answer="$(aws ssm get-parameter --profile ci --name "$name" --output json 2>"$err")" || rc=$?
+answer="$(aws ssm get-parameter --region "$region" --profile ci --name "$name" --output json 2>"$err")" || rc=$?
 if [ "$rc" -ne 0 ]; then
   cat "$err" >&2
   fail "could not read the release record ${name}."
