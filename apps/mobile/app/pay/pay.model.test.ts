@@ -767,6 +767,7 @@ describe('send wizard, who the money is for (T-1185)', () => {
       await x.m.goAmount();
       expect(x.router.current()).toBe(today);
       expect(x.m.store.get().who.enabled).toBe(false);
+      expect(x.handoff.read(ME, BOB)).toBeUndefined();
       await x.m.load();
       x.m.setAmount('50');
       x.m.goConfirm();
@@ -890,6 +891,41 @@ describe('send wizard, who the money is for (T-1185)', () => {
     const b = model(f.api, { capabilities: both, whoHandoff: handoff, me: CAL }, { recipient: BOB });
     await b.m.loadContext();
     expect(b.m.store.get().who.name).toBe('');
+  });
+
+  it('a refusal naming a wizard field after the who step shows an error with the way back, keeps the key, and is not mapped to the category', async () => {
+    for (const field of ['recipientContext.recipientName', 'recipientContext.qualificationBasis', 'recipientContext.organizationId']) {
+      const handoff = createWhoHandoff();
+      const a = flow(both, handoff);
+      await a.m.goAmount();
+      a.m.setWhoName('Avi');
+      a.m.setContextCategory('camper');
+      a.m.setContextConnection('Camp');
+      a.m.goWhoNext();
+      const x = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+      x.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field } }));
+      await x.m.load();
+      await x.m.loadContext();
+      await x.m.send();
+      expect(x.m.store.get()).toMatchObject({ busy: false, result: undefined, error: { key: 'pay.who.refused' }, confirmKey: 'key-1' });
+      expect(x.m.store.get().context.problem).toBeUndefined();
+      x.m.backToWho();
+      expect(x.router.current()).toBe('/pay/who?to=' + BOB + '&amount=50&currency=ILS');
+      x.setFail(() => undefined);
+      await x.m.send();
+      expect(x.sent).toHaveLength(2); // the refused attempt and the retry
+      expect(x.sends).toHaveLength(1);
+      expect(x.sends[0]!.key).toBe('key-1');
+    }
+  });
+
+  it('with the wizard off the same refusal maps as today', async () => {
+    const x = flow(undefined, createWhoHandoff(), { recipient: BOB, amountText: '50', currency: 'ILS' });
+    x.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field: 'recipientContext.recipientName' } }));
+    await x.m.load();
+    await x.m.send();
+    expect(x.m.store.get().error).toBeUndefined();
+    expect(x.m.store.get().context.problem).toBe('category');
   });
 
   it('every pay.who.* string exists in English and Hebrew, with the same placeholders, and the Hebrew is Hebrew', () => {

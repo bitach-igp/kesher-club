@@ -311,6 +311,8 @@ export interface PayModel {
   setWhoName(v: string): void;
   /** T-1185: steps 1 to 3 are answered: on to the amount (M14). */
   goWhoNext(): void;
+  /** T-1185: from the confirm sheet back to the `who` step, the typed answers kept. */
+  backToWho(): void;
   setContextCategory(c: RecipientCategory): void;
   setContextConnection(v: string): void;
   /** Characters used in the statement, as the API counts them (code points). */
@@ -473,6 +475,9 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       store.set((s) => ({ ...s, error: undefined, who: { ...s.who, name: capText(v, WHO_NAME_MAX) } }));
       edited();
     },
+    backToWho() {
+      deps.router.push(href('/pay/who', flowParams()));
+    },
     goWhoNext() {
       clear();
       const s = store.get();
@@ -607,6 +612,8 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         // A refusal about the context names its field (never the text): this is the member's to fill, not a generic failure.
         const field = errorIs(e, { code: 'VALIDATION_FAILED' }) ? ((e as { problem?: { field?: unknown }; field?: unknown }).problem?.field ?? (e as { field?: unknown }).field) : undefined;
         if (typeof field === 'string' && field.startsWith('recipientContext')) {
+          // T-1185: the wizard's `who` step collected the context and the sheet shows no card for it, so say what is missing and offer the way back. The key is kept for a retry.
+          if (s.who.collected) return store.patch({ busy: false, error: { key: 'pay.who.refused' } });
           const problem: ContextField = field === 'recipientContext.israelConnection' ? 'israelConnection' : 'category';
           return store.set((cur) => ({ ...cur, busy: false, context: { ...cur.context, enabled: true, required: cur.context.required || field === 'recipientContext', problem } }));
         }
