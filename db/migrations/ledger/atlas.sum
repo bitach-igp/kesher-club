@@ -1,4 +1,4 @@
-h1:3WROs7phOM6Vhgr4owcwQnmCZRM8xMv6L/B6+VTCA+0=
+h1:hvaOxzwt7H+xrKnDF4GASmqfvMH8MUVkbGmA2Yv2gnE=
 0001_init.sql h1:ZrrdW7mXkbbIJynu5sFLd2v9tyEB7eNKAr5IFKdeREU=
 0002_ops_cases.sql h1:bRigLmpekJbcbckrtq4u+CpvpxE74ykwBAn5BYDGWXA=
 0003_transfers.sql h1:bJpjeMI+oWyJCk+436SDn0P19BEr8y5kUFEbdFsYWiU=
@@ -45,3 +45,4 @@ h1:3WROs7phOM6Vhgr4owcwQnmCZRM8xMv6L/B6+VTCA+0=
 0044_revoke_public_execute.sql h1:QFL0MzqGAzCWCTd/s068GFvyn3hDmWW/dheB9YuJ2JU=
 0045_recipient_category_camper.sql h1:4rcYb28QjoQqPWVDV7iqiawqOtjUhaf+UYYSeQQMy+E=
 0046_transfer_send_wizard.sql h1:hJ7I1MpWhSlfWbaeBc2QXkiWLCELjJy7ngmetOuuJWs=
+0047_transfer_per_diem_move_index.sql h1:7Uga5QBYdk3Yw3QHfUMdfKJK3l/1Sp5JQ0Bc8IEa5x4=

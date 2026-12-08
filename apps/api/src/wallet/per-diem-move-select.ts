@@ -126,6 +126,48 @@ export const MOVE_PAST_HORIZON_SQL = `select ${COLUMNS}
  order by o.created_at, o.id
  limit $4`;
 
+/**
+ * T-1325: the held legs nobody is looking at. First legs that settled whose MATCHING `in` or `undo` sibling is `pending_hold`, in the window
+ * from the minimum age back to the horizon plus the past-horizon window, with no `open` or `investigating` case of the workflow's or of T-1324.
+ * Parameters: $1 market, $2 newest allowed `created_at` (now - MOVE_RESUME_MIN_AGE_MS), $3 the oldest (now - horizon - window, exclusive), $4 limit.
+ * `resolved` and `dismissed` cases do not exclude a move: resolving a case does not release the hold. Served by T-1322's index (no migration).
+ */
+export const HELD_WITHOUT_CASE_SQL = `select o.id, o.idempotency_key, o.created_at,
+       case when i.matches and i.state = 'pending_hold' then 'in' else 'undo' end as held_leg
+  from ops.transfer o
+  ${SIBLING('in')}
+  ${SIBLING('undo')}
+ where ${FIRST_LEG}
+        and o.state = 'settled'
+        and o.created_at <= $2 and o.created_at > $3
+        and ((i.matches and i.state = 'pending_hold') or (u.matches and u.state = 'pending_hold'))
+        and not exists (
+          select 1 from ops.case c
+           where c.status in ('open', 'investigating')
+             and c.dedupe_key = any(array[
+               '${stuckCaseKey('')}' || ${WORKFLOW_ID},
+               '${RESUME_CASE_PREFIX}' || ${WORKFLOW_ID}
+             ])
+        )
+ order by o.created_at, o.id
+ limit $4`;
+
+export interface HeldMove {
+  /** The `out` leg's transfer id. */
+  outId: string;
+  workflowId: string;
+  createdAt: Date;
+  /** `in` when both are held. */
+  heldLeg: 'in' | 'undo';
+}
+
+interface HeldRow {
+  id: string;
+  idempotency_key: string;
+  created_at: string | Date;
+  held_leg: 'in' | 'undo';
+}
+
 interface Row {
   id: string;
   idempotency_key: string;
@@ -179,4 +221,15 @@ export async function pastHorizonMoves(db: Pick<Database, 'query'>, market: Mark
   const horizon = new Date(now.getTime() - MOVE_RESUME_HORIZON_MS);
   const r = await db.query<Row>(MOVE_PAST_HORIZON_SQL, [market, horizon, new Date(horizon.getTime() - MOVE_PAST_HORIZON_WINDOW_MS), clampLimit(limit)]);
   return r.rows.map(toMove);
+}
+
+/**
+ * Moves whose settled first leg has a held `in` or `undo` leg and no case a person holds, oldest first (T-1325). No cursor: each row gets an open
+ * case in the same pass, and that drops it from the next read. Makes no port call and writes nothing.
+ */
+export async function heldMovesWithoutCase(db: Pick<Database, 'query'>, market: Market, now: Date, limit: number = MOVE_RESUME_LIMIT): Promise<HeldMove[]> {
+  const newest = new Date(now.getTime() - MOVE_RESUME_MIN_AGE_MS);
+  const oldest = new Date(now.getTime() - MOVE_RESUME_HORIZON_MS - MOVE_PAST_HORIZON_WINDOW_MS);
+  const r = await db.query<HeldRow>(HELD_WITHOUT_CASE_SQL, [market, newest, oldest, clampLimit(limit)]);
+  return r.rows.map((x) => ({ outId: x.id, workflowId: x.idempotency_key.slice(0, -OUT_SUFFIX.length), createdAt: new Date(x.created_at), heldLeg: x.held_leg }));
 }
