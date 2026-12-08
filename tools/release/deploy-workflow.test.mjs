@@ -147,7 +147,8 @@ test('credentials come from OIDC; every aws call names a deploy-role profile', (
       if (t.startsWith('#') || t.startsWith('echo') || !/\baws (ssm|ecs|logs|sts)\b/.test(t)) continue;
       // T-0088: the one exception, verify's read of the release record in club-shared as the non-prod CI role itself.
       if (name === 'Read the release record and check every digest is in ECR' && /aws ssm get-parameter --name "\$name"/.test(t)) continue;
-      assert.match(t, /--profile (deploy|staging|"\$profile")/, `${name}: ${t}`);
+      // T-0090: the staging record writes go through zuz-deploy-record ("$RECORD_PROFILE", `record` on staging).
+      assert.match(t, /--profile (deploy|staging|"\$profile"|"\$RECORD_PROFILE")/, `${name}: ${t}`);
     }
   }
   const profiles = fs.readFileSync(path.join(scriptDir, 'configure-profiles.sh'), 'utf8');
@@ -192,7 +193,9 @@ test('the migrate task runs and must exit 0 BEFORE anything that can roll a serv
   for (const s of deploy.steps.slice(0, idx.runMigrate + 1)) {
     const run = s.props['run'] ?? '';
     if (/terraform (plan|apply)/.test(run)) {
-      const ok = /-target=module\.migrate\b/.test(run) || /terraform apply [^\n]*migrate\.tfplan/.test(run);
+      // T-0090: the guarded-set check plans the whole root to guard.tfplan, which nothing applies (asserted below).
+      const guard = /terraform plan [^\n]*-out=guard\.tfplan/.test(run) && !/terraform apply/.test(run);
+      const ok = guard || /-target=module\.migrate\b/.test(run) || /terraform apply [^\n]*migrate\.tfplan/.test(run);
       assert.ok(ok, `${s.name} touches terraform before the migrate task ran, and not as the migrate-only plan`);
     }
   }
@@ -209,7 +212,12 @@ test('the account check, the previous-tag read and the in-progress mark come bef
   assert.ok(stepIndex(deploy, /Write the Terraform variables/) < account);
   const mark = deploy.steps[stepIndex(deploy, /Mark the deploy in progress/)].props['run'];
   assert.match(mark, /aws ssm put-parameter .*\/zuz\/\$\{ENVIRONMENT\}\/deploy-in-progress.* --overwrite/);
-  assert.ok(stepIndex(deploy, /Mark the deploy in progress/) < stepIndex(deploy, /Terraform init/));
+  // T-0090: the mark is set after `terraform init` and the guarded-set check (neither changes anything), so a deploy the check refuses
+  // leaves no marker behind; it is still set before the first plan that is applied.
+  const at = stepIndex(deploy, /Mark the deploy in progress/);
+  assert.ok(stepIndex(deploy, /Terraform init/) < at);
+  assert.ok(stepIndex(deploy, /Refuse a deploy that would change the guarded set/) < at);
+  assert.ok(at < stepIndex(deploy, /Plan the migrate task definition only/));
 });
 
 test('the smoke suite runs the documented non-strict command; a failure names the previous tag, or says there is none', () => {
@@ -256,7 +264,8 @@ const tf = (rel) => fs.readFileSync(path.join(root, 'infra/terraform', rel), 'ut
 
 test('T-0070: only a job on the GitHub environment gets prod\'s CI role; verify and every other workflow hold the non-prod role', () => {
   const expr = /DEPLOY_CI_ROLE: \$\{\{ inputs\.environment == 'prod' && vars\.AWS_CI_ROLE_PROD_ARN \|\| vars\.AWS_CI_ROLE_ARN \}\}/;
-  assert.match(deploy.lines.join('\n'), expr);
+  // T-0090: deploy.yml's staging job runs as zuz-github-staging-deploy; deploy-web.yml keeps the non-prod role (T-0076 decision (f)).
+  assert.match(deploy.lines.join('\n'), /DEPLOY_CI_ROLE: \$\{\{ inputs\.environment == 'prod' && vars\.AWS_CI_ROLE_PROD_ARN \|\| vars\.AWS_STAGING_DEPLOY_ROLE_ARN \}\}/);
   assert.match(wf('deploy-web.yml'), expr);
   // The jobs that assume the prod role run on the environment named by the input, so the OIDC subject is environment:prod for prod.
   assert.match(deploy.lines.join('\n'), /^ {4}environment: \$\{\{ inputs\.environment \}\}$/m);
@@ -361,7 +370,7 @@ test('the docs describe the real flow and the IAM limit', () => {
   assert.doesNotMatch(release, /a card of its own/);
   assert.match(release, /deploy\.yml/);
   const deployDoc = fs.readFileSync(path.join(root, 'docs/setup/deploy.md'), 'utf8');
-  for (const needle of ['deploy.yml', 'required reviewers', 'AWS_PROD_ACCOUNT_ID', 'TERRAFORM_VARS', 'PAGER_ENDPOINT', '/zuz/<env>/deployed-image-tag', 'deploy-in-progress', 'roll back', 'T-0070']) assert.ok(deployDoc.includes(needle), needle);
+  for (const needle of ['deploy.yml', 'required reviewers', 'AWS_PROD_ACCOUNT_ID', 'TERRAFORM_VARS', 'PAGER_ENDPOINT', '/zuz/<env>/deployed-image-tag', 'deploy-in-progress', 'roll back', 'T-0070', 'AWS_STAGING_DEPLOY_ROLE_ARN', 'zuz-deploy-record']) assert.ok(deployDoc.includes(needle), needle);
   assert.doesNotMatch(deployDoc, /No IAM change was needed/);
 });
 
@@ -934,4 +943,215 @@ test('T-0086: the preview stack runs the api and worker images from zuz-preview/
   const images = [...main.matchAll(/^\s+image\s+= "(.*)"$/gm)].map((m) => m[1]);
   assert.deepEqual(images, ['${local.cfg.ecr_registry}/zuz-preview/api:${var.image_tag}', '${local.cfg.ecr_registry}/zuz-preview/worker:${var.image_tag}']);
   assert.doesNotMatch(main, /\/zuz\/(api|worker)\b/);
+});
+
+// ---- T-0090: the staging job runs as zuz-github-staging-deploy and writes the record through zuz-deploy-record -------------------
+
+const deployText = () => deploy.lines.join('\n');
+const STAGING_DEPLOY = 'arn:aws:iam::111111111111:role/zuz-github-staging-deploy';
+const CI = 'arn:aws:iam::111111111111:role/zuz-github-ci';
+const CI_PROD = 'arn:aws:iam::111111111111:role/zuz-github-ci-prod';
+
+test('T-0090: the deploy job assumes AWS_STAGING_DEPLOY_ROLE_ARN for staging; AWS_CI_ROLE_ARN is only compared, never assumed', () => {
+  assert.match(deployText(), /^ {6}DEPLOY_CI_ROLE: \$\{\{ inputs\.environment == 'prod' && vars\.AWS_CI_ROLE_PROD_ARN \|\| vars\.AWS_STAGING_DEPLOY_ROLE_ARN \}\}$/m);
+  // The one mention of AWS_CI_ROLE_ARN in the deploy job is the check step's CI_ROLE, which the staging role must not equal.
+  const mentions = deploy.lines.filter((l) => !l.trim().startsWith('#') && l.includes('AWS_CI_ROLE_ARN') && !/echo "::error::/.test(l));
+  assert.deepEqual(mentions.map((l) => l.trim()), ['CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}']);
+  const check = deploy.steps[stepIndex(deploy, /Check the inputs, the variables and the secrets/)];
+  assert.match(check.text, /^ {10}CI_ROLE: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}$/m);
+  for (const s of deploy.steps) assert.doesNotMatch(s.props['role-to-assume'] ?? '', /AWS_CI_ROLE_ARN/, s.name);
+  for (const l of deploy.lines.filter((x) => /role-to-assume:/.test(x))) assert.match(l, /role-to-assume: \$\{\{ env\.DEPLOY_CI_ROLE \}\}$/);
+  // verify keeps the non-prod role.
+  assert.match(verify.lines.join('\n'), /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
+});
+
+maybe('T-0090: the deploy job\'s input check refuses a staging run whose AWS_STAGING_DEPLOY_ROLE_ARN is unset or another CI role', () => {
+  const step = deploy.steps[stepIndex(deploy, /Check the inputs, the variables and the secrets/)];
+  assert.match(step.text, /^ {10}STAGING_DEPLOY_ROLE: \$\{\{ vars\.AWS_STAGING_DEPLOY_ROLE_ARN \}\}$/m);
+  const base = {
+    GITHUB_REF: 'refs/heads/main', TAG, ENVIRONMENT: 'staging', CI_ROLE: CI, CI_ROLE_PROD: CI_PROD, STAGING_DEPLOY_ROLE: STAGING_DEPLOY,
+    STAGING_ACCOUNT: '222222222222', SHARED_ACCOUNT: '111111111111', PROD_ACCOUNT: '', TFVARS: 'account_id = "222222222222"', PAGER: 'https://pager.example/x',
+  };
+  const run = (extra) => spawnSync('bash', ['-e', '-c', step.props['run']], { env: { PATH: process.env['PATH'], ...base, ...extra }, encoding: 'utf8' });
+  assert.equal(run({}).status, 0, run({}).stdout);
+  for (const [why, extra] of [
+    ['unset', { STAGING_DEPLOY_ROLE: '' }],
+    ['equal to AWS_CI_ROLE_ARN', { STAGING_DEPLOY_ROLE: CI }],
+    ['equal to AWS_CI_ROLE_PROD_ARN', { STAGING_DEPLOY_ROLE: CI_PROD }],
+  ]) {
+    const r = run(extra);
+    assert.equal(r.status, 1, why);
+    assert.match(r.stdout, /AWS_STAGING_DEPLOY_ROLE_ARN/, why);
+  }
+  // A prod run does not need the staging role (prod keeps its own checks).
+  assert.equal(run({ ENVIRONMENT: 'prod', PROD_ACCOUNT: '333333333333', STAGING_DEPLOY_ROLE: '' }).status, 0);
+  assert.equal(run({ ENVIRONMENT: 'prod', PROD_ACCOUNT: '333333333333', CI_ROLE_PROD: CI }).status, 1, 'prod role equal to the non-prod role');
+  // The check runs before any role is assumed.
+  const firstAws = deploy.steps.findIndex((s) => (s.props['uses'] ?? '').startsWith('aws-actions/configure-aws-credentials'));
+  assert.ok(deploy.steps.indexOf(step) < firstAws);
+});
+
+maybe('T-0090 configure-profiles: the record profile is opt-in, staging only, and leaves deploy and staging unchanged', () => {
+  withSandbox('', (sb) => {
+    const cfgFile = path.join(sb.dir, 'cfg');
+    const env = { ENVIRONMENT: 'staging', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', AWS_REGION: 'us-east-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
+    const write = (extra) => {
+      fs.rmSync(cfgFile, { force: true });
+      const r = sb.run('configure-profiles.sh', [], { ...env, ...extra });
+      return { ...r, cfg: fs.existsSync(cfgFile) ? fs.readFileSync(cfgFile, 'utf8') : '' };
+    };
+    const without = write({});
+    assert.equal(without.status, 0, without.stderr);
+    assert.doesNotMatch(without.cfg, /\[profile record\]|zuz-deploy-record/);
+    const withRecord = write({ WITH_RECORD_PROFILE: '1' });
+    assert.equal(withRecord.status, 0, withRecord.stdout + withRecord.stderr);
+    const record = /\[profile record\]\n((?:[^\n[]+\n?)+)/.exec(withRecord.cfg);
+    assert.ok(record, withRecord.cfg);
+    assert.match(record[1], /^role_arn = arn:aws:iam::222222222222:role\/zuz-deploy-record$/m);
+    assert.match(record[1], /^credential_source = Environment$/m);
+    assert.match(record[1], /^role_session_name = \S*7\S*$/m, 'the session names the run');
+    // The deploy and staging profiles are exactly what they are without the record profile.
+    assert.ok(withRecord.cfg.startsWith(without.cfg.trimEnd()), 'deploy and staging profiles unchanged');
+    // Prod never gets one, with or without the switch.
+    const prod = write({ ENVIRONMENT: 'prod' });
+    assert.equal(prod.status, 0);
+    assert.doesNotMatch(prod.cfg, /\[profile record\]|zuz-deploy-record/);
+    assert.equal(write({ ENVIRONMENT: 'prod', WITH_RECORD_PROFILE: '1' }).status, 1, 'WITH_RECORD_PROFILE=1 with prod fails');
+  });
+  // deploy.yml opts in for staging only; deploy-web.yml never does, so its job has no record profile.
+  const configure = deploy.steps[stepIndex(deploy, /Configure the deploy-role profiles/)];
+  assert.match(configure.text, /^ {10}WITH_RECORD_PROFILE: \$\{\{ inputs\.environment == 'staging' && '1' \|\| '' \}\}$/m);
+  assert.doesNotMatch(wf('deploy-web.yml'), /WITH_RECORD_PROFILE/);
+});
+
+test('T-0090: every record write passes --type String and goes through "$RECORD_PROFILE"; the previous-tag read stays on deploy', () => {
+  assert.match(deployText(), /^ {6}RECORD_PROFILE: \$\{\{ inputs\.environment == 'staging' && 'record' \|\| 'deploy' \}\}$/m);
+  const code = runSteps(deploy).flatMap((s) => s.props['run'].split('\n')).filter((l) => !l.trim().startsWith('#'));
+  const writes = code.filter((l) => /aws ssm (put-parameter|delete-parameter)/.test(l));
+  assert.equal(writes.length, 4, writes.join('\n'));
+  for (const w of writes) {
+    assert.match(w, /--profile "\$RECORD_PROFILE"/, w);
+    assert.doesNotMatch(w, /--profile deploy\b/, w);
+  }
+  for (const name of ['deployed-image-tag', 'deployed-at', 'deploy-in-progress']) {
+    const put = writes.find((w) => /put-parameter/.test(w) && w.includes(`/${name}"`));
+    assert.ok(put, name);
+    assert.match(put, /--type String\b/, name);
+    assert.doesNotMatch(put, /SecureString/, name);
+  }
+  assert.ok(writes.some((w) => /delete-parameter .*deploy-in-progress/.test(w)));
+  assert.doesNotMatch(text, /SecureString/);
+  // The read of the previous tag stays on zuz-deploy, which may read the record.
+  assert.match(deploy.steps[stepIndex(deploy, /previously deployed tag/)].props['run'], /ssm_call get-parameter deploy "\/zuz\/\$\{ENVIRONMENT\}\/deployed-image-tag"/);
+});
+
+test('T-0090: the guarded-set check plans the whole root as the full plan does, before the mark and the migrate plan, and applies nothing', () => {
+  const at = stepIndex(deploy, /Refuse a deploy that would change the guarded set/);
+  const step = deploy.steps[at];
+  const run = step.props['run'];
+  assert.equal(step.props['if'], "${{ inputs.environment == 'staging' }}");
+  assert.match(run, /terraform plan [^\n]*-lock-timeout=10m[^\n]*-var "image_tag=\$\{TAG\}"[^\n]*-out=guard\.tfplan/);
+  assert.doesNotMatch(run, /-target/);
+  assert.match(run, /terraform show -json guard\.tfplan > guard-plan\.json/);
+  assert.match(run, /check-plan\.sh" --refuse-guarded guard-plan\.json/);
+  assert.doesNotMatch(run, /terraform apply/);
+  assert.doesNotMatch(text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), /terraform apply[^\n]*guard\.tfplan/);
+  // Same inputs as the full plan: after both variable files are written (image_digests has no default) and after init.
+  assert.ok(stepIndex(deploy, /Check the release digests and write them for Terraform/) < at, 'after digests.auto.tfvars.json');
+  assert.ok(stepIndex(deploy, /Write the Terraform variables/) < at, 'after deploy.auto.tfvars');
+  assert.ok(stepIndex(deploy, /Terraform init/) < at);
+  assert.ok(at < stepIndex(deploy, /Mark the deploy in progress/), 'a refused deploy leaves no marker');
+  assert.ok(at < stepIndex(deploy, /Plan the migrate task definition only/));
+  // The rule is stated beside the step.
+  const head = lines.findIndex((l) => l.includes('- name: Refuse a deploy that would change the guarded set'));
+  let from = head;
+  while (from > 0 && lines[from - 1].trim().startsWith('#')) from -= 1;
+  const comment = lines.slice(from, head).map((l) => l.trim().replace(/^#\s?/, '')).join(' ');
+  assert.match(comment, /when a change to the guarded set merges, an operator applies `envs\/staging` before the next deploy/i);
+});
+
+const GUARDED = [
+  ['aws_iam_role', 'deploy'],
+  ['aws_iam_role_policy', 'deploy_iam'],
+  ['aws_iam_role_policy', 'deploy_guard'],
+  ['aws_iam_role_policy_attachment', 'deploy_power_user'],
+  ['aws_iam_role', 'deploy_record'],
+  ['aws_iam_role_policy', 'deploy_record'],
+  ['aws_iam_policy', 'deploy_boundary'],
+];
+
+test('T-0090: every guarded address in check-plan.sh exists in envs/staging, so a rename fails here', () => {
+  const script = fs.readFileSync(path.join(scriptDir, 'check-plan.sh'), 'utf8');
+  const staging = fs.readdirSync(path.join(root, 'infra/terraform/envs/staging')).filter((f) => f.endsWith('.tf')).map((f) => tf(`envs/staging/${f}`)).join('\n');
+  const listed = [...script.matchAll(/^\s+"?(aws_[a-z0-9_]+)\.([a-z0-9_]+)"?\s*$/gm)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(listed.map((x) => x.join('.')).sort(), GUARDED.map((x) => x.join('.')).sort(), 'the script lists exactly the guarded set');
+  for (const [type, name] of listed) assert.match(staging, new RegExp(`^resource "${type}" "${name}" \\{`, 'm'), `${type}.${name}`);
+  assert.match(script, /T-0076/);
+  assert.match(script, /decision \(e\)/);
+});
+
+const changeOf = (address, type, name, actions, extra = {}) => ({ address, type, name, mode: 'managed', change: { actions }, ...extra });
+const planJson = (...changes) => JSON.stringify({ resource_changes: changes });
+
+maybe('T-0090 check-plan --refuse-guarded: a change to any guarded address fails; no-op, read and other resources pass', () => {
+  withSandbox('', (sb) => {
+    const check = (plan) => {
+      sb.write('guard.json', plan);
+      return sb.run('check-plan.sh', ['--refuse-guarded', path.join(sb.dir, 'guard.json')]);
+    };
+    const calm = [
+      changeOf('module.api["il"].aws_ecs_service.this', 'aws_ecs_service', 'this', ['update'], { module_address: 'module.api["il"]' }),
+      changeOf('module.migrate.aws_ecs_task_definition.this', 'aws_ecs_task_definition', 'this', ['delete', 'create'], { module_address: 'module.migrate' }),
+      changeOf('aws_iam_role.deploy', 'aws_iam_role', 'deploy', ['no-op']),
+      changeOf('aws_iam_role_policy.deploy_guard[0]', 'aws_iam_role_policy', 'deploy_guard', ['no-op'], { index: 0 }),
+      changeOf('aws_iam_role.plan', 'aws_iam_role', 'plan', ['update']),
+      // the prod pipeline module's own "deploy" role is not staging's zuz-deploy
+      changeOf('module.x.aws_iam_role.deploy', 'aws_iam_role', 'deploy', ['update'], { module_address: 'module.x' }),
+    ];
+    const ok = check(planJson(...calm, { address: 'data.aws_iam_policy_document.deploy_guard', type: 'aws_iam_policy_document', name: 'deploy_guard', mode: 'data', change: { actions: ['read'] } }));
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.equal(check('{}').status, 0, 'a plan with no changes');
+    for (const [type, name] of GUARDED) {
+      for (const actions of [['create'], ['update'], ['delete'], ['delete', 'create'], ['create', 'delete']]) {
+        for (const index of [undefined, 0, 'x']) {
+          const address = `${type}.${name}${index === undefined ? '' : typeof index === 'number' ? `[${index}]` : `["${index}"]`}`;
+          const r = check(planJson(...calm, changeOf(address, type, name, actions, index === undefined ? {} : { index })));
+          assert.equal(r.status, 1, `${address} ${actions}`);
+          assert.ok(r.stdout.includes(`This deploy would change the guarded set (${address}). An operator applies envs/staging first (infra/terraform/README.md); then run this workflow again.`), r.stdout);
+        }
+      }
+    }
+    // Several at once are all named.
+    const two = check(planJson(changeOf('aws_iam_role_policy.deploy_guard[0]', 'aws_iam_role_policy', 'deploy_guard', ['create'], { index: 0 }), changeOf('aws_iam_policy.deploy_boundary', 'aws_iam_policy', 'deploy_boundary', ['update'])));
+    assert.equal(two.status, 1);
+    assert.match(two.stdout, /\(aws_iam_role_policy\.deploy_guard\[0\], aws_iam_policy\.deploy_boundary\)|\(aws_iam_policy\.deploy_boundary, aws_iam_role_policy\.deploy_guard\[0\]\)/);
+    // A missing or unreadable plan fails rather than passing.
+    assert.notEqual(sb.run('check-plan.sh', ['--refuse-guarded', path.join(sb.dir, 'nope.json')]).status, 0);
+    sb.write('bad.json', 'not json');
+    assert.notEqual(sb.run('check-plan.sh', ['--refuse-guarded', path.join(sb.dir, 'bad.json')]).status, 0);
+    assert.notEqual(sb.run('check-plan.sh', ['--refuse-guarded']).status, 0, 'no plan given');
+    // The prefix mode is unchanged.
+    sb.write('plan.json', planOf(['module.migrate.x', ['update']]));
+    assert.equal(sb.run('check-plan.sh', [path.join(sb.dir, 'plan.json'), 'module.migrate.']).status, 0);
+    sb.write('plan.json', planOf(['aws_iam_role.deploy', ['update']]));
+    assert.equal(sb.run('check-plan.sh', [path.join(sb.dir, 'plan.json'), 'module.migrate.']).status, 1);
+  });
+});
+
+test('T-0090: preview.yml and deploy-web.yml keep zuz-github-ci and never name the staging-deploy role or zuz-deploy-record', () => {
+  for (const name of ['preview.yml', 'deploy-web.yml']) {
+    const w = wf(name);
+    assert.match(w, /vars\.AWS_CI_ROLE_ARN/, name);
+    assert.doesNotMatch(w, /AWS_STAGING_DEPLOY_ROLE_ARN|zuz-deploy-record|zuz-github-staging-deploy/, name);
+  }
+  assert.match(wf('preview.yml'), /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
+  assert.match(wf('deploy-web.yml'), /DEPLOY_CI_ROLE: \$\{\{ inputs\.environment == 'prod' && vars\.AWS_CI_ROLE_PROD_ARN \|\| vars\.AWS_CI_ROLE_ARN \}\}/);
+});
+
+test('T-0090: both roots default staging_deploy_cutover to true; module.oidc in envs/shared takes the root variable', () => {
+  for (const env of ['shared', 'staging']) {
+    const v = /variable "staging_deploy_cutover" \{([\s\S]*?)\n\}/.exec(tf(`envs/${env}/variables.tf`))?.[1] ?? '';
+    assert.match(v, /^\s+default\s+= true$/m, env);
+  }
+  assert.match(tf('envs/shared/main.tf'), /^\s+staging_deploy_cutover = var\.staging_deploy_cutover$/m);
 });

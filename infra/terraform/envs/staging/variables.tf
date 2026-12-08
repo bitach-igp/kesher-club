@@ -150,10 +150,10 @@ variable "auth_android_apk_key_hashes" {
   }
 }
 
-# T-0089 (orchestrator default 2026-12-08, the same pattern as T-0076's flag in envs/shared): until deploy.yml writes the deploy record
-# through zuz-deploy-record (T-0090), zuz-deploy-guard would refuse deploy.yml's own record writes and leave deploy-in-progress stuck.
+# T-0089 (orchestrator default 2026-12-08, the same pattern as T-0076's flag in envs/shared); T-0090 sets the default to true in the pull
+# request that moves deploy.yml's record writes to zuz-deploy-record. zuz-deploy-guard is in the guarded set: an operator applies it.
 variable "staging_deploy_cutover" {
-  description = "TRANSITIONAL (T-0089). false: zuz-deploy carries no zuz-deploy-guard, so deploy.yml can still write the deploy record as zuz-deploy. T-0090 sets the default to true in the pull request that moves the record writes to zuz-deploy-record, together with envs/shared's variable of the same name; an operator applies this root then (the guard is in the guarded set)."
+  description = "CUT-OVER (T-0089, T-0090). true (the default since T-0090, which moved deploy.yml's record writes to zuz-deploy-record): zuz-deploy carries zuz-deploy-guard. It is in the guarded set, so an operator applies this root (docs/setup/release.md); false only to back the roll-out out. envs/shared has a variable of the same name."
   type        = bool
-  default     = false
+  default     = true
 }
