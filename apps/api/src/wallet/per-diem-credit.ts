@@ -9,8 +9,8 @@
 // (below); else `wallet.perDiem` on and a binding that passes `isMemberAccountPort` (`FEATURE_OFF`), the enrolment with a party and `verified`
 // or `active` (`NOT_FOUND`), the student's stored per-diem account (`FEATURE_OFF`, `extra { reason: 'no_per_diem_account' }`) and the home
 // (`FEATURE_OFF`).
-// RAIL GUARD: a transfer under the key WITHOUT the `pda1:` note was made by the ledger allowance path and is never sent to the bank: `settled`
-// answers `settled` (it was paid on the ledger rail, no port call), anything else is `IDEMPOTENCY_CONFLICT` with `extra { reason: 'rail_conflict' }`
+// RAIL GUARD: an `allowance` under the key WITHOUT the `pda1:` note was made by the ledger allowance path and is never sent to the bank nor counted as
+// this credit, settled or not (a transfer is this credit only if kind, note, amount and party match; any other kind is a plain conflict): `IDEMPOTENCY_CONFLICT` with `extra { reason: 'rail_conflict' }`
 // and ONE `allowance_rail_conflict` case (payload: the transfer id and amount only).
 // RESUME FIRST: once a transfer with the note exists past `created`, the call finishes it from what is stored, WITHOUT the flag, status, account
 // or home guard (a flag turned off, a withdrawn student or an unlinked account must never strand a payment that already left). A different
@@ -31,7 +31,7 @@ import type { Database, SqlClient } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import type { TransferService } from '../transfers/service.ts';
 import { PER_DIEM_FLAG, perDiemAccountOf } from './member-accounts.ts';
-import { legMemo, PerDiemLeg, UNVERIFIED } from './per-diem-leg.ts';
+import { classify, legMemo, PerDiemLeg, UNVERIFIED } from './per-diem-leg.ts';
 
 export const STUCK_CASE = 'per_diem_credit_stuck';
 export const RAIL_CASE = 'allowance_rail_conflict';
@@ -101,7 +101,19 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
   }
 
   const existing = await deps.transfers.byKey(key);
-  if (existing && !(existing.note ?? '').startsWith(NOTE_PREFIX)) return railGuard(deps, existing, key, now);
+  const conflict = () => new DomainError('IDEMPOTENCY_CONFLICT', 'This key was used with different input');
+  let stored: RegExpExecArray | null = null;
+  if (existing) {
+    // The stored row is read before any member lookup: it is this credit only if it is an `allowance` made by this path for this enrolment and amount.
+    if (existing.kind !== 'allowance') throw conflict();
+    if (!(existing.note ?? '').startsWith(NOTE_PREFIX)) return railConflict(deps, existing, key, now);
+    stored = NOTE_SHAPE.exec(existing.note ?? '');
+    if (!stored || stored[1] !== enrolmentId || existing.amount.minor !== amount.minor || existing.amount.currency !== amount.currency) throw conflict();
+    const final = classify(existing);
+    if (final?.state === 'settled') return { status: 'settled', transferId: existing.id };
+    if (final?.state === 'rejected') return { status: 'rejected', transferId: existing.id, reason: final.reason };
+    if (final?.state === 'held') return stuck(deps, key, existing.id, amount, now, 'held_by_staff');
+  }
   // Money may have moved once the transfer left `created`; until then it is a new credit and every admission guard applies.
   const running = existing !== undefined && existing.state !== 'created';
 
@@ -121,12 +133,11 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
     note = creditNote(enrolmentId, home);
   } else {
     // A running credit resumes from what is stored: no flag, status, account or home guard (a missing ref is found only if a call needs it).
-    const m = NOTE_SHAPE.exec(existing.note ?? '');
-    if (!m || m[1] !== enrolmentId) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This key was used with different input');
-    storedHome = m[2];
+    storedHome = stored![2];
     note = existing.note ?? '';
     const e = await enrolmentOf(deps, enrolmentId, false);
     if (!e) return stuck(deps, key, existing.id, amount, now, 'cannot_resume');
+    if (existing.toPartyId !== e.partyId || existing.fromPartyId !== undefined) throw conflict();
     enrolment = e;
   }
 
@@ -180,9 +191,8 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
   return stuck(deps, key, transferId, amount, now, 'held_by_staff');
 }
 
-/** A transfer made by the ledger allowance path: paid there, or never sent to the bank. */
-async function railGuard(deps: PerDiemCreditDeps, t: { id: string; state: string; amount: Money }, key: string, now: Date): Promise<PerDiemCreditOutcome> {
-  if (t.state === 'settled') return { status: 'settled', transferId: t.id };
+/** An `allowance` made by the ledger path under the key (no `pda1:` note): never sent to the bank and never counted as this credit, settled or not. */
+async function railConflict(deps: PerDiemCreditDeps, t: { id: string; amount: Money }, key: string, now: Date): Promise<never> {
   await openCase(deps.db, { kind: RAIL_CASE, dedupeKey: railCaseKey(key), severity: 'high', payload: { transferId: t.id, amount: amountOf(t.amount) }, now });
   throw new DomainError('IDEMPOTENCY_CONFLICT', 'This key belongs to a payment made another way', { reason: 'rail_conflict' });
 }

@@ -257,12 +257,42 @@ describe('creditPerDiem (T-1285)', () => {
   });
 
   describe('the rail guard', () => {
-    it('a settled ledger-rail transfer under the key answers settled with no port call and no case', async () => {
+    it('a settled ledger-rail allowance is never answered settled: rail_conflict, one case, no port call', async () => {
       const w = await world();
       const id = await ledgerMade(w, 'settled');
-      expect(await credit(w)).toEqual({ status: 'settled', transferId: id });
+      const e = await code(credit(w));
+      expect(e.code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(e.extra).toMatchObject({ reason: 'rail_conflict' });
+      expect(sim.moves).toHaveLength(0);
+      expect((await casesOf(railCaseKey(w.key)))[0]!.payload).toMatchObject({ transferId: id });
+    });
+
+    it('a settled transfer of another kind (a pdm1: p2p move) under the key is a plain IDEMPOTENCY_CONFLICT, never settled, no case, no call', async () => {
+      const w = await world();
+      const t = await w.deps.transfers.create({ idempotencyKey: w.key, kind: 'p2p', toPartyId: w.party, amount: w.input.amount, note: `pdm1:${w.enrolment}:${w.enrolment}:h=0123456789abcdef` }, NOW);
+      await w.deps.transfers.apply(t.id, 'submit', NOW);
+      await w.deps.transfers.apply(t.id, 'settle', NOW);
+      const e = await code(credit(w));
+      expect(e.code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(e.extra).not.toMatchObject({ reason: 'rail_conflict' });
       expect(sim.moves).toHaveLength(0);
       expect(await casesOf(railCaseKey(w.key))).toHaveLength(0);
+    });
+
+    it('a settled ledger allowance of another amount or party is rail_conflict too', async () => {
+      const w = await world();
+      await w.deps.transfers.create({ idempotencyKey: w.key, kind: 'allowance', toPartyId: uuidv7(NOW), amount: usd(1n), note: 'x' }, NOW);
+      expect((await code(credit(w))).extra).toMatchObject({ reason: 'rail_conflict' });
+    });
+
+    it('the rail guard answers rail_conflict with wallet.perDiem OFF, with no port call', async () => {
+      const w = await world({ flags: { 'wallet.perDiem': false } });
+      await ledgerMade(w, 'submitted');
+      const e = await code(credit(w));
+      expect(e.code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(e.extra).toMatchObject({ reason: 'rail_conflict' });
+      expect(sim.moves).toHaveLength(0);
+      expect(await casesOf(railCaseKey(w.key))).toHaveLength(1);
     });
 
     it('a created, submitted or failed ledger-rail transfer is IDEMPOTENCY_CONFLICT with reason rail_conflict and ONE allowance_rail_conflict case, never sent to the bank', async () => {
@@ -311,6 +341,29 @@ describe('creditPerDiem (T-1285)', () => {
       const b = await credit(w);
       expect(b.status).toBe('settled');
       expect(sim.moves).toHaveLength(1);
+    });
+
+    it('a settled or failed credit whose member row is gone is answered from its row, not stuck, with no case', async () => {
+      for (const funds of [10_000n, 100n]) {
+        const w = await world({ funds });
+        const a = await credit(w);
+        sim.reset();
+        await db.query('delete from org.member where id = $1', [w.enrolment]);
+        expect(await credit(w)).toEqual(a);
+        expect(sim.moves).toHaveLength(0);
+        expect(await casesOf(stuckCaseKey(w.key))).toHaveLength(0);
+      }
+    });
+
+    it('a different amount on an existing key is IDEMPOTENCY_CONFLICT (member present or gone) and opens no case', async () => {
+      const w = await world();
+      await credit(w);
+      sim.reset();
+      expect((await code(creditPerDiem(w.deps, { ...w.input, amount: usd(2_600n) }, NOW))).code).toBe('IDEMPOTENCY_CONFLICT');
+      await db.query('delete from org.member where id = $1', [w.enrolment]);
+      expect((await code(creditPerDiem(w.deps, { ...w.input, amount: usd(2_600n) }, NOW))).code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(sim.moves).toHaveLength(0);
+      expect(await casesOf(stuckCaseKey(w.key))).toHaveLength(0);
     });
 
     it('a different amount or note under a running credit is IDEMPOTENCY_CONFLICT with no call', async () => {
