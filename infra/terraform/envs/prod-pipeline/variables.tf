@@ -58,3 +58,46 @@ variable "guarded_group_names" {
   type        = list(string)
   default     = []
 }
+
+# T-0096. Null takes the module's default.
+variable "github_repository" {
+  description = "owner/repo the pipeline clones (module default: this repository)."
+  type        = string
+  default     = null
+}
+
+variable "staging_account_id" {
+  description = "The staging account, whose record the soak gate reads. Required before a deploy: unset, the gate refuses."
+  type        = string
+  default     = null
+}
+
+variable "codebuild_image" {
+  description = "Versioned CodeBuild image of both builds (module default aws/codebuild/standard:7.0)."
+  type        = string
+  default     = null
+}
+
+variable "review_status_creator" {
+  description = "The zuz-autopilot App's bot login whose autopilot/review success Verify accepts. Empty or null fails the plan."
+  type        = string
+  default     = "zuz-autopilot[bot]"
+}
+
+variable "provenance_since_commit" {
+  description = "Commits at or before this one are not checked for provenance; required while prod has no record (first deploy)."
+  type        = string
+  default     = null
+}
+
+variable "provenance_accepted_commits" {
+  description = "Commits accepted without a reviewed pull request; each is named in the approval's PROVENANCE count."
+  type        = list(string)
+  default     = null
+}
+
+variable "log_retention_in_days" {
+  description = "Retention of the two build log groups, at least 7 (the approval timeout). Module default 365."
+  type        = number
+  default     = null
+}

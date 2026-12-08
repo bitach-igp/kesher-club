@@ -49,6 +49,15 @@ module "pipeline" {
   pager_endpoint_parameter_arn   = module.base.pager_endpoint_parameter_arn
   github_token_secret_arn        = module.base.github_token_secret_arn
   tags                           = local.tags
+
+  # T-0096: the pipeline, its two builds and their log groups.
+  github_repository           = var.github_repository
+  staging_account_id          = var.staging_account_id
+  codebuild_image             = var.codebuild_image
+  review_status_creator       = var.review_status_creator
+  provenance_since_commit     = var.provenance_since_commit
+  provenance_accepted_commits = var.provenance_accepted_commits
+  log_retention_in_days       = var.log_retention_in_days
 }
 
 # Kept here, not in outputs.tf, which is outside this card's files. The precondition fails the plan if the roles created differ from

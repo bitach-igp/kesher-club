@@ -29,7 +29,11 @@ let ledger: PostgresLedger;
 let accounts: AccountService;
 let transfers: TransferService;
 let credit: InstitutionCredit;
-const now = new Date('2026-12-08T08:00:00Z');
+let now = new Date('2026-12-08T08:00:00Z');
+// A rerun inside the stale age is refused while the latest attempt is live (T-1295): these tests move the clock past it between starts.
+const pastStale = (): void => {
+  now = new Date(now.getTime() + 60 * 60_000);
+};
 const day = (d: string) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86_400_000);
 
 let perDiemOn = true;
@@ -130,6 +134,7 @@ describe('the rail is chosen once, in the start transaction (TST-INS-029, TST-IN
   it('a rerun after the flag flips, either way, keeps the stored rail', async () => {
     const s = await setup();
     await withRails.startRun(s.p);
+    pastStale();
     perDiemOn = false;
     expect(await withRails.railFor(s.p)).toBe('per_diem');
     await expect(withRails.startRun(s.p)).resolves.toBe(1); // still no headroom check: the stored rail is per_diem
@@ -170,6 +175,7 @@ describe('the rail is chosen once, in the start transaction (TST-INS-029, TST-IN
   it('a rerun after KYB is closed is refused although the stored rail is per_diem', async () => {
     const s = await setup();
     await withRails.startRun(s.p);
+    pastStale();
     await decideKyb(db, s.id, 'rejected');
     await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
     expect(await withRails.railOf(s.p.workflowId)).toBe('per_diem');
@@ -191,20 +197,23 @@ describe('the rail is chosen once, in the start transaction (TST-INS-029, TST-IN
 describe('every start is a numbered attempt (TST-INS-029)', () => {
   it('two starts write seqs 0 and 1, return them, and latestAttempt answers 1; the value is the start time in ms', async () => {
     const s = await setup();
+    const first = now.getTime();
     expect(await withRails.startRun(s.p)).toBe(0);
+    pastStale();
     expect(await withRails.startRun(s.p)).toBe(1);
     expect(await markers('allowance_started:2026-12-10', s.scheduleId)).toEqual([
-      { seq: 0, value: String(now.getTime()) },
+      { seq: 0, value: String(first) },
       { seq: 1, value: String(now.getTime()) },
     ]);
     expect(await withRails.latestAttempt(s.p.workflowId)).toBe(1);
   });
 
-  it('two concurrent starts of the same date do not get the same seq', async () => {
+  it('two concurrent starts of the same date do not get the same seq: one is written, the other is refused as in progress (T-1295)', async () => {
     const s = await setup();
-    const seqs = await Promise.all([withRails.startRun(s.p), withRails.startRun(s.p)]);
-    expect([...seqs].sort()).toEqual([0, 1]);
-    expect((await markers('allowance_started:2026-12-10', s.scheduleId)).map((m) => m.seq)).toEqual([0, 1]);
+    const results = await Promise.allSettled([withRails.startRun(s.p), withRails.startRun(s.p)]);
+    expect(results.filter((r) => r.status === 'fulfilled').map((r) => (r as PromiseFulfilledResult<number>).value)).toEqual([0]);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'IDEMPOTENCY_CONFLICT' } });
+    expect((await markers('allowance_started:2026-12-10', s.scheduleId)).map((m) => m.seq)).toEqual([0]);
   });
 
   it('a start that loses its seq answers IDEMPOTENCY_CONFLICT and starts nothing', async () => {

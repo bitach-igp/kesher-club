@@ -1,0 +1,19 @@
+version: 0.2
+# zuz-prod-deploy (T-0096), rendered by modules/prod-pipeline. The first command fixes PATH and runs T-0082's soak gate inline (in a
+# subshell, so its exit and traps stay inside it and the block's status is its own) before anything else in the build. Nothing from
+# the release revision runs here. The deploy body is T-1302: until then the build refuses after the gate. No phase continues on failure.
+env:
+  shell: bash
+phases:
+  build:
+    on-failure: ABORT
+    commands:
+      - |
+        PATH=${path}
+        export PATH
+        (
+        ${indent(8, gate_sh)}
+        )
+      - |
+        echo "DEPLOY REFUSED: the deploy body is T-1302; nothing was deployed"
+        exit 1
