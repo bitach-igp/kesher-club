@@ -418,6 +418,7 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
     };
     nav.router = { replace: vi.fn(), push: vi.fn(), back: vi.fn() };
     vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://api.staging.zuzime.com/v1');
+    vi.stubEnv('EXPO_PUBLIC_SUPPORT_EMAIL', 'support@zuzime.com');
     vi.stubGlobal('fetch', fetch);
     return nav.router as { replace: ReturnType<typeof vi.fn> };
   }
