@@ -1,4 +1,4 @@
-# Prod release pipeline: owner setup (T-0081)
+# Prod release pipeline: owner setup (T-0081, T-0085)
 
 Production's human gate is an AWS CodePipeline in the prod account (T-0096), not GitHub. This page covers its base,
 `infra/terraform/envs/prod-pipeline` with `modules/prod-pipeline-base`: the artifact store and its key, the two deploy parameters, the
@@ -81,3 +81,83 @@ which the secret's policy denies to everyone else.
    aws ssm put-parameter --overwrite --name /zuz/prod/pipeline/pager-endpoint --type SecureString --value 'https://<pager integration URL>'
    ```
    Terraform never reads them back or overwrites them (`ignore_changes = [value]`), so the values stay out of its state.
+
+## The guard on other principals (T-0085)
+
+The prod account also holds unrelated legacy workloads, and CodePipeline has no resource policy. A legacy role, user or group with
+broad `codepipeline:*`, `codebuild:*`, `iam:PassRole` or administrator rights could approve a release, edit the pipeline, start a build
+as the deploy role or change what the pipeline reads. `modules/prod-pipeline-base` therefore creates `zuz-prod-pipeline-guard`, a managed
+policy of `Deny` statements only (an explicit deny wins over any allow), and attaches it to every name in `guarded_role_names`,
+`guarded_user_names` and `guarded_group_names` (inputs of `envs/prod-pipeline`, default empty: the guard exists but is attached nowhere).
+
+| Statement | Denies | On |
+|---|---|---|
+| `PipelineControl` | `PutApprovalResult`, `UpdatePipeline`, `DeletePipeline`, `Start`/`StopPipelineExecution`, `RetryStageExecution`, `OverrideStageCondition`, `Disable`/`EnableStageTransition`, `RollbackStage`, `PutActionRevision` | the pipeline, its stages and actions |
+| `BuildProjects` | `UpdateProject`, `DeleteProject`, `StartBuild`, `StartBuildBatch`, `RetryBuild`, `RetryBuildBatch`, `StopBuild`, `StopBuildBatch`, `CreateWebhook`, `UpdateWebhook`, `PutResourcePolicy` | the two projects |
+| `PipelineRoles` | `PassRole` and every role write (trust, inline and attached policies, boundary, tags, delete) | `role/zuz-prod-pipeline*` and the four roles by name |
+| `GuardAndApproverPolicyDetach` | `Detach{Role,User,Group}Policy` where `iam:PolicyARN` is the guard or the approver policy | any principal (IAM authorizes a detach on the principal, so the policy is matched by condition) |
+| `GuardAndApproverPolicyVersions` | `CreatePolicyVersion`, `DeletePolicy`, `SetDefaultPolicyVersion` | the guard and the approver policy |
+| `ApproverGroupMembership` | `AddUserToGroup`, `RemoveUserFromGroup` | the approver group (IAM group approvers only) |
+| `PipelineParameters`, `DeployedRecord` | `PutParameter`, `DeleteParameter`, `DeleteParameters`, `LabelParameterVersion` | the two pipeline parameters; `/zuz/prod/deployed-*` |
+| `ArtifactBucket` | bucket policy, object writes and deletes, versioning, lifecycle | the artifact bucket |
+| `ArtifactKey`, `ArtifactKeyAlias` | `PutKeyPolicy`, `ScheduleKeyDeletion`, `DisableKey`; `DeleteAlias`, `UpdateAlias` | the artifact key; its alias |
+| `GitHubTokenSecret` | `PutSecretValue`, `UpdateSecret`, `Put`/`DeleteResourcePolicy`, `DeleteSecret` | the GitHub read-token secret |
+| `ExemptRoles` | `sts:AssumeRole`, `PassRole` and every role write (trust, inline and attached policies, boundary, update, delete, tags) | `zuz-deploy`, `OrganizationAccountAccessRole`, `zuz-break-glass` and the roles in `secret_admin_principal_arns` |
+| `ApproverAndAdminUserCredentials` | `Create`/`UpdateAccessKey`, `Create`/`UpdateLoginProfile`, `Enable`/`Deactivate`/`ResyncMFADevice`, `PutUserPolicy`, `AttachUserPolicy` | each approver group member (read from the group at every plan) and the users in `secret_admin_principal_arns` |
+| `SourceConnection` | `UpdateConnectionInstallation`, `DeleteConnection` (both the `codeconnections` and `codestar-connections` prefixes) | the connection |
+
+Nothing here denies a read, and nothing names a resource outside the pipeline's own, so a legacy workload keeps everything else it does.
+`envs/prod-pipeline` checks the guard against this list a second time (the `guard_policy_arn` output's preconditions) and fails the plan
+if an action or resource is missing, a statement is anything but `Deny`, or the detach statement loses its condition.
+
+**Never guarded.** The module refuses (the plan fails) to attach the guard to:
+
+- the pipeline's own roles (`zuz-prod-pipeline*` and the four role names): the service role must pass the build roles and start builds;
+- prod's deploy role `zuz-deploy`: it writes `/zuz/prod/deployed-*`, so it carries its own inline copy, below;
+- the administration paths: `OrganizationAccountAccessRole`, `zuz-break-glass` (`admin_role_names`) and every role or user that
+  `secret_admin_principal_arns` names (whoever applies this root): a guarded administrator could no longer detach the guard, and only
+  the account's root user could undo it;
+- the approvers: the approver group and, when users are guarded, each of its members (read with `iam:GetGroup` at plan time);
+- Identity Center (`AWSReservedSSO_*`) and service-linked (`AWSServiceRoleFor*`) roles, which IAM does not let you attach to.
+
+**The exempt principals cannot be taken over by a guarded one.** Being exempt would be a way around the guard: a guarded legacy
+administrator could rewrite `zuz-break-glass`'s trust (dropping its MFA condition), assume it and detach the guard, or mint an access key
+for an approver and approve a release. `ExemptRoles` and `ApproverAndAdminUserCredentials` deny that. Their legitimate users are not
+affected, because none is a guarded principal: `zuz-deploy` is assumed from club-shared's `zuz-github-ci-prod`, `zuz-break-glass` from
+club-shared's Identity Center roles (`break_glass_principal_arns`, MFA enforced by Identity Center), `OrganizationAccountAccessRole` from
+the management account, and the Identity Center administrators sign in through SAML. The guard is attached only to principals of this
+account. If you ever trust a principal of this account to assume `zuz-break-glass`, do not guard it: it would lose break-glass.
+The approver list is read when the root is planned, so **re-apply after adding an approver**; each one adds about 50 characters, and the
+plan fails if the guard passes the 6,144 characters of a managed policy (about a dozen approvers more than one; past that, move the
+approvers to a permission set).
+
+**Attaching it.** Run T-0083's audit (`tools/release/pipeline/audit-iam.sh`), paste its `guarded_*` lines into the apply, and apply:
+
+```sh
+terraform apply ... -var 'guarded_role_names=["legacy-ci"]' -var 'guarded_user_names=["old-deployer"]' -var 'guarded_group_names=["Admins"]'
+```
+
+- A role can carry 10 managed policies by default; one that already has 10 fails the apply. Raise the quota, or merge two of its policies.
+- A principal another tool manages (CloudFormation, another Terraform state) may have the attachment removed by that tool: attach the
+  guard there instead (its ARN is the `guard_policy_arn` output). T-0083's audit reports a guard that went missing.
+- An Identity Center permission set that the audit lists: add the guard's document (`terraform output -raw guard_policy_json`) to the
+  permission set as an inline policy, unless it is the approvers' or your administrators' permission set.
+
+**`zuz-deploy` in envs/prod.** The deploy build reaches prod's `zuz-deploy` (through `zuz-github-ci-prod`), which holds
+`PowerUserAccess` and IAM on `zuz-*` roles. It carries the same statements inline (`zuz-prod-pipeline-guard`), without
+`DeployedRecord`, so a reviewed `envs/prod` change cannot rewrite the gate it passed through. Since `envs/prod` cannot know the key and
+secret ids, its copy matches the key by its alias (which `ArtifactKeyAlias` holds in place), the secret by its name, and any connection
+in the account. It also denies `zuz-deploy` assuming `zuz-break-glass` or `OrganizationAccountAccessRole` (`AdministrationRoles`). It is applied by
+the next prod deploy, like any `envs/prod` change.
+
+**`zuz-deploy` can still escape, and only the approver stops it.** Its `ManageZuzRoles` statement lets it create, trust and attach
+policies to any `zuz-*` role, `zuz-break-glass` and its own role included (this root manages both, so those writes cannot be denied to it
+without breaking the deploy), and delete its own inline guard. A reviewed `envs/prod` change can therefore create an unguarded `zuz-*`
+role that the pipeline's resources are open to, rewrite break-glass's trust, or drop the guard. Every such change is a diff under
+`infra/`: Verify flags it in `SENSITIVE_PATHS`, and the approver's reading of that diff (and of the plan the deploy prints) is the only
+control on this path.
+
+**What the guard does not stop.** A guarded principal that keeps IAM write rights (`iam:CreateRole`, `CreateUser`, `AttachRolePolicy`
+on others) can create a new, unguarded principal and act through it. Only an Organizations service control policy (the account layout,
+Group A) or removing those rights closes that; T-0083's audit prints such principals as "can escape the guard". The account's root user
+and the exempt administrators are not guarded at all: the guard narrows who can act, it is not a wall against an administrator.
