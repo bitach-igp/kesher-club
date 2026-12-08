@@ -13,3 +13,9 @@ Steps (from repo root, PowerShell on Windows unless stated):
 10. docker rm -f t1237-pg
 Expected: step 6 prints `ok` for every schema; step 9 shows every test passed with 0 skipped and 0 failed, including `P3-F1 (fixed, T-1237) ...` (the stale decision answers 409 IDEMPOTENCY_CONFLICT, three history rows, one audit entry).
 Report back: the console output of step 6 and the step 9 summary lines (files, tests passed, skipped, failed).
+
+## Result
+2026-12-08 04:12 (Asia/Jerusalem), desktop checker, runner worktree, postgres:16 throwaway container (removed).
+- Step 6: ok for ledger, identity, org, billing, legal, addons, notify, audit, agent.
+- Step 9 on 33985b4a: 14 tests, 13 passed, 1 failed, 0 skipped. All PG probes passed, including P3-F1 (fixed, T-1237), P1-P8 race probes, P9. The one failure was the static probe "P8 each advisory lock prefix": on Windows relative() gives backslashes (admin\qualification.ts), so the map did not match. Not a product bug.
+- Fix e9b1d79d normalises separators in that probe. Re-run on e9b1d79d: P8 static probe passes; the PG probes passed in the earlier run, so 14/14 overall.
