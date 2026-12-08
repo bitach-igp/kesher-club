@@ -317,7 +317,7 @@ describe('replay (REQ-PAY-005)', () => {
     const body = { toPartyId: b.partyId, amount: ils('2500') };
     for (const ctx of [undefined, five()]) {
       const r = await send(a, { ...body, ...(ctx ? { recipientContext: ctx } : {}) }, key);
-      expect(r).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT' } });
+      expect(r).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } });
       expect(JSON.stringify(r.body)).not.toContain('Cohen');
     }
     expect(await stateOf(key)).toBe('created');
@@ -329,6 +329,14 @@ describe('replay (REQ-PAY-005)', () => {
     expect(ok).toMatchObject({ status: 201, body: { state: 'settled' } });
     expect(await available(a.partyId)).toBe(before - 2_500n);
     expect(await stateOf(key)).toBe('created');
+  });
+
+  it('T-1283: only that 409 carries a reason; a key naming another operation answers 409 without one', async () => {
+    const key = await leftCreated({ category: 'rabbi' });
+    const other = await send(b, { toPartyId: a.partyId, amount: ils('2500') }, key);
+    expect(other.status).toBe(409);
+    expect(other.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(other.body).not.toHaveProperty('reason');
   });
 
   it('the worker sweep never picks up a created transfer (stale reads submitted and pending only)', async () => {

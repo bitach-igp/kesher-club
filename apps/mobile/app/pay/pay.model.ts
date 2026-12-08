@@ -691,6 +691,10 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
           const problem: ContextField = field === 'recipientContext.israelConnection' ? 'israelConnection' : 'category';
           return store.set((cur) => ({ ...cur, busy: false, context: { ...cur.context, enabled: true, required: cur.context.required || field === 'recipientContext', problem } }));
         }
+        // T-1283: the one 409 the server marks `start_new_send` can never finish under this key: drop it (the next tap mints one new key, the
+        // typed answers stay). Every other 409 keeps the key, as the same send may still be in flight.
+        const reason = (e as { problem?: { reason?: unknown }; reason?: unknown }).problem?.reason ?? (e as { reason?: unknown }).reason;
+        if (reason === 'start_new_send' && errorIs(e, { status: 409 })) return store.patch({ busy: false, confirmKey: undefined, error: { key: 'pay.send.restart' } });
         fail(e);
       }
     },

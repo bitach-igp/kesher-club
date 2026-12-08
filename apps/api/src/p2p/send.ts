@@ -202,7 +202,7 @@ export class P2pSendService implements SendActivities {
     // The one case no retry can fix: a stored T-1105 row without the Israel connection (insert-only, first-wins) can never hold all five, so
     // the same key can never finish. 409 (not 422) so the app starts a new send under a new key instead of looping back to step 3 (T-1186).
     const stored = existing && existing.state === 'created' && wizardOn ? await this.storedOf(existing.id) : undefined;
-    if (stored?.context && !stored.context.hasConnection) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This send cannot be completed under this Idempotency-Key; start a new send');
+    if (stored?.context && !stored.context.hasConnection) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This send cannot be completed under this Idempotency-Key; start a new send', { reason: 'start_new_send' });
     const reads = contextOn && stillCreated;
     const parsed = reads ? parseContext(body, wizardOn ? { organizations: this.d.wizardOrganizations ?? [], strict: !existing } : undefined) : undefined;
     if (stored && wizardOn) {

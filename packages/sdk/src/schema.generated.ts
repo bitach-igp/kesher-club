@@ -12479,6 +12479,18 @@ export interface operations {
                     readonly "application/json": components["schemas"]["Transfer"];
                 };
             };
+            /** @description IDEMPOTENCY_CONFLICT. With `reason: start_new_send` (T-1283) this send can never finish under this Idempotency-Key (a stored send without the Israel connection, T-1183): the app starts a new send under a new key. Every other 409 carries no `reason` and the same key may still be retried. */
+            readonly 409: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @enum {string} */
+                        readonly reason?: "start_new_send";
+                    };
+                };
+            };
             readonly default: components["responses"]["Problem"];
         };
     };

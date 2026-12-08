@@ -1157,6 +1157,43 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
     expect(s.sends).toHaveLength(1);
   });
 
+  it('T-1283: a 409 with reason start_new_send drops the key, shows pay.send.restart, and the next tap mints one new key with the answers kept', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    let conflicts = 1;
+    s.setFail(() => (conflicts-- > 0 ? problem('IDEMPOTENCY_CONFLICT', 409, { problem: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } }) : undefined));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ busy: false, confirmKey: undefined, error: { key: 'pay.send.restart' }, result: undefined });
+    expect(s.m.store.get().notice).toBeUndefined();
+    expect(JSON.stringify(s.m.store.get().error)).not.toMatch(/nothing/i);
+    expect(s.m.store.get().who).toMatchObject({ name: '  Avi Cohen  ', basis: 'youth_program_or_camp', organizationId: ORG_A, collected: true });
+    await s.m.send();
+    expect(s.m.store.get().confirmKey).toBeUndefined();
+    expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-2']);
+    expect(s.sends).toHaveLength(1);
+  });
+
+  it('T-1283: the reason is read from the top level too, and any other reason keeps the key', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'something_else' }));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ confirmKey: 'key-1', error: { key: 'pay.inbox.gone' } });
+    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ confirmKey: undefined, error: { key: 'pay.send.restart' } });
+  });
+
+  it('pay.send.restart is mirrored in English and Hebrew and never claims nothing was sent', () => {
+    for (const locale of ['en', 'he'] as const) {
+      const v = COPY[locale]['pay.send.restart'];
+      expect(v.length).toBeGreaterThan(10);
+      expect(v).not.toMatch(/nothing was sent|לא נשלח דבר/i);
+    }
+  });
+
   it('two concurrent send() calls are one API call under one key', async () => {
     const a = flow();
     await answer(a);

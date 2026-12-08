@@ -1399,6 +1399,19 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Transfer" }
+        "409":
+          description: >-
+            IDEMPOTENCY_CONFLICT. With `reason: start_new_send` (T-1283) this send can never finish under this Idempotency-Key (a stored
+            send without the Israel connection, T-1183): the app starts a new send under a new key. Every other 409 carries no `reason`
+            and the same key may still be retried.
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - type: object
+                    properties:
+                      reason: { type: string, enum: [start_new_send] }
         default: { $ref: "#/components/responses/Problem" }
   /transfers/preview:
     post:
