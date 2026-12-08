@@ -97,7 +97,7 @@ variable "allowed_regions" {
 }
 
 variable "staging_deploy_cutover" {
-  description = "TRANSITIONAL (T-0076, T-0089). false: zuz-github-ci keeps deploy.yml on environment:staging and staging's state (module.oidc), and the SCP zuz-guardrails carries no ProtectStagingDeployRecord, because deploy.yml still writes the staging deploy record as staging's zuz-deploy. T-0090 sets the default to true in the pull request that moves deploy.yml to zuz-github-staging-deploy and the record writes to zuz-deploy-record, together with envs/staging's variable of the same name."
+  description = "CUT-OVER (T-0076, T-0089, T-0090). true (the default since T-0090, which moved deploy.yml's staging job to zuz-github-staging-deploy and its record writes to zuz-deploy-record): zuz-github-ci loses deploy.yml on environment:staging and staging's state (module.oidc), and the SCP zuz-guardrails carries ProtectStagingDeployRecord. false only to back the roll-out out (docs/setup/release.md); envs/staging has a variable of the same name."
   type        = bool
-  default     = false
+  default     = true
 }

@@ -38,11 +38,15 @@ locals {
   # Who may pull (module.ecr narrows each repository's pull Allow to these): release images by staging's and prod's ECS task execution
   # roles (modules/ecs-service and modules/migrate-task name them <zuz-env>-<service>-execution) and the prod pipeline's verify build;
   # preview images by the preview stacks' execution roles (zuz-preview-<pr>-<service>-execution) in staging only, never by prod.
+  prod_pipeline_verify_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-verify"
   release_pull_principal_patterns = [
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-staging-*-execution",
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-*-execution",
-    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-verify",
+    local.prod_pipeline_verify_role_arn,
   ]
+  # T-1282: the verify build alone may also describe release images (ecr:DescribeImages, for Verify's "all five images exist"); the
+  # execution roles only pull. module.ecr refuses a describe pattern that is not a release pull pattern.
+  release_describe_principal_patterns = [local.prod_pipeline_verify_role_arn]
   preview_pull_principal_patterns = [
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-preview-*-execution",
   ]
@@ -61,7 +65,8 @@ resource "aws_organizations_organization" "this" {
     "backup.amazonaws.com",
     "sso.amazonaws.com",
   ]
-  enabled_policy_types = ["SERVICE_CONTROL_POLICY"]
+  # T-1271: resource control policies beside SCPs (enabling them attaches AWS's RCPFullAWSAccess everywhere, which changes nothing).
+  enabled_policy_types = ["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"]
 }
 
 resource "aws_organizations_account" "member" {
@@ -161,6 +166,73 @@ resource "aws_organizations_policy_attachment" "guardrails" {
   target_id = aws_organizations_organization.this.roots[0].id
 }
 
+# ---- T-1271: no staging zuz-* role trusts a principal outside the organization (RCP) ------------------------------------------
+# T-0039 lets staging's zuz-deploy (which every pull-request preview job reaches) create a zuz-* role only with zuz-deploy-boundary,
+# but IAM has no condition key on a trust policy's principals: a preview could create a bounded role with broad permissions that
+# trusts an account outside the organization, or an identity provider, lasting access to staging outside GitHub. A resource control
+# policy on the staging member account refuses the assume itself, whatever the role's trust says:
+#   - sts:AssumeRole by a principal outside the organization, AWS service principals left alone (AWS's data-perimeter example
+#     EnforceOrgIdentities). sts:TagSession and sts:SetSourceIdentity are not listed: STS authorizes them only within an assume call,
+#     which this Deny already refuses.
+#   - sts:AssumeRoleWithWebIdentity and sts:AssumeRoleWithSAML outright. No staging role is federated: every GitHub OIDC role is in
+#     club-shared (modules/oidc), staging has no OIDC provider and zuz-deploy cannot create one; Identity Center's roles are
+#     AWSReservedSSO_* and its SAML provider serves the Client VPN only. zuz-deploy may create saml-provider/zuz-*, hence the SAML Deny.
+# Not gated on staging_deploy_cutover: every staging role a workflow reaches is assumed by a club-shared role session (inside the
+# organization), and RCPs bind neither club-shared (the management account) nor service-linked roles. Out of scope: prod's roles,
+# roles not named zuz-* (zuz-deploy may create no other), and a service principal used as a confused deputy (services are left alone;
+# AWS's EnforceConfusedDeputyProtection, aws:SourceOrgID, would be the follow-up). tests/shared-external-trust.tftest.hcl.
+locals {
+  staging_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-*"
+}
+
+data "aws_iam_policy_document" "staging_external_trust" {
+  statement {
+    sid       = "DenyAssumeRoleOutsideOrganization"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "StringNotEqualsIfExists"
+      variable = "aws:PrincipalOrgID"
+      values   = [aws_organizations_organization.this.id]
+    }
+    condition {
+      test     = "BoolIfExists"
+      variable = "aws:PrincipalIsAWSService"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "DenyFederation"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
+resource "aws_organizations_policy" "staging_external_trust" {
+  name        = "zuz-staging-external-trust"
+  description = "No staging zuz-* role may be assumed from outside the organization or through federation (T-1271)"
+  type        = "RESOURCE_CONTROL_POLICY"
+  # Depends on aws_organizations_organization.this through the organization id, so RCPs are enabled first.
+  content = data.aws_iam_policy_document.staging_external_trust.json
+}
+
+# The staging member account alone: prod's roles are a separate follow-up.
+resource "aws_organizations_policy_attachment" "staging_external_trust" {
+  policy_id = aws_organizations_policy.staging_external_trust.id
+  target_id = aws_organizations_account.member["staging"].id
+}
+
 # ---- account-wide S3 guard and log bucket ------------------------------------------------------
 
 resource "aws_s3_account_public_access_block" "this" {
@@ -202,7 +274,8 @@ module "kms_backup" {
 # T-0086 (T-0075's module): release repositories zuz/<app>, pushable only by zuz-github-release (release.yml on main), and pull-request
 # preview repositories zuz-preview/<app>, pushable only by zuz-github-ci (preview.yml). Each repository's own policy denies the push to
 # every other principal and the admin actions to every role/zuz-*, so a later, broader identity grant cannot reopen either. Release
-# images are kept forever; previews expire after 14 days. Pull: local.release_pull_principal_patterns, local.preview_pull_principal_patterns.
+# images are kept forever; previews expire after 14 days. Pull: local.release_pull_principal_patterns, local.preview_pull_principal_patterns;
+# describe (release only, T-1282): local.release_describe_principal_patterns.
 module "ecr" {
   source = "../../modules/ecr-repositories"
 
@@ -212,8 +285,10 @@ module "ecr" {
 
   release_pull_account_ids        = [aws_organizations_account.member["staging"].id, aws_organizations_account.member["prod"].id]
   release_pull_principal_patterns = local.release_pull_principal_patterns
-  preview_pull_account_ids        = [aws_organizations_account.member["staging"].id]
-  preview_pull_principal_patterns = local.preview_pull_principal_patterns
+  # T-1282: release repositories only; previews are never described from another account.
+  release_describe_principal_patterns = local.release_describe_principal_patterns
+  preview_pull_account_ids            = [aws_organizations_account.member["staging"].id]
+  preview_pull_principal_patterns     = local.preview_pull_principal_patterns
 
   release_pusher_role_arns       = [local.release_role_arn]
   preview_pusher_role_arns       = [local.ci_role_arn]
@@ -343,12 +418,12 @@ module "oidc" {
   # T-0076: deploy.yml on environment:staging runs as its own role, the only one that may assume staging's zuz-deploy-record.
   staging_record_role_arn            = local.staging_record_role_arn
   staging_deploy_assumable_role_arns = [local.deploy_role_arns["staging"], local.staging_record_role_arn]
-  # TRANSITIONAL (T-0076). false: zuz-github-ci keeps its trust of deploy.yml on environment:staging and staging's state, because
-  # deploy.yml still runs its staging job as zuz-github-ci, so applying this root now breaks no staging deploy. T-0090 moves deploy.yml
-  # to zuz-github-staging-deploy and sets this to true in the same pull request; until then a pull-request job can still reach
-  # staging's state through zuz-github-ci, as before T-0076 (the record itself is guarded by T-0089's zuz-deploy-record).
-  # T-0089: one switch for this root (var.staging_deploy_cutover also gates the SCP statement ProtectStagingDeployRecord), so the
-  # role cut-over and the record deny cannot be flipped apart. T-0090 sets the variable's default to true.
+  # CUT-OVER (T-0076, T-0089, T-0090). true (the default since T-0090, which moved deploy.yml's staging job to
+  # zuz-github-staging-deploy and its record writes to zuz-deploy-record): zuz-github-ci no longer trusts deploy.yml on
+  # environment:staging and no longer reaches envs/staging.tfstate, so a pull-request job reaches neither staging's state nor the
+  # record role. One switch for this root (var.staging_deploy_cutover also gates the SCP statement ProtectStagingDeployRecord), so the
+  # role cut-over and the record deny cannot be flipped apart. Apply it in the order of docs/setup/release.md, "Roll-out of the
+  # staging deploy record" (this root first, with no staging deploy running); -var staging_deploy_cutover=false is the back-out.
   staging_deploy_cutover = var.staging_deploy_cutover
 
   # T-0086: release.yml on main runs as its own role, the only one that may push to the release repositories; the non-prod role pushes

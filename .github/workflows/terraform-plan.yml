@@ -165,6 +165,25 @@ jobs:
         run: |
           terraform init -input=false -backend-config=backend.hcl
 
+      # T-0088: envs/staging runs every image by digest (image_digests, no default), from the release record the plan role cannot
+      # read. So the plan uses the digests staging's task definitions already run, from the state (`terraform show -json`, a read), and
+      # shows no image diff; when the state does not hold all five (staging still on tags, or no state), a placeholder the comment names.
+      - name: Read the image digests staging runs
+        if: ${{ steps.check.outputs.ready == 'true' }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tfplan"
+          digests="{}"
+          if state="$(terraform show -json 2>/dev/null)"; then
+            digests="$(jq -c '[.. | objects | select(.type? == "aws_ecs_task_definition") | .values.container_definitions? // empty | (fromjson? // []) | .[]? | .image? // empty | strings | capture("/zuz/(?<repo>[a-z]+)@(?<digest>sha256:[0-9a-f]{64})$")? ] | map({(.repo): .digest}) | add // {}' <<<"$state" 2>/dev/null || echo '{}')"
+          fi
+          if jq -e '(keys == ["admin", "api", "console", "migrate", "worker"])' <<<"$digests" >/dev/null 2>&1; then
+            jq -c '{image_digests: .}' <<<"$digests" > "$dir/digests.tfvars.json"
+          else
+            jq -n --arg z "sha256:$(printf '0%.0s' $(seq 64))" '{image_digests: {admin: $z, api: $z, console: $z, migrate: $z, worker: $z}}' > "$dir/digests.tfvars.json"
+            echo "- Staging's state does not record a digest for each of the five images (it may still run them by tag, before its first deploy by digest, T-0088): the plan used placeholder image digests, so every service shows an image change that is not this pull request." >> "$dir/notes.md"
+          fi
+
       # -lock=false: the plan role may not write the lock table. No -out: there is never a saved plan to apply.
       # Exit codes (-detailed-exitcode): 0 no changes, 2 changes, anything else failed.
       - name: Terraform plan
@@ -175,7 +194,7 @@ jobs:
         run: |
           set -uo pipefail
           dir="$RUNNER_TEMP/tfplan"
-          terraform plan -no-color -input=false -lock=false -detailed-exitcode -var assume_role_name=zuz-plan -var "image_tag=${TAG}" -var-file="$RUNNER_TEMP/tfplan/pager.tfvars.json" > "$dir/plan.txt" 2>&1
+          terraform plan -no-color -input=false -lock=false -detailed-exitcode -var assume_role_name=zuz-plan -var "image_tag=${TAG}" -var-file="$RUNNER_TEMP/tfplan/pager.tfvars.json" -var-file="$RUNNER_TEMP/tfplan/digests.tfvars.json" > "$dir/plan.txt" 2>&1
           rc=$?
           echo "exitcode=${rc}" >> "$GITHUB_OUTPUT"
           {

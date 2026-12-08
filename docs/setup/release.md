@@ -29,7 +29,7 @@ That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{
   fails on any CRITICAL finding (active or suppressed) that has a full or partial fix, unless the exception list below excuses it. The images are built
   `FROM node:22.22.0-bookworm-slim@sha256:<index digest>`; a test (`tools/release/release.test.mjs`) fails if the Dockerfiles disagree.
   A run that fails the gate leaves its image in ECR (the tags are immutable) but prints no deploy line: do not deploy that tag.
-- **Deploying.** Not part of this workflow: `deploy.yml` (T-0050, `docs/setup/deploy.md`) takes the tag this one prints, migrates the database, rolls the services, runs the smoke suite and records the tag. Staging on demand; prod only after staging has run the tag for an hour and the GitHub environment's reviewers approve. **Do not set `staging_deploy_cutover` to true** in `envs/staging` or `envs/shared` (T-0089) before T-0090 moves the record writes to `zuz-deploy-record`: until then `deploy.yml` writes the record as `zuz-deploy`, the guard and the SCP would refuse it, and `deploy-in-progress` would stay set, failing every later staging deploy.
+- **Deploying.** Not part of this workflow: `deploy.yml` (T-0050, `docs/setup/deploy.md`) takes the tag this one prints, migrates the database, rolls the services, runs the smoke suite and records the tag. Staging on demand; prod only after staging has run the tag for an hour and the GitHub environment's reviewers approve. Since T-0090 the staging job runs as `zuz-github-staging-deploy` and writes the deploy record through `zuz-deploy-record`, and `staging_deploy_cutover` defaults to true in `envs/staging` and `envs/shared`; apply them only in the order of "Roll-out of the staging deploy record" below.
 
 The workflow does nothing useful until a person with AWS administrator access has done the one-time steps
 below, in this order.
@@ -120,9 +120,9 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Variable | Where the value comes from | Used by |
 |---|---|---|
-| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074; pushes only `zuz-preview/*`, T-0086) | preview, deploy (`verify`; staging until T-0090), deploy-web (staging) |
+| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074; pushes only `zuz-preview/*`, T-0086) | preview, deploy (`verify` only), deploy-web (staging) |
 | `AWS_RELEASE_ROLE_ARN` | `envs/shared` output `release_role_arn` (T-0086: `release.yml` on `main` alone; the only role that may push `zuz/*`) | release |
-| `AWS_STAGING_DEPLOY_ROLE_ARN` | `envs/shared` output `staging_deploy_role_arn` (T-0076: `deploy.yml` on `environment:staging` from `main` alone) | deploy (staging job), from T-0090 |
+| `AWS_STAGING_DEPLOY_ROLE_ARN` | `envs/shared` output `staging_deploy_role_arn` (T-0076: `deploy.yml` on `environment:staging` from `main` alone) | deploy (staging job, T-0090); set it last in "Roll-out of the staging deploy record" |
 | `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: since T-0074 it trusts no GitHub OIDC subject at all, so a GitHub prod job fails to assume it; T-0078 re-trusts it to the AWS prod pipeline) | deploy and deploy-web, prod jobs only |
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
 | `AWS_STAGING_ACCOUNT_ID` | `envs/shared` output `member_account_ids.staging` | preview, deploy |
@@ -137,11 +137,10 @@ not be writable from that path. `deploy.yml`'s staging job gets its own role, `z
 alone and pinned to `main` (the GitHub environments have no protection rules on this plan, so the ref pin is what stops a branch that
 edits `deploy.yml` and declares `environment: staging`). It is the only role that may assume staging's `zuz-deploy-record` (T-0089)
 and the only one that writes `envs/staging.tfstate`; `zuz-github-ci` loses both. Staging's `zuz-deploy` trusts `zuz-github-ci`,
-`zuz-github-ci-prod` and `zuz-github-staging-deploy`. **Cut-over:** `module "oidc"` in `envs/shared` sets
-`staging_deploy_cutover = false` until T-0090 moves `deploy.yml` to the new role. While it is false, `zuz-github-ci` keeps its trust of
-`deploy.yml` on staging and `envs/staging.tfstate`, so applying `envs/shared` early breaks no staging deploy, but the separation is not
-in force yet. T-0090 sets it to `true` in the same pull request that moves `deploy.yml`; that apply removes both from `zuz-github-ci`.
-The roll-out of all five cards (T-0076, T-0089, T-0019, T-0039, T-0090) is described in T-0090's docs.
+`zuz-github-ci-prod` and `zuz-github-staging-deploy`. **Cut-over:** `module "oidc"` in `envs/shared` takes
+`var.staging_deploy_cutover`, true by default since T-0090 (which moved `deploy.yml`'s staging job to the new role): the `envs/shared`
+apply removes `deploy.yml` on staging and `envs/staging.tfstate` from `zuz-github-ci`. The roll-out of all five cards (T-0076, T-0089,
+T-0019, T-0039, T-0090) is "Roll-out of the staging deploy record" below.
 
 **T-0089: who may write the deploy record.** After the cut-over below, only staging's `zuz-deploy-record` may write
 (`ssm:PutParameter`, `ssm:DeleteParameter`) `/zuz/staging/deployed-image-tag`, `deployed-at` and `deploy-in-progress`, and only
@@ -152,8 +151,9 @@ staging's `zuz-deploy-record` (`ProtectStagingDeployRecord`; service-linked role
 Reading is unchanged: `zuz-deploy` reads the record (the prod gate as `zuz-github-ci-prod`, T-0096), and `zuz-plan` reads
 `deployed-image-tag` alone. The record stays a `String` parameter written by `deploy.yml`, not a Terraform resource.
 **Cut-over:** the guard and the SCP statement exist only when `staging_deploy_cutover` is true in `envs/staging` and `envs/shared`
-(default false; the same variable in `envs/shared` also drives T-0076's role cut-over). Until T-0090 flips both defaults, `deploy.yml`
-writes the record as `zuz-deploy`, the protections are inert, and the record can still be forged from a pull request. Once they are in
+(default true since T-0090, which moved `deploy.yml`'s record writes to `zuz-deploy-record`; the same variable in `envs/shared` also
+drives T-0076's role cut-over). Until the roll-out below is applied the protections are inert and the record can still be forged from
+a pull request. Once they are in
 force, the SCP binds `OrganizationAccountAccessRole` too, so a stuck `deploy-in-progress` marker is cleared by a successful staging
 deploy, or by the audited recovery in `docs/setup/deploy.md` (T-0090: relax the statement by a reviewed pull request applied from
 club-shared, delete the marker, revert). The guard denies `zuz-deploy` the record; T-0039 (below) stops `zuz-deploy` editing its own
@@ -164,9 +164,9 @@ carries the permissions boundary `zuz-deploy-boundary` (no IAM write, no record 
 `zuz-deploy-record`), may not remove a boundary, and may change nothing on itself or on the boundary; every role `envs/staging`
 creates other than those two carries it. These denies are not gated on `staging_deploy_cutover`: they refuse nothing `deploy.yml`
 does once the operator has applied the guarded set. That apply must come after this change merges and before the next staging deploy
-(the first bootstrap apply, an operator apply, satisfies it): a deploy run before it marks `deploy-in-progress`, then `check-plan.sh`
-refuses its migrate-only plan, which now includes the boundary policy, before the migration, and the marker stays. Recovery: the
-operator apply of `envs/staging`, then a new staging deploy, which clears the marker (`infra/terraform/README.md`, `docs/setup/deploy.md`).
+(the first bootstrap apply, an operator apply, satisfies it): since T-0090 a deploy run before it stops at the guarded-set check,
+before the migration and before it marks `deploy-in-progress`. Recovery: the operator apply of `envs/staging`, then run the deploy
+again (`infra/terraform/README.md`, `docs/setup/deploy.md`, "The guarded set").
 **Residual risk.** Neither the SCP nor the boundary
 restricts service-linked roles: an SCP does not apply to them, and a service-linked role cannot carry a boundary. What is left is an
 AWS service that, at a caller's request, writes an arbitrary SSM parameter through its own service-linked role; none is known, and
@@ -174,11 +174,21 @@ AWS service that, at a caller's request, writes an arbitrary SSM parameter throu
 smaller ones, by the card's design: a bounded role keeps `iam:PassRole` on roles other than the two (a role that trusts a service and
 is broader than the boundary allows could be handed to that service; this root creates none), and the boundary's `Allow *` does not
 take back the `account:` and `organizations:` actions `PowerUserAccess` withholds (the SCP denies leaving the organization). Two
-more, from review: (a) before the cut-over, `zuz-deploy` can still `UpdateAssumeRolePolicy`, `TagRole` or `PassRole` on
-`zuz-deploy-record`, because T-0089's `DenyRecordRole` is gated (its policies are already covered by `DenyUnboundedRoles`); the
-cut-over's operator apply reverts that drift. (b) `zuz-deploy` can create a bounded `zuz-*` role with `AdministratorAccess` that trusts
-an account outside the organization: that role can write neither IAM nor the record, but it is lasting access to staging outside
-GitHub. T-1271 is the follow-up for both.
+more, from review (T-1271): (a) before the cut-over, `zuz-deploy` can still `UpdateAssumeRolePolicy`, `TagRole` or
+`PassRole` on `zuz-deploy-record`, because T-0089's `DenyRecordRole` is gated (its policies are already covered by
+`DenyUnboundedRoles`); the roll-out below compares the live role with the root before the cut-over's operator apply and stops on a
+difference (step 3a, shipped with T-0090; T-1271 checked it covers (a) and added nothing), the apply reverts the trust and tags, and every later
+staging deploy's guarded-set check refuses while they differ. (b) `zuz-deploy` can create a bounded `zuz-*` role with
+`AdministratorAccess` that trusts an account outside the organization (or a `zuz-*` SAML provider it creates): that role can write
+neither IAM nor the record, but it would be lasting access to staging outside GitHub. **T-1271 closes (b)** once `envs/shared` is
+applied: the organization enables resource control policies and attaches `zuz-staging-external-trust` to the staging member account,
+which denies on staging's `role/zuz-*` `sts:AssumeRole` by any principal outside the organization (`aws:PrincipalOrgID`; AWS service
+principals are left alone, `aws:PrincipalIsAWSService`) and `sts:AssumeRoleWithWebIdentity` and `sts:AssumeRoleWithSAML` outright (no
+staging role is federated: the GitHub OIDC roles live in club-shared, staging has no OIDC provider and `zuz-deploy` cannot create one).
+Whatever such a role's trust says, nobody outside the organization can assume it. It is not gated on `staging_deploy_cutover`: every
+staging role a workflow reaches is assumed by a club-shared role session, inside the organization. What it leaves: roles in prod (a
+follow-up), and a role that trusts an AWS service which another account's resource could point at (a confused deputy; services are
+left alone by design; AWS's `EnforceConfusedDeputyProtection`, `aws:SourceOrgID`, would be the follow-up).
 
 `envs/shared` creates these GitHub roles in club-shared through one OIDC provider (and `zuz-github-plan`, "Terraform plan on pull
 requests" below):
@@ -214,9 +224,15 @@ and what the roll-out and the follow-up cards below deal with:
    commit's revision label and records each release's digests once, in a parameter only the release role can write ("The release
    record" below). What stays open: whoever can push to `main` can still change `release.yml` (no branch protection on this plan), and
    deploys still go by tag rather than by digest (T-0088).
-3. **The soak gate can be forged.** `/zuz/staging/deployed-image-tag` and `deploy-in-progress` are written by staging's `zuz-deploy`,
-   which any pull request job can assume, so the staging-soak check is not evidence. Required reviewers are the only remaining gate for
-   prod. Follow-up: T-0076.
+3. **The soak gate could be forged.** `/zuz/staging/deployed-image-tag` and `deploy-in-progress` were written by staging's
+   `zuz-deploy`, which any pull request job can assume, so the staging-soak check was not evidence. **T-0076, T-0089, T-0019, T-0039 and
+   T-0090 close it** once "Roll-out of the staging deploy record" below is applied: only `zuz-deploy-record` may write the record, only
+   `zuz-github-staging-deploy` (`deploy.yml` on `environment:staging` from `main`) may assume it, and `zuz-deploy` can neither write the
+   record nor change itself, the boundary or `zuz-deploy-record`. What stays: a pull request still has staging's `zuz-deploy`, so it can
+   disturb staging (run another image, stop a service) but cannot write the record; the record-write deny in the `zuz-guardrails` SCP
+   arrives with T-0089 and is in force once the organization is applied (until then the IAM denies alone hold it); signing the record is
+   later hardening (T-0076 decision (d)), which would also close the service-linked-role residual above; T-1271's resource control
+   policy refuses a bounded role that trusts an account outside the organization.
 4. **Fork pull requests.** If "Send write tokens to workflows from fork pull requests" is enabled, a fork's `pull_request` run gets the
    `pull_request` subject and so the non-prod role. Keep it off (`preview.yml` already skips forks).
 5. The non-prod role (a `preview.yml` run of any pull request in this repository) can still change staging and write the previews' state, and
@@ -244,6 +260,100 @@ something goes wrong.
    - then run `deploy.yml` for staging (must pass) and, when a release is due, for prod.
 
 Rollback: re-apply the previous commit's roots in this order: `envs/prod`, then `envs/staging` (their deploy roles trust the old CI role again), then `envs/shared` last. Applying `envs/shared` first would delete the prod CI role while prod's deploy role still names it.
+
+### Roll-out of the staging deploy record (T-0076, T-0089, T-0019, T-0039, T-0090)
+
+Needs a club-shared admin session, an operator session in staging (`OrganizationAccountAccessRole`) and a GitHub admin. The pull
+requests applied nothing; do this once all five are merged (T-0076 #605, T-0089 #610, T-0019 #609, T-0039 #622, T-0090), with T-0087's
+and T-0088's grants in `envs/shared` (no release record, no deploy).
+
+Why this order:
+
+- **`envs/shared` before `envs/staging`.** Staging's `zuz-deploy` and `zuz-deploy-record` name `zuz-github-staging-deploy` as a
+  principal in their trust policies, and IAM refuses a trust policy that names a role that does not exist; `envs/shared` creates it.
+- **The repository variable `AWS_STAGING_DEPLOY_ROLE_ARN` last.** It arms the staging job: until it is set, every staging deploy stops
+  at its check step, before any AWS call. And a run that gets further before the operator apply of step 3 stops at the guarded-set
+  check, which comes before the in-progress mark. So no step of this roll-out, and no deploy started in the middle of it, can leave a
+  `deploy-in-progress` mark that only `zuz-deploy-record` could clear.
+- **No staging deploy running during steps 2 and 3.** A run started before T-0090 merged runs the old `deploy.yml`: it writes the record
+  as `zuz-deploy` and holds `zuz-github-ci`. Step 2 takes `envs/staging.tfstate` from that role and adds the SCP statement; step 3 adds
+  the guard. Under either, that run's last `delete-parameter` is refused and its mark is stranded.
+
+Steps:
+
+1. **Quiet window.** No `deploy.yml` run in progress or queued (`gh run list --repo bitach-igp/zuzime --workflow deploy.yml --status
+   in_progress`, and again with `--status queued`); start none until step 5. Note whether `/zuz/staging/deploy-in-progress` exists (an
+   earlier failed deploy): leave it, step 5's deploy clears it through `zuz-deploy-record`.
+2. **Apply `envs/shared`** (club-shared admin session, the command in "One-time setup", step 3; `staging_deploy_cutover` at its default,
+   true). Expect: `zuz-github-staging-deploy` and its policy (created, if T-0076's apply has not already made them); `zuz-github-ci`'s
+   trust loses the `deploy.yml` `environment:staging` subject and its policy loses `envs/staging.tfstate`; `zuz-guardrails` gains
+   `ProtectStagingDeployRecord`; T-1271: the organization's `enabled_policy_types` gains `RESOURCE_CONTROL_POLICY`, and the resource
+   control policy `zuz-staging-external-trust` and its attachment to the staging account are created. Nothing is destroyed. Anything
+   else in the plan: stop and find out why.
+3. **Apply `envs/staging` as an operator** (`-var assume_role_name=OrganizationAccountAccessRole`, `infra/terraform/README.md` step 4,
+   the guarded set; the same values as `TERRAFORM_VARS`). Pass the tag staging runs now (`/zuz/staging/deployed-image-tag`) as
+   `image_tag` and that tag's release-record digests as `image_digests` (`/zuz/release/images/<tag>`, its `images`), so no service rolls.
+   - 3a. **If `zuz-deploy-record` already exists, check it has not drifted first** (T-1271 (a): before the guard, `zuz-deploy` could
+     still change its trust, tags or `PassRole` it). Compare `aws iam get-role --role-name zuz-deploy-record` (trust: one `Allow` of
+     `sts:AssumeRole` for `zuz-github-staging-deploy` in club-shared and nothing else; `MaxSessionDuration` 3600; no boundary; tags)
+     with `terraform state show aws_iam_role.deploy_record`; `aws iam list-role-policies --role-name zuz-deploy-record` must be exactly
+     `zuz-deploy-record`, whose document (`aws iam get-role-policy`) allows only `ssm:PutParameter` and `ssm:DeleteParameter` on the
+     three record parameters; `aws iam list-attached-role-policies --role-name zuz-deploy-record` must be empty (Terraform does not see
+     an attached policy it does not manage). In the plan, `aws_iam_role.deploy_record` and `aws_iam_role_policy.deploy_record` must be
+     unchanged (or created, on a first apply). **Any difference: stop.** Find who made it in the organization CloudTrail
+     (`UpdateAssumeRolePolicy`, `TagRole`, `PutRolePolicy`, `AttachRolePolicy` on `zuz-deploy-record`), treat it as an incident, detach
+     any attached policy by hand, and only then apply, which reverts the trust, the tags and the inline policy.
+   - Expect: `aws_iam_role_policy.deploy_guard[0]` (`zuz-deploy-guard`) created, plus whatever of T-0089's and T-0039's guarded set is
+     not applied yet (`zuz-deploy-record`, `zuz-deploy-boundary`, `zuz-iam-scope` changes, boundaries on the other roles). No task
+     definition or service change: if the plan rolls a service, the tag or digests are not the ones staging runs; stop.
+4. **Set the repository variable**: `gh variable set AWS_STAGING_DEPLOY_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw
+   staging_deploy_role_arn)"` (from `envs/shared`). It must differ from `AWS_CI_ROLE_ARN` and `AWS_CI_ROLE_PROD_ARN`.
+5. **Run a staging deploy** (the tag staging runs, or a new release). It must pass: the guarded-set step says "The plan changes nothing
+   in the guarded set", and at the end `/zuz/staging/deployed-image-tag` and `deployed-at` are written and `deploy-in-progress` is gone.
+6. **Post-apply check** (below).
+
+**If a step fails halfway:**
+
+- **Step 2 or 3 stops partway** (Terraform applies resource by resource): staging deploys are disarmed (step 4 not done) and nothing can
+  be marked, so there is no hurry. Fix the cause and apply the same root again until its plan is clean. A stopped step 3 can leave the
+  guard without everything else; the next apply finishes it.
+- **Step 4 has a wrong value:** an unset value, or one equal to another CI role, is refused at the check step; any other wrong ARN fails
+  at the OIDC step. Both are before any change.
+- **Step 5 fails before the mark** (credentials, profiles, account check, previous tag, `terraform init`, the guarded-set check):
+  nothing changed and nothing is marked; fix and run again. `Not authorized to perform sts:AssumeRoleWithWebIdentity`: the
+  staging-deploy role's subject (step 2, "OIDC subject" above). AccessDenied assuming `zuz-deploy`: step 3 not applied. The guarded-set
+  refusal: step 3 incomplete, or a guarded role drifted (3a).
+- **Step 5 fails at the mark** (AccessDenied on `put-parameter` through `record`): `zuz-deploy-record` is missing or its trust or policy
+  is wrong (step 3), or the SCP exemption does not name it (step 2). The write failed, so nothing is marked; fix and run again.
+- **Step 5 fails after the mark** (migration, apply, services, smoke): the mark stays and the prod gate refuses staging. Fix and run a
+  staging deploy again (the previous tag is a rollback); its success clears the mark. If no staging deploy can succeed, use the audited
+  recovery in `docs/setup/deploy.md`, "A stuck deploy-in-progress mark". If the record was written but the delete failed, run the same
+  tag again.
+- **Backing the cut-over out:** revert T-0090 by pull request (the old `deploy.yml` and both defaults false); then, before any staging
+  deploy, apply `envs/shared` and, as an operator, `envs/staging` (the guard is in the guarded set). The old `deploy.yml` writes the
+  record as `zuz-deploy`, which the guard and the SCP refuse, so a run before both applies would strand its mark.
+
+**Post-apply check** (the owner, once all five cards are applied; no AWS account exists for CI to run it). Each probe that must fail
+must fail with AccessDenied, not with another error:
+
+- from a `zuz-github-ci` session (a `preview.yml` run, or an operator chaining the same roles) through staging's `zuz-deploy`:
+  `aws ssm put-parameter --name /zuz/staging/deployed-image-tag --type String --overwrite --value sha-000000000000` and
+  `aws ssm delete-parameter --name /zuz/staging/deploy-in-progress` both get AccessDenied, and `aws sts assume-role --role-arn
+  arn:aws:iam::<staging id>:role/zuz-deploy-record --role-session-name probe` gets AccessDenied (from `zuz-github-ci` and from
+  `zuz-deploy`);
+- as `zuz-deploy` (T-0039): `aws iam put-role-policy --role-name zuz-deploy …`, `aws iam update-assume-role-policy --role-name
+  zuz-deploy-record …` and `aws iam create-role --role-name zuz-x-probe …` without `--permissions-boundary` all get AccessDenied; the
+  same `create-role` with `--permissions-boundary <envs/staging output deploy_boundary_arn>` succeeds (then delete `zuz-x-probe`);
+- a staging deploy run writes the record and clears the mark (step 5);
+- T-1271: `aws organizations list-policies-for-target --target-id <staging id> --filter RESOURCE_CONTROL_POLICY` (club-shared) lists
+  `zuz-staging-external-trust` and `RCPFullAWSAccess`. If the owner has an AWS account outside the organization: as `zuz-deploy`,
+  create `zuz-x-probe` with `--permissions-boundary <envs/staging output deploy_boundary_arn>` and a trust naming that account (IAM
+  accepts it), then from that account `aws sts assume-role --role-arn arn:aws:iam::<staging id>:role/zuz-x-probe --role-session-name
+  probe` must get AccessDenied with "explicit deny in a resource control policy"; delete `zuz-x-probe`. The staging deploy of step 5
+  passing shows the organization's own roles are not refused.
+- a deploy whose plan would change the guarded set stops at the guarded-set check: as the operator, `aws iam update-role --role-name
+  zuz-deploy-record --max-session-duration 7200`, run a staging deploy (it stops at "This deploy would change the guarded set
+  (aws_iam_role.deploy_record)" with no `deploy-in-progress` mark), set it back to 3600 and run the deploy again.
 
 Follow-up cards (not built here): [T-0074](../../specs/tasks/T-0074.md) customise the OIDC subject claim (built: "OIDC subject" below), [T-0075](../../specs/tasks/T-0075.md) split ECR so a pull request cannot squat a release tag, [T-0076](../../specs/tasks/T-0076.md) make the staging deploy record unwritable by the PR role.
 
@@ -506,6 +616,9 @@ that commit's build as "already in ECR". Now:
 - **Pull.** Release images: staging's and prod's ECS task execution roles (`zuz-staging-*-execution`, `zuz-prod-*-execution`) and the
   prod pipeline's verify build (`zuz-prod-pipeline-verify`). Preview images: the preview stacks' execution roles in staging
   (`zuz-preview-*-execution`) only; prod can never pull a preview image. A role renamed outside these patterns can no longer pull.
+  The verify build may also describe release images (`ecr:DescribeImages` alone, T-1282: Verify checks that all five images exist):
+  a separate `Describe` statement on the release repositories names `zuz-prod-pipeline-verify` exactly, so the execution roles
+  still only pull, and no preview repository may be described from another account.
 - **Previews.** `preview.yml` pushes `zuz-preview/<app>:pr-<n>-<head sha>` and `infra/preview` runs `zuz-preview/api` and
   `zuz-preview/worker`. The preview repositories are `IMMUTABLE` too, so a rerun of the same commit finds its tags and skips those
   pushes (the "Which preview images are already in ECR?" step). Previews expire 14 days after push; release images are kept forever.
