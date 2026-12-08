@@ -255,14 +255,7 @@ What the reviewer sees:
   skips the passkey is exactly the back door R2 rejects, so there is none.
 - Staging data is not real; the notes say so. Staging must be up for the whole review window (a stable HTTPS URL, rollout plan 1.4).
 
-**Review notes (plain text for the "Notes for review" and Play "App access" fields; H owns and edits):**
-
-> Zuz is a membership app for [one sentence from the listing]. This build is connected to our test environment, so all data is
-> sample data and no real money moves. To sign in: choose Create account, enter any phone number, and enter the one-time code
-> [the staging one-time code, `SIM_OTP_CODE`; H copies it in] when asked, then accept the "Create a passkey" prompt (screen lock required;
-> a screen recording of this flow is attached). The money features (adding money, sending, cards) are not
-> enabled in this release; they will appear in the app only when we turn them on for all members. Account deletion is in
-> Settings, Close account. Support: [support address, once decided]. Contact for questions: [name, phone, e-mail].
+**Review notes:** the text for the three console fields (App Store Connect "Notes for review" and "Sign-in required", Play "App access") is one source file, `docs/setup/store-review-notes.md` (T-1265), in English, with each blank a person fills written as an `H:` label in double square brackets (the one-time code, the screen-recording link, the review contact, the support address, and a confirm per "on" row). `tools/store-review-notes.test.mjs` holds each block to its field limit (**verify** both limits), keeps the simulator code and any number or secret out of the file, and checks every claim against `config/flags.json`. This section keeps the reasoning; the file carries the words. H owns and edits the notes and pastes them. Deletion is described as `listing.json` does ("Home, Close account"), with no erasure claim while `phase1.accountErasure` is off.
 
 Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout plan 4.3).
 
