@@ -1,5 +1,5 @@
-// M25 club hub (T-0713): entitlements left this period and the add-ons grid. Feature-off add-ons
-// show the "Coming soon" card from Tab 2 instead of disappearing.
+// M25 club hub (T-0713): entitlements left this period and the add-ons grid. Feature-off add-ons are
+// not listed at all (T-1268): no badge, no tile, and `open` of one does nothing.
 import { errorIs, type Capabilities, type ClubApi } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -9,6 +9,7 @@ export type AddonKind = 'esim' | 'insurance' | 'concierge';
 
 export interface EntitlementRow {
   key: string;
+  copyKey: CopyKey;
   remaining: number;
   unit: string;
   resetsAt?: string | undefined;
@@ -31,9 +32,15 @@ export interface HubState {
 export const ADDON_FLAGS: Readonly<Record<AddonKind, string>> = { esim: 'esim.airalo', insurance: 'insurance.coverGenius', concierge: 'concierge.partner' };
 export const ADDON_ROUTES: Readonly<Record<AddonKind, string>> = { esim: '/club/esim', insurance: '/club/insurance', concierge: '/help' };
 
+/** Copy per entitlement key the API can report (apps/api addons/credit.ts). An unknown key is dropped, never printed. */
+export const ENTITLEMENT_COPY: Readonly<Record<string, CopyKey>> = { 'esim.dataGb': 'hub.entitlement.esim.dataGb', 'concierge.calls': 'hub.entitlement.concierge.calls' };
+
 export function hubView(caps: Capabilities): Pick<HubState, 'entitlements' | 'addons'> {
-  const entitlements = Object.entries(caps.entitlements).map(([key, e]) => ({ key, remaining: Number(e.remaining), unit: e.unit ?? '', ...(e.resetsAt ? { resetsAt: e.resetsAt } : {}) }));
-  const addons = (Object.keys(ADDON_FLAGS) as AddonKind[]).map((kind) => ({ kind, on: caps.features[ADDON_FLAGS[kind]] === true, href: ADDON_ROUTES[kind] }));
+  const entitlements = Object.entries(caps.entitlements).flatMap(([key, e]) => {
+    const copyKey = ENTITLEMENT_COPY[key];
+    return copyKey ? [{ key, copyKey, remaining: Number(e.remaining), unit: e.unit ?? '', ...(e.resetsAt ? { resetsAt: e.resetsAt } : {}) }] : [];
+  });
+  const addons = (Object.keys(ADDON_FLAGS) as AddonKind[]).filter((kind) => caps.features[ADDON_FLAGS[kind]] === true).map((kind) => ({ kind, on: true, href: ADDON_ROUTES[kind] }));
   return { entitlements, addons };
 }
 
