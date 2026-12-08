@@ -13,6 +13,7 @@ import { uuidv7 } from '@zuz/domain';
 import { createClient } from '@zuz/sdk';
 import { ApiProvider, sdkApi, subjectOf, surfaceOn, type Api, type Capabilities, type SavedPaymentMethod, type ServiceStatus } from '../src/api.ts';
 import { Banner, Skeleton, TabBar, Txt } from '../src/components/index.ts';
+import { type Now } from '../src/clock.ts';
 import { buildEnv, parseMobileConfig, type MobileConfig } from '../src/config.ts';
 import { DeviceProvider, type Device } from '../src/device.ts';
 import { LocaleProvider, t, useLocale, type Locale } from '../src/i18n.ts';
@@ -25,6 +26,7 @@ import { AuthenticatorProvider, seededAuthenticator, webAuthnAuthenticator, type
 // No extension on this one: Metro then picks native-bindings.native.ts on iOS and Android and native-bindings.ts on web and in Vitest.
 import { nativeBindings, type NativeBindings } from '../src/native-bindings';
 import { secureInstallIdStore, secureSession } from '../src/secure-session.ts';
+import { createSessionRefresher, sdkRefresh } from '../src/session-refresh.ts';
 import { installId, memorySession, SessionProvider, type Session } from '../src/session.ts';
 import { ThemeOverrideProvider, useTheme } from '../src/theme.ts';
 import { asTheme, createSharedAppearance, overrideOf, resetSharedAppearance, SharedAppearanceProvider, type SharedAppearance } from './settings/appearance.model.ts';
@@ -67,6 +69,10 @@ export interface RootDeps {
   urls?: UrlSource | undefined;
   /** Removes the `#fragment` from the address bar on web after a request link was tried (no-op on native); injected so tests use a fake. */
   scrubUrl?: (() => void) | undefined;
+  /** The launch's restore of the stored session (T-1251): settles once the member is signed in or known to be signed out. Absent on web: nothing to restore. */
+  restore?: Promise<void> | undefined;
+  /** Calls the listener when a refused refresh signs the member out (T-1251), so the layout re-reads the session. Returns its remover. */
+  watchSignOut?: ((listener: () => void) => () => void) | undefined;
 }
 
 /** The platform's deep links (react-native `Linking`), injected so tests drive them. */
@@ -109,7 +115,7 @@ export function resumable(segments: readonly string[], params: Readonly<Record<s
   return segments[0] === '(auth)' && (link === 'invite' || link === 'join') && token ? `/(auth)/${link}?token=${encodeURIComponent(token)}` : undefined;
 }
 
-export function RootLayoutView({ deps, router, segments, params = {}, ready = true, children }: { deps: RootDeps; router: Router; segments: readonly string[]; params?: Readonly<Record<string, string | undefined>>; ready?: boolean; children?: ReactNode }) {
+export function RootLayoutView({ deps, router, segments, params = {}, ready = true, restoring = false, children }: { deps: RootDeps; router: Router; segments: readonly string[]; params?: Readonly<Record<string, string | undefined>>; ready?: boolean; /** True while the launch restores the stored session (T-1251): the screen stays mounted but covered, and no redirect is made. */ restoring?: boolean; children?: ReactNode }) {
   const signedIn = deps.session.accessToken() !== undefined;
   // Remembered while signed out, used once after sign-in.
   const resume = useRef<string | undefined>(undefined);
@@ -172,21 +178,21 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
       clearTimeout(timer);
     };
   }, [signedIn, shared, deps.api]);
-  const held = signedIn && !released;
+  const held = restoring || (signedIn && !released);
   // The tab bar (T-1266): Card, Club and Pay show only while something behind them is on. A deep link to a hidden tab goes Home
   // once the reads are in; until then only Home and Help show.
   const tabs = useTabs(deps.api, account);
   const here = activeTab(segments);
   const hiddenHere = signedIn && tabs.read && here !== undefined && !tabs.shown.some((x) => x.key === here);
   useEffect(() => {
-    if (ready && hiddenHere) router.replace(HOME_HREF);
-  }, [ready, hiddenHere, router]);
+    if (ready && !restoring && hiddenHere) router.replace(HOME_HREF);
+  }, [ready, restoring, hiddenHere, router]);
   // expo-router refuses to navigate before its root navigator has mounted.
   useEffect(() => {
-    if (!ready || !target) return;
+    if (!ready || restoring || !target) return;
     if (target === resume.current) resume.current = undefined;
     router.replace(target);
-  }, [ready, target, router]);
+  }, [ready, restoring, target, router]);
   return (
     <ThemeOverrideProvider value={held || !signedIn ? undefined : overrideOf(theme)}>
       <LocaleProvider value={deps.locale}>
@@ -409,19 +415,32 @@ export interface Platform {
   navigator?: BrowserNavigator | undefined;
   /** The native modules of a phone build (T-1250); absent on web and in tests. */
   native?: NativeBindings | undefined;
+  /** The clock the session refresh reads expiry from (T-1251); the real one when absent. */
+  now?: Now | undefined;
 }
 
 export function createRootDeps(config: MobileConfig, platform: Platform = {}): RootDeps {
   // On a phone the tokens and the install id live in the secure store; on web and in tests (no native bindings) it is memory plus localStorage.
   const secure = platform.native?.secureStore;
   const session = secure ? secureSession(secure, installId(secureInstallIdStore(secure), () => uuidv7())) : memorySession(installId(platform.storage, () => uuidv7()));
+  // On a phone the stored session is restored at launch and refreshed before it expires (T-1251); on web nothing is restored (refresh on web is out of scope).
+  const signOutListeners = new Set<() => void>();
+  const refresher = secure
+    ? createSessionRefresher({
+        session,
+        now: platform.now ?? (() => new Date()),
+        refresh: sdkRefresh({ baseUrl: config.apiUrl, fetch: platform.fetch }),
+        onSignedOut: () => signOutListeners.forEach((l) => l()),
+      })
+    : undefined;
+  const restore = refresher?.restore();
   let persona = platform.persona;
   const authenticator = chooseAuthenticator(() => persona, platform.credentials);
   // Every money call carries a fresh passkey step-up (REQ-AUTH-006): the client asks for one just before
   // it sends, and this build's authenticator signs the challenge.
   const client: ReturnType<typeof createClient> = createClient({
     baseUrl: config.apiUrl,
-    getAccessToken: () => session.accessToken() ?? session.otpSession(),
+    getAccessToken: refresher ? async () => (await refresher.accessToken()) ?? session.otpSession() : () => session.accessToken() ?? session.otpSession(),
     getStepUpToken: async () => {
       const { options } = await client.post('/auth/step-up', { body: {} });
       const response = (await authenticator.get(options)) as Record<string, never>;
@@ -443,6 +462,11 @@ export function createRootDeps(config: MobileConfig, platform: Platform = {}): R
     device: webDevice(platform.navigator),
     consent: createConsentGate(),
     appearance: createSharedAppearance(),
+    ...(restore ? { restore } : {}),
+    watchSignOut: (listener) => {
+      signOutListeners.add(listener);
+      return () => void signOutListeners.delete(listener);
+    },
     ...(config.support ? { support: config.support } : {}),
     linkBase: legalBuild().webBaseUrl,
     scrubUrl: () => {
@@ -469,6 +493,7 @@ export default function RootLayout() {
   const params = useMemo(() => Object.fromEntries(Object.entries(search).map(([k, v]) => [k, first(v)])), [search]);
   const router = useMemo<Router>(() => ({ push: (h) => expo.push(h as ExpoHref), replace: (h) => expo.replace(h as ExpoHref), back: () => expo.back() }), [expo]);
   const deps = useRef<RootDeps | undefined>(undefined);
+  const [, setSessionTick] = useState(0);
   deps.current ??= createRootDeps(parseMobileConfig(buildEnv()), {
     credentials: globalThis.navigator?.credentials,
     storage: typeof localStorage === 'undefined' ? undefined : localStorage,
@@ -477,8 +502,21 @@ export default function RootLayout() {
     navigator: globalThis.navigator,
     native: nativeBindings(),
   });
+  const root = deps.current;
+  // The launch restores the stored session before the member is routed (T-1251); a refused refresh later re-renders so the guard sees the sign-out.
+  const [restoring, setRestoring] = useState(root.restore !== undefined);
+  useEffect(() => {
+    let live = true;
+    // Whatever the restore does, the cover comes off: a launch must never hang behind it.
+    void root.restore?.catch(() => undefined).finally(() => live && setRestoring(false));
+    const off = root.watchSignOut?.(() => setSessionTick((n) => n + 1));
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [root]);
   return (
-    <RootLayoutView deps={deps.current} router={router} segments={segments} params={params} ready={ready}>
+    <RootLayoutView deps={root} router={router} segments={segments} params={params} ready={ready} restoring={restoring}>
       <Slot />
     </RootLayoutView>
   );
