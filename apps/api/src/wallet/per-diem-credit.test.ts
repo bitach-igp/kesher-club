@@ -257,7 +257,7 @@ describe('creditPerDiem (T-1285)', () => {
   });
 
   describe('the rail guard', () => {
-    it('a settled ledger-rail allowance of the same amount answers settled: no port call, no case', async () => {
+    it('a settled ledger-rail allowance of the same amount to the same member party answers settled: no port call, no case', async () => {
       const w = await world();
       const id = await ledgerMade(w, 'settled');
       expect(await credit(w)).toEqual({ status: 'settled', transferId: id });
@@ -291,13 +291,16 @@ describe('creditPerDiem (T-1285)', () => {
       }
     });
 
-    it('a settled ledger allowance with a different party but the same amount is still paid (the ledger credits the wallet party)', async () => {
+    it('a settled ledger allowance with a different party but the same amount is a plain IDEMPOTENCY_CONFLICT: not this member, no case', async () => {
       const w = await world();
       const t = await w.deps.transfers.create({ idempotencyKey: w.key, kind: 'allowance', toPartyId: uuidv7(NOW), amount: w.input.amount, note: 'x' }, NOW);
       await w.deps.transfers.apply(t.id, 'submit', NOW);
       await w.deps.transfers.apply(t.id, 'settle', NOW);
-      expect(await credit(w)).toEqual({ status: 'settled', transferId: t.id });
+      const e = await code(credit(w));
+      expect(e.code).toBe('IDEMPOTENCY_CONFLICT');
+      expect(e.extra).not.toMatchObject({ reason: 'rail_conflict' });
       expect(sim.moves).toHaveLength(0);
+      expect(await casesOf(railCaseKey(w.key))).toHaveLength(0);
     });
 
     it('the rail guard answers rail_conflict with wallet.perDiem OFF, with no port call', async () => {

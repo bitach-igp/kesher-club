@@ -10,7 +10,7 @@
 // or `active` (`NOT_FOUND`), the student's stored per-diem account (`FEATURE_OFF`, `extra { reason: 'no_per_diem_account' }`) and the home
 // (`FEATURE_OFF`).
 // RAIL GUARD: an `allowance` under the key WITHOUT the `pda1:` note was made by the ledger allowance path and is never sent to the bank. The same amount and currency
-// SETTLED there answers `settled` (the student was paid on the ledger rail; no port call, no case); a different amount, or another kind, is a plain
+// SETTLED there to the same member party answers `settled` (the student was paid on the ledger rail; no port call, no case); a different amount, or another kind, is a plain
 // IDEMPOTENCY_CONFLICT; any other state is `IDEMPOTENCY_CONFLICT` with `extra { reason: 'rail_conflict' }`
 // and ONE `allowance_rail_conflict` case (payload: the transfer id and amount only).
 // RESUME FIRST: once a transfer with the note exists past `created`, the call finishes it from what is stored, WITHOUT the flag, status, account
@@ -108,9 +108,14 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
     // The stored row is read before any member lookup: it is this credit only if it is an `allowance` made by this path for this enrolment and amount.
     if (existing.kind !== 'allowance') throw conflict();
     if (!(existing.note ?? '').startsWith(NOTE_PREFIX)) {
-      // Made by the ledger allowance path (its party is the member's wallet, so parties are not compared): the same amount settled there is paid.
+      // Made by the ledger allowance path (its `toPartyId` is the member's party, like this credit's): the same amount settled there to the same
+      // member party is paid. The one member read of the stored-row check, in this branch only.
       if (existing.amount.minor !== amount.minor || existing.amount.currency !== amount.currency) throw conflict();
-      if (existing.state === 'settled') return { status: 'settled', transferId: existing.id };
+      if (existing.state === 'settled') {
+        const m = (await deps.db.query<{ member_party_id: string | null }>('select member_party_id from org.member where id = $1', [enrolmentId])).rows[0];
+        if (!m?.member_party_id || existing.toPartyId !== m.member_party_id) throw conflict();
+        return { status: 'settled', transferId: existing.id };
+      }
       return railConflict(deps, existing, key, now);
     }
     stored = NOTE_SHAPE.exec(existing.note ?? '');
