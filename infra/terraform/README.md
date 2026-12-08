@@ -91,6 +91,11 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    "Roll-out of the staging deploy record" (`envs/shared`, then `envs/staging` by an operator, then the repository variable
    `AWS_STAGING_DEPLOY_ROLE_ARN`), never while a staging deploy is running. `-var staging_deploy_cutover=false` is only that roll-out's
    back-out.
+   **Outside trust (T-1271).** `envs/shared` enables resource control policies and attaches `zuz-staging-external-trust` to the staging
+   member account: no staging `zuz-*` role may be assumed by a principal outside the organization (AWS services excepted), nor through
+   web identity or SAML federation, whatever the role's trust says, so a bounded role that a preview creates with an outside trust is
+   useless. Not gated on the cut-over (the organization's own roles are never refused). `tests/shared-external-trust.tftest.hcl` asserts
+   the policy's structure and judges its rendering, and broken versions of it, with a test-only model (`tests/rcp-evaluator`).
 
 5. Set secret values. Terraform creates only the containers under `zuz/<env>/…`. Generate and load the
    key material with `node tools/secrets/index.mjs --env <env> --region <region>` and load each vendor secret
