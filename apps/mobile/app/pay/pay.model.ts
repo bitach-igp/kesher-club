@@ -652,6 +652,8 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     },
     async send() {
       const s = store.get();
+      // One send at a time: a second tap while the first is in flight does nothing, so a 409 or a double tap never mints or reuses a key twice.
+      if (s.busy) return;
       if (!recipientOk()) return;
       const amount = amountOrProblem();
       if (!amount) return;
@@ -664,6 +666,8 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       // T-1186: with the wizard on the whole context rides on this one send, so the steps must all be answered and Next pressed; nothing partial goes out.
       const wizard = w.enabled;
       if (wizard && !(w.collected && w.name.trim() !== '' && c.category !== undefined && text !== '' && w.basis !== undefined && w.organizationId !== undefined)) return store.patch({ error: { key: 'pay.who.refused' } });
+      // T-1186: no organization list, no send: the sheet shows the failed or empty state with its Retry, and nothing goes out on a kept id.
+      if (wizard && (w.organizations.status === 'failed' || (w.organizations.status === 'ready' && w.organizations.items.length === 0))) return;
       const withContext = wizard || (c.enabled && c.category !== undefined);
       if (!wizard && c.enabled && c.category === undefined && (text !== '' || c.required)) return store.set((cur) => ({ ...cur, context: { ...cur.context, problem: 'category' } }));
       store.patch({ busy: true, error: undefined, notice: undefined });
@@ -675,9 +679,6 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         store.patch({ busy: false, result: t, needsStepUp: false, confirmKey: undefined, ...(t.state === 'pending_hold' ? {} : { notice }) });
         await this.load().catch(() => undefined);
       } catch (e) {
-        // T-1186: a transfer left `created` whose stored context can never be completed answers 409 on this key. Going back to a step cannot fix it, so
-        // the sheet drops its key, keeps what was typed and says so in one calm line; the sender's next tap is a new send under a new key.
-        if (wizard && errorIs(e, { code: 'IDEMPOTENCY_CONFLICT' })) return store.patch({ busy: false, needsStepUp: false, confirmKey: undefined, error: undefined, notice: { key: 'pay.send.restart' } });
         // A refusal about the context names its field (never the text): this is the member's to fill, not a generic failure.
         const field = errorIs(e, { code: 'VALIDATION_FAILED' }) ? ((e as { problem?: { field?: unknown }; field?: unknown }).problem?.field ?? (e as { field?: unknown }).field) : undefined;
         if (typeof field === 'string' && field.startsWith('recipientContext')) {

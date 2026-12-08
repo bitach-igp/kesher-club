@@ -31,7 +31,9 @@ export function ConfirmView({ model }: { model: PayModel }) {
   const held = s.result?.state === 'pending_hold';
   const done = s.result !== undefined && !held;
   const orgName = s.who.organizations.items.find((o) => o.id === s.who.organizationId)?.name;
-  const summary = s.who.enabled && s.who.collected && s.context.category !== undefined && s.who.basis !== undefined ? t('pay.confirm.summary', locale, { name: s.who.name.trim(), category: t(`profile.category.${s.context.category}`, locale), basis: t(`pay.basis.${s.who.basis}`, locale), org: orgName ?? '', amount }).replace(' ·  · ', ' · ') : undefined;
+  const summary = s.who.enabled && s.who.collected && s.context.category !== undefined && s.who.basis !== undefined ? [s.who.name.trim(), t(`profile.category.${s.context.category}`, locale), t(`pay.basis.${s.who.basis}`, locale), orgName, amount].filter((x): x is string => !!x).join(' · ') : undefined;
+  const orgs = s.who.organizations;
+  const orgBlocked = s.who.enabled && s.who.collected && !done && !held && (orgs.status === 'failed' || (orgs.status === 'ready' && orgs.items.length === 0));
   const willReceive = done ? undefined : convertedTo(s.preview);
   const received = done ? convertedTo(s.result) : undefined;
   return (
@@ -44,12 +46,18 @@ export function ConfirmView({ model }: { model: PayModel }) {
       {s.needsStepUp ? <Banner tone="info" body={t('pay.confirm.stepUp', locale)} testID="confirm-stepup" /> : null}
       {s.error ? <Banner tone="danger" body={t(s.error.key, locale, s.error.vars)} testID="confirm-error" /> : null}
       {s.error?.key === 'pay.who.refused' ? <Button label={t('pay.who.back', locale)} variant="secondary" onPress={model.backToWho} testID="confirm-back-to-who" /> : null}
+      {orgBlocked ? (
+        <>
+          <Banner tone="warning" body={t(orgs.status === 'failed' ? 'pay.org.failed' : 'pay.org.empty', locale)} testID="confirm-org-unavailable" />
+          <Button label={t('pay.org.retry', locale)} variant="secondary" onPress={() => void model.loadOrganizations()} testID="confirm-org-retry" />
+        </>
+      ) : null}
       {summary && !done && !held ? (
         <Txt variant="caption" tone="secondary" testID="confirm-summary">
           {summary}
         </Txt>
       ) : null}
-      {s.notice ? <Banner tone={s.notice.key === 'pay.send.restart' ? 'info' : 'success'} body={t(s.notice.key, locale, s.notice.vars)} testID="confirm-notice" /> : null}
+      {s.notice ? <Banner tone="success" body={t(s.notice.key, locale, s.notice.vars)} testID="confirm-notice" /> : null}
       {held && s.result?.holdReleasesAt ? <Banner tone="warning" body={t('pay.hold.banner', locale, { until: new Date(s.result.holdReleasesAt).toLocaleString(locale === 'he' ? 'he-IL' : 'en-US') })} testID="confirm-hold" /> : null}
       {willReceive ? (
         <Card testID="confirm-receives">

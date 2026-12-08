@@ -1140,21 +1140,54 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
     }
   });
 
-  it('a 409 IDEMPOTENCY_CONFLICT drops the key, keeps the typed values, says so calmly, never goes back to a step, and the retry carries a new key', async () => {
+  it('a 409 IDEMPOTENCY_CONFLICT is today\'s message: the key is kept, the next tap reuses it, and no second key is ever minted', async () => {
     const a = flow();
     await answer(a);
     const s = await sheet(a);
-    let conflict = true;
-    s.setFail(() => (conflict ? ((conflict = false), problem('IDEMPOTENCY_CONFLICT', 409)) : undefined));
+    let conflicts = 2;
+    s.setFail(() => (conflicts-- > 0 ? problem('IDEMPOTENCY_CONFLICT', 409) : undefined));
     await s.m.send();
-    expect(s.m.store.get()).toMatchObject({ busy: false, confirmKey: undefined, error: undefined, notice: { key: 'pay.send.restart' }, result: undefined });
-    expect(s.m.store.get().who).toMatchObject({ name: '  Avi Cohen  ', basis: 'youth_program_or_camp', organizationId: ORG_A, collected: true, problem: undefined });
+    expect(s.m.store.get()).toMatchObject({ busy: false, confirmKey: 'key-1', error: { key: 'pay.inbox.gone' }, result: undefined });
+    expect(s.m.store.get().notice).toBeUndefined();
     expect(s.router.current()).toBe('/pay');
     await s.m.send();
-    expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-2']);
-    expect(s.sent[1]!.input.recipientContext).toEqual(s.sent[0]!.input.recipientContext);
+    expect(s.m.store.get().confirmKey).toBe('key-1');
+    await s.m.send();
+    expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-1', 'key-1']);
     expect(s.sends).toHaveLength(1);
-    expect(s.m.store.get().result?.state).toBe('settled');
+  });
+
+  it('two concurrent send() calls are one API call under one key', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    await Promise.all([s.m.send(), s.m.send()]);
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0]!.key).toBe('key-1');
+    expect(s.sends).toHaveLength(1);
+  });
+
+  it('a failed or empty organizations list on the sheet blocks the send, even with a kept organization; Retry unblocks it', async () => {
+    for (const fail of [true, false]) {
+      const a = flow();
+      await answer(a);
+      const s = await sheet(a, fail ? { orgsFail: new TypeError('offline') } : { orgs: [] });
+      await s.m.loadOrganizations();
+      expect(s.m.store.get().who.organizationId).toBe(fail ? ORG_A : undefined);
+      await s.m.send();
+      expect(s.sent).toHaveLength(0);
+      expect(s.m.store.get().result).toBeUndefined();
+    }
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a, { orgsFail: new TypeError('offline') });
+    await s.m.loadOrganizations();
+    await s.m.send();
+    expect(s.sent).toHaveLength(0);
+    s.setOrgsFail(undefined);
+    await s.m.loadOrganizations();
+    await s.m.send();
+    expect(s.sent).toHaveLength(1);
   });
 
   it('with the wizard off a 409 is today\'s message and keeps its key', async () => {
@@ -1170,7 +1203,7 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
   it('keeps out the words counsel has not answered: no donation, tax or receipt, no vendor or brand, in English and Hebrew', () => {
     const he = /(^|[^֐-׿])(מס|קבלה|קבלות|תרומה|תרומות)([^֐-׿]|$)/;
     for (const locale of ['en', 'he'] as const) {
-      const keys = Object.keys(COPY[locale]).filter((k) => /^pay\.(basis|org)\./.test(k) || ['pay.send.restart', 'pay.confirm.summary'].includes(k));
+      const keys = Object.keys(COPY[locale]).filter((k) => /^pay\.(basis|org)\./.test(k) || false);
       expect(keys.length).toBeGreaterThanOrEqual(12);
       for (const k of keys) {
         const v = COPY[locale][k as keyof (typeof COPY)['en']];
@@ -1180,13 +1213,13 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
     }
   });
 
-  it('every pay.basis.*, pay.org.* and pay.send.* string exists in both languages with the same placeholders', () => {
-    const pick = (l: 'en' | 'he') => Object.keys(COPY[l]).filter((k) => /^pay\.(basis|org|send)\./.test(k) || k === 'pay.confirm.summary').sort();
+  it('every pay.basis.* and pay.org.* string exists in both languages with the same placeholders', () => {
+    const pick = (l: 'en' | 'he') => Object.keys(COPY[l]).filter((k) => /^pay\.(basis|org)\./.test(k)).sort();
     expect(pick('he')).toEqual(pick('en'));
     for (const k of pick('en')) {
       const e = COPY.en[k as keyof (typeof COPY)['en']];
       const h = COPY.he[k as keyof (typeof COPY)['en']];
-      if (k !== 'pay.confirm.summary') expect(h, k).toMatch(/[֐-׿]/);
+      expect(h, k).toMatch(/[֐-׿]/);
       expect([...h.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort(), k).toEqual([...e.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort());
     }
   });
