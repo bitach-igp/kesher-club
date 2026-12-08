@@ -8,7 +8,7 @@
 // money in it; M15 shows what the recipient receives from the server's preview (T-0518), which prices
 // exactly as the send does, and the sent sheet shows both amounts from the transfer itself.
 import { format, fromWire, isUuidShape, money, toWire, type Currency, type Money } from '@zuz/domain';
-import { errorIs, type Account, type MoneyWire, type PayApi, type PaymentRequest, type RecipientCategory, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
+import { errorIs, type Account, type MoneyWire, type PayApi, type PaymentRequest, type QualificationBasis, type RecipientCategory, type SendOrganization, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
 import type { Camera, Contacts } from '../../src/device.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -34,9 +34,17 @@ export type ContextField = 'category' | 'israelConnection';
  */
 export const WHO_FLAG = 'phase1.sendWizard';
 export const WHO_NAME_MAX = 80;
-/** The ordered steps of the `who` screen; the model exposes them so a later design can split the screen. */
-export const WHO_STEPS = ['name', 'category', 'connection'] as const;
+/** T-1186: the closed list of qualification bases, in the order shown (copy `pay.basis.<value>`). The basis is the sender's statement, never a verified fact. */
+export const QUALIFICATION_BASES: readonly QualificationBasis[] = ['military_service', 'yeshiva_or_seminary_study', 'university_study', 'religious_service', 'youth_program_or_camp', 'volunteering', 'other'];
+/** The ordered steps of the `who` screen (T-1186: five); the model exposes them so a later design can split the screen. */
+export const WHO_STEPS = ['name', 'category', 'connection', 'basis', 'organization'] as const;
 export type WhoStep = (typeof WHO_STEPS)[number];
+
+/** T-1186 step 5: what `GET /p2p/organizations` answered. `idle` until asked (and for ever with the wizard off). */
+export interface OrganizationsState {
+  status: 'idle' | 'loading' | 'ready' | 'failed';
+  items: readonly SendOrganization[];
+}
 
 export interface WhoState {
   /** Both flags on. */
@@ -47,6 +55,13 @@ export interface WhoState {
   name: string;
   /** The `who` step was completed for this recipient, so the confirm sheet does not ask again. */
   collected: boolean;
+  /** T-1186 step 4: why the sender says the recipient qualifies; their statement, not a verified fact. */
+  basis?: QualificationBasis | undefined;
+  /** T-1186 step 5: one of the listed organizations. */
+  organizationId?: string | undefined;
+  organizations: OrganizationsState;
+  /** T-1186: the step the API refused, so the sender lands on it with the typed values kept. Never carries text. */
+  problem?: WhoStep | undefined;
 }
 
 /**
@@ -60,6 +75,9 @@ export interface WhoEntry {
   name: string;
   category?: RecipientCategory | undefined;
   israelConnection: string;
+  basis?: QualificationBasis | undefined;
+  organizationId?: string | undefined;
+  problem?: WhoStep | undefined;
   done: boolean;
 }
 export interface WhoHandoff {
@@ -83,8 +101,19 @@ export function whoStepsOf(s: Pick<PayState, 'who' | 'context'>): { id: WhoStep;
     { id: 'name', valid: s.who.name.trim() !== '' },
     { id: 'category', valid: s.context.category !== undefined },
     { id: 'connection', valid: s.context.israelConnection.trim() !== '' },
+    { id: 'basis', valid: s.who.basis !== undefined },
+    { id: 'organization', valid: s.who.organizationId !== undefined && s.who.organizations.items.some((o) => o.id === s.who.organizationId) },
   ];
 }
+
+/** The step a refused field names (T-1186); anything else is not a wizard field. */
+const STEP_OF_FIELD: Record<string, WhoStep> = {
+  'recipientContext.recipientName': 'name',
+  'recipientContext.category': 'category',
+  'recipientContext.israelConnection': 'connection',
+  'recipientContext.qualificationBasis': 'basis',
+  'recipientContext.organizationId': 'organization',
+};
 
 /**
  * M15 (T-1105): who the sender says the recipient is. The sender writes it; nothing about the recipient's own profile is shown or
@@ -309,7 +338,13 @@ export interface PayModel {
   loadContext(): Promise<void>;
   /** T-1185 step 1: the recipient's name, the sender's own words. */
   setWhoName(v: string): void;
-  /** T-1185: steps 1 to 3 are answered: on to the amount (M14). */
+  /** T-1186 step 4: why the sender says the recipient qualifies (their statement). */
+  setQualificationBasis(b: QualificationBasis): void;
+  /** T-1186 step 5: reads `GET /p2p/organizations` (only while the wizard is on); preselects the only one. Never throws; a failure is a visible state and the sender retries by calling it again. */
+  loadOrganizations(): Promise<void>;
+  /** T-1186 step 5: one of the listed organizations; an id outside the list is ignored. */
+  setOrganization(id: string): void;
+  /** T-1185: every step is answered: on to the amount (M14). */
   goWhoNext(): void;
   /** T-1185: from the confirm sheet back to the `who` step, the typed answers kept. */
   backToWho(): void;
@@ -367,7 +402,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     previewing: false,
     canInvite: false,
     context: { enabled: false, required: false, israelConnection: '' },
-    who: { enabled: false, loaded: false, name: '', collected: false },
+    who: { enabled: false, loaded: false, name: '', collected: false, organizations: { status: 'idle', items: [] } },
     split: { totalText: '', participants: [] },
     qrAmountText: '',
   });
@@ -381,12 +416,12 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
   const remember = (done: boolean) => {
     const s = store.get();
     if (!s.who.enabled) return;
-    handoff.write({ me: deps.me, recipient: s.recipient.trim(), name: s.who.name, category: s.context.category, israelConnection: s.context.israelConnection, done });
+    handoff.write({ me: deps.me, recipient: s.recipient.trim(), name: s.who.name, category: s.context.category, israelConnection: s.context.israelConnection, basis: s.who.basis, organizationId: s.who.organizationId, problem: s.who.problem, done });
   };
   /** An edit reopens the step: the confirm sheet asks again until Next. */
-  const edited = () => {
+  const edited = (step: WhoStep) => {
     if (!store.get().who.enabled) return;
-    store.set((s) => ({ ...s, who: { ...s.who, collected: false } }));
+    store.set((s) => ({ ...s, who: { ...s.who, collected: false, ...(s.who.problem === step ? { problem: undefined } : {}) } }));
     remember(false);
   };
   const clear = () => store.patch({ error: undefined, notice: undefined });
@@ -463,8 +498,8 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         const wizard = contextOn && caps.features[WHO_FLAG] === true;
         const kept = wizard ? handoff.read(deps.me, store.get().recipient.trim()) : undefined;
         store.set((s) => {
-          const fresh = s.who.name === '' && s.context.category === undefined && s.context.israelConnection === '';
-          const restore = kept && fresh ? { who: { ...s.who, name: kept.name, collected: kept.done }, context: { ...s.context, category: kept.category, israelConnection: kept.israelConnection } } : {};
+          const fresh = s.who.name === '' && s.context.category === undefined && s.context.israelConnection === '' && s.who.basis === undefined && s.who.organizationId === undefined;
+          const restore = kept && fresh ? { who: { ...s.who, name: kept.name, collected: kept.done, basis: kept.basis, organizationId: kept.organizationId, problem: kept.problem }, context: { ...s.context, category: kept.category, israelConnection: kept.israelConnection } } : {};
           return { ...s, context: { ...s.context, ...restore.context, enabled: contextOn }, who: { ...s.who, ...restore.who, enabled: wizard, loaded: true } };
         });
       } catch {
@@ -473,10 +508,37 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     },
     setWhoName(v) {
       store.set((s) => ({ ...s, error: undefined, who: { ...s.who, name: capText(v, WHO_NAME_MAX) } }));
-      edited();
+      edited('name');
     },
     backToWho() {
       deps.router.push(href('/pay/who', flowParams()));
+    },
+    setQualificationBasis(b) {
+      if (!QUALIFICATION_BASES.includes(b)) return;
+      store.set((s) => ({ ...s, error: undefined, who: { ...s.who, basis: b } }));
+      edited('basis');
+    },
+    async loadOrganizations() {
+      const before = store.get().who;
+      if (!before.enabled || before.organizations.status === 'loading') return;
+      store.set((s) => ({ ...s, who: { ...s.who, organizations: { status: 'loading', items: [] } } }));
+      let items: SendOrganization[];
+      try {
+        items = (await deps.pay.organizations()).items.map((o) => ({ id: o.id, name: o.name }));
+      } catch {
+        // FEATURE_OFF or the network: a visible state with a Retry (the sender's tap, never a loop of ours); nothing is sent without an organization.
+        return store.set((s) => ({ ...s, who: { ...s.who, organizations: { status: 'failed', items: [] } } }));
+      }
+      // The only organization is preselected (and still shown); a kept choice that is no longer listed is dropped and asked again.
+      const kept = store.get().who.organizationId;
+      const chosen = kept !== undefined && items.some((o) => o.id === kept) ? kept : items.length === 1 ? items[0]!.id : undefined;
+      store.set((s) => ({ ...s, who: { ...s.who, organizationId: chosen, organizations: { status: 'ready', items } } }));
+      if (chosen !== kept) edited('organization');
+    },
+    setOrganization(id) {
+      if (!store.get().who.organizations.items.some((o) => o.id === id)) return;
+      store.set((s) => ({ ...s, error: undefined, who: { ...s.who, organizationId: id } }));
+      edited('organization');
     },
     goWhoNext() {
       clear();
@@ -488,11 +550,11 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     },
     setContextCategory(c) {
       store.set((s) => ({ ...s, error: undefined, context: { ...s.context, category: c, problem: undefined } }));
-      edited();
+      edited('category');
     },
     setContextConnection(v) {
       store.set((s) => ({ ...s, error: undefined, context: { ...s.context, israelConnection: capText(v, CONTEXT_CONNECTION_MAX), problem: undefined } }));
-      edited();
+      edited('connection');
     },
     contextCount: () => chars(store.get().context.israelConnection),
     async pickContact() {
@@ -590,6 +652,8 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     },
     async send() {
       const s = store.get();
+      // One send at a time: a second tap while the first is in flight does nothing, so a 409 or a double tap never mints or reuses a key twice.
+      if (s.busy) return;
       if (!recipientOk()) return;
       const amount = amountOrProblem();
       if (!amount) return;
@@ -598,11 +662,17 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       // category), and the sender is told which field to fill; an unanswered optional step never blocks.
       const c = s.context;
       const text = c.israelConnection.trim();
-      const withContext = c.enabled && c.category !== undefined;
-      if (c.enabled && c.category === undefined && (text !== '' || c.required)) return store.set((cur) => ({ ...cur, context: { ...cur.context, problem: 'category' } }));
+      const w = s.who;
+      // T-1186: with the wizard on the whole context rides on this one send, so the steps must all be answered and Next pressed; nothing partial goes out.
+      const wizard = w.enabled;
+      if (wizard && !(w.collected && w.name.trim() !== '' && c.category !== undefined && text !== '' && w.basis !== undefined && w.organizationId !== undefined)) return store.patch({ error: { key: 'pay.who.refused' } });
+      // T-1186: no organization list, no send: the sheet shows the failed or empty state with its Retry, and nothing goes out on a kept id.
+      if (wizard && (w.organizations.status === 'failed' || (w.organizations.status === 'ready' && w.organizations.items.length === 0))) return;
+      const withContext = wizard || (c.enabled && c.category !== undefined);
+      if (!wizard && c.enabled && c.category === undefined && (text !== '' || c.required)) return store.set((cur) => ({ ...cur, context: { ...cur.context, problem: 'category' } }));
       store.patch({ busy: true, error: undefined, notice: undefined });
       try {
-        const t = await deps.pay.send({ toPartyId: s.recipient.trim(), amount: toWire(amount), ...(s.note ? { note: s.note } : {}), ...(withContext ? { recipientContext: { category: c.category!, ...(text ? { israelConnection: text } : {}) } } : {}) }, key);
+        const t = await deps.pay.send({ toPartyId: s.recipient.trim(), amount: toWire(amount), ...(s.note ? { note: s.note } : {}), ...(wizard ? { recipientContext: { recipientName: w.name.trim(), category: c.category!, israelConnection: text, qualificationBasis: w.basis!, organizationId: w.organizationId! } } : withContext ? { recipientContext: { category: c.category!, ...(text ? { israelConnection: text } : {}) } } : {}) }, key);
         const received = convertedTo(t);
         const notice: Problem = received ? { key: 'pay.confirm.sentConverted', vars: { amount: formatMoney(t.amount, locale), received: formatMoney(received, locale) } } : { key: 'pay.confirm.sent' };
         handoff.clear();
@@ -613,7 +683,11 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         const field = errorIs(e, { code: 'VALIDATION_FAILED' }) ? ((e as { problem?: { field?: unknown }; field?: unknown }).problem?.field ?? (e as { field?: unknown }).field) : undefined;
         if (typeof field === 'string' && field.startsWith('recipientContext')) {
           // T-1185: the wizard's `who` step collected the context and the sheet shows no card for it, so say what is missing and offer the way back. The key is kept for a retry.
-          if (s.who.collected) return store.patch({ busy: false, error: { key: 'pay.who.refused' } });
+          if (s.who.collected) {
+            const step = STEP_OF_FIELD[field];
+            store.set((cur) => ({ ...cur, busy: false, error: { key: 'pay.who.refused' }, who: { ...cur.who, problem: step } }));
+            return remember(true);
+          }
           const problem: ContextField = field === 'recipientContext.israelConnection' ? 'israelConnection' : 'category';
           return store.set((cur) => ({ ...cur, busy: false, context: { ...cur.context, enabled: true, required: cur.context.required || field === 'recipientContext', problem } }));
         }

@@ -56,6 +56,11 @@ export type RecipientCategory = Schemas['RecipientCategory'];
 /** T-1184: what the sender states about the recipient; the name, basis and organization are sent only while `phase1.sendWizard` and `phase1.recipientContext` are both on. */
 export type RecipientContext = Schemas['RecipientContext'];
 export type QualificationBasis = NonNullable<RecipientContext['qualificationBasis']>;
+/** T-1186: one entry of `GET /p2p/organizations`. The name is ours, not untrusted text. */
+export interface SendOrganization {
+  id: string;
+  name: string;
+}
 export type MyReferral = Schemas['MyReferral'];
 export type OtpPurpose = 'register' | 'recovery';
 
@@ -138,9 +143,11 @@ export interface CardsApi {
 /** M12–M19 pay screens (T-0508): purses, sends, requests and splits over the P2P contract (T-0505..T-0507). */
 export interface PayApi {
   listAccounts(): Promise<{ items: readonly Account[] }>;
+  /** T-1186 (`GET /p2p/organizations`): the organizations a wizard send may name, in configured order, possibly none. Answers FEATURE_OFF (404) unless both wizard flags are on. A read: no key, no step-up. */
+  organizations(): Promise<{ items: readonly SendOrganization[] }>;
   /** Who a payment would go to (T-0530): their id, the name they set ("Avi E."), whether they can receive. Moves nothing. */
   resolveRecipient(input: { phone: string } | { memberId: string }): Promise<ResolvedRecipient>;
-  /** `recipientContext` (T-1105): who the sender says the recipient is. Sent only while `phase1.recipientContext` is on; with it off the API ignores it. */
+  /** `recipientContext` (T-1105): who the sender says the recipient is. Sent only while `phase1.recipientContext` is on; with it off the API ignores it. T-1186: with both wizard flags on it carries all five fields (`recipientName`, `category`, `israelConnection`, `qualificationBasis`, `organizationId`) in the one send. */
   send(input: { toPartyId: string; amount: MoneyWire; note?: string; recipientContext?: RecipientContext }, idempotencyKey: string): Promise<Transfer>;
   /** What a send would land as in the recipient's purse, priced as the send prices it (T-0518). Moves nothing. */
   preview(input: { toPartyId: string; amount: MoneyWire }): Promise<TransferPreview>;
@@ -402,6 +409,7 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
     pay: {
       resolveRecipient: (input) => client.post('/p2p/recipients/resolve', { body: input }),
       listAccounts: () => client.get('/accounts'),
+      organizations: () => client.get('/p2p/organizations'),
       send: (input, idempotencyKey) => client.post('/transfers', { body: input, idempotencyKey }),
       preview: (input) => client.post('/transfers/preview', { body: input }),
       cancelTransfer: (id, idempotencyKey) => client.post('/transfers/{id}/cancel', { path: { id }, idempotencyKey }),
