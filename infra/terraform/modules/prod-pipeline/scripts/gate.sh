@@ -18,9 +18,12 @@
 # (in the shared account), AWS_REGION; optional MIN_AGE (seconds, default 3600) and WAIT_FOR_SOAK (1 or unset).
 # The gate builds its own AWS CLI config, in a mktemp directory that is also HOME, and reads nothing else: `ci` is PROD_CI_ROLE_ARN from
 # the build's container credentials (the deploy build role), `deploy` and `staging` are zuz-deploy in the prod and staging accounts,
-# chained from `ci`. Every AWS_ENDPOINT_URL* and AWS_PROFILE is unset and the shared credentials file is an empty path, so a config or
-# environment written earlier by anything from the revision (configure-profiles.sh, an endpoint_url, a credential_process) is never used.
-# Each profile must then answer as its account, or the gate fails.
+# chained from `ci`. Every AWS_ENDPOINT_URL* and AWS_PROFILE is unset and the shared credentials file is an empty path, so AWS CLI
+# config in the inherited environment (~/.aws, AWS_CONFIG_FILE, an endpoint_url or credential_process, endpoint or profile variables)
+# is never used. Each profile must then answer as its account, or the gate fails.
+# What it cannot defend against: code that ran earlier in the same build can change PATH (a fake aws, jq or date), LD_PRELOAD,
+# PYTHONPATH, AWS_CONTAINER_CREDENTIALS_*_URI or AWS_STS_REGIONAL_ENDPOINTS. So the deploy buildspec (T-0096) must run this gate FIRST,
+# before any file of the release revision is executed or sourced, with a fixed PATH set by the buildspec.
 set -euo pipefail
 
 fail() {

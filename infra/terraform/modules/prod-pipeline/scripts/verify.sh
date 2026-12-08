@@ -22,8 +22,10 @@
 # Env: IMAGE_TAG, CODEBUILD_RESOLVED_SOURCE_VERSION, SHARED_ACCOUNT_ID, GITHUB_REPOSITORY (owner/repo), GITHUB_TOKEN,
 # REVIEW_STATUS_CREATOR, optional PROVENANCE_SINCE_COMMIT (40 hex) and PROVENANCE_ACCEPTED_COMMITS (40-hex shas, comma or space separated).
 # AWS_REGION. AWS credentials are the build role's own: the AWS CLI reads only a config this script writes (region only), with HOME a
-# fresh directory, every AWS_ENDPOINT_URL* and AWS_PROFILE unset, so nothing the revision might have written (~/.aws, an endpoint_url or
-# credential_process) can answer in AWS's place.
+# fresh directory, every AWS_ENDPOINT_URL* and AWS_PROFILE unset, so AWS CLI config in the inherited environment (~/.aws,
+# AWS_CONFIG_FILE, an endpoint_url or credential_process) cannot answer in AWS's place. It cannot defend against code that ran earlier in
+# the same build (PATH, LD_PRELOAD, PYTHONPATH, AWS_CONTAINER_CREDENTIALS_*_URI, AWS_STS_REGIONAL_ENDPOINTS), so the verify buildspec
+# (T-0096) must run it before any file of the release revision is executed or sourced, with a fixed PATH set by the buildspec.
 # The exports file must be an absolute path outside the clone, and not a symlink; it is written through mktemp in its own directory and
 # moved into place, so nothing committed to the revision can redirect the write.
 set -euo pipefail
