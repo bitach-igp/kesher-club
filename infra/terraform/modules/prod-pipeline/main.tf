@@ -11,16 +11,18 @@ locals {
   # The only PATH the builds use; set by each buildspec's first command, before anything else runs.
   build_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-  # CodePipeline substitutes #{...} into action configuration without escaping, so no exported value may carry a double quote
-  # (IMAGE_DIGESTS is re-encoded by the verify buildspec as app=digest pairs; see that file).
+  # CodePipeline substitutes #{...} into action configuration without escaping. So no action reads a pipeline variable (#{variables.*}):
+  # the starter sets those, and a quote in one would inject environment variables (BASH_ENV, MIN_AGE, ...) into a build. Every value
+  # substituted is a Verify export the verify buildspec has checked to carry no quote: IMAGE_TAG is derived from the verified commit,
+  # never taken from the starter, and IMAGE_DIGESTS is re-encoded as app=digest pairs.
   approval_custom_data = join(" ", [
-    "Prod release #{variables.IMAGE_TAG}: prod is on #{Verify.PROD_COMMIT}, proposed #{Verify.PROPOSED_COMMIT}.",
+    "Prod release #{Verify.IMAGE_TAG} (the verified commit's tag): prod is on #{Verify.PROD_COMMIT}, proposed #{Verify.PROPOSED_COMMIT}.",
     "Sensitive paths changed: #{Verify.SENSITIVE_PATHS}. Provenance: #{Verify.PROVENANCE}.",
     "Review the diff at the link. The image digests and each commit's pull request and review are in the Verify log: #{Verify.VERIFY_LOG_URL}",
   ])
 
   deploy_environment_variables = jsonencode([
-    { name = "IMAGE_TAG", value = "#{variables.IMAGE_TAG}", type = "PLAINTEXT" },
+    { name = "IMAGE_TAG", value = "#{Verify.IMAGE_TAG}", type = "PLAINTEXT" },
     { name = "PROD_COMMIT", value = "#{Verify.PROD_COMMIT}", type = "PLAINTEXT" },
     { name = "IMAGE_DIGESTS", value = "#{Verify.IMAGE_DIGESTS}", type = "PLAINTEXT" },
   ])
@@ -170,14 +172,16 @@ resource "aws_codepipeline" "this" {
     }
   }
 
+  # Set by the starter (T-0079) for the execution's record only: no action reads them. What runs is the source revision the starter
+  # pins (sourceRevisions COMMIT_ID); Verify derives the tag from it, so the approval and Deploy name the commit that was verified.
   variable {
     name        = "IMAGE_TAG"
-    description = "The release tag (sha-<12 hex>) staging ran and soaked; Verify refuses any other shape."
+    description = "The tag the starter proposes (informational; Verify derives the tag from the source commit)."
   }
 
   variable {
     name        = "STAGING_RUN_URL"
-    description = "The GitHub run that deployed and smoked the tag on staging."
+    description = "The GitHub run that deployed and smoked the tag on staging (informational; read by no action)."
   }
 
   stage {
@@ -210,8 +214,7 @@ resource "aws_codepipeline" "this" {
       namespace       = "Verify"
       input_artifacts = ["source"]
       configuration = {
-        ProjectName          = aws_codebuild_project.verify.name
-        EnvironmentVariables = jsonencode([{ name = "IMAGE_TAG", value = "#{variables.IMAGE_TAG}", type = "PLAINTEXT" }])
+        ProjectName = aws_codebuild_project.verify.name
       }
     }
   }

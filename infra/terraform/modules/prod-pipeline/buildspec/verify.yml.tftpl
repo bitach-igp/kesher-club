@@ -1,11 +1,13 @@
 version: 0.2
 # zuz-prod-verify (T-0096), rendered by modules/prod-pipeline. Nothing from the release revision is executed or sourced: the clone is
-# read by verify.sh through git alone. The first command fixes PATH. verify.sh runs inline in a subshell (its exit and traps stay
+# read by verify.sh through git alone. The first command fixes PATH. IMAGE_TAG is derived from the commit CodeBuild resolved, never taken
+# from the starter (no action passes a pipeline variable). verify.sh runs inline in a subshell (its exit and traps stay
 # inside it, and the block's status is its own) and writes its exports outside the clone; they are sourced before CodeBuild reads
 # exported-variables. No phase continues on failure.
 env:
   shell: bash
   exported-variables:
+    - IMAGE_TAG
     - PROD_COMMIT
     - PROPOSED_COMMIT
     - COMPARE_URL
@@ -20,6 +22,7 @@ phases:
       - |
         PATH=${path}
         export PATH
+      - export IMAGE_TAG="sha-$${CODEBUILD_RESOLVED_SOURCE_VERSION:0:12}"
       - ZUZ_VERIFY_EXPORTS="$(mktemp -d /tmp/zuz-verify.XXXXXX)/exports"
       - |
         (
@@ -30,4 +33,8 @@ phases:
       # CodePipeline substitutes variables into the Deploy action's EnvironmentVariables JSON without escaping, so the digests travel
       # as app=digest pairs (sorted, comma separated), not JSON. verify.sh printed them as JSON above.
       - IMAGE_DIGESTS="$(jq -r 'to_entries | map("\(.key)=\(.value)") | join(",")' <<<"$IMAGE_DIGESTS")"
+      - |
+        [[ "$IMAGE_DIGESTS" =~ ^admin=sha256:[0-9a-f]{64},api=sha256:[0-9a-f]{64},console=sha256:[0-9a-f]{64},migrate=sha256:[0-9a-f]{64},worker=sha256:[0-9a-f]{64}$ ]]
+      - |
+        [[ "$IMAGE_TAG" =~ ^sha-[0-9a-f]{12}$ && "$PROD_COMMIT" =~ ^([0-9a-f]{40}|none)$ && "$PROPOSED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
       - export VERIFY_LOG_URL="$CODEBUILD_BUILD_URL"

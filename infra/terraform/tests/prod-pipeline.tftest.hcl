@@ -85,7 +85,7 @@ run "approval_links_the_diff_and_fits_the_action_value_limit" {
   }
 
   assert {
-    condition = alltrue([for v in ["#{Verify.PROD_COMMIT}", "#{Verify.PROPOSED_COMMIT}", "#{variables.IMAGE_TAG}", "#{Verify.SENSITIVE_PATHS}", "#{Verify.PROVENANCE}", "#{Verify.VERIFY_LOG_URL}"] :
+    condition = alltrue([for v in ["#{Verify.PROD_COMMIT}", "#{Verify.PROPOSED_COMMIT}", "#{Verify.IMAGE_TAG}", "#{Verify.SENSITIVE_PATHS}", "#{Verify.PROVENANCE}", "#{Verify.VERIFY_LOG_URL}"] :
     strcontains(aws_codepipeline.this.stage[2].action[0].configuration.CustomData, v)]) && !strcontains(aws_codepipeline.this.stage[2].action[0].configuration.CustomData, "IMAGE_DIGESTS")
     error_message = "the approval names the commits, the tag, the sensitive paths, the provenance and the Verify log, not the digests"
   }
@@ -95,7 +95,7 @@ run "approval_links_the_diff_and_fits_the_action_value_limit" {
   assert {
     condition = length(aws_codepipeline.this.stage[2].action[0].configuration.CustomData) <= 1000 && length(replace(replace(replace(replace(replace(
       aws_codepipeline.this.stage[2].action[0].configuration.CustomData,
-      "#{variables.IMAGE_TAG}", format("%16s", "")), "/#\\{Verify\\.(PROD|PROPOSED)_COMMIT\\}/", format("%40s", "")),
+      "#{Verify.IMAGE_TAG}", format("%16s", "")), "/#\\{Verify\\.(PROD|PROPOSED)_COMMIT\\}/", format("%40s", "")),
       "#{Verify.SENSITIVE_PATHS}", format("%58s", "")), "#{Verify.PROVENANCE}", format("%132s", "")),
     "#{Verify.VERIFY_LOG_URL}", format("%300s", ""))) <= 1000
     error_message = "CustomData is at most 1000 characters, declared and resolved"
@@ -103,11 +103,19 @@ run "approval_links_the_diff_and_fits_the_action_value_limit" {
 
   assert {
     condition = (jsondecode(aws_codepipeline.this.stage[3].action[0].configuration.EnvironmentVariables) == [
-      { name = "IMAGE_TAG", value = "#{variables.IMAGE_TAG}", type = "PLAINTEXT" },
+      { name = "IMAGE_TAG", value = "#{Verify.IMAGE_TAG}", type = "PLAINTEXT" },
       { name = "PROD_COMMIT", value = "#{Verify.PROD_COMMIT}", type = "PLAINTEXT" },
       { name = "IMAGE_DIGESTS", value = "#{Verify.IMAGE_DIGESTS}", type = "PLAINTEXT" },
     ] && length(aws_codepipeline.this.stage[3].action[0].configuration.EnvironmentVariables) <= 1000)
-    error_message = "Deploy passes IMAGE_TAG, PROD_COMMIT and IMAGE_DIGESTS, in at most 1000 characters as declared"
+    error_message = "Deploy passes Verify's IMAGE_TAG, PROD_COMMIT and IMAGE_DIGESTS, in at most 1000 characters as declared"
+  }
+
+  # The starter sets the pipeline variables and CodePipeline substitutes without escaping: a quote in IMAGE_TAG would add environment
+  # variables (BASH_ENV, MIN_AGE, REVIEW_STATUS_CREATOR) to a build, or rewrite the approval text. No action reads one.
+  assert {
+    condition = (!strcontains(jsonencode([for st in aws_codepipeline.this.stage : [for a in st.action : a.configuration]]), "#{variables.") &&
+    jsonencode(aws_codepipeline.this.stage[1].action[0].configuration) == jsonencode({ ProjectName = "zuz-prod-verify" }))
+    error_message = "no action configuration names a pipeline variable; Verify gets no action environment variables"
   }
 }
 
@@ -119,20 +127,23 @@ run "verify_buildspec_runs_only_verify_sh_from_a_fixed_path" {
   }
 
   assert {
-    condition     = yamldecode(aws_codebuild_project.verify.source[0].buildspec).env.exported-variables == ["PROD_COMMIT", "PROPOSED_COMMIT", "COMPARE_URL", "SENSITIVE_PATHS", "PROVENANCE", "IMAGE_DIGESTS", "VERIFY_LOG_URL"]
-    error_message = "exactly the seven exported variables"
+    condition     = yamldecode(aws_codebuild_project.verify.source[0].buildspec).env.exported-variables == ["IMAGE_TAG", "PROD_COMMIT", "PROPOSED_COMMIT", "COMPARE_URL", "SENSITIVE_PATHS", "PROVENANCE", "IMAGE_DIGESTS", "VERIFY_LOG_URL"]
+    error_message = "exactly the eight exported variables"
   }
 
   assert {
     condition = yamldecode(aws_codebuild_project.verify.source[0].buildspec).phases.build.commands == [
       "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n",
+      "export IMAGE_TAG=\"sha-$${CODEBUILD_RESOLVED_SOURCE_VERSION:0:12}\"",
       "ZUZ_VERIFY_EXPORTS=\"$(mktemp -d /tmp/zuz-verify.XXXXXX)/exports\"",
       "(\nset -- \"$ZUZ_VERIFY_EXPORTS\"\n${chomp(file("./modules/prod-pipeline/scripts/verify.sh"))}\n)\n",
       ". \"$ZUZ_VERIFY_EXPORTS\"",
       "IMAGE_DIGESTS=\"$(jq -r 'to_entries | map(\"\\(.key)=\\(.value)\") | join(\",\")' <<<\"$IMAGE_DIGESTS\")\"",
+      "[[ \"$IMAGE_DIGESTS\" =~ ^admin=sha256:[0-9a-f]{64},api=sha256:[0-9a-f]{64},console=sha256:[0-9a-f]{64},migrate=sha256:[0-9a-f]{64},worker=sha256:[0-9a-f]{64}$ ]]\n",
+      "[[ \"$IMAGE_TAG\" =~ ^sha-[0-9a-f]{12}$ && \"$PROD_COMMIT\" =~ ^([0-9a-f]{40}|none)$ && \"$PROPOSED_COMMIT\" =~ ^[0-9a-f]{40}$ ]]\n",
       "export VERIFY_LOG_URL=\"$CODEBUILD_BUILD_URL\"",
     ]
-    error_message = "literal PATH first; verify.sh verbatim, writing under mktemp -d /tmp/zuz-verify.*; its exports sourced; the digests re-encoded without quotes; the log URL"
+    error_message = "literal PATH first; the tag from the resolved commit; verify.sh verbatim, writing under mktemp -d /tmp/zuz-verify.*; its exports sourced; the digests re-encoded and checked, the substituted exports checked quote-free; the log URL"
   }
 
   # Outside the embedded script (whose SENSITIVE_PATHS list names infra/ and tools/ as diff prefixes), no path of the revision.
