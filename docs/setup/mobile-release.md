@@ -192,15 +192,26 @@ and Google treat that as collection by us, not as sharing (**verify** the curren
 | Diagnostics, crash logs | none collected in the app today | none | none | none | | |
 
 Security practices answers (Google): data encrypted in transit (yes); a way to request deletion (yes: close account, `app/settings/close.tsx`;
-**verify** that it deletes or anonymises, rollout plan 3.2). Required-reason API entries in `app.json` (user defaults, file timestamp,
+closing erases the member's contact data, T-1261, behind `phase1.accountErasure`, off until counsel confirms). What closing erases: the phone
+(sealed value and blind index), the display name, the funding details, the recipient profile, the passkeys and the devices (push tokens), and the sessions
+are revoked. What it keeps, and why: every ledger row, transfer and audit entry (money records under legal retention, keyed by a party id that no longer
+leads to contact data); identity checks and qualification evidence (retention, T-1219); the recipient-profile history (insert-only, left out until the
+owner answers); the OTP rows (no party id; `otp_session` rows expire within minutes, `otp_start` is a retained rate counter). Required-reason API entries in `app.json` (user defaults, file timestamp,
 boot time, disk space) are the set the React Native and Expo runtime need (**verify** against the build's own generated report, and
 against each module T-0059 adds).
+
+Required-reason API check for the T-1254 modules (`expo-device`, `expo-location`, `expo-clipboard`), to confirm against the build's own
+generated privacy report (not yet run; a real build is the desktop's): the app's own code calls none of those APIs through them. `expo-device`
+reads the model, OS version and device type (uptime, memory and disk are exposed by the module but never called); `expo-clipboard` only
+writes a string; `expo-location` reads one foreground fix. Any category the generated report shows beyond the four already in `app.json`
+is a review item before submission, not a guess made here.
 
 Permission strings in `app.json` (English only for now; localized strings are a follow-up):
 contacts (one contact), location when in use (emergency). **No camera, photo library, microphone, Bluetooth, Face ID or tracking
 string is declared**, because no code uses them (step-up is a passkey, and system passkey prompts need no Face ID string); adding
 one, or `USE_BIOMETRIC` on Android, is a decision for T-0059 only if it binds `LocalAuthentication`. Android declares
-`POST_NOTIFICATIONS` only. T-0059 must remove any of these its bindings turn out not to use: an unused permission string is a
+`POST_NOTIFICATIONS`, and, since T-1254, `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` (foreground only: no background location,
+no foreground service). T-0059 must remove any of these its bindings turn out not to use: an unused permission string is a
 review question.
 
 ## 8. How an Apple or Google reviewer sees the app (decision D4, taken 2026-12-03)
@@ -267,5 +278,5 @@ Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout p
 - That both GitHub environments exist WITH their protections (section 6, step 2) and the tag ruleset is on, before the first run;
   that `EXPO_TOKEN` is on each and `mobile-prod` has required reviewers and administrator bypass off.
 - That `api.zuzime.com` resolves and serves the API (T-1174: created by the owner's apply of `envs/prod`) before any `production` build.
-- Account deletion truly deletes or anonymises (rollout plan 3.2).
+- Account deletion truly deletes or anonymises (rollout plan 3.2): what closing erases and what it keeps is in section 7 (T-1261); the flag `phase1.accountErasure` stays off until counsel confirms retention. Whether it is on for the first submission, and whether accounts closed while it was off get erased later (there is no backfill), are owner questions.
 - One `eas build` per platform for the `review` profile, installed on a real device, before the cohort sees anything.

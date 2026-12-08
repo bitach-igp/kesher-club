@@ -7,7 +7,9 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthSimulator, type PasskeyAuthenticationOptions, type PasskeyRegistrationOptions } from '@zuz/ports';
 import type * as ReactNative from 'react-native';
+import type * as SessionRefresh from '../src/session-refresh.ts';
 import { COPY } from '../src/i18n.ts';
+import { fakeDevice } from '../src/device.ts';
 import { memoryRouter } from '../src/navigation.ts';
 import { memorySession } from '../src/session.ts';
 import type { NativeBindings } from '../src/native-bindings.ts';
@@ -16,7 +18,31 @@ import type { SecureKeyStore } from '../src/secure-session.ts';
 // The phone's light or dark setting, which react-native-web reads once at load: a test sets it here instead.
 const phone = vi.hoisted(() => ({ scheme: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async (orig) => ({ ...(await orig<typeof ReactNative>()), useColorScheme: () => phone.scheme }));
-vi.mock('expo-router', () => ({ Slot: () => null, useRouter: () => ({}), useSegments: () => [], useGlobalSearchParams: () => ({}), useRootNavigationState: () => ({ key: 'root' }) }));
+/** A stand-in for the native passkey module: records the calls, answers a canned credential. */
+function fakePasskey() {
+  const calls: { method: string; arg: unknown }[] = [];
+  const credential = { id: 'Y3JlZC0x', rawId: 'Y3JlZC0x', type: 'public-key', response: { authenticatorData: 'SZYN', clientDataJSON: 'eyJ0', signature: 'MEUC' }, clientExtensionResults: {} };
+  const passkey: NativeBindings['passkey'] = {
+    isSupported: () => true,
+    create: async (r) => (calls.push({ method: 'create', arg: r }), credential as never),
+    get: async (r) => (calls.push({ method: 'get', arg: r }), credential as never),
+  };
+  return { passkey, calls, credential };
+}
+
+/** A stand-in for the phone's device facts (T-1254), distinct from what the browser would say. */
+const nativeDevice = fakeDevice({ platform: 'android', osVersion: '14', esimCapable: true, model: 'Pixel 8' });
+
+const nav = vi.hoisted(() => ({ router: {} as Record<string, unknown>, native: undefined as unknown, rejectRestore: false, useApi: undefined as (() => unknown) | undefined, api: undefined as { preferences: { get(): Promise<unknown> } } | undefined }));
+vi.mock('../src/session-refresh.ts', async (orig) => {
+  const real = await orig<typeof SessionRefresh>();
+  return { ...real, createSessionRefresher: (o: Parameters<typeof real.createSessionRefresher>[0]) => (nav.rejectRestore ? { restore: () => Promise.reject(new Error('boom')), accessToken: async () => undefined } : real.createSessionRefresher(o)) };
+});
+vi.mock('../src/native-bindings', () => ({ nativeBindings: () => nav.native }));
+vi.mock('expo-router', () => ({ Slot: () => {
+    if (nav.useApi) nav.api = nav.useApi() as never;
+    return null;
+  }, useRouter: () => nav.router, useSegments: () => [], useGlobalSearchParams: () => ({}), useRootNavigationState: () => ({ key: 'root' }) }));
 
 /** The slice of the browser's Storage the layout reads and writes, in memory. */
 class MemoryStorage {
@@ -251,6 +277,13 @@ describe('the authenticator follows the build, never the API', () => {
   });
 });
 
+/** The secure-store half of the native bindings, for tests that care about the passkey half. */
+function fakeNativeStore() {
+  const items = new Map<string, string>();
+  const secureStore: SecureKeyStore = { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), deleteItemAsync: async (k) => void items.delete(k) };
+  return { secureStore, device: nativeDevice };
+}
+
 describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', () => {
   /** A fake of expo-secure-store's shape that keeps its items. */
   function fakeNative(initial: Record<string, string> = {}) {
@@ -261,7 +294,7 @@ describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', 
       setItem: (key, value) => void items.set(key, value),
       deleteItemAsync: async (key) => void items.delete(key),
     };
-    return { items, native: { secureStore } satisfies NativeBindings };
+    return { items, native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice } satisfies NativeBindings };
   }
   const tokens = { accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: '2026-12-08T10:00:00.000Z' };
 
@@ -298,9 +331,237 @@ describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', 
     expect(createRootDeps(config, { storage: storage as unknown as Storage }).session.deviceId()).toBe(deps.session.deviceId());
   });
 
+  it('with native bindings the device is the phone\'s own; web keeps the browser\'s unchanged (T-1254)', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const { webDevice } = await import('../src/web-device.ts');
+    const navigator = { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)' };
+    const phone = createRootDeps(config, { native: fakeNative().native, navigator });
+    expect(phone.device).toBe(nativeDevice);
+    expect(phone.device.info).toEqual({ platform: 'android', osVersion: '14', esimCapable: true, model: 'Pixel 8' });
+    const web = createRootDeps(config, { navigator });
+    expect(web.device.info).toEqual(webDevice(navigator).info);
+    expect(web.device.info).toEqual({ platform: 'ios', osVersion: '17.4', esimCapable: true });
+    expect('model' in web.device.info).toBe(false);
+    expect(createRootDeps(config).device.info.platform).toBe('web');
+  });
+
   it('the web and test build of the seam answers no native bindings', async () => {
     const { nativeBindings } = await import('../src/native-bindings.ts');
     expect(nativeBindings()).toBeUndefined();
+  });
+});
+
+describe('launch restores the stored session (T-1251, TST-AUTH-007)', () => {
+  const START = Date.parse('2026-12-08T09:00:00.000Z');
+  const now = () => new Date(START);
+  const pair = (expiresInMs: number) => ({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(START + expiresInMs).toISOString() });
+  const fresh = { accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: new Date(START + 600_000).toISOString() };
+
+  function phone(initial: Record<string, string>) {
+    const items = new Map(Object.entries(initial));
+    const secureStore: SecureKeyStore = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => void items.set(key, value),
+      deleteItemAsync: async (key) => void items.delete(key),
+    };
+    const calls: { path: string; authorization: string | null; body: unknown }[] = [];
+    const reply = { status: 200, body: fresh as unknown };
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      calls.push({ path: new URL(url).pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined });
+      return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+    return { items, calls, reply, platform: { native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice } satisfies NativeBindings, fetch, now } };
+  }
+  const api = { apiUrl: 'http://localhost:3000/v1', appEnv: 'preview' as const };
+
+  it('a stored pair that is still valid signs in with no network call', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.session': JSON.stringify(pair(600_000)) });
+    const deps = createRootDeps(api, p.platform);
+    await deps.restore;
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-1');
+    expect(p.calls).toEqual([]);
+  });
+
+  it('an expired one makes one refreshToken call with the install id, and the new pair replaces the stored one', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.installId': 'install-7', 'zuz.session': JSON.stringify(pair(-1000)) });
+    const deps = createRootDeps(api, p.platform);
+    await deps.restore;
+    expect(p.calls).toEqual([{ path: '/v1/auth/token/refresh', authorization: 'Bearer REFRESH-SECRET-1', body: { deviceId: 'install-7' } }]);
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-2');
+    expect(JSON.parse(p.items.get('zuz.session')!)).toEqual(fresh);
+  });
+
+  it('a refused refresh signs the member out, clears the store and keeps the install id, and the layout is told', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.installId': 'install-7', 'zuz.session': JSON.stringify(pair(-1000)) });
+    p.reply.status = 401;
+    p.reply.body = { type: 'about:blank', title: 'UNAUTHENTICATED', status: 401, code: 'UNAUTHENTICATED' };
+    const deps = createRootDeps(api, p.platform);
+    const told = vi.fn();
+    deps.watchSignOut?.(told);
+    await deps.restore;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(deps.session.accessToken()).toBeUndefined();
+    expect(p.items.has('zuz.session')).toBe(false);
+    expect(p.items.get('zuz.installId')).toBe('install-7');
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('web (no native bindings) keeps memorySession: nothing to restore, no refresh', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const calls: unknown[] = [];
+    const deps = createRootDeps(api, { fetch: (async (...a: unknown[]) => (calls.push(a), new Response('{}'))) as typeof globalThis.fetch, now });
+    expect(deps.restore).toBeUndefined();
+    expect(deps.session.stored()).toBeUndefined();
+    deps.session.signIn(pair(-1000));
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-1');
+    expect(calls).toEqual([]);
+  });
+
+  it('while the launch restores, the member is not sent to sign-in; once it is done, they are sent home', async () => {
+    const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+    const p = phone({ 'zuz.session': JSON.stringify(pair(600_000)) });
+    const deps = withStoredAppearance(createRootDeps(api, p.platform));
+    const router = memoryRouter('/');
+    const { rerender } = render(<RootLayoutView deps={deps} router={router} segments={[]} restoring />);
+    expect(router.history).toEqual(['/']);
+    expect(screen.getByTestId('appearance-held')).toBeTruthy();
+    await act(async () => void (await deps.restore));
+    rerender(<RootLayoutView deps={deps} router={router} segments={[]} />);
+    expect(router.current()).toBe('/(tabs)/home');
+  });
+
+  it('with nothing to restore the member goes to sign-in as before', async () => {
+    const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+    const deps = createRootDeps(api, phone({}).platform);
+    const router = memoryRouter('/');
+    const { rerender } = render(<RootLayoutView deps={deps} router={router} segments={[]} restoring />);
+    expect(router.history).toEqual(['/']);
+    await act(async () => void (await deps.restore));
+    rerender(<RootLayoutView deps={deps} router={router} segments={[]} />);
+    expect(router.current()).toBe('/(auth)/sign-in');
+  });
+});
+
+describe('the real RootLayout waits for the restore (T-1251)', () => {
+  const START = Date.parse('2026-12-08T09:00:00.000Z');
+  function mount(session: object, fetch: typeof globalThis.fetch) {
+    const items = new Map(Object.entries({ 'zuz.installId': 'install-7', ...session } as Record<string, string>));
+    nav.native = {
+      secureStore: { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), deleteItemAsync: async (k: string) => void items.delete(k) },
+      passkey: fakePasskey().passkey,
+      device: nativeDevice,
+    };
+    nav.router = { replace: vi.fn(), push: vi.fn(), back: vi.fn() };
+    vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://api.staging.zuzime.com/v1');
+    vi.stubEnv('EXPO_PUBLIC_SUPPORT_EMAIL', 'support@zuzime.com');
+    vi.stubGlobal('fetch', fetch);
+    return nav.router as { replace: ReturnType<typeof vi.fn> };
+  }
+  const expired = { 'zuz.session': JSON.stringify({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(START - 1000).toISOString() }) };
+  afterEach(() => {
+    nav.native = undefined;
+    nav.router = {};
+    nav.rejectRestore = false;
+    nav.useApi = undefined;
+  });
+
+  it('starts covered with no redirect, and uncovers and routes once the restore settles', async () => {
+    const { default: RootLayout } = await layoutFor('preview');
+    let answer: (r: Response) => void = () => undefined;
+    const router = mount(expired, (() => new Promise<Response>((r) => (answer = r))) as unknown as typeof globalThis.fetch);
+    render(<RootLayout />);
+    expect(screen.getByTestId('appearance-held')).toBeTruthy();
+    expect(router.replace).not.toHaveBeenCalled();
+    await act(async () => {
+      answer(new Response(JSON.stringify({ accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: new Date(Date.now() + 600_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    });
+    expect(router.replace).toHaveBeenCalledWith('/(tabs)/home');
+  });
+
+  it('a restore that rejects still drops the cover', async () => {
+    const { default: RootLayout } = await layoutFor('preview');
+    const router = mount({}, (async () => new Response('{}')) as typeof globalThis.fetch);
+    nav.rejectRestore = true;
+    render(<RootLayout />);
+    await act(async () => undefined);
+    expect(router.replace).toHaveBeenCalledWith('/(auth)/sign-in');
+  });
+
+  it('a refresh refused mid-session re-renders the layout so the member is sent to sign-in', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { default: RootLayout } = await layoutFor('preview');
+      nav.useApi = (await import('../src/api.ts')).useApi;
+      const valid = { 'zuz.session': JSON.stringify({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(Date.now() + 120_000).toISOString() }) };
+      const refused = new Response(JSON.stringify({ type: 'about:blank', title: 'x', status: 401, code: 'UNAUTHENTICATED' }), { status: 401, headers: { 'content-type': 'application/problem+json' } });
+      const router = mount(valid, (async () => refused.clone()) as typeof globalThis.fetch);
+      render(<RootLayout />);
+      await act(async () => undefined);
+      expect(router.replace).toHaveBeenCalledWith('/(tabs)/home');
+      router.replace.mockClear();
+      vi.setSystemTime(Date.now() + 90_000); // inside the 60 s skew of expiry
+      await act(async () => void (await nav.api!.preferences.get().catch(() => undefined)));
+      expect(router.replace).toHaveBeenCalledWith('/(auth)/sign-in');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('the phone signs with the platform passkeys bound to the build (T-1252, TST-AUTH-001, TST-AUTH-002, TST-AUTH-006)', () => {
+  const stagingOptions = { challenge: 'c1', rpId: 'staging.zuzime.com', userVerification: 'required', allowCredentials: [] };
+
+  it('with native bindings and any build but development, the native authenticator runs, bound to that build\'s relying party', async () => {
+    for (const [appEnv, rpId] of [['staging', 'staging.zuzime.com'], ['preview', 'staging.zuzime.com'], ['prod', 'zuzime.com']] as const) {
+      const { createRootDeps } = await layoutFor(appEnv);
+      const { passkey, calls, credential } = fakePasskey();
+      const get = vi.fn();
+      vi.stubGlobal('PublicKeyCredential', { parseRequestOptionsFromJSON: (o: unknown) => o });
+      const deps = createRootDeps({ ...config, appEnv }, { native: { ...fakeNativeStore(), passkey }, credentials: { get, create: vi.fn() } as unknown as CredentialsContainer, persona: 'dana' });
+      expect(await deps.authenticator.get({ ...stagingOptions, rpId })).toEqual(credential);
+      await expect(deps.authenticator.get({ ...stagingOptions, rpId: rpId === 'zuzime.com' ? 'staging.zuzime.com' : 'zuzime.com' })).rejects.toMatchObject({ code: 'NO_PASSKEY' });
+      expect(calls.map((c) => c.method)).toEqual(['get']);
+      expect(get).not.toHaveBeenCalled();
+      expect(deps.personas).toBeUndefined();
+    }
+  });
+
+  it('on web (no native bindings) it is the browser\'s WebAuthn as before', async () => {
+    const { createRootDeps } = await layoutFor('prod');
+    const get = vi.fn(async () => ({ toJSON: () => ({ id: 'browser' }) }));
+    vi.stubGlobal('PublicKeyCredential', { parseRequestOptionsFromJSON: (o: unknown) => o });
+    const deps = createRootDeps({ ...config, appEnv: 'prod' }, { credentials: { get, create: vi.fn() } as unknown as CredentialsContainer });
+    expect(await deps.authenticator.get({ ...stagingOptions, rpId: 'zuzime.com' })).toEqual({ id: 'browser' });
+  });
+
+  it('development keeps the seeded personas even with native bindings', async () => {
+    const { createRootDeps } = await layoutFor('development');
+    const { passkey, calls } = fakePasskey();
+    const deps = createRootDeps(config, { native: { ...fakeNativeStore(), passkey } });
+    expect(deps.personas).toBeDefined();
+    await expect(deps.authenticator.get(stagingOptions)).rejects.toMatchObject({ code: 'NO_PASSKEY' });
+    expect(calls).toEqual([]);
+  });
+
+  it('the step-up signs with the native authenticator', async () => {
+    const { createRootDeps } = await layoutFor('staging');
+    const { passkey, calls, credential } = fakePasskey();
+    const bodies: unknown[] = [];
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      bodies.push(body);
+      const reply = path === '/v1/auth/step-up' ? (body?.['response'] ? { stepUpToken: 'su_1', expiresAt: '2026-11-01T09:05:00Z' } : { options: stagingOptions }) : { id: 'l1', amount: { minor: '5000', currency: 'USD' }, state: 'settled' };
+      return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const deps = createRootDeps({ apiUrl: 'http://localhost:3000/v1', appEnv: 'staging' }, { fetch, native: { ...fakeNativeStore(), passkey } });
+    await deps.api.fund.createLoad({ memberPartyId: 'p1', amount: { minor: '5000', currency: 'USD' }, method: 'card', purseCurrency: 'USD' }, 'attempt-1');
+    expect(calls).toEqual([{ method: 'get', arg: stagingOptions }]);
+    expect(bodies).toContainEqual({ response: credential });
   });
 });
 
