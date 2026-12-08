@@ -1,0 +1,642 @@
+// Tests for the prod pipeline's gate scripts (T-0082): infra/terraform/modules/prod-pipeline/scripts/verify.sh and gate.sh. T-0096 renders
+// them into the CodeBuild projects' inline buildspecs, so they never come from the release revision. Run with `node --test
+// tools/release/*.test.mjs` (the root `pnpm test` does). Each script runs for real with bash, jq and git, a stub `aws`, a stub `curl` that
+// answers GitHub REST from fixtures and a stub `sleep`, all first on the PATH, against a temporary git repository (skipped where bash, jq
+// or git is missing).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const scriptDir = path.join(root, 'infra/terraform/modules/prod-pipeline/scripts');
+const VERIFY = path.join(scriptDir, 'verify.sh');
+const GATE = path.join(scriptDir, 'gate.sh');
+
+const haveTools = ['bash', 'jq', 'git'].every((c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0) && process.platform !== 'win32';
+const maybe = haveTools ? test : test.skip;
+
+const SHARED = '111111111111';
+const STAGING = '222222222222';
+const PROD = '333333333333';
+const REPO = 'acme/zuzime';
+const CREATOR = 'zuz-autopilot[bot]';
+const TOKEN = 'ghs_fixturetoken0123456789';
+const APPS = ['admin', 'api', 'console', 'migrate', 'worker'];
+const hex = (c) => `sha256:${c.repeat(64)}`;
+const DIG = { admin: hex('c'), api: hex('a'), console: hex('d'), migrate: hex('e'), worker: hex('b') };
+const PROD_PARAM = '/zuz/prod/deployed-image-tag';
+
+// ---- stubs ---------------------------------------------------------------------------------------------------------------------
+
+// `aws`: every call is appended to $STUB/calls.
+//   sts get-caller-identity --profile P          -> {"Account": <$STUB/account_P>}
+//   ssm get-parameter[-history] [--profile P] --name N -> the file ssm_<sub>_<P or default>_<N with / as _>; the n-th call of a key reads
+//                                                  "<file>.<n>" when it exists. Missing: ParameterNotFound; DENIED: AccessDenied.
+//   ecr describe-images --registry-id R --repository-name zuz/A --image-ids imageTag=T
+//                                                -> $STUB/ecr_A holds the digest; R must be $STUB/registry; $STUB/ecr_denied answers
+//                                                   AccessDenied (the cross-account grant before T-1282); missing: ImageNotFound.
+const AWS_STUB = `
+echo "$*" >> "$STUB/calls"
+svc="$1"; sub="$2"; shift 2
+profile=default; name=""; repo=""; ids=""; registry=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) profile="$2" ;;
+    --name) name="$2" ;;
+    --repository-name) repo="$2" ;;
+    --image-ids) ids="$2" ;;
+    --registry-id) registry="$2" ;;
+  esac
+  shift
+done
+case "$svc $sub" in
+  "sts get-caller-identity")
+    printf '{"Account":"%s"}\\n' "$(cat "$STUB/account_$profile")"; exit 0 ;;
+  "ssm get-parameter"|"ssm get-parameter-history")
+    key="ssm_\${sub}_\${profile}$(printf '%s' "$name" | tr '/' '_')"
+    n=$(( $(cat "$STUB/count_$key" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/count_$key"
+    f="$STUB/$key"; if [ -f "$f.$n" ]; then f="$f.$n"; fi
+    if [ ! -f "$f" ]; then echo "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2; exit 254; fi
+    c="$(cat "$f")"
+    if [ "$c" = DENIED ]; then echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; exit 254; fi
+    printf '%s\\n' "$c"; exit 0 ;;
+  "ecr describe-images")
+    if [ -f "$STUB/ecr_denied" ]; then echo "An error occurred (AccessDeniedException) when calling the DescribeImages operation" >&2; exit 254; fi
+    if [ "$registry" != "$(cat "$STUB/registry")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
+    app="\${repo#zuz/}"; tag="\${ids#imageTag=}"
+    if [ -f "$STUB/ecr_$app" ]; then printf '{"imageDetails":[{"imageDigest":"%s","imageTags":["%s"]}]}\\n' "$(cat "$STUB/ecr_$app")" "$tag"; exit 0; fi
+    echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2; exit 254 ;;
+esac
+echo "unexpected aws call: $svc $sub" >&2; exit 2
+`;
+
+// `curl`: answers https://api.github.com<path> from $STUB/gh/<path with every non-alphanumeric character as _>; "<key>.status" sets the
+// HTTP status (default 200); a missing fixture is a 404; $STUB/curl_down makes curl itself fail. The argv goes to $STUB/curl_calls and
+// stdin (the config carrying the token) to $STUB/curl_stdin.
+const CURL_STUB = `
+echo "$*" >> "$STUB/curl_calls"
+cat >> "$STUB/curl_stdin"
+if [ -f "$STUB/curl_down" ]; then echo "curl: (6) Could not resolve host" >&2; exit 6; fi
+outfile=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) outfile="$2"; shift ;;
+    https://*) url="$1" ;;
+  esac
+  shift
+done
+key="$(printf '%s' "\${url#https://api.github.com}" | tr -c 'A-Za-z0-9' '_')"
+f="$STUB/gh/$key"
+if [ -f "$f" ]; then
+  cp "$f" "$outfile"; status="$(cat "$f.status" 2>/dev/null || echo 200)"
+else
+  echo '{"message":"Not Found"}' > "$outfile"; status=404
+fi
+printf '%s' "$status"
+`;
+
+const SLEEP_STUB = 'echo "$1" >> "$STUB/sleeps"';
+
+function sandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prod-pipeline-'));
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(dir, 'gh'));
+  for (const [name, body] of [['aws', AWS_STUB], ['curl', CURL_STUB], ['sleep', SLEEP_STUB]]) {
+    fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\nSTUB="${dir}"\n${body}\n`, { mode: 0o755 });
+  }
+  const read = (name) => (fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), 'utf8') : '');
+  return {
+    dir,
+    write: (name, content) => fs.writeFileSync(path.join(dir, name), content),
+    read,
+    env: (extra = {}) => ({ PATH: `${bin}${path.delimiter}${process.env['PATH']}`, HOME: dir, ...extra }),
+    done: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+const ssmKey = (sub, profile, name) => `ssm_${sub}_${profile}${name.replaceAll('/', '_')}`;
+const ghKey = (p) => p.replace(/[^A-Za-z0-9]/g, '_');
+
+// ---- the git repository ------------------------------------------------------------------------------------------------------------
+
+const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_NOSYSTEM: '1' };
+function git(cwd, ...args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV, HOME: cwd } });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+function commit(cwd, files, message) {
+  for (const [f, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, f), content);
+  }
+  git(cwd, 'add', '-A');
+  git(cwd, 'commit', '-q', '-m', message);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+
+/** main: c0 - c1 (.github/) - c2 (prod) - c3 (infra/) - c4 (apps/, tools/release/); x is a side commit on c2, never on main. */
+function makeRepo(dir) {
+  const repo = path.join(dir, 'src');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  const c0 = commit(repo, { 'README.md': 'zero\n' }, 'c0');
+  const c1 = commit(repo, { '.github/workflows/ci.yml': 'on: push\n' }, 'c1 (#1)');
+  const c2 = commit(repo, { 'apps/api/a.ts': 'export {};\n' }, 'c2 (#2)');
+  const c3 = commit(repo, { 'infra/terraform/main.tf': '# c3\n' }, 'c3 (#3)');
+  const c4 = commit(repo, { 'apps/api/b.ts': 'export {};\n', 'tools/release/x.sh': 'true\n' }, 'c4 (#4)');
+  git(repo, 'checkout', '-q', '-b', 'side', c2);
+  const x = commit(repo, { 'apps/api/x.ts': 'export {};\n' }, 'x');
+  git(repo, 'checkout', '-q', '--detach', c4);
+  git(repo, 'update-ref', 'refs/remotes/origin/main', c4);
+  const blob = git(repo, 'rev-parse', `${c4}:apps/api/b.ts`);
+  return { repo, c0, c1, c2, c3, c4, x, blob };
+}
+
+const tagOf = (sha) => `sha-${sha.slice(0, 12)}`;
+const param = (Value, LastModifiedDate = new Date().toISOString(), Type = 'String') => JSON.stringify({ Parameter: { Name: 'n', Type, Value, LastModifiedDate } });
+
+// GitHub fixtures: commit `sha` was merged by pull request `number` with head `head`, whose statuses are `statuses` (newest first).
+function pulls(sha, { number = 1, head = 'f'.repeat(40), base = 'main', merged = true, mergeSha = sha } = {}) {
+  return JSON.stringify([{ number, base: { ref: base }, head: { sha: head }, merged_at: merged ? '2026-12-01T00:00:00Z' : null, merge_commit_sha: mergeSha }]);
+}
+let statusId = 1;
+const status = (state, login = CREATOR, context = 'autopilot/review', createdAt = '2026-12-01T00:00:00Z') => ({ id: statusId++, context, state, created_at: createdAt, creator: { login } });
+
+// ---- verify.sh -----------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Runs verify.sh in a fresh sandbox and repository. `setup(sb, r)` returns overrides: { env, prodTag, ecr, github, prepare }.
+ * By default: proposed c4, prod on c2, all five images, and every commit of c2..c4 merged by a reviewed pull request.
+ */
+function runVerify(setup = () => ({})) {
+  const sb = sandbox();
+  try {
+    const r = makeRepo(sb.dir);
+    const o = setup(sb, r) ?? {};
+    const proposed = o.proposed ?? r.c4;
+    if (proposed !== r.c4) git(r.repo, 'checkout', '-q', '--detach', proposed);
+    sb.write('registry', SHARED);
+    const ecr = o.ecr ?? Object.fromEntries(APPS.map((a) => [a, DIG[a]]));
+    for (const [a, d] of Object.entries(ecr)) if (d !== undefined) sb.write(`ecr_${a}`, d);
+    const prodTag = o.prodTag === undefined ? param(tagOf(r.c2)) : o.prodTag;
+    if (prodTag !== null) sb.write(ssmKey('get-parameter', 'default', PROD_PARAM), prodTag);
+    const github = o.github ?? defaultGithub(r);
+    for (const [p, body] of Object.entries(github)) {
+      const [content, code] = Array.isArray(body) ? body : [body, 200];
+      fs.writeFileSync(path.join(sb.dir, 'gh', ghKey(p)), content);
+      fs.writeFileSync(path.join(sb.dir, 'gh', `${ghKey(p)}.status`), String(code));
+    }
+    if (o.prepare) o.prepare(sb, r);
+    const exportsFile = path.join(sb.dir, 'verify.env');
+    const env = {
+      IMAGE_TAG: tagOf(proposed),
+      CODEBUILD_RESOLVED_SOURCE_VERSION: proposed,
+      SHARED_ACCOUNT_ID: SHARED,
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_TOKEN: TOKEN,
+      REVIEW_STATUS_CREATOR: CREATOR,
+      ...(o.env ?? {}),
+    };
+    for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
+    const res = spawnSync('bash', [VERIFY, ...(o.args ?? [exportsFile])], { cwd: o.cwd ?? r.repo, env: sb.env(env), encoding: 'utf8', timeout: 60000 });
+    // Source the exports file in a clean shell and read the variables back, as the buildspec will.
+    let exported = {};
+    if (fs.existsSync(exportsFile)) {
+      const names = ['PROD_COMMIT', 'PROPOSED_COMMIT', 'COMPARE_URL', 'SENSITIVE_PATHS', 'PROVENANCE', 'IMAGE_DIGESTS'];
+      const s = spawnSync('sh', ['-c', `. "$1" && for v in ${names.join(' ')}; do printf '%s=%s\\n' "$v" "$(eval "printf '%s' \\"\\$$v\\"")"; done`, 'sh', exportsFile], { encoding: 'utf8', env: { PATH: process.env['PATH'] } });
+      exported = Object.fromEntries(s.stdout.split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
+    }
+    return { ...res, r, exported, exportsExists: fs.existsSync(exportsFile), calls: sb.read('calls'), curlCalls: sb.read('curl_calls'), curlStdin: sb.read('curl_stdin') };
+  } finally {
+    sb.done();
+  }
+}
+
+function defaultGithub(r, commits = [r.c3, r.c4]) {
+  const out = {};
+  commits.forEach((c, i) => {
+    const head = String(i + 1).repeat(40).slice(0, 40);
+    out[`/repos/${REPO}/commits/${c}/pulls?per_page=100`] = pulls(c, { number: 10 + i, head });
+    out[`/repos/${REPO}/commits/${head}/statuses?per_page=100`] = JSON.stringify([status('success'), status('pending', CREATOR, 'autopilot/review', '2026-11-30T00:00:00Z')]);
+  });
+  return out;
+}
+const pullsPath = (c) => `/repos/${REPO}/commits/${c}/pulls?per_page=100`;
+const statusesPath = (head) => `/repos/${REPO}/commits/${head}/statuses?per_page=100`;
+const HEAD_C4 = '2'.repeat(40);
+
+maybe('verify: a proposal two reviewed pull requests ahead of prod passes and exports what the approval shows', () => {
+  const res = runVerify();
+  const { r } = res;
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.deepEqual(res.exported, {
+    PROD_COMMIT: r.c2,
+    PROPOSED_COMMIT: r.c4,
+    COMPARE_URL: `https://github.com/${REPO}/compare/${r.c2}...${r.c4}`,
+    SENSITIVE_PATHS: 'infra/ tools/release/',
+    PROVENANCE: '2 commits, all via reviewed pull requests',
+    IMAGE_DIGESTS: JSON.stringify(Object.fromEntries(APPS.map((a) => [a, DIG[a]]))),
+  });
+  // the five digests are printed, each looked up by tag in the shared registry
+  for (const a of APPS) {
+    assert.match(res.stdout, new RegExp(`zuz/${a}:${tagOf(r.c4)} ${DIG[a]}`));
+    assert.match(res.calls, new RegExp(`ecr describe-images --registry-id ${SHARED} --repository-name zuz/${a} --image-ids imageTag=${tagOf(r.c4)}`));
+  }
+  assert.match(res.calls, new RegExp(`ssm get-parameter --name ${PROD_PARAM}`));
+  // the token travels on curl's stdin, never on its command line
+  assert.ok(!res.curlCalls.includes(TOKEN));
+  assert.ok(res.curlStdin.includes(`Authorization: Bearer ${TOKEN}`));
+  assert.match(res.curlCalls, /--proto =https/);
+  // the range is first-parent prod..proposed: c3 and c4, not c2 or c1
+  assert.ok(res.curlCalls.includes(pullsPath(r.c3)) && res.curlCalls.includes(pullsPath(r.c4)));
+  assert.ok(!res.curlCalls.includes(pullsPath(r.c2)) && !res.curlCalls.includes(pullsPath(r.c1)));
+});
+
+maybe('verify: REVIEW_STATUS_CREATOR unset, empty, a wildcard or a list fails closed before any other check', () => {
+  for (const creator of [undefined, '', '*', 'zuz-autopilot[bot],github-actions[bot]', 'zuz-autopilot[bot] other', 'zuz-*', '.*']) {
+    const res = runVerify(() => ({ env: { REVIEW_STATUS_CREATOR: creator } }));
+    assert.equal(res.status, 1, String(creator));
+    assert.match(res.stdout, /REVIEW_STATUS_CREATOR/);
+    assert.equal(res.calls, '', `${creator}: no AWS call`);
+    assert.equal(res.curlCalls, '', `${creator}: no GitHub call`);
+    assert.equal(res.exportsExists, false);
+  }
+});
+
+maybe('verify: the tag must be sha- plus the first 12 characters of the resolved source version, and HEAD that version', () => {
+  let res = runVerify((sb, r) => ({ env: { IMAGE_TAG: tagOf(r.c3) } }));
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /does not match the source revision/);
+  res = runVerify((sb, r) => ({ env: { IMAGE_TAG: `sha-${r.c4.slice(0, 11)}` } }));
+  assert.equal(res.status, 1);
+  res = runVerify((sb, r) => ({ env: { CODEBUILD_RESOLVED_SOURCE_VERSION: r.c3, IMAGE_TAG: tagOf(r.c3) } }));
+  assert.equal(res.status, 1, 'the clone is not on the resolved version');
+  assert.match(res.stdout, /HEAD/);
+  assert.equal(res.exportsExists, false);
+});
+
+maybe('verify: a commit not reachable from origin/main is refused', () => {
+  let res = runVerify((sb, r) => ({ prepare: () => git(r.repo, 'update-ref', 'refs/remotes/origin/main', r.c3) }));
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /not reachable from origin\/main/);
+  res = runVerify((sb, r) => ({ proposed: r.x }));
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /not reachable from origin\/main/);
+  res = runVerify((sb, r) => ({ prepare: () => git(r.repo, 'update-ref', '-d', 'refs/remotes/origin/main') }));
+  assert.equal(res.status, 1, 'no origin/main at all');
+});
+
+maybe('verify: a shallow clone is refused (the provenance range would be cut short)', () => {
+  const res = runVerify((sb, r) => {
+    const shallow = path.join(sb.dir, 'shallow');
+    git(sb.dir, 'clone', '-q', '--depth', '2', '--no-local', `file://${r.repo}`, shallow);
+    git(shallow, 'checkout', '-q', '--detach', r.c4);
+    git(shallow, 'update-ref', 'refs/remotes/origin/main', r.c4);
+    return { cwd: shallow };
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /shallow/);
+});
+
+maybe('verify: a tag missing any of the five images in the shared registry is refused; a describe error fails, never passes', () => {
+  for (const a of APPS) {
+    const res = runVerify(() => ({ ecr: { ...DIG, [a]: undefined } }));
+    assert.equal(res.status, 1, a);
+    assert.match(res.stdout, new RegExp(`zuz/${a} has no image tagged`));
+    assert.equal(res.exportsExists, false);
+  }
+  let res = runVerify((sb) => ({ prepare: () => sb.write('ecr_denied', '') }));
+  assert.equal(res.status, 1, 'AccessDenied (no T-1282 grant yet)');
+  assert.match(res.stdout, /T-1282/);
+  res = runVerify((sb) => ({ prepare: () => sb.write('registry', '999999999999') }));
+  assert.equal(res.status, 1, 'not the shared registry');
+  res = runVerify(() => ({ ecr: { ...DIG, api: 'sha256:abc' } }));
+  assert.equal(res.status, 1, 'a malformed digest');
+});
+
+maybe('verify: a prod record that does not resolve to exactly one commit in the clone is refused; unreadable fails', () => {
+  const cases = [
+    ['unknown commit', () => param('sha-0123456789ab')],
+    ['a blob, not a commit', (r) => param(`sha-${r.blob.slice(0, 12)}`)],
+    ['malformed', () => param('latest')],
+    ['SecureString', (r) => param(tagOf(r.c2), undefined, 'SecureString')],
+    ['AccessDenied', () => 'DENIED'],
+    ['not json', () => 'nope'],
+  ];
+  for (const [label, rec] of cases) {
+    const res = runVerify((sb, r) => ({ prodTag: rec(r) }));
+    assert.equal(res.status, 1, label);
+    assert.equal(res.exportsExists, false, label);
+    assert.equal(res.curlCalls, '', `${label}: refused before any GitHub call`);
+  }
+});
+
+maybe('verify: prod must be an ancestor of the proposal; a proposal that is an ancestor of prod is a rollback with an empty range', () => {
+  let res = runVerify((sb, r) => ({ prodTag: param(tagOf(r.x)) }));
+  assert.equal(res.status, 1, 'diverged');
+  assert.match(res.stdout, /neither/);
+
+  res = runVerify((sb, r) => ({ proposed: r.c1, prodTag: param(tagOf(r.c3)), prepare: () => git(r.repo, 'update-ref', 'refs/remotes/origin/main', r.c4) }));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const { r } = res;
+  assert.equal(res.exported.PROD_COMMIT, r.c3);
+  assert.equal(res.exported.PROPOSED_COMMIT, r.c1);
+  assert.equal(res.exported.COMPARE_URL, `https://github.com/${REPO}/compare/${r.c3}...${r.c1}`);
+  assert.match(res.exported.PROVENANCE, /^rollback/);
+  assert.equal(res.exported.SENSITIVE_PATHS, 'infra/');
+  assert.equal(res.curlCalls, '', 'an empty range asks GitHub nothing');
+
+  res = runVerify((sb, r) => ({ prodTag: param(tagOf(r.c4)) }));
+  assert.equal(res.status, 0, 'a redeploy of the commit prod runs');
+  assert.equal(res.exported.PROVENANCE, '0 commits, all via reviewed pull requests');
+  assert.equal(res.exported.SENSITIVE_PATHS, 'none');
+});
+
+maybe('verify: every commit in the range needs a merged pull request into main with that merge commit', () => {
+  const cases = [
+    ['no pull request', (r) => ({ [pullsPath(r.c4)]: '[]' })],
+    ['not merged', (r) => ({ [pullsPath(r.c4)]: pulls(r.c4, { head: HEAD_C4, merged: false }) })],
+    ['into another branch', (r) => ({ [pullsPath(r.c4)]: pulls(r.c4, { head: HEAD_C4, base: 'release' }) })],
+    ['another merge commit', (r) => ({ [pullsPath(r.c4)]: pulls(r.c4, { head: HEAD_C4, mergeSha: r.c3 }) })],
+  ];
+  for (const [label, over] of cases) {
+    const res = runVerify((sb, r) => ({ github: { ...defaultGithub(r), ...over(r) } }));
+    assert.equal(res.status, 1, label);
+    assert.match(res.stdout, /no merged pull request into main/, label);
+    assert.equal(res.exportsExists, false, label);
+  }
+});
+
+maybe('verify: the latest autopilot/review status on the head must be success, posted by REVIEW_STATUS_CREATOR', () => {
+  const cases = [
+    ['no status', '[]', /no autopilot\/review status/],
+    ['only other contexts', JSON.stringify([status('success', CREATOR, 'ci/test')]), /no autopilot\/review status/],
+    ['latest is failure', JSON.stringify([status('failure'), status('success')]), /latest autopilot\/review .* is failure/],
+    ['latest is pending', JSON.stringify([status('pending', CREATOR, 'autopilot/review', '2026-12-02T00:00:00Z'), status('success')]), /is pending/],
+    ['github-actions[bot]', JSON.stringify([status('success', 'github-actions[bot]')]), /github-actions\[bot\]/],
+    ['the owner', JSON.stringify([status('success', 'bitach-owner')]), /bitach-owner/],
+    ['another login', JSON.stringify([status('success', 'zuz-autopilot')]), /not zuz-autopilot\[bot\]/],
+    ['a newer forged success over a real one', JSON.stringify([status('success', 'mallory', 'autopilot/review', '2026-12-03T00:00:00Z'), status('success')]), /mallory/],
+    ['a page of 100 with none', JSON.stringify(Array.from({ length: 100 }, () => status('success', CREATOR, 'ci/test'))), /100/],
+  ];
+  for (const [label, body, re] of cases) {
+    const res = runVerify((sb, r) => ({ github: { ...defaultGithub(r), [statusesPath(HEAD_C4)]: body } }));
+    assert.equal(res.status, 1, label);
+    assert.match(res.stdout, re, label);
+    assert.equal(res.exportsExists, false, label);
+  }
+});
+
+maybe('verify: a GitHub REST error fails, never passes', () => {
+  const cases = [
+    ['pulls 500', (r) => ({ [pullsPath(r.c3)]: ['{"message":"boom"}', 500] })],
+    ['pulls 404', (r) => ({ [pullsPath(r.c3)]: undefined })],
+    ['pulls 403 rate limit', (r) => ({ [pullsPath(r.c3)]: ['{"message":"API rate limit exceeded"}', 403] })],
+    ['pulls 301', (r) => ({ [pullsPath(r.c3)]: ['{}', 301] })],
+    ['pulls not json', (r) => ({ [pullsPath(r.c3)]: ['<html>', 200] })],
+    ['pulls an object', (r) => ({ [pullsPath(r.c3)]: ['{"items":[]}', 200] })],
+    ['statuses 502', () => ({ [statusesPath(HEAD_C4)]: ['{"message":"bad gateway"}', 502] })],
+  ];
+  for (const [label, over] of cases) {
+    const res = runVerify((sb, r) => {
+      const gh = { ...defaultGithub(r), ...over(r) };
+      for (const k of Object.keys(gh)) if (gh[k] === undefined) delete gh[k];
+      return { github: gh };
+    });
+    assert.equal(res.status, 1, label);
+    assert.equal(res.exportsExists, false, label);
+  }
+  const down = runVerify((sb) => ({ prepare: () => sb.write('curl_down', '') }));
+  assert.equal(down.status, 1, 'curl itself fails');
+  const noToken = runVerify(() => ({ env: { GITHUB_TOKEN: undefined } }));
+  assert.equal(noToken.status, 1, 'no token');
+});
+
+maybe('verify: PROVENANCE_SINCE_COMMIT and PROVENANCE_ACCEPTED_COMMITS skip exactly the commits they name, and say so', () => {
+  // c3 has no pull request: refused by default, passes when accepted or at or before the since commit
+  const noC3 = (r) => {
+    const gh = defaultGithub(r);
+    delete gh[pullsPath(r.c3)];
+    return gh;
+  };
+  assert.equal(runVerify((sb, r) => ({ github: noC3(r) })).status, 1);
+
+  let res = runVerify((sb, r) => ({ github: noC3(r), env: { PROVENANCE_ACCEPTED_COMMITS: `${'9'.repeat(40)}, ${r.c3}` } }));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.exported.PROVENANCE, '2 commits: 1 via reviewed pull requests, 1 in PROVENANCE_ACCEPTED_COMMITS, 0 at or before PROVENANCE_SINCE_COMMIT');
+  assert.ok(!res.curlCalls.includes(pullsPath(res.r.c3)));
+
+  res = runVerify((sb, r) => ({ github: noC3(r), env: { PROVENANCE_SINCE_COMMIT: r.c3 } }));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.exported.PROVENANCE, '2 commits: 1 via reviewed pull requests, 0 in PROVENANCE_ACCEPTED_COMMITS, 1 at or before PROVENANCE_SINCE_COMMIT');
+
+  // c4 is not exempted by either
+  res = runVerify((sb, r) => ({ github: { ...defaultGithub(r), [pullsPath(r.c4)]: '[]' }, env: { PROVENANCE_SINCE_COMMIT: r.c3, PROVENANCE_ACCEPTED_COMMITS: r.c3 } }));
+  assert.equal(res.status, 1);
+
+  // malformed values fail closed rather than being ignored
+  for (const env of [
+    { PROVENANCE_ACCEPTED_COMMITS: 'abc' },
+    { PROVENANCE_ACCEPTED_COMMITS: '*' },
+    { PROVENANCE_SINCE_COMMIT: 'main' },
+    { PROVENANCE_SINCE_COMMIT: '0123456789abcdef0123456789abcdef01234567' }, // well formed, not in the clone
+  ]) {
+    res = runVerify(() => ({ env }));
+    assert.equal(res.status, 1, JSON.stringify(env));
+  }
+});
+
+maybe('verify: with no prod record (first deploy) PROVENANCE_SINCE_COMMIT is required and the range starts there', () => {
+  let res = runVerify(() => ({ prodTag: null }));
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /PROVENANCE_SINCE_COMMIT is required/);
+
+  res = runVerify((sb, r) => ({ prodTag: null, env: { PROVENANCE_SINCE_COMMIT: r.c2 } }));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const { r } = res;
+  assert.equal(res.exported.PROD_COMMIT, 'none');
+  assert.equal(res.exported.COMPARE_URL, `https://github.com/${REPO}/compare/${r.c2}...${r.c4}`);
+  assert.equal(res.exported.PROVENANCE, '2 commits, all via reviewed pull requests');
+
+  res = runVerify((sb, r) => ({ prodTag: null, env: { PROVENANCE_SINCE_COMMIT: r.c1 } }));
+  assert.equal(res.status, 1, 'c2 (since c1) has no reviewed pull request fixture');
+
+  res = runVerify((sb, r) => ({ prodTag: null, env: { PROVENANCE_SINCE_COMMIT: r.x } }));
+  assert.equal(res.status, 1, 'the since commit is not an ancestor of the proposal');
+});
+
+maybe('verify: the exports file argument is required (it is written only on success)', () => {
+  const res = runVerify(() => ({ args: [] }));
+  assert.equal(res.status, 1, 'the exports file argument is required');
+  assert.equal(res.calls, '');
+});
+
+test('verify.sh runs nothing from the clone: git only, no external diff or textconv, no system git config', () => {
+  const src = fs.readFileSync(VERIFY, 'utf8');
+  assert.match(src, /^export GIT_CONFIG_NOSYSTEM=1/m);
+  for (const line of src.split('\n').filter((l) => /\bdiff\b/.test(l) && /\bg(it)? /.test(l) && !l.trim().startsWith('#'))) {
+    assert.match(line, /--no-ext-diff/, line);
+    assert.match(line, /--no-textconv/, line);
+  }
+  // no sourcing, no interpreter, no path into the revision
+  assert.doesNotMatch(src, /^\s*(\.|source)\s/m);
+  assert.doesNotMatch(src, /\b(node|npm|pnpm|npx|python3?|make|terraform)\b/);
+  assert.doesNotMatch(src, /(?<![\w/])(tools|infra|node_modules)\/[\w-]+\.(sh|mjs|js)/);
+  assert.doesNotMatch(src, /package\.json/);
+  assert.doesNotMatch(src, /\b\d{12}\b/, 'no account id');
+  assert.doesNotMatch(src, /\b(us|eu|il|ap|me|sa|ca|af)-(east|west|north|south|central)-\d\b/, 'no region');
+  assert.doesNotMatch(gateSrc(), /\b\d{12}\b/);
+  assert.doesNotMatch(gateSrc(), /\b(us|eu|il|ap|me|sa|ca|af)-(east|west|north|south|central)-\d\b/);
+  assert.doesNotMatch(gateSrc(), /^\s*(\.|source)\s/m, 'the gate sources nothing either');
+});
+const gateSrc = () => fs.readFileSync(GATE, 'utf8');
+
+// ---- gate.sh -----------------------------------------------------------------------------------------------------------------------
+
+const STAGING_TAG = ssmKey('get-parameter', 'staging', '/zuz/staging/deployed-image-tag');
+const STAGING_MARKER = ssmKey('get-parameter', 'staging', '/zuz/staging/deploy-in-progress');
+const PROD_RECORD = ssmKey('get-parameter', 'deploy', PROD_PARAM);
+const PROD_HISTORY = ssmKey('get-parameter-history', 'deploy', PROD_PARAM);
+const PROD_COMMIT = '0123456789ab'.padEnd(40, 'c');
+const TAG = 'sha-aaaaaaaaaaaa';
+const OTHER = 'sha-bbbbbbbbbbbb';
+const MIN = 60 * 1000;
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+const hist = (...values) => JSON.stringify({ Parameters: values.map((Value) => ({ Value, Type: 'String' })) });
+
+/** Runs gate.sh with `files` as the SSM answers. Default: prod still on PROD_COMMIT, both profiles in the right accounts. */
+function runGate(files, env = {}) {
+  const sb = sandbox();
+  try {
+    sb.write('account_staging', STAGING);
+    sb.write('account_deploy', PROD);
+    const all = { [PROD_RECORD]: param(tagOf(PROD_COMMIT)), ...files };
+    for (const [k, v] of Object.entries(all)) if (v !== undefined) sb.write(k, v);
+    const e = { IMAGE_TAG: TAG, PROD_COMMIT, STAGING_ACCOUNT_ID: STAGING, PROD_ACCOUNT_ID: PROD, ...env };
+    for (const [k, v] of Object.entries(e)) if (v === undefined) delete e[k];
+    const res = spawnSync('bash', [GATE], { env: sb.env(e), encoding: 'utf8', timeout: 30000 });
+    return { ...res, calls: sb.read('calls'), sleeps: sb.read('sleeps').split('\n').filter(Boolean).map(Number) };
+  } finally {
+    sb.done();
+  }
+}
+
+maybe('gate: staging must have run the tag, alone, for MIN_AGE (default an hour)', () => {
+  assert.equal(runGate({ [STAGING_TAG]: param(TAG, ago(120 * MIN)) }).status, 0);
+  const young = runGate({ [STAGING_TAG]: param(TAG, ago(30 * MIN)) });
+  assert.equal(young.status, 1);
+  assert.match(young.stdout, /needs 3600/);
+  assert.deepEqual(young.sleeps, [], 'no wait without WAIT_FOR_SOAK');
+  assert.equal(runGate({ [STAGING_TAG]: param(TAG, ago(10 * MIN)) }, { MIN_AGE: '300' }).status, 0);
+  assert.equal(runGate({ [STAGING_TAG]: param(TAG, String((Date.now() - 120 * MIN) / 1000)) }).status, 0, 'epoch form, old');
+  assert.equal(runGate({ [STAGING_TAG]: param(TAG, String((Date.now() - MIN) / 1000)) }).status, 1, 'epoch form, young');
+  const other = runGate({ [STAGING_TAG]: param(OTHER, ago(300 * MIN)) });
+  assert.equal(other.status, 1);
+  assert.match(other.stdout, new RegExp(`Staging runs ${OTHER}, not ${TAG}`));
+  assert.equal(runGate({}).status, 1, 'no staging record');
+  const marker = runGate({ [STAGING_TAG]: param(TAG, ago(600 * MIN)), [STAGING_MARKER]: param(OTHER, ago(5 * MIN)) });
+  assert.equal(marker.status, 1);
+  assert.match(marker.stdout, /has not finished/);
+});
+
+maybe('gate: a staging record or marker whose Type is not String fails closed', () => {
+  const r1 = runGate({ [STAGING_TAG]: param(TAG, ago(120 * MIN), 'SecureString') });
+  assert.equal(r1.status, 1);
+  assert.match(r1.stdout, /SecureString/);
+  const r2 = runGate({ [STAGING_TAG]: param(TAG, ago(120 * MIN)), [STAGING_MARKER]: param(OTHER, ago(5 * MIN), 'SecureString') });
+  assert.equal(r2.status, 1);
+  assert.equal(runGate({ [STAGING_TAG]: param(TAG, ago(120 * MIN), 'StringList') }).status, 1);
+  assert.equal(runGate({ [STAGING_TAG]: JSON.stringify({ Parameter: { Value: TAG, LastModifiedDate: ago(120 * MIN) } }) }).status, 1, 'no Type at all');
+});
+
+maybe('gate: any read error but ParameterNotFound fails', () => {
+  const good = { [STAGING_TAG]: param(TAG, ago(120 * MIN)) };
+  assert.equal(runGate(good).status, 0);
+  assert.equal(runGate({ ...good, [STAGING_TAG]: 'DENIED' }).status, 1);
+  assert.equal(runGate({ ...good, [STAGING_MARKER]: 'DENIED' }).status, 1);
+  assert.equal(runGate({ ...good, [PROD_HISTORY]: 'DENIED' }).status, 1);
+  assert.equal(runGate({ ...good, [PROD_RECORD]: 'DENIED' }).status, 1);
+  assert.notEqual(runGate({ ...good, [STAGING_TAG]: 'garbage' }).status, 0);
+});
+
+maybe('gate: the profiles must answer as the staging and prod accounts', () => {
+  const good = { [STAGING_TAG]: param(TAG, ago(120 * MIN)) };
+  assert.equal(runGate(good, { STAGING_ACCOUNT_ID: '444444444444' }).status, 1);
+  assert.equal(runGate(good, { PROD_ACCOUNT_ID: '444444444444' }).status, 1);
+  assert.equal(runGate(good, { STAGING_ACCOUNT_ID: undefined }).status, 1);
+  const bad = runGate(good, { PROD_ACCOUNT_ID: 'x' });
+  assert.equal(bad.status, 1);
+  assert.equal(bad.calls, '', 'refused before any call');
+});
+
+maybe('gate: inputs are checked before anything is read', () => {
+  const good = { [STAGING_TAG]: param(TAG, ago(120 * MIN)) };
+  for (const env of [{ IMAGE_TAG: 'latest' }, { IMAGE_TAG: undefined }, { PROD_COMMIT: undefined }, { PROD_COMMIT: 'abc' }, { MIN_AGE: '0' }, { MIN_AGE: '1h' }, { WAIT_FOR_SOAK: 'yes' }]) {
+    const res = runGate(good, env);
+    assert.equal(res.status, 1, JSON.stringify(env));
+    assert.equal(res.calls, '', JSON.stringify(env));
+  }
+});
+
+maybe('gate: a tag in prod\'s own history is a rollback and needs no soak', () => {
+  const staging = { [STAGING_TAG]: param(OTHER, ago(300 * MIN)) };
+  assert.equal(runGate({ ...staging, [PROD_HISTORY]: hist(OTHER, TAG) }).status, 0);
+  assert.equal(runGate({ ...staging, [PROD_HISTORY]: hist(OTHER, TAG), [STAGING_MARKER]: param(OTHER, ago(MIN)) }).status, 0, 'even with staging unsettled');
+  assert.equal(runGate({ ...staging, [PROD_HISTORY]: hist('sha-cccccccccccc') }).status, 1);
+  const secure = JSON.stringify({ Parameters: [{ Value: TAG, Type: 'SecureString' }] });
+  assert.equal(runGate({ ...staging, [PROD_HISTORY]: secure }).status, 1, 'a SecureString history entry is not a rollback');
+});
+
+maybe('gate: WAIT_FOR_SOAK=1 waits out the rest of the soak when age is the only failing condition, then re-checks staging', () => {
+  const rec = param(TAG, ago(50 * MIN));
+  const res = runGate({ [STAGING_TAG]: rec }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.sleeps.length, 1);
+  assert.ok(res.sleeps[0] > 9 * 60 && res.sleeps[0] <= 11 * 60, String(res.sleeps));
+  assert.equal(res.calls.match(/--name \/zuz\/staging\/deployed-image-tag/g).length, 2, 'staging read again after the wait');
+
+  // the remainder never exceeds MIN_AGE (a record from the future fails instead of waiting longer)
+  const future = runGate({ [STAGING_TAG]: param(TAG, new Date(Date.now() + 30 * MIN).toISOString()) }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(future.status, 1);
+  assert.deepEqual(future.sleeps, []);
+
+  // staging on another tag still fails at once: an approved but stale proposal never ships an old tag
+  const other = runGate({ [STAGING_TAG]: param(OTHER, ago(5 * MIN)) }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(other.status, 1);
+  assert.deepEqual(other.sleeps, []);
+  const marker = runGate({ [STAGING_TAG]: param(TAG, ago(5 * MIN)), [STAGING_MARKER]: param(OTHER, ago(MIN)) }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(marker.status, 1);
+  assert.deepEqual(marker.sleeps, []);
+
+  // staging changed during the wait: a new deploy started, or the record was rewritten
+  const started = runGate({ [STAGING_TAG]: rec, [`${STAGING_MARKER}.2`]: param(OTHER, ago(0)) }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(started.status, 1);
+  assert.equal(started.sleeps.length, 1);
+  const rewritten = runGate({ [STAGING_TAG]: rec, [`${STAGING_TAG}.2`]: param(TAG, ago(0)) }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(rewritten.status, 1);
+  const moved = runGate({ [STAGING_TAG]: rec, [`${STAGING_TAG}.2`]: param(OTHER, ago(0)) }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(moved.status, 1);
+});
+
+maybe('gate: before passing, prod must still be on PROD_COMMIT (else the reviewed diff is stale)', () => {
+  const soaked = { [STAGING_TAG]: param(TAG, ago(120 * MIN)) };
+  const moved = runGate({ ...soaked, [PROD_RECORD]: param(OTHER) });
+  assert.equal(moved.status, 1);
+  assert.match(moved.stdout, /no longer/);
+  assert.equal(runGate({ ...soaked, [PROD_RECORD]: undefined }).status, 1, 'prod record gone');
+  assert.equal(runGate({ ...soaked, [PROD_RECORD]: param(tagOf(PROD_COMMIT), undefined, 'SecureString') }).status, 1);
+  // on the rollback path too
+  assert.equal(runGate({ [STAGING_TAG]: param(OTHER, ago(300 * MIN)), [PROD_HISTORY]: hist(TAG), [PROD_RECORD]: param(OTHER) }).status, 1);
+  // and after a wait
+  const waited = runGate({ [STAGING_TAG]: param(TAG, ago(50 * MIN)), [`${PROD_RECORD}.1`]: param(OTHER) }, { WAIT_FOR_SOAK: '1' });
+  assert.equal(waited.status, 1);
+  // first deploy: PROD_COMMIT=none needs prod to still have no record
+  assert.equal(runGate({ ...soaked, [PROD_RECORD]: undefined }, { PROD_COMMIT: 'none' }).status, 0);
+  assert.equal(runGate({ ...soaked }, { PROD_COMMIT: 'none' }).status, 1);
+});
