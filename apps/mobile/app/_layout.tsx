@@ -464,7 +464,8 @@ export function createRootDeps(config: MobileConfig, platform: Platform = {}): R
     authenticator,
     opener,
     locale: platform.language?.startsWith('he') ? 'he' : 'en',
-    device: webDevice(platform.navigator),
+    // A phone answers from its own modules (T-1254); web and tests keep the browser's.
+    device: platform.native?.device ?? webDevice(platform.navigator),
     consent: createConsentGate(),
     appearance: createSharedAppearance(),
     ...(restore ? { restore } : {}),

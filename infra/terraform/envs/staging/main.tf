@@ -343,6 +343,8 @@ module "network" {
     server_certificate_arn = aws_acm_certificate_validation.this.certificate_arn
     saml_provider_arn      = aws_iam_saml_provider.identity_center[0].arn
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 resource "aws_acm_certificate" "this" {
@@ -444,6 +446,8 @@ module "rds" {
   create_read_replica = var.create_read_replica
   deletion_protection = var.deletion_protection
   skip_final_snapshot = !var.deletion_protection
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 # ---- database preparation (T-0044) ---------------------------------------------------------------
@@ -470,6 +474,8 @@ module "migrate" {
   rds_kms_key_arn     = module.kms_rds.key_arn
   secret_kms_key_arns = [module.kms_secrets.key_arn]
   log_kms_key_arn     = module.kms_logs.key_arn
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 # ---- Amazon SES (T-1153) -----------------------------------------------------------------------
@@ -608,6 +614,8 @@ module "api" {
     priority          = 10 + each.value.rule
     health_check_path = "/v1/status"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 # The IL API service also takes the console's calls from the internal ALB: a second listener rule on the same target group, and the
@@ -690,6 +698,8 @@ module "jit" {
     priority              = 20 + each.value.rule
     health_check_path     = "/v1/status" # the API serves no /healthz; the status route is on the jit role (T-0063)
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 module "worker" {
@@ -712,6 +722,8 @@ module "worker" {
   database_security_group_id = module.rds.security_group_id
   task_policy_json           = one(module.ses[*].task_policy_json)
   log_kms_key_arn            = module.kms_logs.key_arn
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 module "admin" {
@@ -756,6 +768,8 @@ module "admin" {
     priority              = 10
     health_check_path     = "/healthz"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 # The institution console (T-0047): a Next server app, so it runs as a service, not from a bucket. It is
@@ -789,6 +803,8 @@ module "console" {
     priority              = 30
     health_check_path     = "/healthz"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 resource "aws_vpc_security_group_ingress_rule" "db_from_services" {
@@ -988,8 +1004,9 @@ data "aws_iam_policy_document" "backup_trust" {
 }
 
 resource "aws_iam_role" "backup" {
-  name               = "${local.name}-backup"
-  assume_role_policy = data.aws_iam_policy_document.backup_trust.json
+  name                 = "${local.name}-backup"
+  assume_role_policy   = data.aws_iam_policy_document.backup_trust.json
+  permissions_boundary = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 resource "aws_iam_role_policy_attachment" "backup" {
@@ -1119,28 +1136,89 @@ resource "aws_iam_role_policy_attachment" "deploy_power_user" {
 
 # PowerUserAccess excludes IAM; the deploy role may manage only the platform's own zuz-* roles
 # and policies, and pass them to the services that use them.
+# T-0039 (T-0076 decision (c), finding 2): every pull-request preview job reaches zuz-deploy, so without the denies below a preview
+# could rewrite this policy (dropping zuz-deploy-guard with it), or create a zuz-* role with AdministratorAccess that trusts
+# zuz-deploy and act as that role (IAM writes, the record). The denies are not gated on staging_deploy_cutover: they refuse no record
+# write, and no IAM call a CI apply of this root makes, because every role it changes carries the boundary except zuz-deploy and
+# zuz-deploy-record, which only an operator applies (decision (e)); tests/staging-iam-boundary.tftest.hcl shows it.
 data "aws_iam_policy_document" "deploy_iam" {
   statement {
-    sid = "ManageZuzRoles"
+    sid    = "ManageZuzRoles"
+    effect = "Allow"
     actions = [
       "iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
       "iam:TagRole", "iam:UntagRole", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
       "iam:ListInstanceProfilesForRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:GetRolePolicy",
-      "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:PassRole",
+      "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:PassRole", "iam:PutRolePermissionsBoundary",
     ]
     resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
   }
 
   statement {
     sid       = "ManageSamlProvider"
+    effect    = "Allow"
     actions   = ["iam:CreateSAMLProvider", "iam:UpdateSAMLProvider", "iam:DeleteSAMLProvider", "iam:GetSAMLProvider"]
     resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:saml-provider/zuz-*"]
   }
 
   statement {
     sid       = "ServiceLinkedRoles"
+    effect    = "Allow"
     actions   = ["iam:CreateServiceLinkedRole"]
     resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/aws-service-role/*"]
+  }
+
+  # The refresh of aws_iam_policy.deploy_boundary in every CI plan (PowerUserAccess has no IAM read of a customer policy).
+  statement {
+    sid       = "ReadBoundary"
+    effect    = "Allow"
+    actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:ListPolicyTags"]
+    resources = [local.deploy_boundary_arn]
+  }
+
+  # No zuz-* role may be created, have its policies changed or get a boundary unless its boundary is zuz-deploy-boundary. A role with no
+  # boundary (zuz-deploy and zuz-deploy-record included) has no iam:PermissionsBoundary key, so StringNotEquals matches and this denies.
+  statement {
+    sid    = "DenyUnboundedRoles"
+    effect = "Deny"
+    actions = [
+      "iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+      "iam:PutRolePermissionsBoundary",
+    ]
+    resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
+    condition {
+      test     = "StringNotEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [aws_iam_policy.deploy_boundary.arn]
+    }
+  }
+
+  # A bounded role stays bounded (zuz-deploy has no grant for this today; the deny outlasts a later, broader one).
+  statement {
+    sid       = "DenyBoundaryRemoval"
+    effect    = "Deny"
+    actions   = ["iam:DeleteRolePermissionsBoundary"]
+    resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
+  }
+
+  # zuz-deploy itself: its trust (UpdateAssumeRolePolicy, which the boundary condition key does not cover), tags, DeleteRole, PassRole
+  # and assuming itself. Its own policies are covered here and by DenyUnboundedRoles.
+  statement {
+    sid         = "DenySelf"
+    effect      = "Deny"
+    not_actions = ["iam:Get*", "iam:List*"]
+    resources   = [local.deploy_role_arn]
+  }
+
+  # The boundary policy (zuz-deploy has no grant for these today; the deny keeps a later, broader grant from opening them).
+  statement {
+    sid    = "DenyBoundaryPolicy"
+    effect = "Deny"
+    actions = [
+      "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:TagPolicy",
+      "iam:UntagPolicy",
+    ]
+    resources = [local.deploy_boundary_arn]
   }
 }
 
@@ -1148,6 +1226,61 @@ resource "aws_iam_role_policy" "deploy_iam" {
   name   = "zuz-iam-scope"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.deploy_iam.json
+}
+
+# ---- permissions boundary (T-0039, part 4b of T-0076) ------------------------------------------------------------------------
+# Set on every role this root creates other than zuz-deploy and zuz-deploy-record (the explicit denies guard those two, and an operator
+# changes them), and required by DenyUnboundedRoles on any zuz-* role zuz-deploy creates or changes (infra/preview's roles too). A
+# ceiling, not a grant: a bounded role still has only what its own policies give, minus what is denied here, so a zuz-* role that
+# zuz-deploy creates cannot write the record, make any IAM write, or pass or assume zuz-deploy or zuz-deploy-record. iam:PassRole on
+# other roles and IAM reads stay (the backup role's restore policy passes roles). Not gated on staging_deploy_cutover: no bounded role
+# writes the record or IAM, and deploy.yml runs as zuz-deploy, which carries no boundary.
+# Guarded set (T-0076 decision (e)): this policy is created and changed only by an operator apply; zuz-deploy has no iam:CreatePolicy,
+# and DenyBoundaryPolicy above keeps it from the rest.
+
+locals {
+  deploy_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-deploy-boundary"
+  deploy_role_arn     = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-deploy"
+}
+
+data "aws_iam_policy_document" "deploy_boundary" {
+  # tfsec:ignore:aws-iam-no-policy-wildcards A permissions boundary is a ceiling, not a grant: it allows nothing a role's own policies do not.
+  statement {
+    sid       = "Ceiling"
+    effect    = "Allow"
+    actions   = ["*"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "DenyRecordWrites"
+    effect    = "Deny"
+    actions   = local.deploy_record_write_actions
+    resources = local.deploy_record_deny_parameter_arns
+  }
+
+  statement {
+    sid    = "DenyIamWrites"
+    effect = "Deny"
+    actions = [
+      "iam:Create*", "iam:Delete*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Update*", "iam:Add*", "iam:Remove*", "iam:Set*",
+      "iam:Tag*", "iam:Untag*", "iam:Upload*", "iam:Change*", "iam:Reset*", "iam:Enable*", "iam:Deactivate*", "iam:Resync*",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "DenyDeployRoles"
+    effect    = "Deny"
+    actions   = ["iam:PassRole", "sts:AssumeRole", "sts:TagSession"]
+    resources = [local.deploy_role_arn, local.deploy_record_role_arn]
+  }
+}
+
+resource "aws_iam_policy" "deploy_boundary" {
+  name        = "zuz-deploy-boundary"
+  description = "Permissions boundary of every zuz-* role zuz-deploy creates or changes (T-0039). Operator apply only."
+  policy      = data.aws_iam_policy_document.deploy_boundary.json
 }
 
 # ---- deploy record role (T-0089, part 2 of T-0076) ----------------------------------------------------------------------
@@ -1160,8 +1293,8 @@ resource "aws_iam_role_policy" "deploy_iam" {
 # The parameters are not Terraform resources: deploy.yml writes them (T-0090, `--type String`), so this root does not fight the workflow.
 # The record stays String, never SecureString: this role has no kms: action, and T-0082's gate.sh refuses a record of another type.
 # Guarded set (T-0076 decision (e)): zuz-deploy-record, its policy, and zuz-deploy and its policies are created and changed only by an
-# operator apply (-var assume_role_name=OrganizationAccountAccessRole); T-0090's deploy refuses a plan that changes them. Until T-0039,
-# zuz-deploy can still edit its own policies and create zuz-* roles (ManageZuzRoles above), so nothing yet stops a CI apply from doing it.
+# operator apply (-var assume_role_name=OrganizationAccountAccessRole); T-0090's deploy refuses a plan that changes them. T-0039's denies
+# in zuz-iam-scope (DenySelf, DenyUnboundedRoles) keep zuz-deploy from changing its own policies or zuz-deploy-record's.
 # CUT-OVER: the guard exists only when var.staging_deploy_cutover is true (T-0090 flips it, with envs/shared's SCP statement
 # ProtectStagingDeployRecord): before that deploy.yml still writes the record as zuz-deploy, and the guard would refuse those writes and
 # leave deploy-in-progress stuck. The record role and its Allow are not gated: they refuse nothing, and they let T-0090 switch the
@@ -1180,6 +1313,13 @@ locals {
   ]
 
   deploy_record_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-deploy-record"
+
+  # What zuz-deploy-guard and T-0039's boundary deny. The region is a wildcard on purpose: a deny may be broader than the record, and a
+  # write in another region is refused too.
+  deploy_record_deny_parameter_arns = [
+    "arn:${data.aws_partition.current.partition}:ssm:*:${var.account_id}:parameter/zuz/staging/deployed-*",
+    "arn:${data.aws_partition.current.partition}:ssm:*:${var.account_id}:parameter/zuz/staging/deploy-in-progress*",
+  ]
 }
 
 data "aws_iam_policy_document" "deploy_record_trust" {
@@ -1216,17 +1356,13 @@ resource "aws_iam_role_policy" "deploy_record" {
 }
 
 # zuz-deploy keeps reading the record (the prod gate reads it through zuz-deploy as zuz-github-ci-prod; T-0096), but may not write it.
-# T-0039 extends this policy (self-edit and the boundary).
+# T-0039's self-edit and boundary denies are in zuz-iam-scope above, not here: they are not gated on the cut-over.
 data "aws_iam_policy_document" "deploy_guard" {
-  # The region is a wildcard on purpose: a deny may be broader than the record, and a write in another region is refused too.
   statement {
-    sid     = "DenyRecordWrites"
-    effect  = "Deny"
-    actions = local.deploy_record_write_actions
-    resources = [
-      "arn:${data.aws_partition.current.partition}:ssm:*:${var.account_id}:parameter/zuz/staging/deployed-*",
-      "arn:${data.aws_partition.current.partition}:ssm:*:${var.account_id}:parameter/zuz/staging/deploy-in-progress*",
-    ]
+    sid       = "DenyRecordWrites"
+    effect    = "Deny"
+    actions   = local.deploy_record_write_actions
+    resources = local.deploy_record_deny_parameter_arns
   }
 
   # Everything but reads on the record role: its trust (UpdateAssumeRolePolicy), its policies, DeleteRole, tagging, PassRole and
@@ -1273,6 +1409,7 @@ resource "aws_iam_role" "plan" {
   name                 = "zuz-plan"
   assume_role_policy   = data.aws_iam_policy_document.plan_trust.json
   max_session_duration = 3600
+  permissions_boundary = aws_iam_policy.deploy_boundary.arn # T-0039
 }
 
 resource "aws_iam_role_policy_attachment" "plan_read_only" {

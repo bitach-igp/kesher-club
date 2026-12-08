@@ -3,6 +3,7 @@
 import { useMemo } from 'react';
 import { View } from 'react-native';
 import { useApi } from '../../src/api.ts';
+import { useDevice } from '../../src/device.ts';
 import { Banner, Button, OtpInput, Screen, TextField, Txt } from '../../src/components/index.ts';
 import { useNow } from '../../src/clock.ts';
 import { useConsentGate } from '../../src/consent.ts';
@@ -23,7 +24,12 @@ export function useSignInModel(): SignInModel {
   const locale = useLocale();
   const gate = useConsentGate();
   const referralCode = useParams()['ref'];
-  return useMemo(() => createSignInModel({ api: api.auth, legal: api.legal, profile: api.recipientProfile, gate, authenticator, session, router, now, locale, referralCode }), [api, gate, authenticator, session, router, now, locale, referralCode]);
+  // The model name labels the passkey in the member's device list (T-1254); web has none.
+  const deviceName = useDevice().info.model;
+  return useMemo(
+    () => createSignInModel({ api: api.auth, legal: api.legal, profile: api.recipientProfile, gate, authenticator, session, router, now, locale, referralCode, ...(deviceName ? { deviceName } : {}) }),
+    [api, gate, authenticator, session, router, now, locale, referralCode, deviceName],
+  );
 }
 
 /** Route component: builds the model from the app contexts. */

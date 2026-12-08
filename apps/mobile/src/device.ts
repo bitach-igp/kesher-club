@@ -1,6 +1,6 @@
 // Device facts and OS permissions the screens need, behind a context so tests inject them.
-// The root layout binds the browser's APIs on web (src/web-device.ts, T-0528); the native build binds
-// expo-location / expo-clipboard when those modules are added.
+// The root layout binds the browser's APIs on web (src/web-device.ts, T-0528); a phone build binds expo-device, expo-location and
+// expo-clipboard (src/native-device.ts, T-1254).
 import { createContext, useContext } from 'react';
 
 export interface DeviceInfo {
@@ -9,6 +9,8 @@ export interface DeviceInfo {
   /** "17.4" style; compared numerically by major.minor. */
   osVersion: string;
   esimCapable: boolean;
+  /** The hardware model on a phone ("iPhone 15"), a label for the passkey device list; never the owner's own name for the phone. Absent on web. */
+  model?: string | undefined;
 }
 
 export interface Position {
