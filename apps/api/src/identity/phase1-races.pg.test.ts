@@ -364,7 +364,7 @@ describe('T-1204 static probes (source, everywhere)', () => {
   it('P8 each advisory lock prefix in apps/api/src belongs to one feature (a new or reused prefix must be added here with its lock order)', () => {
     const byPrefix: Record<string, string[]> = {};
     for (const f of sources(join(ROOT, 'apps/api/src')))
-      for (const m of readFileSync(f, 'utf8').matchAll(/hashtextextended\('([a-z-]+):'/g)) (byPrefix[m[1]!] ??= []).push(relative(join(ROOT, 'apps/api/src'), f));
+      for (const m of readFileSync(f, 'utf8').matchAll(/hashtextextended\('([a-z-]+):'/g)) (byPrefix[m[1]!] ??= []).push(relative(join(ROOT, 'apps/api/src'), f).replaceAll('\\', '/'));
     for (const k of Object.keys(byPrefix)) byPrefix[k]!.sort();
     expect(byPrefix).toEqual({
       'fx-claim': ['fx/service.ts'],
