@@ -24,7 +24,7 @@ const SUPPORT = { subject: 'sup-1', roles: ['admin', 'support'] };
 
 describe('T-0931 ops queue model', () => {
   it('names every kind in plain words and groups the queue in its order, skipping empty kinds', () => {
-    for (const k of KINDS) expect(KIND_WORDS[k].label, k).toMatch(/^[A-Z][a-z ,]+$/);
+    for (const k of KINDS) expect(KIND_WORDS[k].label, k).toMatch(/^[A-Z][A-Za-z ,]+$/);
     const breakCase = suspense({ id: 'b', kind: 'balance_break', payload: {} });
     expect(groupByKind([breakCase, suspense()]).map((g) => [g.kind, g.cases.length])).toEqual([
       ['suspense', 1],

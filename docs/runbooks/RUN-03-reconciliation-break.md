@@ -16,6 +16,13 @@ Related: REQ-LED-001, REQ-LED-004; flags `payouts.nium`, `wallet.enabled`; ports
 - A `balance_break`: do not touch the cache in production. The fix is in code; the cache is rebuilt only by RUN-08's restore path (`rebuildBalanceCache` under `club_migrator`, money flags off).
 - Close the case with the disposition and the journal id of the correction.
 
+## An unclear FX conversion (`fx_conversion_unclear`, T-1206)
+- Meaning: the sweep asked the FX vendor to fill a conversion over an hour ago and has no definite answer (`reason: vendor_unanswered`), or cannot price a replay because no member quote carries it (`unpriceable`). The conversion is still `submitted` and the member's reserve stays held until a definite vendor answer; nothing was failed, returned or settled by the case.
+- Read the vendor's statement for the conversion: the payload's `transferId` names it, its `ops.fx_hedge_attempt` rows give the provider and attempt, and `hedgeAttemptId` is the highest attempt's `ops.fx_hedge_attempt` id, the `entity_id` of its vendor quote's `ops.external_ref` row (look the vendor's id up there, never copy it into the case).
+- No fill: wait for the sweep's next replay to close it, or dismiss the case with a note once the conversion has ended.
+- A fill: the correcting journal through the existing reconciliation path (`ledger_correction`, two approvers), never a second hedge.
+- The case is never closed automatically; close it with the disposition.
+
 ## Member message
 None unless a member's balance changed. If it did: "We corrected a {amount} entry on your account on {date}. Nothing is needed from you." · Channel: email
 

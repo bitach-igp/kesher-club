@@ -19,7 +19,7 @@ import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import type { Transfer } from '../transfers/service.ts';
 import { runLoad } from '../wallet/loads.ts';
-import { FxService, rateString, reserveKey, settleKey, STALE_CONVERSION_MS, type FxConversionView, type FxQuoteView } from './service.ts';
+import { FX_UNCLEAR_CASE_AFTER_MS, FxService, rateString, reserveKey, settleKey, STALE_CONVERSION_MS, type FxConversionView, type FxQuoteView } from './service.ts';
 
 let db: TestDatabase;
 let app: App;
@@ -1495,6 +1495,134 @@ describe('T-1196: the hedge leg on the router (TST-FX-006, TST-FX-007)', () => {
           await f.db.close();
         }
       }, 30_000);
+
+      describe('T-1206: a hedged conversion left unresolved too long opens one ops case (TST-FX-CASE)', () => {
+        const cases = async (f: Fresh) => (await f.db.query<{ id: string; kind: string; severity: string; dedupe_key: string; status: string; payload: Record<string, unknown> }>(`select id, kind, severity, dedupe_key, status, payload from ops.case where kind = 'fx_conversion_unclear' order by opened_at, id`)).rows;
+        const atAge = (f: Fresh, ms: number) => new Date(f.t0.getTime() + ms);
+
+        it('an unanswered convert: no case before 1 h; at 1 h exactly one, vendor_unanswered, amounts as strings, no vendor id; later sweeps add none; reserve and state unchanged', async () => {
+          const f = await freshFx();
+          try {
+            const sc = script(f);
+            const q = await attempt(f, 'c06-down', 'down', sc);
+            const usdBefore = await usdAvailable(f);
+            const pendingBefore = await pendingUsd(f);
+            expect(await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS - 1))).toEqual([]);
+            expect(await cases(f)).toEqual([]);
+            expect(await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS))).toEqual([]);
+            const opened = await cases(f);
+            expect(opened).toHaveLength(1);
+            const t = (await f.services.transfers.byKey('c06-down'))!;
+            expect(opened[0]).toMatchObject({ kind: 'fx_conversion_unclear', severity: 'high', status: 'open', dedupe_key: `fx_conversion_unclear:${t.id}` });
+            expect(opened[0]!.payload).toMatchObject({ transferId: t.id, partyId: f.member, from: { minor: '1000', currency: 'USD' }, total: { minor: q.total.minor, currency: 'ILS' }, reason: 'vendor_unanswered', attempts: 1 });
+            expect(typeof (opened[0]!.payload['from'] as { minor: unknown }).minor).toBe('string');
+            expect(opened[0]!.payload['hedgeAttemptId']).toBe((await f.db.query<{ id: string }>(`select id from ops.fx_hedge_attempt where transfer_id = $1 order by attempt desc limit 1`, [t.id])).rows[0]!.id);
+            const vendorIds = (await f.db.query<{ external_id: string }>(`select r.external_id from ops.external_ref r join ops.fx_hedge_attempt a on a.id = r.entity_id where a.transfer_id = $1`, [t.id])).rows.map((r) => r.external_id);
+            expect(vendorIds.length).toBeGreaterThan(0);
+            for (const v of vendorIds) expect(JSON.stringify(opened[0]!.payload)).not.toContain(v);
+            expect(await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS + 60_000))).toEqual([]);
+            expect(await f.svc.voidStale(atAge(f, 2 * FX_UNCLEAR_CASE_AFTER_MS))).toEqual([]);
+            expect(await cases(f)).toHaveLength(1);
+            expect(await stateOf(f, 'c06-down')).toBe('submitted');
+            expect(await usdAvailable(f)).toBe(usdBefore);
+            expect(await pendingUsd(f)).toBe(pendingBefore);
+            expect([await jcount(f, 'c06-down:unreserve'), await jcount(f, settleKey('c06-down'))]).toEqual([0, 0]);
+          } finally {
+            await f.db.close();
+          }
+        }, 30_000);
+
+        it('an after-fill outage cleared before 1 h: the replay settles and no case opens; a conversion settled after its case keeps the case open', async () => {
+          const f = await freshFx();
+          try {
+            const sc = script(f);
+            await attempt(f, 'c06-fill', 'lose', sc);
+            await attempt(f, 'c06-late', 'down', sc);
+            sc.modes.delete('c06-fill');
+            const swept = await f.svc.voidStale(atAge(f, 10 * 60_000));
+            expect(swept.map((t) => t.idempotencyKey)).toEqual(['c06-fill']);
+            expect(await cases(f)).toEqual([]);
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS));
+            expect(await cases(f)).toHaveLength(1);
+            sc.modes.delete('c06-late');
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS + 60_000));
+            expect(await stateOf(f, 'c06-late')).toBe('settled');
+            const c = await cases(f);
+            expect(c).toHaveLength(1);
+            expect(c[0]!.status).toBe('open'); // staff close it; nothing auto-closes
+          } finally {
+            await f.db.close();
+          }
+        }, 30_000);
+
+        it('a definite refusal closes as before with no case; a conversion the vendor was never asked about voids with no case', async () => {
+          const f = await freshFx();
+          try {
+            const sc = script(f);
+            await attempt(f, 'c06-ref', 'down', sc);
+            sc.modes.set('c06-ref', 'refuse');
+            f.port.quoteDown = true;
+            const q = await f.svc.quote(f.member, usd10, 'c06-never-q', f.t0);
+            await expect(f.svc.convert(f.member, { quoteId: q.quoteId }, 'c06-never', f.t0)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+            f.port.quoteDown = false;
+            expect((await f.db.query(`select 1 from ops.fx_hedge_attempt a join ops.transfer t on t.id = a.transfer_id where t.idempotency_key = 'c06-never'`)).rowCount).toBe(0);
+            const swept = await f.svc.voidStale(atAge(f, 2 * FX_UNCLEAR_CASE_AFTER_MS));
+            expect(swept.map((t) => [t.idempotencyKey, t.state]).sort()).toEqual([['c06-never', 'failed'], ['c06-ref', 'failed']]);
+            expect(await cases(f)).toEqual([]);
+          } finally {
+            await f.db.close();
+          }
+        }, 30_000);
+
+        it('unpriceable: with no member quote carrying the conversion, one case opens with reason unpriceable and nothing else moves', async () => {
+          const f = await freshFx();
+          try {
+            const sc = script(f);
+            const q = await attempt(f, 'c06-unp', 'down', sc);
+            await f.db.query(`update ops.fx_quote set spent_key = null, spent_at = null where id = $1`, [q.quoteId]);
+            const usdBefore = await usdAvailable(f);
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS));
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS + 1_000));
+            const c = await cases(f);
+            expect(c).toHaveLength(1);
+            expect(c[0]!.payload).toMatchObject({ reason: 'unpriceable', from: { minor: '1000', currency: 'USD' } });
+            expect(await stateOf(f, 'c06-unp')).toBe('submitted');
+            expect(await usdAvailable(f)).toBe(usdBefore);
+          } finally {
+            await f.db.close();
+          }
+        }, 30_000);
+
+        it('a case-insert failure does not stop the sweep: the next row still opens its case, and the failed one opens on the next lap', async () => {
+          const f = await freshFx();
+          try {
+            const sc = script(f);
+            await attempt(f, 'c06-x1', 'down', sc);
+            await attempt(f, 'c06-x2', 'down', sc);
+            const d = (f.svc as unknown as { d: { db: Database } }).d;
+            const real = d.db;
+            let boom = true;
+            d.db = {
+              query: ((sql: string, params?: unknown[]) => {
+                if (boom && sql.includes('insert into ops.case')) {
+                  boom = false;
+                  return Promise.reject(new Error('case insert failed'));
+                }
+                return real.query(sql, params);
+              }) as Database['query'],
+              transaction: real.transaction.bind(real),
+            };
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS));
+            expect(await cases(f)).toHaveLength(1);
+            await f.svc.voidStale(atAge(f, FX_UNCLEAR_CASE_AFTER_MS + 1_000));
+            expect(await cases(f)).toHaveLength(2);
+            expect(await stateOf(f, 'c06-x1')).toBe('submitted');
+            expect(await stateOf(f, 'c06-x2')).toBe('submitted');
+          } finally {
+            await f.db.close();
+          }
+        }, 30_000);
+      });
 
       it('repair: a failed conversion stranded between fail and unreserve gets its reserve back once inside 24 h; a second run does nothing', async () => {
         const f = await freshFx();

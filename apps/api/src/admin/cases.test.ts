@@ -81,3 +81,22 @@ describe('the ops queue (T-0930, TST-ADM-005)', () => {
     expect(dismissed).toMatchObject({ status: 'dismissed', decidedBy: 'finance-b' });
   });
 });
+
+describe('T-1206: an unclear FX conversion case in the queue (TST-FX-CASE)', () => {
+  it('lists fx_conversion_unclear with its summary; an unknown kind still answers 422', async () => {
+    const id = uuidv7(NOW);
+    await db.query(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at) values ($1, 'fx_conversion_unclear', $2, 'high', 'open', $3, $4)`, [
+      id,
+      `fx_conversion_unclear:${id}`,
+      { transferId: id, from: { minor: '1000', currency: 'USD' }, provider: 'sim-a', reason: 'vendor_unanswered', summary: 'x' },
+      NOW,
+    ]);
+    try {
+      const items = await list(SUPPORT, '?kind=fx_conversion_unclear');
+      expect(items.map((c) => [c.id, c.kind, c.severity, c.summary])).toEqual([[id, 'fx_conversion_unclear', 'high', 'USD 1000 · sim-a · vendor unanswered · reserve held']]);
+      expect((await call(ADMIN, 'GET', '/admin/cases?kind=fx_conversion_unclear_x')).status).toBe(422);
+    } finally {
+      await db.query(`delete from ops.case where id = $1`, [id]);
+    }
+  });
+});

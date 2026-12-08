@@ -23,6 +23,7 @@ import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import { DEFAULT_FX_MARKUP_BPS, type PlanService } from '../billing/plans.ts';
 import type { Database } from '../db.ts';
+import { openCase } from '../ops/cases.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
 import type { Transfer, TransferService } from '../transfers/service.ts';
@@ -33,11 +34,17 @@ export const FX_FLAG = 'fx.enabled';
 export const FX_JOURNAL_KIND = 'fx';
 export const QUOTE_TTL_MS = 30_000;
 /** A submitted conversion this long after it was submitted has outlived its quote by a wide margin: void it. */
+export type UnclearReason = 'vendor_unanswered' | 'unpriceable';
 export const STALE_CONVERSION_MS = QUOTE_TTL_MS + 5 * 60_000;
 /** Most hedged conversions one sweep run replays, so no run makes more vendor calls than this (T-1235). */
 export const HEDGED_REPLAYS_PER_RUN = 20;
 /** A failed conversion whose reserve is still out is repaired by the sweep for this long; after it, reconciliation owns it (T-1235). */
 export const REPAIR_WINDOW_MS = 24 * 3_600_000;
+/**
+ * A hedged conversion still submitted this long after the vendor was first asked opens an ops case (T-1206). ASSUMED, conservative: owner
+ * confirmation pending. The case moves no money; the reserve stays held until a definite vendor answer.
+ */
+export const FX_UNCLEAR_CASE_AFTER_MS = 3_600_000;
 
 /** The OpenAPI `FxQuote`. */
 export interface FxQuoteView {
@@ -423,10 +430,12 @@ export class FxService {
       try {
         const t = await this.d.transfers.get(row.id);
         if (t?.state !== 'submitted') continue;
-        const done = await this.resolve(t, now);
-        if (done) out.push(done);
+        const r = await this.resolve(t, now);
+        if (r.done) out.push(r.done);
+        else await this.flagUnclear(row.id, r.reason, now);
       } catch {
         // One conversion's failure (a vendor or database error) never stops the others; it is replayed again on its next lap.
+        await this.flagUnclear(row.id, 'vendor_unanswered', now);
       }
     }
     if (page.rows.length < hedgedPerRun) this.hedgedCursor = undefined;
@@ -454,32 +463,77 @@ export class FxService {
    * Replays the highest attempt of a hedged conversion on its own provider and key (T-1235): a fill settles it, a definite refusal of that attempt
    * closes it (guarded, reserve returned), an outage or anything unclassified leaves it. Returns the transfer when it reached an end.
    */
-  private async resolve(t: Transfer, now: Date): Promise<Transfer | undefined> {
+  private async resolve(t: Transfer, now: Date): Promise<{ done: Transfer; reason?: undefined } | { done?: undefined; reason: UnclearReason }> {
     const key = t.idempotencyKey;
     const posted = await this.journalIdOf(settleKey(key));
-    if (posted) return this.d.transfers.apply(t.id, 'settle', now, { journalId: posted });
+    if (posted) return { done: await this.d.transfers.apply(t.id, 'settle', now, { journalId: posted }) };
     const attempt = (await this.attempts(t.id)).at(-1);
-    if (!attempt) return undefined;
-    if (!t.fromPartyId) return undefined;
+    if (!attempt) return { reason: 'vendor_unanswered' };
+    if (!t.fromPartyId) return { reason: 'unpriceable' };
     const spent = await this.spentQuoteId(t.fromPartyId, key);
     const held = spent ? await this.quoteById(spent) : undefined;
-    if (!held) return undefined; // no member quote carries it: nothing to price a settlement from
+    if (!held) return { reason: 'unpriceable' }; // no member quote carries it: nothing to price a settlement from
     let conversion: FxConversion;
     try {
       conversion = await this.d.port.convert(attempt.vendorQuoteId, attempt.attempt === 1 ? key : hedgeKey(key));
     } catch (e) {
       if (e instanceof FxError && e.code !== 'PROVIDER_UNAVAILABLE' && e.code !== 'UNKNOWN_QUOTE') {
-        return this.close(t, e.code, `vendor rejected: ${e.message}`.slice(0, 200), now, attempt.attempt);
+        const closed = await this.close(t, e.code, `vendor rejected: ${e.message}`.slice(0, 200), now, attempt.attempt);
+        return closed ? { done: closed } : { reason: 'vendor_unanswered' };
       }
-      return undefined;
+      return { reason: 'vendor_unanswered' };
     }
     try {
       const journal = await this.post(t.fromPartyId, held.quote, held, conversion.conversionId, conversion.rateScaled, conversion.total, t.id, key, now, attempt);
-      return await this.d.transfers.apply(t.id, 'settle', now, { journalId: journal.id });
+      return { done: await this.d.transfers.apply(t.id, 'settle', now, { journalId: journal.id }) };
     } catch (e) {
       const cur = await this.d.transfers.get(t.id);
-      if (cur?.state === 'settled') return cur; // another request settled it first
+      if (cur?.state === 'settled') return { done: cur }; // another request settled it first
       throw e;
+    }
+  }
+
+  /**
+   * T-1206: a hedged conversion the sweep could not bring to an end, whose vendor was first asked FX_UNCLEAR_CASE_AFTER_MS ago, opens ONE
+   * `fx_conversion_unclear` case (deduped by transfer, so every later lap is a no-op). Moves no money: no fail, unreserve or settle. Never
+   * throws, so a case failure cannot stop the sweep; the next lap tries again.
+   */
+  private async flagUnclear(transferId: string, reason: UnclearReason, now: Date): Promise<void> {
+    try {
+      const t = await this.d.transfers.get(transferId);
+      if (t?.state !== 'submitted') return;
+      const rows = await this.d.db.query<{ id: string; attempt: number; provider: string; created_at: string | Date }>(
+        `select a.id, a.attempt, a.provider, a.created_at
+           from ops.fx_hedge_attempt a
+          where a.transfer_id = $1 order by a.attempt`,
+        [transferId],
+      );
+      const first = rows.rows[0];
+      const last = rows.rows.at(-1);
+      if (!first || !last) return;
+      if (now.getTime() - new Date(first.created_at).getTime() < FX_UNCLEAR_CASE_AFTER_MS) return;
+      const spent = t.fromPartyId ? await this.spentQuoteId(t.fromPartyId, t.idempotencyKey) : undefined;
+      const held = spent ? await this.quoteById(spent) : undefined;
+      await openCase(this.d.db, {
+        kind: 'fx_conversion_unclear',
+        dedupeKey: `fx_conversion_unclear:${transferId}`,
+        severity: 'high',
+        now,
+        payload: {
+          transferId,
+          ...(t.fromPartyId ? { partyId: t.fromPartyId } : {}),
+          from: toWire(t.amount),
+          ...(held ? { total: toWire(held.quote.total) } : {}),
+          reason,
+          attempts: rows.rows.length,
+          provider: last.provider,
+          // The highest attempt's ops.fx_hedge_attempt id, which is the entity_id of its vendor quote's ops.external_ref row; the vendor id never leaves it.
+          hedgeAttemptId: last.id,
+          summary: `Conversion ${transferId} asked of ${last.provider} and unanswered; the reserve is held until a definite vendor answer`,
+        },
+      });
+    } catch {
+      // The case is retried on the next lap.
     }
   }
 
