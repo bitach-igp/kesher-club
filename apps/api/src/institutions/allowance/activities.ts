@@ -53,6 +53,10 @@ export interface AllowanceRailOptions {
 }
 
 /** The marker seq of a run date: whole days since 1970-01-01. */
+// The run lock, always taken second (after `institution-credit`) when both are held; the one place its prefix is spelled (T-1204 P8).
+const lockRun = async (tx: SqlClient, workflowId: string): Promise<void> => {
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [workflowId]);
+};
 const railSeq = (runDate: string): number => Math.floor(Date.parse(`${runDate}T00:00:00Z`) / 86_400_000);
 
 export class PostgresAllowanceActivities implements AllowanceActivities {
@@ -113,7 +117,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
    */
   private async endAttempt(p: Preview, attempt: number): Promise<AttemptEnd> {
     return this.db.transaction(async (tx) => {
-      await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [p.workflowId]);
+      await lockRun(tx, p.workflowId);
       const c = await tx.query<{ status: string; n: string }>('select status, count(*)::text as n from org.allowance_payment where workflow_id = $1 group by status', [p.workflowId]);
       const count = (st: string) => Number(c.rows.find((r) => r.status === st)?.n ?? 0);
       const paid = await tx.query<{ total: string }>(
@@ -168,7 +172,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     const institutionId = await this.institutionOf(p.workflowId);
     if (!institutionId) throw new DomainError('NOT_FOUND', 'The run names no institution');
     return this.credit.withLock(institutionId, async (tx) => {
-      await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [p.workflowId]);
+      await lockRun(tx, p.workflowId);
       const stored = await getMarker(tx, RAIL_KIND, p.scheduleId, railSeq(p.runDate));
       let rail: AllowanceRail = stored === 'per_diem' || stored === 'ledger' ? stored : await this.chooseRail(institutionId, tx);
       if (stored === undefined && !(await putMarker(tx, { kind: RAIL_KIND, subjectId: p.scheduleId, seq: railSeq(p.runDate), value: rail }))) {
@@ -358,7 +362,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
   private async recordPerDiemPayment(wf: string, memberPartyId: string, key: string, passed: 'paid' | 'failed' | 'pending', attempts: number, passedError: string | undefined, attempt: number | undefined) {
     const now = this.clock();
     await this.db.transaction(async (tx) => {
-      await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [wf]);
+      await lockRun(tx, wf);
       const run = await tx.query<{ schedule_id: string; run_date: string; status: string }>('select schedule_id, run_date::text as run_date, status from org.allowance_run where workflow_id = $1', [wf]);
       const r = run.rows[0];
       if (!r) throw new DomainError('NOT_FOUND', 'Run not found');
