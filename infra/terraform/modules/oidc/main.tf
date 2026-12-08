@@ -1,12 +1,20 @@
-# GitHub Actions OIDC trust: one identity provider and FOUR CI roles (T-0070, T-0094, T-0076; five with T-0086's release role). No
-# long-lived access keys exist anywhere in the platform.
+# GitHub Actions OIDC trust: one identity provider and FIVE CI roles (T-0070, T-0094, T-0076, T-0086). No long-lived access keys
+# exist anywhere in the platform. Every role name starts with zuz-, so envs/shared's repository Deny on role/zuz-* (T-0075) covers it.
 #
 #   zuz-github-ci       (var.role_name)       subjects: var.ci_workflow_subjects, each naming its workflow file and branch (T-0074):
-#                          release.yml and deploy.yml (verify) on main, deploy-web.yml on environment:staging from main, preview.yml on
-#                          pull requests. Pushes images to the listed ECR repositories, manages records in the listed hosted zones,
-#                          reads/writes the previews' Terraform state (not staging's, T-0076) and assumes ONLY staging's zuz-deploy.
-#                          It no longer trusts deploy.yml on environment:staging (T-0076): see zuz-github-staging-deploy. Until
-#                          var.staging_deploy_cutover is true (T-0090) it keeps that one subject and staging's state, transitionally.
+#                          deploy.yml (verify) on main, deploy-web.yml on environment:staging from main, preview.yml on pull requests.
+#                          Never release.yml (T-0086: it has its own role). Pushes images ONLY to the preview repositories
+#                          (var.preview_repository_arns, zuz-preview/*) and only reads the release repositories (deploy.yml's verify
+#                          job), manages records in the listed hosted zones, reads/writes the previews' Terraform state (not staging's,
+#                          T-0076) and assumes ONLY staging's zuz-deploy. It no longer trusts deploy.yml on environment:staging (T-0076):
+#                          see zuz-github-staging-deploy. Until var.staging_deploy_cutover is true (T-0090) it keeps that one subject
+#                          and staging's state, transitionally.
+#   zuz-github-release  (var.release_role_name)  subject: release.yml on main, exactly one StringEquals value (T-0086). The only role
+#                          that may push to the release repositories (var.release_repository_arns, zuz/*); it reads them for the scan
+#                          gate and the SBOM, logs in to ECR, reads Inspector findings and the registry's scan type, and nothing else:
+#                          no role to assume, no state, no DNS, no KMS. A pull-request job cannot get it, so a pull request can no longer
+#                          push an image under a release tag (sha-<12 hex>) before release-on-merge reaches that commit. The release
+#                          repositories' own policy (modules/ecr-repositories) denies every other principal the push as well.
 #   zuz-github-ci-prod  (var.prod_role_name)  trusts NO GitHub OIDC subject and no other principal (T-0074): an Allow to the account root, overridden by a Deny of all.
 #                          Its permissions are unchanged (prod's Terraform state, the listed hosted zones, the prod deploy role and staging's)
 #                          for T-0078, which re-trusts it to the AWS prod pipeline's deploy build alone. Prod is reached only through that
@@ -86,8 +94,8 @@ locals {
   pull_request_ref = "refs/pull/*/merge"
 
   # The three formats below are the INFERRED subject shapes (header); release.md's verification compares real tokens with them.
-  # format(local.main_subject_format, "<file>"): a job WITHOUT an environment, from main, running that workflow file (T-0078's handoff
-  # role trusts format(local.main_subject_format, "release.yml")).
+  # format(local.main_subject_format, "<file>"): a job WITHOUT an environment, from main, running that workflow file (the release role
+  # trusts format(local.main_subject_format, "release.yml"), T-0086; T-0078's handoff role, a different role, will trust the same).
   main_subject_format = "repo:${var.github_repository}:ref:${local.main_ref}:ref:${local.main_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.main_ref}"
   # format(local.environment_subject_format, "<environment>", "<file>"): a job on that GitHub environment, from main, running that file.
   environment_subject_format = "repo:${var.github_repository}:environment:%s:ref:${local.main_ref}:job_workflow_ref:${local.workflow_path}/%s@${local.main_ref}"
@@ -127,6 +135,30 @@ locals {
     "^${replace(replace(replace(p, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"
   ]
   plan_subject_regex = "^${replace(replace(replace(local.plan_subject_pattern, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"
+
+  # ---- the release role (T-0086) ----
+  # Fixed here: release.yml as a job without an environment, from main, and nothing else. One exact StringEquals value.
+  release_subject = format(local.main_subject_format, "release.yml")
+  # Jobs that must NOT get the role: release.yml from a pull request or another branch, on an environment, and another workflow on main.
+  release_refused_probes = [
+    "repo:${var.github_repository}:pull_request:ref:refs/pull/1/merge:job_workflow_ref:${local.workflow_path}/release.yml@refs/pull/1/merge",
+    "repo:${var.github_repository}:ref:refs/heads/other:ref:refs/heads/other:job_workflow_ref:${local.workflow_path}/release.yml@refs/heads/other",
+    format(local.environment_subject_format, "staging", "release.yml"),
+    format(local.main_subject_format, "preview.yml"),
+    format(local.main_subject_format, "deploy.yml"),
+  ]
+
+  # ECR actions (T-0086). Push: only the release role on the release repositories, only the non-prod role on the preview repositories.
+  ecr_push_actions = ["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload"]
+  # What deploy.yml's verify job (non-prod role) needs on a release repository: read only.
+  ecr_read_actions = [
+    "ecr:BatchCheckLayerAvailability",
+    "ecr:BatchGetImage",
+    "ecr:DescribeImages",
+    "ecr:DescribeRepositories",
+    "ecr:GetDownloadUrlForLayer",
+    "ecr:ListImages",
+  ]
 
   # ---- the staging-deploy role (T-0076) ----
   # Fixed here, like the plan role's: deploy.yml on the staging environment, from main, and nothing else. One exact StringEquals value.
@@ -273,22 +305,20 @@ resource "aws_iam_role" "ci_prod" {
 }
 
 data "aws_iam_policy_document" "ci" {
+  # T-0086: the non-prod role pushes previews only (preview.yml builds zuz-preview/<app>), and checks whether a preview tag is already
+  # there before it pushes (the preview repositories are IMMUTABLE, so a rerun of the same commit skips instead).
   statement {
-    sid = "EcrPush"
-    actions = [
-      "ecr:BatchCheckLayerAvailability",
-      "ecr:BatchGetImage",
-      "ecr:CompleteLayerUpload",
-      "ecr:DescribeImageScanFindings",
-      "ecr:DescribeImages",
-      "ecr:DescribeRepositories",
-      "ecr:GetDownloadUrlForLayer",
-      "ecr:InitiateLayerUpload",
-      "ecr:ListImages",
-      "ecr:PutImage",
-      "ecr:UploadLayerPart",
-    ]
-    resources = var.ecr_repository_arns
+    sid       = "EcrPreviewPush"
+    actions   = concat(local.ecr_push_actions, local.ecr_read_actions)
+    resources = var.preview_repository_arns
+  }
+
+  # T-0086: the release repositories are read only for this role (deploy.yml's verify job checks a release tag exists). No push, no
+  # delete, no policy, lifecycle or mutability change: the release repositories' own policy denies those to this role as well.
+  statement {
+    sid       = "EcrReleaseRead"
+    actions   = local.ecr_read_actions
+    resources = var.release_repository_arns
   }
 
   # GetAuthorizationToken is account-scoped and only accepts "*" as a resource.
@@ -296,23 +326,6 @@ data "aws_iam_policy_document" "ci" {
   statement {
     sid       = "EcrLogin"
     actions   = ["ecr:GetAuthorizationToken"]
-    resources = ["*"]
-  }
-
-  # The release's scan gate reads the enhanced (Amazon Inspector) findings for an image (T-0049). ListFindings
-  # is account-scoped and filters by repository in the request, so it only accepts "*" as a resource.
-  #tfsec:ignore:aws-iam-no-policy-wildcards
-  statement {
-    sid       = "InspectorReadFindings"
-    actions   = ["inspector2:ListFindings"]
-    resources = ["*"]
-  }
-
-  # Reads the registry's scan type so the gate refuses to pass when scanning is not enhanced (T-0049). Account-scoped.
-  #tfsec:ignore:aws-iam-no-policy-wildcards
-  statement {
-    sid       = "EcrRegistryScanningRead"
-    actions   = ["ecr:GetRegistryScanningConfiguration"]
     resources = ["*"]
   }
 
@@ -718,4 +731,121 @@ resource "aws_iam_role_policy" "staging_deploy" {
   name   = "${var.staging_deploy_role_name}-permissions"
   role   = aws_iam_role.staging_deploy.id
   policy = data.aws_iam_policy_document.staging_deploy.json
+}
+
+# ---- the release role (T-0086) ---------------------------------------------------------------------------------------
+# release.yml on main alone runs as this role: the only role that may push to the release repositories (zuz/*). Before T-0086 every
+# release image was pushed by the non-prod role, which every pull-request preview job also assumes, so a pull request could push an
+# image under the tag of a main commit not yet released, and release.yml would then skip it as "already in ECR". The trust is one exact
+# subject pinned to main and release.yml@main; the GitHub `main` branch has no protection on this plan, so whoever can push to main can
+# still change release.yml (accepted, as for every workflow on main: docs/setup/release.md).
+
+data "aws_iam_policy_document" "trust_release" {
+  statement {
+    sid     = "ReleaseYmlOnMain"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = [local.release_subject]
+    }
+  }
+}
+
+resource "aws_iam_role" "release" {
+  name                 = var.release_role_name
+  assume_role_policy   = data.aws_iam_policy_document.trust_release.json
+  max_session_duration = 3600
+  tags                 = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = !contains([var.role_name, var.prod_role_name, var.plan_role_name, var.staging_deploy_role_name], var.release_role_name)
+      error_message = "release_role_name must differ from role_name, prod_role_name, plan_role_name and staging_deploy_role_name: the release has its own role (T-0086)."
+    }
+    # envs/shared denies every role/zuz-* the repository-admin actions (T-0075); a CI role outside that prefix would not be denied them.
+    precondition {
+      condition     = alltrue([for n in [var.role_name, var.prod_role_name, var.plan_role_name, var.staging_deploy_role_name, var.release_role_name] : startswith(n, "zuz-")])
+      error_message = "every CI role's name starts with zuz-, so the repositories' admin Deny (role/zuz-*) covers it (T-0086)."
+    }
+    precondition {
+      condition = (
+        local.release_subject == "repo:${var.github_repository}:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:${local.workflow_path}/release.yml@refs/heads/main" &&
+        !can(regex("[*?]", local.release_subject)) && !contains(local.release_refused_probes, local.release_subject)
+      )
+      error_message = "the release role trusts exactly release.yml on main, pinned to refs/heads/main, with no wildcard (T-0086)."
+    }
+    # No other GitHub role trusts the release subject: the non-prod role's subjects and patterns (its variable refuses release.yml, and
+    # this holds before T-0090's cut-over too), the plan role's pattern and the staging-deploy role's subject.
+    precondition {
+      condition     = !anytrue([for r in concat(local.ci_subject_regexes, [local.plan_subject_regex]) : can(regex(r, local.release_subject))]) && local.release_subject != local.staging_deploy_subject && !contains(local.prod_probe_subjects, local.release_subject)
+      error_message = "no subject or pattern of another role may match release.yml on main: only the release role is trusted with it (T-0086)."
+    }
+  }
+}
+
+data "aws_iam_policy_document" "release" {
+  # Push to the release repositories only. No delete, no policy, lifecycle or mutability change: the release role needs to push, never
+  # to change a repository (and the repositories' admin Deny refuses those to every role/zuz-*).
+  statement {
+    sid       = "EcrReleasePush"
+    actions   = local.ecr_push_actions
+    resources = var.release_repository_arns
+  }
+
+  # release.yml reads what it pushed: the existing-tag check and the digest (DescribeImages), Buildx's layer check, the SBOM pull and
+  # the referrer lookup (BatchGetImage, GetDownloadUrlForLayer, ListImages) and the scan wait (DescribeImageScanFindings).
+  statement {
+    sid = "EcrReleaseRead"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:DescribeImageScanFindings",
+      "ecr:DescribeImages",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:ListImages",
+    ]
+    resources = var.release_repository_arns
+  }
+
+  # GetAuthorizationToken is account-scoped and only accepts "*" as a resource.
+  #tfsec:ignore:aws-iam-no-policy-wildcards
+  statement {
+    sid       = "EcrLogin"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
+  # The release's scan gate reads the enhanced (Amazon Inspector) findings for an image (T-0049; moved here from the non-prod role by
+  # T-0086, the release gate is its only user). ListFindings is account-scoped and filters by repository in the request, so it only
+  # accepts "*" as a resource.
+  #tfsec:ignore:aws-iam-no-policy-wildcards
+  statement {
+    sid       = "InspectorReadFindings"
+    actions   = ["inspector2:ListFindings"]
+    resources = ["*"]
+  }
+
+  # Reads the registry's scan type so the gate refuses to pass when scanning is not enhanced (T-0049). Account-scoped.
+  #tfsec:ignore:aws-iam-no-policy-wildcards
+  statement {
+    sid       = "EcrRegistryScanningRead"
+    actions   = ["ecr:GetRegistryScanningConfiguration"]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "release" {
+  name   = "${var.release_role_name}-permissions"
+  role   = aws_iam_role.release.id
+  policy = data.aws_iam_policy_document.release.json
 }

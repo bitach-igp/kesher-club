@@ -69,8 +69,15 @@ variable "github_repository" {
 }
 
 variable "ecr_repositories" {
-  type    = list(string)
-  default = ["api", "worker", "admin", "console", "migrate"]
+  description = "Apps with a release repository, zuz/<app>: release.yml pushes them (as zuz-github-release, T-0086), staging and prod run them."
+  type        = list(string)
+  default     = ["api", "worker", "admin", "console", "migrate"]
+}
+
+variable "preview_ecr_repositories" {
+  description = "Apps with a pull-request preview repository, zuz-preview/<app>: the three images preview.yml builds (as zuz-github-ci, T-0086)."
+  type        = list(string)
+  default     = ["api", "worker", "admin"]
 }
 
 variable "state_bucket_name" {

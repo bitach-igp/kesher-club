@@ -693,3 +693,42 @@ maybe('check-services: every service must pass, not only the first', () => {
   assert.match(r.stdout, /zuz-staging-worker/);
   assert.match(r.stdout, /zuz-staging-api-il: stable on/);
 });
+
+// ---- previews push only to the preview repositories (T-0086) ------------------------------------------------------------------
+// The non-prod role, which every pull-request preview job assumes, may push only to zuz-preview/<app>; release images (zuz/<app>) are
+// pushed by release.yml alone, as zuz-github-release. So preview.yml and the preview stack must use the preview repositories.
+
+test('T-0086: every image preview.yml pushes is zuz-preview/<app> at the pr-<n>-<sha> tag, and no tag names /zuz/', () => {
+  const preview = wf('preview.yml');
+  const tags = [...preview.matchAll(/^\s+tags: (.*)$/gm)].map((m) => m[1]);
+  assert.deepEqual(tags, ['api', 'worker', 'admin'].map((app) => `\${{ steps.ecr.outputs.registry }}/zuz-preview/${app}:\${{ env.IMAGE_TAG }}`));
+  for (const t of tags) assert.doesNotMatch(t, /\/zuz\//);
+  assert.doesNotMatch(preview, /\/zuz\/(api|worker|admin|console|migrate)\b/);
+  // The tag is unchanged: unique per pull request and head commit.
+  assert.match(preview, /^ {2}IMAGE_TAG: pr-\$\{\{ github\.event\.pull_request\.number \}\}-\$\{\{ github\.event\.pull_request\.head\.sha \}\}$/m);
+});
+
+test('T-0086: the preview repositories are IMMUTABLE, so preview.yml skips the push of an image whose tag is already there', () => {
+  const preview = wf('preview.yml');
+  const start = preview.indexOf('- name: Which preview images are already in ECR?');
+  assert.ok(start > 0, 'the existing-tag check is missing');
+  const check = preview.slice(start, preview.indexOf('\n      - ', start + 1));
+  assert.match(check, /id: existing/);
+  assert.match(check, /for app in api worker admin; do/);
+  assert.match(check, /--repository-name "zuz-preview\/\$\{app\}" --image-ids "imageTag=\$\{IMAGE_TAG\}"/);
+  // Only "not found" means build; any other error fails the run rather than pushing blind.
+  assert.match(check, /ImageNotFoundException[\s\S]*echo "\$\{app\}=false"[\s\S]*else[\s\S]*exit 1/);
+  for (const app of ['api', 'worker', 'admin']) {
+    const at = preview.indexOf(`- name: Build and push ${app} image`);
+    assert.ok(at > start, `${app} is built after the check`);
+    const step = preview.slice(at, preview.indexOf('\n      - ', at + 1));
+    assert.match(step, new RegExp(`if: steps\\.existing\\.outputs\\.${app} == 'false'`));
+  }
+});
+
+test('T-0086: the preview stack runs the api and worker images from zuz-preview/', () => {
+  const main = fs.readFileSync(path.join(root, 'infra/preview/main.tf'), 'utf8');
+  const images = [...main.matchAll(/^\s+image\s+= "(.*)"$/gm)].map((m) => m[1]);
+  assert.deepEqual(images, ['${local.cfg.ecr_registry}/zuz-preview/api:${var.image_tag}', '${local.cfg.ecr_registry}/zuz-preview/worker:${var.image_tag}']);
+  assert.doesNotMatch(main, /\/zuz\/(api|worker)\b/);
+});

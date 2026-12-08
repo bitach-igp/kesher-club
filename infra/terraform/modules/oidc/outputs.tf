@@ -19,3 +19,8 @@ output "staging_deploy_role_arn" {
   description = "The staging-deploy role (T-0076): deploy.yml on environment:staging from main alone. The AWS_STAGING_DEPLOY_ROLE_ARN repository variable (wired by T-0090)."
   value       = aws_iam_role.staging_deploy.arn
 }
+
+output "release_role_arn" {
+  description = "The release role (T-0086): release.yml on main alone, the only role that may push a release image. The AWS_RELEASE_ROLE_ARN repository variable."
+  value       = aws_iam_role.release.arn
+}

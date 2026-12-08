@@ -21,15 +21,15 @@ variable "ci_workflow_subjects" {
     `ref:refs/heads/main` (a job without an environment, on main), `environment:<name>` (a job on that GitHub environment, run from main)
     or `pull_request` (a pull request job without an environment). The module renders each in the customised subject shape, which is
     INFERRED for push, pull_request and workflow_dispatch jobs (GitHub documents only the environment example): docs/setup/release.md
-    verifies it against real tokens before any apply. Never prod, and never deploy.yml on environment:staging: that job has its own
-    role, zuz-github-staging-deploy (T-0076).
+    verifies it against real tokens before any apply. Never prod, never deploy.yml on environment:staging (that job has its own
+    role, zuz-github-staging-deploy, T-0076) and never release.yml (it has its own role, zuz-github-release, the only one that may push
+    a release image, T-0086).
   EOT
   type = list(object({
     workflow = string
     context  = string
   }))
   default = [
-    { workflow = "release.yml", context = "ref:refs/heads/main" },
     { workflow = "deploy.yml", context = "ref:refs/heads/main" }, # the verify job (no environment)
     { workflow = "deploy-web.yml", context = "environment:staging" },
     { workflow = "preview.yml", context = "pull_request" },
@@ -49,6 +49,11 @@ variable "ci_workflow_subjects" {
     condition     = !anytrue([for s in var.ci_workflow_subjects : s.workflow == "deploy.yml" && s.context == "environment:staging"])
     error_message = "ci_workflow_subjects must not list deploy.yml on environment:staging: the staging deploy runs as zuz-github-staging-deploy, the only role that reaches staging's deploy record (T-0076)."
   }
+
+  validation {
+    condition     = !anytrue([for s in var.ci_workflow_subjects : can(regex("^release\\.ya?ml$", s.workflow))])
+    error_message = "ci_workflow_subjects must not list release.yml, in any context: the release runs as zuz-github-release, the only role that may push a release image (T-0086)."
+  }
 }
 
 variable "thumbprints" {
@@ -57,8 +62,34 @@ variable "thumbprints" {
   default     = ["6938fd4d98bab03faadb97b34396831e3780aea1", "1c58a3a8518e8759bf075b76b750d4f2df264fcd"]
 }
 
-variable "ecr_repository_arns" {
-  type = list(string)
+# ---- ECR (T-0086) -----------------------------------------------------------------------------------------------------
+# Two sets of repositories (modules/ecr-repositories, T-0075): the release repositories (zuz/<app>), which only the release role may
+# push to, and the pull-request preview repositories (zuz-preview/<app>), which only the non-prod role may push to. Each is a list of
+# exact repository ARNs: no wildcard, and no ARN in both lists.
+
+variable "release_repository_arns" {
+  description = "The release repositories (zuz/<app>): the release role pushes to them; the non-prod role only reads them (deploy.yml's verify job)."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.release_repository_arns) > 0 && alltrue([for a in var.release_repository_arns : can(regex("^arn:[a-z-]+:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9][a-z0-9._/-]*$", a))])
+    error_message = "release_repository_arns: at least one, each an exact ECR repository ARN (no wildcard)."
+  }
+}
+
+variable "preview_repository_arns" {
+  description = "The pull-request preview repositories (zuz-preview/<app>): the only repositories the non-prod role may push to. None of them may be a release repository."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.preview_repository_arns) > 0 && alltrue([for a in var.preview_repository_arns : can(regex("^arn:[a-z-]+:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9][a-z0-9._/-]*$", a))])
+    error_message = "preview_repository_arns: at least one, each an exact ECR repository ARN (no wildcard)."
+  }
+
+  validation {
+    condition     = length(setintersection(toset(var.preview_repository_arns), toset(var.release_repository_arns))) == 0
+    error_message = "A repository may not be both a release and a preview repository: the non-prod role (any pull request) would push to it (T-0086)."
+  }
 }
 
 variable "assumable_role_arns" {
@@ -226,4 +257,12 @@ variable "staging_deploy_cutover" {
   type        = bool
   default     = false
   nullable    = false
+}
+
+# ---- the release role (T-0086) ---------------------------------------------------------------------------------------
+
+variable "release_role_name" {
+  description = "The release role: assumable only by release.yml on main (subject fixed in the module, T-0086); the only role that may push to the release repositories. Must differ from every other CI role and start with zuz- (envs/shared's repository Deny names zuz-*)."
+  type        = string
+  default     = "zuz-github-release"
 }
