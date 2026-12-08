@@ -264,11 +264,11 @@ describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', 
     expect([...(filters[0]?.category ?? [])].sort()).toEqual(['BROWSABLE', 'DEFAULT']);
   });
 
-  it('declares the permission strings it needs and none for the camera, photos or Face ID, which no code uses (T-0059 adds Face ID only if it binds LocalAuthentication)', () => {
+  it('declares the permission strings it needs and none for the camera, photos or Face ID, which no code uses (T-0059 adds Face ID only if it binds LocalAuthentication); Android has notifications and foreground location only (T-1254)', () => {
     const plist = app.ios?.infoPlist ?? {};
     for (const key of ['NSContactsUsageDescription', 'NSLocationWhenInUseUsageDescription']) expect(String(plist[key] ?? ''), key).not.toBe('');
     expect(Object.keys(plist).filter((k) => /FaceID|Camera|PhotoLibrary|Microphone|Tracking|Bluetooth|Always/.test(k))).toEqual([]);
-    expect(app.android?.permissions).toEqual(['android.permission.POST_NOTIFICATIONS']);
+    expect(app.android?.permissions).toEqual(['android.permission.POST_NOTIFICATIONS', 'android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION']);
   });
 
   it('the privacy manifest declares no tracking, and every collected type is linked and for app functionality only', () => {
@@ -337,6 +337,31 @@ describe('app.config.ts adds the staging passkey domain to a staging build only 
     expect(STAGING_WEBCREDENTIALS).toBe(`webcredentials:${rpId}`);
     const eas = json<Eas>('../eas.json');
     expect(Object.entries(eas.build).filter(([, p]) => p.env?.EXPO_PUBLIC_APP_ENV === 'staging').map(([name]) => name)).toEqual(['review']);
+  });
+});
+
+describe('location is foreground, once, and nothing else (T-1254)', () => {
+  const app = json<{ expo: { plugins?: unknown[]; ios?: { infoPlist?: Record<string, string> } } }>('../app.json').expo;
+  const entry = (app.plugins ?? []).find((p): p is [string, Record<string, unknown>] => Array.isArray(p) && p[0] === 'expo-location');
+
+  it('the expo-location plugin uses the existing when-in-use string, and switches off every background, always, motion and foreground-service default', () => {
+    expect(entry?.[1]).toEqual({
+      locationWhenInUsePermission: app.ios?.infoPlist?.['NSLocationWhenInUseUsageDescription'],
+      locationAlwaysAndWhenInUsePermission: false,
+      locationAlwaysPermission: false,
+      motionUsagePermission: false,
+      locationFullAccuracyPermission: false,
+      isIosBackgroundLocationEnabled: false,
+      isAndroidBackgroundLocationEnabled: false,
+      isAndroidForegroundServiceEnabled: false,
+    });
+  });
+
+  it('the three new native modules are pinned exactly, with no range', () => {
+    const deps = json<{ dependencies: Record<string, string> }>('../package.json').dependencies;
+    expect(deps['expo-device']).toBe('58.0.5');
+    expect(deps['expo-location']).toBe('58.0.22');
+    expect(deps['expo-clipboard']).toBe('58.0.4');
   });
 });
 
