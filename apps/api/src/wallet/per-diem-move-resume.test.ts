@@ -529,6 +529,9 @@ describe('resumePerDiemMoves (T-1324)', () => {
     expect((await cases()).map((c) => [c.kind, c.severity, c.payload])).toEqual([[RESUME_BLOCKED_CASE, 'high', { workflowId: w.wf, reason: 'held_in' }]]);
     expect(await states(w.wf)).toEqual([['in', 'pending_hold'], ['out', 'settled']]);
     expect(sim.calls()).toBe(0);
+    expect(counts(await pass(w, 7 * MIN))).toEqual(empty);
+    expect(await cases()).toHaveLength(1);
+    expect(sim.calls()).toBe(0);
   });
 
   it('the stuck case is never touched: resolved, a pass opens the resume case and leaves the stuck row byte-equal; investigating, a pass opens nothing', async () => {
@@ -572,20 +575,51 @@ describe('resumePerDiemMoves (T-1324)', () => {
     expect(counts(await pass(x, 0))).toEqual(empty);
   });
 
-  it('a throw from the case insert for one held move: the other still gets its case, errors 1, fault set', async () => {
+  it('held counts only a written row: a case opened by a concurrent pass between the read and the insert is left as it is and counts 0', async () => {
+    const w = await heldUndoNoCase();
+    await db.query(`delete from ops.case`);
+    const outId = await outIdOf(w.wf);
+    const realQuery = db.query.bind(db);
+    const racing = Object.create(db) as TestDatabase;
+    let raced = false;
+    racing.query = (async (sql: string, params?: unknown[]) => {
+      const res = await realQuery(sql, params);
+      if (!raced && /pending_hold/.test(sql) && /not exists/.test(sql) && res.rows.length > 0) {
+        raced = true;
+        await realQuery(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at) values ($1, $2, $3, 'high', 'open', $4, $5)`, [uuidv7(NOW), RESUME_BLOCKED_CASE, resumeBlockedKey(w.wf, outId), { workflowId: w.wf, reason: 'other_pass' }, NOW]);
+      }
+      return res;
+    }) as TestDatabase['query'];
+    const r = await resumePerDiemMoves({ ...w.deps, db: racing }, at(6 * MIN));
+    expect(raced).toBe(true);
+    expect(counts(r)).toEqual(empty);
+    expect((await cases()).map((c) => [c.status, c.payload])).toEqual([['open', { workflowId: w.wf, reason: 'other_pass' }]]);
+  });
+
+  it('a throw from the case insert for a held move is counted: errors 1, fault set, next kept from a full page, nothing opened, the next pass opens both', async () => {
     const a = await heldUndoNoCase();
     const b = await heldUndoNoCase();
     await db.query(`delete from ops.case`);
+    // an unfinished move fills the page (limit 1), so the result carries a cursor
+    const c = await world();
+    sim.pendingPayment(legKey(c.wf, 'out'));
+    await start(c);
+    sim.reset();
     const realQuery = db.query.bind(db);
     const flaky = Object.create(db) as TestDatabase;
     flaky.query = ((sql: string, params?: unknown[]) => {
-      if (/insert into ops\.case/.test(sql) && params?.[2] === resumeBlockedKey(a.wf, '')) return Promise.reject(new Error('db down'));
+      if (/insert into ops\.case/.test(sql)) return Promise.reject(new Error('db down'));
       return realQuery(sql, params);
     }) as TestDatabase['query'];
-    const r = await resumePerDiemMoves({ ...a.deps, db: flaky }, at(6 * MIN));
-    expect(counts(r)).toEqual({ ...empty, held: 1, errors: 1 });
+    const r = await resumePerDiemMoves({ ...a.deps, db: flaky }, at(6 * MIN), { limit: 1 });
+    expect(counts(r)).toEqual({ ...empty, settled: 1, errors: 1 });
     expect(r.fault).toBeInstanceOf(Error);
-    expect((await cases()).map((c) => c.dedupe_key)).toEqual([resumeBlockedKey(b.wf, '')]);
+    expect((r.fault as Error).message).toBe('db down');
+    expect(r.next).toBeDefined();
+    expect(await cases()).toEqual([]);
+    expect(counts(await pass(a, 7 * MIN, { limit: 1 }))).toEqual({ ...empty, held: 1 });
+    expect(counts(await pass(a, 8 * MIN, { limit: 1 }))).toEqual({ ...empty, held: 1 });
+    expect((await cases()).map((x) => x.dedupe_key).sort()).toEqual([resumeBlockedKey(a.wf, ''), resumeBlockedKey(b.wf, '')].sort());
   });
 
   it('writes no hold release time and no leg state of its own', async () => {
