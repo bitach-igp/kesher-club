@@ -250,7 +250,7 @@ jobs:
           role-session-name: deploy-staging-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # The AWS CLI steps work as the environment's deploy role (and, for the prod gate, read staging's record as staging's deploy role):
+      # The AWS CLI steps work as the environment's deploy role (and `staging` is the same role for the profile that reads staging's record):
       # one profile each, chained from the CI role's credentials in the environment. Every CLI call below names its profile, because an
       # AWS_PROFILE variable would lose to the environment's access keys. The CI role stays the ambient identity for Terraform.
       # T-0090: staging also gets the `record` profile (zuz-deploy-record), through which every record write below goes.

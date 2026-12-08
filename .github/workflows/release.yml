@@ -454,10 +454,10 @@ jobs:
           {
             echo "### Images for ${SHA}"
             echo
-            echo "api, worker, admin, console and migrate are in ECR as \`${TAG}\`, scanned with no critical finding that has a fix. Deploy staging or prod with:"
+            echo "api, worker, admin, console and migrate are in ECR as \`${TAG}\`, scanned with no critical finding that has a fix. The deploy-staging job rolls staging next, and the handoff job proposes prod to the AWS pipeline. To roll staging by hand:"
             echo
             echo '```sh'
-            echo "terraform apply -var image_tag=${TAG} …"
+            echo "gh workflow run deploy.yml --ref main -f environment=staging -f image_tag=${TAG}"
             echo '```'
             echo
             echo "Digests, recorded in SSM as \`/zuz/release/images/${TAG}\`:"
