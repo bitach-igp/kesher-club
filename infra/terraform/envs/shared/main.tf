@@ -322,8 +322,10 @@ resource "aws_organizations_policy_attachment" "guardrails_prod" {
 #     AWSReservedSSO_* and its SAML provider serves the Client VPN only. zuz-deploy may create saml-provider/zuz-*, hence the SAML Deny.
 # Not gated on staging_deploy_cutover: every staging role a workflow reaches is assumed by a club-shared role session (inside the
 # organization), and RCPs bind neither club-shared (the management account) nor service-linked roles. Out of scope: prod's roles,
-# roles not named zuz-* (zuz-deploy may create no other), and a service principal used as a confused deputy (services are left alone;
-# AWS's EnforceConfusedDeputyProtection, aws:SourceOrgID, would be the follow-up). tests/shared-external-trust.tftest.hcl.
+# roles not named zuz-* (zuz-deploy may create no other). T-1298 closes the service principal used as a confused deputy: a third
+# statement denies sts:AssumeRole by an AWS service whose request carries aws:SourceAccount (the Null key) and an aws:SourceOrgID
+# other than the organization's, AWS's documented confused-deputy sample (IAM user guide, "The confused deputy problem"). A service
+# that sends no aws:SourceAccount is exempt, so integrations that do not set it keep working. tests/shared-external-trust.tftest.hcl.
 locals {
   staging_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-*"
 }
@@ -347,6 +349,35 @@ data "aws_iam_policy_document" "staging_external_trust" {
       test     = "BoolIfExists"
       variable = "aws:PrincipalIsAWSService"
       values   = ["false"]
+    }
+  }
+
+  # T-1298: AWS's confused-deputy sample. All three conditions must hold to deny: a service principal, a request that carries
+  # aws:SourceAccount (Null false: services that do not send it are exempt), and an aws:SourceOrgID other than ours. Null tests
+  # aws:SourceAccount, not aws:SourceOrgID, so a source account outside any organization is still caught.
+  statement {
+    sid       = "DenyServiceAssumeRoleFromOutsideOrganization"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:PrincipalIsAWSService"
+      values   = ["true"]
+    }
+    condition {
+      test     = "Null"
+      variable = "aws:SourceAccount"
+      values   = ["false"]
+    }
+    condition {
+      test     = "StringNotEqualsIfExists"
+      variable = "aws:SourceOrgID"
+      values   = [aws_organizations_organization.this.id]
     }
   }
 

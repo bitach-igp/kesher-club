@@ -150,14 +150,14 @@ run "rcp_refuses_outside_principals_and_federation" {
 
   assert {
     condition = toset([for s in data.aws_iam_policy_document.staging_external_trust.statement : s.sid]) == toset([
-      "DenyAssumeRoleOutsideOrganization", "DenyFederation",
+      "DenyAssumeRoleOutsideOrganization", "DenyServiceAssumeRoleFromOutsideOrganization", "DenyFederation",
       ]) && alltrue([
       for s in data.aws_iam_policy_document.staging_external_trust.statement :
       s.effect == "Deny" && toset(s.resources) == toset(["arn:aws:iam::444444444444:role/zuz-*"]) &&
       s.not_actions == null && s.not_resources == null && length(s.not_principals) == 0 &&
       length(s.principals) == 1 && alltrue([for p in s.principals : p.type == "*" && toset(p.identifiers) == toset(["*"])])
     ])
-    error_message = "two Deny statements, Principal *, on staging's role/zuz-* alone"
+    error_message = "three Deny statements, Principal *, on staging's role/zuz-* alone"
   }
 
   # sts:AssumeRole alone: sts:TagSession and sts:SetSourceIdentity are authorized only within an assume call, which this refuses.
@@ -173,6 +173,22 @@ run "rcp_refuses_outside_principals_and_federation" {
       "BoolIfExists aws:PrincipalIsAWSService false",
     ])
     error_message = "DenyAssumeRoleOutsideOrganization denies sts:AssumeRole unless the principal is in the organization or an AWS service"
+  }
+
+  # T-1298: AWS's confused-deputy sample, composed from the organization's id (no literal in main.tf).
+  assert {
+    condition = one([
+      for s in data.aws_iam_policy_document.staging_external_trust.statement : toset(s.actions) if s.sid == "DenyServiceAssumeRoleFromOutsideOrganization"
+      ]) == toset(["sts:AssumeRole"]) && toset(flatten([
+        for s in data.aws_iam_policy_document.staging_external_trust.statement : [
+          for c in s.condition : "${c.test} ${c.variable} ${join(",", c.values)}"
+        ] if s.sid == "DenyServiceAssumeRoleFromOutsideOrganization"
+      ])) == toset([
+      "Bool aws:PrincipalIsAWSService true",
+      "Null aws:SourceAccount false",
+      "StringNotEqualsIfExists aws:SourceOrgID o-test000000",
+    ])
+    error_message = "DenyServiceAssumeRoleFromOutsideOrganization denies a service's sts:AssumeRole carrying aws:SourceAccount and an aws:SourceOrgID other than the organization's"
   }
 
   assert {
@@ -225,6 +241,9 @@ run "model_faithful_rendering" {
         {"Sid":"DenyAssumeRoleOutsideOrganization","Effect":"Deny","Principal":"*","Action":"sts:AssumeRole",
          "Resource":"arn:aws:iam::444444444444:role/zuz-*",
          "Condition":{"StringNotEqualsIfExists":{"aws:PrincipalOrgID":"o-test000000"},"BoolIfExists":{"aws:PrincipalIsAWSService":"false"}}},
+        {"Sid":"DenyServiceAssumeRoleFromOutsideOrganization","Effect":"Deny","Principal":"*","Action":"sts:AssumeRole",
+         "Resource":"arn:aws:iam::444444444444:role/zuz-*",
+         "Condition":{"Bool":{"aws:PrincipalIsAWSService":"true"},"Null":{"aws:SourceAccount":"false"},"StringNotEqualsIfExists":{"aws:SourceOrgID":"o-test000000"}}},
         {"Sid":"DenyFederation","Effect":"Deny","Principal":"*","Action":["sts:AssumeRoleWithWebIdentity","sts:AssumeRoleWithSAML"],
          "Resource":"arn:aws:iam::444444444444:role/zuz-*"}
       ]}
@@ -237,6 +256,10 @@ run "model_faithful_rendering" {
       DenyAssumeRoleOutsideOrganization = {
         deny       = true, everyone = true, actions = ["sts:assumerole"], resources = ["arn:aws:iam::444444444444:role/zuz-*"]
         conditions = ["BoolIfExists aws:PrincipalIsAWSService false", "StringNotEqualsIfExists aws:PrincipalOrgID o-test000000"]
+      }
+      DenyServiceAssumeRoleFromOutsideOrganization = {
+        deny       = true, everyone = true, actions = ["sts:assumerole"], resources = ["arn:aws:iam::444444444444:role/zuz-*"]
+        conditions = ["Bool aws:PrincipalIsAWSService true", "Null aws:SourceAccount false", "StringNotEqualsIfExists aws:SourceOrgID o-test000000"]
       }
       DenyFederation = {
         deny      = true, everyone = true, actions = ["sts:assumerolewithsaml", "sts:assumerolewithwebidentity"]
@@ -420,5 +443,107 @@ run "model_broken_empty_policy_refuses_nothing" {
       "github_web_identity", "other_web_identity", "outside_any_organization", "outside_organization", "saml_federation",
     ])
     error_message = "an empty policy is caught admitting every outside principal (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# T-1298: the service statement against probes of its own. Both runs share the probes; only the policy differs.
+# The size check: AWS caps an RCP at 5,120 characters, and the rendered policy (whitespace included) must stay well inside it.
+run "model_service_confused_deputy" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::444444444444:role/"
+    policy_json             = <<-EOT
+      {"Version":"2012-10-17","Statement":[
+        {"Sid":"DenyAssumeRoleOutsideOrganization","Effect":"Deny","Principal":"*","Action":"sts:AssumeRole",
+         "Resource":"arn:aws:iam::444444444444:role/zuz-*",
+         "Condition":{"StringNotEqualsIfExists":{"aws:PrincipalOrgID":"o-test000000"},"BoolIfExists":{"aws:PrincipalIsAWSService":"false"}}},
+        {"Sid":"DenyServiceAssumeRoleFromOutsideOrganization","Effect":"Deny","Principal":"*","Action":"sts:AssumeRole",
+         "Resource":"arn:aws:iam::444444444444:role/zuz-*",
+         "Condition":{"Bool":{"aws:PrincipalIsAWSService":"true"},"Null":{"aws:SourceAccount":"false"},"StringNotEqualsIfExists":{"aws:SourceOrgID":"o-test000000"}}}
+      ]}
+    EOT
+    probes = {
+      service_in_organization = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-staging-api-task", denied = false
+        context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "444444444444", "aws:SourceOrgID" = "o-test000000" }
+      }
+      service_foreign_org = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-staging-api-task", denied = true
+        context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "999999999999", "aws:SourceOrgID" = "o-outside00000" }
+      }
+      service_foreign_account_no_org = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-staging-api-task", denied = true
+        context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "999999999999" }
+      }
+      service_without_source_account = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-deploy-record", denied = false
+        context = { "aws:PrincipalIsAWSService" = "true" }
+      }
+      service_foreign_org_only = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-staging-api-task", denied = false
+        context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceOrgID" = "o-outside00000" }
+      }
+      organization_principal = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-deploy-record", denied = false
+        context = { "aws:PrincipalIsAWSService" = "false", "aws:PrincipalOrgID" = "o-test000000", "aws:SourceOrgID" = "o-outside00000", "aws:SourceAccount" = "999999999999" }
+      }
+      # zuz-break-glass is in prod, not staging: role/zuz-* here names staging's account alone.
+      break_glass_is_not_a_staging_role = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-break-glass", denied = false
+        context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "999999999999", "aws:SourceOrgID" = "o-outside00000" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "every service probe gets its expected verdict (wrong: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = length(var.policy_json) < 5120
+    error_message = "the policy stays within AWS's RCP size limit"
+  }
+}
+
+# The Null key dropped: a service that sends no aws:SourceAccount (every integration that does not set it) is refused too.
+run "model_broken_without_the_null_key" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::444444444444:role/"
+    policy_json             = <<-EOT
+      {"Version":"2012-10-17","Statement":[
+        {"Sid":"DenyServiceAssumeRoleFromOutsideOrganization","Effect":"Deny","Principal":"*","Action":"sts:AssumeRole",
+         "Resource":"arn:aws:iam::444444444444:role/zuz-*",
+         "Condition":{"Bool":{"aws:PrincipalIsAWSService":"true"},"StringNotEqualsIfExists":{"aws:SourceOrgID":"o-test000000"}}}
+      ]}
+    EOT
+    probes = {
+      service_without_source_account = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-staging-api-task", denied = false
+        context = { "aws:PrincipalIsAWSService" = "true" }
+      }
+      service_foreign_org = {
+        action  = "sts:AssumeRole", resource = "arn:aws:iam::444444444444:role/zuz-staging-api-task", denied = true
+        context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "999999999999", "aws:SourceOrgID" = "o-outside00000" }
+      }
+    }
+  }
+
+  assert {
+    condition     = output.mismatches == tolist(["service_without_source_account"])
+    error_message = "without the Null key a service with no aws:SourceAccount is refused (got: ${join(", ", output.mismatches)})"
   }
 }
