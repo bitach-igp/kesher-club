@@ -23,6 +23,7 @@ import type { IdentityRepository } from '../auth/repository.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { PiiCipher } from '../crypto/pii.ts';
 import { CONNECTION_MAX, freeText, RECIPIENT_CATEGORIES, type RecipientCategory } from '../identity/recipient-profile.ts';
+import { QUALIFICATION_BASES, type QualificationBasis } from './qualification-basis.ts';
 import type { Database } from '../db.ts';
 import type { RateService } from '../fx/rates.ts';
 import { rateString } from '../fx/service.ts';
@@ -43,6 +44,33 @@ export const NOTE_MAX = 140;
 export const RECIPIENT_CONTEXT_FLAG = 'phase1.recipientContext';
 const CONTEXT_COL = 'ops.transfer_recipient_context.israel_connection';
 const CONTEXT_KEYS = new Set(['category', 'israelConnection']);
+
+/** `phase1.sendWizard` (T-1183): with `phase1.recipientContext` also on, POST /transfers requires the whole context. Not a money flag. */
+export const SEND_WIZARD_FLAG = 'phase1.sendWizard';
+const NAME_COL = 'ops.transfer_send_wizard.recipient_name';
+export const RECIPIENT_NAME_MAX = 80;
+/** The wizard's fields in the order a missing one is named. */
+const WIZARD_ORDER = ['recipientName', 'category', 'israelConnection', 'qualificationBasis', 'organizationId'] as const;
+type WizardField = (typeof WIZARD_ORDER)[number];
+const WIZARD_KEYS = new Set<string>(WIZARD_ORDER);
+/** The three keys the wizard adds; with the wizard not in effect they are accepted and ignored, as T-1105 treats a context while its flag is off. */
+const WIZARD_ONLY_KEYS = new Set<string>(['recipientName', 'qualificationBasis', 'organizationId']);
+
+/** An organization a send may name (T-1183): the names are ours (configuration), not untrusted text. */
+export interface SendWizardOrganization {
+  id: string;
+  name: string;
+}
+
+/**
+ * What the sender says beyond T-1105's context (T-1183): the recipient's name (sealed at rest, never logged), and the basis and the
+ * organization, which are the sender's claims and are never read by anything that decides money.
+ */
+export interface WizardContext {
+  recipientName: string;
+  qualificationBasis: QualificationBasis;
+  organizationId: string;
+}
 
 /**
  * Who the sender says the recipient is (T-1105): a category from the closed set (T-1101's) and an optional one-line statement of
@@ -65,6 +93,8 @@ export interface SendInput {
   note?: string;
   /** Validated and only present while the flag is on; stored beside the transfer by `begin`. */
   recipientContext?: RecipientContext;
+  /** T-1183: validated and only present while the wizard is in effect; stored beside the transfer by `begin`. */
+  wizardContext?: WizardContext;
 }
 
 export interface SendActivities {
@@ -141,11 +171,15 @@ interface Deps {
   flags?: FeatureFlags;
   pii?: PiiCipher;
   contextThresholds?: RecipientContextThresholds;
+  /** T-1183: the organizations a wizard send may name (the list is read at each send; empty: none is valid). */
+  wizardOrganizations?: readonly SendWizardOrganization[];
 }
 
 /** What POST /transfers asks beyond the body: the API route enforces the threshold; an agent intent or a paid request carries no context and is not asked for one. */
 export interface SendOptions {
   requireContext?: boolean;
+  /** T-1183: POST /transfers only. The wizard rule is in effect when this is set and `phase1.sendWizard` and `phase1.recipientContext` are both on. */
+  wizard?: boolean;
 }
 
 export class P2pSendService implements SendActivities {
@@ -156,27 +190,50 @@ export class P2pSendService implements SendActivities {
 
   /** POST /transfers: eligibility, limits and balance, then the workflow. */
   async send(fromPartyId: string, body: unknown, key: string, now: Date, opts: SendOptions = {}): Promise<TransferView> {
-    const parsed = parse(fromPartyId, body);
+    const parsedBody = parse(fromPartyId, body);
     const existing = await this.d.transfers.byKey(key);
     if (existing && (existing.kind !== 'p2p' || existing.fromPartyId !== fromPartyId)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
     // Flag off: a supplied context is ignored without a word (not validated, not stored, not echoed), so a send never meets it. A replay of a
     // transfer past `created` is answered as it was made: its context is not read again, so a body that would be refused today (the flag
     // toggled, a rule tightened) still returns the original transfer.
     const contextOn = await this.contextOn(fromPartyId);
-    const reads = contextOn && (!existing || existing.state === 'created');
-    const recipientContext = reads ? parseContext(body) : undefined;
-    const input: SendInput = { ...parsed, ...(recipientContext ? { recipientContext } : {}) };
+    const wizardOn = contextOn && opts.wizard === true && (await this.d.flags!.isOn(SEND_WIZARD_FLAG, { partyId: fromPartyId }));
+    const stillCreated = !existing || existing.state === 'created';
+    // The one case no retry can fix: a stored T-1105 row without the Israel connection (insert-only, first-wins) can never hold all five, so
+    // the same key can never finish. 409 (not 422) so the app starts a new send under a new key instead of looping back to step 3 (T-1186).
+    const stored = existing && existing.state === 'created' && wizardOn ? await this.storedOf(existing.id) : undefined;
+    if (stored?.context && !stored.context.hasConnection) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This send cannot be completed under this Idempotency-Key; start a new send');
+    const reads = contextOn && stillCreated;
+    const parsed = reads ? parseContext(body, wizardOn ? { organizations: this.d.wizardOrganizations ?? [], strict: !existing } : undefined) : undefined;
+    if (stored && wizardOn) {
+      // A transfer still `created` is never submitted until the stored rows plus this retry hold all five; what a row holds wins (first-wins).
+      const have = {
+        recipientName: stored.wizard || parsed?.recipientName !== undefined,
+        category: stored.context !== undefined || parsed?.category !== undefined,
+        israelConnection: stored.context !== undefined || parsed?.israelConnection !== undefined,
+        qualificationBasis: stored.wizard || parsed?.qualificationBasis !== undefined,
+        organizationId: stored.wizard || parsed?.organizationId !== undefined,
+      };
+      const missing = WIZARD_ORDER.find((f) => !have[f]);
+      if (missing) throw missingField(missing);
+    }
+    const recipientContext: RecipientContext | undefined = parsed?.category ? { category: parsed.category, ...(parsed.israelConnection !== undefined ? { israelConnection: parsed.israelConnection } : {}) } : undefined;
+    const wizardContext: WizardContext | undefined =
+      wizardOn && parsed?.recipientName !== undefined && parsed.qualificationBasis !== undefined && parsed.organizationId !== undefined
+        ? { recipientName: parsed.recipientName, qualificationBasis: parsed.qualificationBasis, organizationId: parsed.organizationId }
+        : undefined;
+    const input: SendInput = { ...parsedBody, ...(recipientContext ? { recipientContext } : {}), ...(wizardContext ? { wizardContext } : {}) };
     if (existing) {
       // Still `created`: the request that made it may have died before storing the context. When one is required it must not settle without
-      // it, so a bare retry is refused here, before the workflow runs; a retry that carries it (or finds the row) goes on.
-      if (existing.state === 'created' && contextOn && opts.requireContext && !recipientContext && this.contextRequired(existing.amount) && !(await this.hasContext(existing.id))) {
+      // it, so a bare retry is refused here, before the workflow runs; a retry that carries it (or finds the row) goes on. (The wizard, above, asked for more.)
+      if (existing.state === 'created' && !wizardOn && contextOn && opts.requireContext && !recipientContext && this.contextRequired(existing.amount) && !(await this.hasContext(existing.id))) {
         throw new DomainError('VALIDATION_FAILED', 'recipientContext is required for an amount this size', { field: 'recipientContext' });
       }
       const run = await runSend(this, input, key, now);
       return this.withContext(view(run.transfer), run.transfer, fromPartyId);
     }
     // A send that does not exist yet is judged now; a replay of one that does was judged when it was made.
-    if (contextOn && opts.requireContext && !recipientContext && this.contextRequired(input.amount)) throw new DomainError('VALIDATION_FAILED', 'recipientContext is required for an amount this size', { field: 'recipientContext' });
+    if (contextOn && !wizardOn && opts.requireContext && !recipientContext && this.contextRequired(input.amount)) throw new DomainError('VALIDATION_FAILED', 'recipientContext is required for an amount this size', { field: 'recipientContext' });
     await this.eligible(input);
     await this.d.limits.check(fromPartyId, input.amount, now);
     const purse = (await this.d.accounts.purses(fromPartyId)).find((p) => p.currency === input.amount.currency)!;
@@ -210,11 +267,37 @@ export class P2pSendService implements SendActivities {
     return (await this.d.db.query('select 1 from ops.transfer_recipient_context where transfer_id = $1', [transferId])).rows.length > 0;
   }
 
-  async contextOf(transferId: string): Promise<RecipientContext | undefined> {
-    const r = await this.d.db.query<{ category: RecipientCategory; israel_connection: Uint8Array | null }>('select category, israel_connection from ops.transfer_recipient_context where transfer_id = $1', [transferId]);
+  async contextOf(transferId: string): Promise<(RecipientContext & Partial<WizardContext>) | undefined> {
+    const r = await this.d.db.query<{ category: RecipientCategory; israel_connection: Uint8Array | null; recipient_name: Uint8Array | null; qualification_basis: QualificationBasis | null; organization_id: string | null }>(
+      `select c.category, c.israel_connection, w.recipient_name, w.qualification_basis, w.organization_id
+         from ops.transfer_recipient_context c left join ops.transfer_send_wizard w on w.transfer_id = c.transfer_id where c.transfer_id = $1`,
+      [transferId],
+    );
     const row = r.rows[0];
     if (!row) return undefined;
-    return { category: row.category, ...(row.israel_connection ? { israelConnection: this.d.pii!.open(row.israel_connection, CONTEXT_COL) } : {}) };
+    return {
+      category: row.category,
+      ...(row.israel_connection ? { israelConnection: this.d.pii!.open(row.israel_connection, CONTEXT_COL) } : {}),
+      ...(row.recipient_name ? { recipientName: this.d.pii!.open(row.recipient_name, NAME_COL) } : {}),
+      ...(row.qualification_basis ? { qualificationBasis: row.qualification_basis } : {}),
+      ...(row.organization_id ? { organizationId: row.organization_id } : {}),
+    };
+  }
+
+  /** What the two tables hold for a transfer, as presence only (nothing is opened): the T-1105 row, whether it has the connection, and the wizard row. */
+  private async storedOf(transferId: string): Promise<{ context?: { hasConnection: boolean }; wizard: boolean }> {
+    const c = await this.d.db.query<{ has_connection: boolean }>('select israel_connection is not null as has_connection from ops.transfer_recipient_context where transfer_id = $1', [transferId]);
+    const w = await this.d.db.query('select 1 from ops.transfer_send_wizard where transfer_id = $1', [transferId]);
+    return { ...(c.rows[0] ? { context: { hasConnection: c.rows[0].has_connection } } : {}), wizard: w.rows.length > 0 };
+  }
+
+  /**
+   * Stores the wizard's three fields beside the transfer, as `storeContext` stores T-1105's: `on conflict do nothing`, so the FIRST row stands.
+   * The name is sealed under its column's name; nothing here logs it.
+   */
+  async storeWizard(transferId: string, w: WizardContext, now: Date): Promise<void> {
+    const sealed = this.d.pii!.seal(w.recipientName, NAME_COL);
+    await this.d.db.query('insert into ops.transfer_send_wizard (transfer_id, recipient_name, qualification_basis, organization_id, created_at) values ($1, $2, $3, $4, $5) on conflict (transfer_id) do nothing', [transferId, sealed, w.qualificationBasis, w.organizationId, now]);
   }
 
   /**
@@ -270,6 +353,7 @@ export class P2pSendService implements SendActivities {
       // Still `created`: the request that made it did not get past the store below. Nothing has moved, so this replay finishes that
       // step; a transfer past `created` takes no context from a replay, so a later request can neither add one nor change it.
       if (existing.state === 'created' && input.recipientContext) await this.storeContext(existing.id, input.recipientContext, now);
+      if (existing.state === 'created' && input.wizardContext) await this.storeWizard(existing.id, input.wizardContext, now);
       return existing; // a replay keeps the price it was created at
     }
     const conversion = await this.price(input, now);
@@ -280,6 +364,7 @@ export class P2pSendService implements SendActivities {
     // answers an error, and a retry under the key (above) stores it and goes on. A payment is never lost, never doubled and never
     // submitted without the context its sender gave. Two requests racing on one key store one row (`on conflict do nothing`).
     if (input.recipientContext) await this.storeContext(t.id, input.recipientContext, now);
+    if (input.wizardContext) await this.storeWizard(t.id, input.wizardContext, now);
     return t;
   }
 
@@ -432,17 +517,70 @@ function parse(fromPartyId: string, body: unknown): SendInput {
   return { fromPartyId, toPartyId: b.toPartyId, amount, ...(typeof b.note === 'string' && b.note ? { note: b.note } : {}) };
 }
 
-/** The `recipientContext` of a send body, or undefined when it carries none. Refusals name the field and never the text. */
-function parseContext(body: unknown): RecipientContext | undefined {
+/** What a send body's `recipientContext` carried, after validation; every field is present only when the sender gave it. */
+interface ParsedContext {
+  recipientName?: string;
+  category?: RecipientCategory;
+  israelConnection?: string;
+  qualificationBasis?: QualificationBasis;
+  organizationId?: string;
+}
+
+const refuse = (field: string, message: string): DomainError => new DomainError('VALIDATION_FAILED', message, { field });
+const missingField = (f: WizardField): DomainError => refuse(`recipientContext.${f}`, `${f} is required`);
+
+/**
+ * The `recipientContext` of a send body, or undefined when it carries none. Refusals name the field and never the text.
+ * Without `wizard` this is T-1105's rule: `category` and `israelConnection` only (the wizard's three keys are accepted and ignored, because a
+ * member's app may hold a stale capabilities answer). With `wizard` (T-1183) every field is read in the order WIZARD_ORDER and checked; a field
+ * missing is refused as `recipientContext.<field>` when `strict`, and left out (for the caller to merge with what is stored) when not.
+ */
+function parseContext(body: unknown, wizard?: { organizations: readonly SendWizardOrganization[]; strict: boolean }): ParsedContext | undefined {
   const raw = (body as { recipientContext?: unknown } | null)?.recipientContext;
-  if (raw === undefined || raw === null) return undefined;
-  const refuse = (field: string, message: string): DomainError => new DomainError('VALIDATION_FAILED', message, { field });
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw refuse('recipientContext', 'recipientContext must be an object with a category');
+  if (raw === undefined || raw === null) {
+    if (wizard?.strict) throw missingField('recipientName');
+    return undefined;
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw refuse('recipientContext', wizard ? 'recipientContext must be an object' : 'recipientContext must be an object with a category');
   const c = raw as Record<string, unknown>;
-  for (const k of Object.keys(c)) if (!CONTEXT_KEYS.has(k)) throw refuse('recipientContext.<unknown>', 'unknown field; send category and israelConnection');
-  if (typeof c['category'] !== 'string' || !(RECIPIENT_CATEGORIES as readonly string[]).includes(c['category'])) throw refuse('recipientContext.category', `category must be one of ${RECIPIENT_CATEGORIES.join(', ')}`);
-  const israelConnection = c['israelConnection'] === undefined ? null : freeText(c['israelConnection'], 'recipientContext.israelConnection', CONNECTION_MAX);
-  return { category: c['category'] as RecipientCategory, ...(israelConnection === null ? {} : { israelConnection }) };
+  const known = wizard ? WIZARD_KEYS : CONTEXT_KEYS;
+  for (const k of Object.keys(c)) if (!known.has(k) && !WIZARD_ONLY_KEYS.has(k)) throw refuse('recipientContext.<unknown>', wizard ? 'unknown field' : 'unknown field; send category and israelConnection');
+  const out: ParsedContext = {};
+  const strict = wizard?.strict === true;
+  for (const f of WIZARD_ORDER) {
+    if (!wizard && WIZARD_ONLY_KEYS.has(f)) continue;
+    const field = `recipientContext.${f}`;
+    const v = c[f];
+    switch (f) {
+      case 'recipientName': {
+        const name = freeText(v === undefined ? null : v, field, RECIPIENT_NAME_MAX);
+        if (name !== null) out.recipientName = name;
+        break;
+      }
+      case 'category':
+        if (v === undefined && wizard && !strict) break;
+        if (typeof v !== 'string' || !(RECIPIENT_CATEGORIES as readonly string[]).includes(v)) throw refuse(field, `category must be one of ${RECIPIENT_CATEGORIES.join(', ')}`);
+        out.category = v as RecipientCategory;
+        break;
+      case 'israelConnection': {
+        const t = freeText(v === undefined ? null : v, field, CONNECTION_MAX);
+        if (t !== null) out.israelConnection = t;
+        break;
+      }
+      case 'qualificationBasis':
+        if (v === undefined) break;
+        if (typeof v !== 'string' || !(QUALIFICATION_BASES as readonly string[]).includes(v)) throw refuse(field, `qualificationBasis must be one of ${QUALIFICATION_BASES.join(', ')}`);
+        out.qualificationBasis = v as QualificationBasis;
+        break;
+      case 'organizationId':
+        if (v === undefined) break;
+        if (typeof v !== 'string' || !wizard!.organizations.some((o) => o.id === v)) throw refuse(field, 'organizationId must be one of the listed organizations');
+        out.organizationId = v;
+        break;
+    }
+    if (strict && out[f] === undefined) throw missingField(f);
+  }
+  return out;
 }
 
 /** The markup kept by fee income: the gross at the rate applied, less what the recipient received. */
@@ -485,7 +623,7 @@ export interface TransferView {
   received?: ReturnType<typeof toWire>;
   rateVersion?: number;
   /** T-1105: what the sender said about the recipient. Only the send's own answer to its sender carries it. */
-  recipientContext?: RecipientContext;
+  recipientContext?: RecipientContext & Partial<WizardContext>;
 }
 
 function view(t: Transfer): TransferView {
