@@ -59,9 +59,10 @@ data "aws_iam_policy_document" "trust" {
 # Execution role only: the container itself has no AWS permissions (the task role is left unset). The role reads exactly the
 # secrets the task is given.
 resource "aws_iam_role" "execution" {
-  name               = "${var.name}-execution"
-  assume_role_policy = data.aws_iam_policy_document.trust.json
-  tags               = var.tags
+  name                 = "${var.name}-execution"
+  assume_role_policy   = data.aws_iam_policy_document.trust.json
+  permissions_boundary = var.permissions_boundary_arn
+  tags                 = var.tags
 }
 
 resource "aws_iam_role_policy_attachment" "execution" {
@@ -134,3 +135,13 @@ resource "aws_ecs_task_definition" "this" {
 }
 
 data "aws_region" "current" {}
+
+# T-0019: the boundary on each role this module creates, keyed by the role's resource name, so a root's tests can see
+# which roles carry one (a root cannot read a child module's resources). Kept next to the roles, in main.tf, because the
+# card's file list is main.tf and variables.tf; a new aws_iam_role here must be added to this map.
+output "iam_role_permissions_boundaries" {
+  description = "Resource name of each aws_iam_role this module creates -> its permissions boundary ARN (null when none)."
+  value = {
+    execution = aws_iam_role.execution.permissions_boundary
+  }
+}

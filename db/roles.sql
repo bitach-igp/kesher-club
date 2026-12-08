@@ -27,6 +27,8 @@ revoke all on schema public from public;
 -- club_migrator owns what it creates; objects it creates default to no grants for anyone else.
 alter role club_migrator set search_path = public;
 alter default privileges for role club_migrator revoke all on tables from public;
+-- Functions too (T-1205): PostgreSQL gives PUBLIC EXECUTE on every new function; each migration grants EXECUTE where needed.
+alter default privileges for role club_migrator revoke execute on functions from public;
 
 -- Statement budget for the service roles (fail secure: a runaway query is cut, not queued).
 alter role club_app set statement_timeout = '5s';

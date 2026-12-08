@@ -32,9 +32,10 @@ data "aws_iam_policy_document" "ecs_tasks_trust" {
 }
 
 resource "aws_iam_role" "execution" {
-  name               = "${var.name}-execution"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
-  tags               = var.tags
+  name                 = "${var.name}-execution"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_trust.json
+  permissions_boundary = var.permissions_boundary_arn
+  tags                 = var.tags
 }
 
 resource "aws_iam_role_policy_attachment" "execution_managed" {
@@ -66,9 +67,10 @@ resource "aws_iam_role_policy" "execution" {
 }
 
 resource "aws_iam_role" "task" {
-  name               = "${var.name}-task"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
-  tags               = var.tags
+  name                 = "${var.name}-task"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_trust.json
+  permissions_boundary = var.permissions_boundary_arn
+  tags                 = var.tags
 }
 
 resource "aws_iam_role_policy" "task" {
@@ -281,5 +283,16 @@ resource "aws_appautoscaling_policy" "cpu" {
     predefined_metric_specification {
       predefined_metric_type = "ECSServiceAverageCPUUtilization"
     }
+  }
+}
+
+# T-0019: the boundary on each role this module creates, keyed by the role's resource name, so a root's tests can see
+# which roles carry one (a root cannot read a child module's resources). Kept next to the roles, in main.tf, because the
+# card's file list is main.tf and variables.tf; a new aws_iam_role here must be added to this map.
+output "iam_role_permissions_boundaries" {
+  description = "Resource name of each aws_iam_role this module creates -> its permissions boundary ARN (null when none)."
+  value = {
+    execution = aws_iam_role.execution.permissions_boundary
+    task      = aws_iam_role.task.permissions_boundary
   }
 }
