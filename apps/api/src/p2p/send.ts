@@ -202,7 +202,28 @@ export class P2pSendService implements SendActivities {
     // The one case no retry can fix: a stored T-1105 row without the Israel connection (insert-only, first-wins) can never hold all five, so
     // the same key can never finish. 409 (not 422) so the app starts a new send under a new key instead of looping back to step 3 (T-1186).
     const stored = existing && existing.state === 'created' && wizardOn ? await this.storedOf(existing.id) : undefined;
-    if (stored?.context && !stored.context.hasConnection) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This send cannot be completed under this Idempotency-Key; start a new send');
+    if (existing && stored?.context && !stored.context.hasConnection) {
+      // T-1283: end the key BEFORE telling the app to start a new one. A wizard-off request on this key may still be in flight (or come later)
+      // and would settle it, so the sender would pay twice. `created -> failed` is applied under the transfer's row lock; nothing is held
+      // before submit, so there is nothing to release. If the lock finds the transfer already past `created` the state machine refuses: then
+      // no reason is minted and the key is answered as any replay of a transfer past `created`.
+      try {
+        // The guard runs under the row lock: `existing` was read without one, and the state machine alone would also fail a submitted,
+        // held or pending transfer that another request has moved since.
+        await this.d.transfers.apply(existing.id, 'fail', now, {
+          failureCode: 'RESTART_REQUIRED',
+          reason: 'cannot be completed under this key',
+          guard: async (_tx, cur) => {
+            if (cur.state !== 'created') throw new DomainError('IDEMPOTENCY_CONFLICT', 'The transfer is no longer created');
+          },
+        });
+      } catch (e) {
+        if (!(e instanceof DomainError && e.code === 'IDEMPOTENCY_CONFLICT')) throw e;
+        const run = await runSend(this, parsedBody, key, now);
+        return this.withContext(view(run.transfer), run.transfer, fromPartyId);
+      }
+      throw new DomainError('IDEMPOTENCY_CONFLICT', 'This send cannot be completed under this Idempotency-Key; start a new send', { reason: 'start_new_send' });
+    }
     const reads = contextOn && stillCreated;
     const parsed = reads ? parseContext(body, wizardOn ? { organizations: this.d.wizardOrganizations ?? [], strict: !existing } : undefined) : undefined;
     if (stored && wizardOn) {
@@ -622,6 +643,8 @@ export interface TransferView {
   /** The recipient's leg when the send converted (REQ-PAY-006). */
   received?: ReturnType<typeof toWire>;
   rateVersion?: number;
+  /** T-1283: why a failed send failed; present only with state `failed`. */
+  failureCode?: string;
   /** T-1105: what the sender said about the recipient. Only the send's own answer to its sender carries it. */
   recipientContext?: RecipientContext & Partial<WizardContext>;
 }
@@ -633,5 +656,6 @@ function view(t: Transfer): TransferView {
     amount: toWire(t.amount),
     ...(t.state === 'pending_hold' && t.holdReleasesAt ? { holdReleasesAt: t.holdReleasesAt } : {}),
     ...(t.conversion ? { received: toWire(t.conversion.received), rateVersion: t.conversion.rateVersion } : {}),
+    ...(t.state === 'failed' && t.failureCode ? { failureCode: t.failureCode } : {}),
   };
 }

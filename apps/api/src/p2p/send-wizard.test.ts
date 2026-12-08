@@ -315,12 +315,14 @@ describe('replay (REQ-PAY-005)', () => {
     const key = await leftCreated({ category: 'rabbi' });
     const before = await available(a.partyId);
     const body = { toPartyId: b.partyId, amount: ils('2500') };
-    for (const ctx of [undefined, five()]) {
-      const r = await send(a, { ...body, ...(ctx ? { recipientContext: ctx } : {}) }, key);
-      expect(r).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT' } });
-      expect(JSON.stringify(r.body)).not.toContain('Cohen');
-    }
-    expect(await stateOf(key)).toBe('created');
+    // The first answer closes the key (created -> failed); the carrying-all-five retry then finds a failed transfer and is answered as made.
+    const r = await send(a, body, key);
+    expect(r).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } });
+    const again = await send(a, { ...body, recipientContext: five() }, key);
+    expect(again.body).toMatchObject({ state: 'failed' });
+    expect(again.body).not.toHaveProperty('reason');
+    expect(JSON.stringify([r.body, again.body])).not.toContain('Cohen');
+    expect(await stateOf(key)).toBe('failed');
     expect((await wizardRows(key)).rows).toHaveLength(0);
     expect(await journalsOf(key)).toBe(0);
     expect(await available(a.partyId)).toBe(before);
@@ -328,8 +330,87 @@ describe('replay (REQ-PAY-005)', () => {
     const ok = await send(a, { ...body, recipientContext: five() }, fresh2);
     expect(ok).toMatchObject({ status: 201, body: { state: 'settled' } });
     expect(await available(a.partyId)).toBe(before - 2_500n);
-    expect(await stateOf(key)).toBe('created');
+    expect(await stateOf(key)).toBe('failed');
   });
+
+  it('T-1283: after start_new_send the key is failed with no hold or journal; a later wizard-off request on it moves no money', async () => {
+    const key = await leftCreated({ category: 'rabbi' });
+    const before = await available(a.partyId);
+    const body = { toPartyId: b.partyId, amount: ils('2500') };
+    expect((await send(a, body, key)).body).toMatchObject({ reason: 'start_new_send' });
+    expect(await stateOf(key)).toBe('failed');
+    expect(await journalsOf(key)).toBe(0);
+    wizardFlag = false;
+    try {
+      const r = await send(a, { ...body, recipientContext: { category: 'rabbi', israelConnection: 'x' } }, key);
+      expect(r.body).not.toMatchObject({ state: 'settled' });
+    } finally {
+      wizardFlag = true;
+    }
+    expect(await stateOf(key)).toBe('failed');
+    expect(await journalsOf(key)).toBe(0);
+    expect(await available(a.partyId)).toBe(before);
+    expect(await count(`select count(*)::int as n from ops.transfer where idempotency_key = $1`, [key])).toBe(1);
+  });
+
+  it('T-1283: interleaving: the in-flight wizard-off request R1 cannot submit once the wizard-on retry has failed the key', async () => {
+    const key = await leftCreated({ category: 'rabbi' });
+    const before = await available(a.partyId);
+    const t = (await app.services.transfers.byKey(key))!;
+    expect((await send(a, { toPartyId: b.partyId, amount: ils('2500') }, key)).body).toMatchObject({ reason: 'start_new_send' });
+    await expect(app.services.p2p.submit(t, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await stateOf(key)).toBe('failed');
+    expect(await journalsOf(key)).toBe(0);
+    expect(await available(a.partyId)).toBe(before);
+  });
+
+  it('T-1283: a key already past created is replayed as made by a wizard-on retry, never start_new_send', async () => {
+    const key = fresh();
+    const body = { toPartyId: b.partyId, amount: ils('2500'), recipientContext: five() };
+    expect((await send(a, body, key)).body).toMatchObject({ state: 'settled' });
+    const r = await send(a, { toPartyId: b.partyId, amount: ils('2500') }, key);
+    expect(r.status).toBe(201);
+    expect(r.body).not.toHaveProperty('reason');
+    expect(r.body).toMatchObject({ state: 'settled' });
+  });
+
+  it('T-1283: only that 409 carries a reason; a key naming another operation answers 409 without one', async () => {
+    const key = await leftCreated({ category: 'rabbi' });
+    const other = await send(b, { toPartyId: a.partyId, amount: ils('2500') }, key);
+    expect(other.status).toBe(409);
+    expect(other.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(other.body).not.toHaveProperty('reason');
+  });
+
+  // T-1283: R1 moves the transfer past `created` after R2 read it and before R2 takes the row lock; R2's fail must be refused under the lock.
+  for (const stage of ['submitted', 'pending_hold', 'submitted with its settle journal posted'] as const) {
+    it(`T-1283: R1 already at ${stage} when the wizard-on retry takes the lock: replayed as made, never failed, no reason`, async () => {
+      const key = await leftCreated({ category: 'rabbi' });
+      const t = (await app.services.transfers.byKey(key))!;
+      const real = app.services.transfers.apply.bind(app.services.transfers);
+      const spy = vi.spyOn(app.services.transfers, 'apply').mockImplementationOnce(async (id, event, at, extra) => {
+        await real(id, 'submit', at);
+        if (stage === 'pending_hold') await real(id, 'hold', at, { holdReleasesAt: new Date(at.getTime() + 7_200_000) });
+        if (stage.startsWith('submitted with')) await app.services.p2p.post((await app.services.transfers.get(id))!, key, at);
+        return real(id, event, at, extra);
+      });
+      let r: Awaited<ReturnType<typeof send>>;
+      try {
+        r = await send(a, { toPartyId: b.partyId, amount: ils('2500') }, key);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(r.body).not.toHaveProperty('reason');
+      const state = await stateOf(key);
+      expect(state).not.toBe('failed');
+      expect((r.body as { state?: string }).state).not.toBe('failed');
+      const journals = await journalsOf(key);
+      if (stage === 'submitted with its settle journal posted') expect(journals).toBe(1);
+      if (state === 'settled') expect(journals).toBe(1);
+      if (state === 'pending_hold') expect(journals).toBe(0);
+      void t;
+    });
+  }
 
   it('the worker sweep never picks up a created transfer (stale reads submitted and pending only)', async () => {
     const key = await leftCreated({ category: 'rabbi', israelConnection: 'x' });

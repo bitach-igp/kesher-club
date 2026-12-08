@@ -12,11 +12,13 @@ import { money } from '@zuz/domain';
 import type { Account, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
-import { available, buildQr, convertedTo, createPayModel, CONTEXT_CATEGORIES, createWhoHandoff, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, whoStepsOf, WHO_NAME_MAX, WHO_STEPS, type PayDeps } from './pay.model.ts';
+import { available, buildQr, convertedTo, createPayModel, CONTEXT_CATEGORIES, createWhoHandoff, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, whoStepsOf, QUALIFICATION_BASES, WHO_NAME_MAX, WHO_STEPS, type PayDeps } from './pay.model.ts';
 
 const ME = '11111111-1111-7111-8111-111111111111';
 const BOB = '22222222-2222-7222-8222-222222222222';
 const CAL = '33333333-3333-7333-8333-333333333333';
+const ORG_A = '44444444-4444-7444-8444-444444444444';
+const ORG_B = '55555555-5555-7555-8555-555555555555';
 const NOW = new Date('2026-11-10T09:00:00Z');
 const problem = (code: string, status: number, extra: Record<string, unknown> = {}) => Object.assign(new Error(code), { code, status, ...extra });
 const ils = (minor: string) => ({ minor, currency: 'ILS' as const });
@@ -33,8 +35,15 @@ function fakePay(
     /** What the recipient receives: the preview answers it, and a send carries it. */
     received?: MoneyWire;
     previewFails?: unknown;
+    /** T-1186: what GET /p2p/organizations answers (default: one), or the failure it throws. */
+    orgs?: readonly { id: string; name: string }[];
+    orgsFail?: unknown;
+    /** T-1283: answer a failed transfer (a 201 with state failed), with this failure code. */
+    failed?: { failureCode?: string };
   } = {},
 ) {
+  const orgCalls: number[] = [];
+  let orgsFail = opts.orgsFail;
   const previews: { toPartyId: string; amount: MoneyWire }[] = [];
   const sends: { key: string; toPartyId: string; amount: string; note?: string }[] = [];
   const cancels: string[] = [];
@@ -50,6 +59,11 @@ function fakePay(
     { phone: '+972500000003', partyId: CAL, canReceive: false },
   ];
   const api: PayApi = {
+    async organizations() {
+      orgCalls.push(1);
+      if (orgsFail) throw orgsFail;
+      return { items: opts.orgs ?? [{ id: ORG_A, name: 'Org A' }] };
+    },
     async resolveRecipient(input) {
       lookups.push(input);
       const hit = directory.find((d) => ('phone' in input ? d.phone === input.phone : d.partyId === input.memberId));
@@ -73,8 +87,9 @@ function fakePay(
       sends.push({ key, toPartyId: input.toPartyId, amount: input.amount.minor, ...(input.note ? { note: input.note } : {}) });
       const t: Transfer = {
         id: `t-${sends.length}`,
-        state: opts.hold ? 'pending_hold' : 'settled',
+        state: opts.failed ? 'failed' : opts.hold ? 'pending_hold' : 'settled',
         amount: input.amount,
+        ...(opts.failed?.failureCode ? { failureCode: opts.failed.failureCode } : {}),
         ...(opts.hold ? { holdReleasesAt: new Date(NOW.getTime() + 2 * 3_600_000).toISOString() } : {}),
         ...(opts.received ? { received: opts.received, rateVersion: 1 } : {}),
       };
@@ -117,7 +132,7 @@ function fakePay(
       return r;
     },
   };
-  return { api, sends, previews, cancels, created, paid, declined, requests, lookups, setFail: (f: typeof fail) => void (fail = f) };
+  return { api, sends, previews, cancels, created, paid, declined, requests, lookups, orgCalls, setOrgsFail: (e: unknown) => void (orgsFail = e), setFail: (f: typeof fail) => void (fail = f) };
 }
 
 function model(api: PayApi, over: Partial<PayDeps> = {}, initial: Parameters<typeof createPayModel>[1] = {}) {
@@ -743,6 +758,14 @@ describe('send wizard, who the money is for (T-1185)', () => {
     return { ...f, sent, handoff, ...model(f.api, { capabilities, whoHandoff: handoff }, initial) };
   }
 
+  /** Answers the two steps T-1186 added, once the organizations are loaded. */
+  const basisAndOrg = async (x: { m: ReturnType<typeof model>['m'] }) => {
+    await x.m.loadContext();
+    await x.m.loadOrganizations();
+    x.m.setQualificationBasis('volunteering');
+    x.m.setOrganization(ORG_A);
+  };
+
   it('goes recipient, who, amount, confirm with both flags on', async () => {
     const x = flow(both);
     await x.m.goAmount();
@@ -750,6 +773,7 @@ describe('send wizard, who the money is for (T-1185)', () => {
     x.m.setWhoName('Avi Cohen');
     x.m.setContextCategory('yeshiva_student');
     x.m.setContextConnection('Studying in Jerusalem');
+    await basisAndOrg(x);
     x.m.goWhoNext();
     expect(x.router.current()).toBe(today);
   });
@@ -778,6 +802,14 @@ describe('send wizard, who the money is for (T-1185)', () => {
       await x.m.send();
       expect(x.sent[0]).not.toHaveProperty('recipientContext');
       expect(x.sent[0]).not.toHaveProperty('recipientName');
+      // T-1186 pin: the body is exactly today's, the organizations are never asked for and the step has no state.
+      expect(x.sent[0]).toEqual({ toPartyId: BOB, amount: { minor: '5000', currency: 'ILS' } });
+      expect(x.orgCalls).toHaveLength(0);
+      await x.m.loadOrganizations();
+      expect(x.orgCalls).toHaveLength(0);
+      expect(x.m.store.get().who).toMatchObject({ organizations: { status: 'idle', items: [] } });
+      expect(x.m.store.get().who.basis).toBeUndefined();
+      expect(x.m.store.get().who.organizationId).toBeUndefined();
     }
   });
 
@@ -790,24 +822,26 @@ describe('send wizard, who the money is for (T-1185)', () => {
     }
   });
 
-  it('exposes three ordered steps, each valid on its own, and Next waits for all three', async () => {
-    expect(WHO_STEPS).toEqual(['name', 'category', 'connection']);
+  it('exposes five ordered steps, each valid on its own, and Next waits for all five', async () => {
+    expect(WHO_STEPS).toEqual(['name', 'category', 'connection', 'basis', 'organization']);
     const x = flow(both);
     await x.m.goAmount();
     const valid = () => whoStepsOf(x.m.store.get()).map((s) => s.valid);
     expect(whoStepsOf(x.m.store.get()).map((s) => s.id)).toEqual([...WHO_STEPS]);
-    expect(valid()).toEqual([false, false, false]);
+    expect(valid()).toEqual([false, false, false, false, false]);
     x.m.setWhoName('   ');
-    expect(valid()).toEqual([false, false, false]);
+    expect(valid()).toEqual([false, false, false, false, false]);
     x.m.goWhoNext();
     expect(x.router.current()).toBe(whoRoute);
     x.m.setWhoName('Avi');
     x.m.setContextConnection('IDF soldier');
-    expect(valid()).toEqual([true, false, true]);
+    expect(valid()).toEqual([true, false, true, false, false]);
     x.m.goWhoNext();
     expect(x.router.current()).toBe(whoRoute);
     x.m.setContextCategory('camper');
-    expect(valid()).toEqual([true, true, true]);
+    expect(valid()).toEqual([true, true, true, false, false]);
+    await basisAndOrg(x);
+    expect(valid()).toEqual([true, true, true, true, true]);
     x.m.goWhoNext();
     expect(x.router.current()).toBe(today);
   });
@@ -833,13 +867,14 @@ describe('send wizard, who the money is for (T-1185)', () => {
       x.m.setWhoName('Avi');
       x.m.setContextCategory(c);
       x.m.setContextConnection('Studying in Jerusalem');
+      await basisAndOrg(x);
       x.m.goWhoNext();
       const sheet = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
       await sheet.m.load();
       await sheet.m.loadContext();
       expect(sheet.m.store.get().who.collected).toBe(true);
       await sheet.m.send();
-      expect(sheet.sent[0]!.recipientContext).toEqual({ category: c, israelConnection: 'Studying in Jerusalem' });
+      expect(sheet.sent[0]!.recipientContext).toEqual({ recipientName: 'Avi', category: c, israelConnection: 'Studying in Jerusalem', qualificationBasis: 'volunteering', organizationId: ORG_A });
     }
   });
 
@@ -861,12 +896,14 @@ describe('send wizard, who the money is for (T-1185)', () => {
     a.m.setWhoName('Avi');
     a.m.setContextCategory('seminary_student');
     a.m.setContextConnection('Seminary year');
+    await basisAndOrg(a);
     a.m.goWhoNext();
     // The who screen again, from the URL: a new model over the same handoff.
     const back = flow(both, handoff);
     await back.m.loadContext();
     expect(back.m.store.get().who).toMatchObject({ name: 'Avi', collected: true });
     expect(back.m.store.get().context).toMatchObject({ category: 'seminary_student', israelConnection: 'Seminary year' });
+    expect(back.m.store.get().who).toMatchObject({ basis: 'volunteering', organizationId: ORG_A });
     // Another recipient starts clean.
     const other = flow(both, handoff, { recipient: CAL });
     await other.m.loadContext();
@@ -901,6 +938,7 @@ describe('send wizard, who the money is for (T-1185)', () => {
       a.m.setWhoName('Avi');
       a.m.setContextCategory('camper');
       a.m.setContextConnection('Camp');
+      await basisAndOrg(a);
       a.m.goWhoNext();
       const x = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
       x.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field } }));
@@ -908,9 +946,15 @@ describe('send wizard, who the money is for (T-1185)', () => {
       await x.m.loadContext();
       await x.m.send();
       expect(x.m.store.get()).toMatchObject({ busy: false, result: undefined, error: { key: 'pay.who.refused' }, confirmKey: 'key-1' });
+      // T-1186: the step the API named is marked, survives the trip back, and the typed values are kept.
+      const step = { 'recipientContext.recipientName': 'name', 'recipientContext.qualificationBasis': 'basis', 'recipientContext.organizationId': 'organization' }[field];
+      expect(x.m.store.get().who.problem).toBe(step);
       expect(x.m.store.get().context.problem).toBeUndefined();
       x.m.backToWho();
       expect(x.router.current()).toBe('/pay/who?to=' + BOB + '&amount=50&currency=ILS');
+      const again = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+      await again.m.loadContext();
+      expect(again.m.store.get().who).toMatchObject({ name: 'Avi', basis: 'volunteering', organizationId: ORG_A, problem: step });
       x.setFail(() => undefined);
       await x.m.send();
       expect(x.sent).toHaveLength(2); // the refused attempt and the retry
@@ -949,5 +993,287 @@ describe('send wizard, who the money is for (T-1185)', () => {
     expect(src).toContain('profile.category.${c}');
     for (const c of CONTEXT_CATEGORIES) expect(src).not.toContain(`'${c}'`);
     expect(src).not.toMatch(/console\./);
+  });
+});
+
+// T-1186 (TST-PAY-010, client half): steps 4 and 5 of the send wizard, the qualification basis and the organization, then the
+// ordinary amount and confirm. The whole context rides on the one POST /transfers under the confirm sheet's one Idempotency-Key.
+describe('send wizard, the basis and the organization (T-1186)', () => {
+  const both = async () => ({ features: { 'phase1.sendWizard': true, 'phase1.recipientContext': true } });
+  function flow(over: Parameters<typeof fakePay>[0] = {}, handoff = createWhoHandoff(), initial: Parameters<typeof createPayModel>[1] = { recipient: BOB }) {
+    const f = fakePay(over);
+    const sent: { input: Parameters<PayApi['send']>[0]; key: string }[] = [];
+    const inner = f.api.send;
+    f.api.send = async (input, key) => (sent.push({ input, key }), inner(input, key));
+    return { ...f, sent, handoff, ...model(f.api, { capabilities: both, whoHandoff: handoff }, initial) };
+  }
+  type X = ReturnType<typeof flow>;
+  const answer = async (x: X) => {
+    await x.m.loadContext();
+    await x.m.loadOrganizations();
+    x.m.setWhoName('  Avi Cohen  ');
+    x.m.setContextCategory('camper');
+    x.m.setContextConnection('  Camp in the north  ');
+    x.m.setQualificationBasis('youth_program_or_camp');
+    if (x.m.store.get().who.organizationId === undefined) x.m.setOrganization(ORG_A);
+  };
+  /** The confirm sheet after the who screen: a new model over the same handoff. */
+  async function sheet(x: X, over: Parameters<typeof fakePay>[0] = {}) {
+    x.m.goWhoNext();
+    const s = flow(over, x.handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+    await s.m.load();
+    await s.m.loadContext();
+    return s;
+  }
+
+  it('offers the closed basis list, in order', () => {
+    expect(QUALIFICATION_BASES).toEqual(['military_service', 'yeshiva_or_seminary_study', 'university_study', 'religious_service', 'youth_program_or_camp', 'volunteering', 'other']);
+    for (const locale of ['en', 'he'] as const) for (const b of QUALIFICATION_BASES) expect(COPY[locale][`pay.basis.${b}` as keyof (typeof COPY)['en']], `${locale} ${b}`).toBeTruthy();
+  });
+
+  it('says in plain words that the basis is the sender\'s statement and not a verified fact, in both languages', () => {
+    expect(COPY.en['pay.basis.statement']).toMatch(/your own statement/i);
+    expect(COPY.en['pay.basis.statement']).toMatch(/not (a )?verified|have not (checked|verified)/i);
+    expect(COPY.he['pay.basis.statement']).toMatch(/[֐-׿]/);
+  });
+
+  it('loads the organizations only while the wizard is on, shows the name, and preselects the only one', async () => {
+    const x = flow();
+    await x.m.loadContext();
+    expect(x.m.store.get().who.organizations.status).toBe('idle');
+    await x.m.loadOrganizations();
+    expect(x.orgCalls).toHaveLength(1);
+    expect(x.m.store.get().who).toMatchObject({ organizationId: ORG_A, organizations: { status: 'ready', items: [{ id: ORG_A, name: 'Org A' }] } });
+  });
+
+  it('with two or more organizations nothing is preselected and the choice is the sender\'s; a choice outside the list is ignored', async () => {
+    const x = flow({ orgs: [{ id: ORG_A, name: 'Org A' }, { id: ORG_B, name: 'Org B' }] });
+    await x.m.loadContext();
+    await x.m.loadOrganizations();
+    expect(x.m.store.get().who.organizationId).toBeUndefined();
+    expect(whoStepsOf(x.m.store.get()).find((s) => s.id === 'organization')!.valid).toBe(false);
+    x.m.setOrganization(CAL);
+    expect(x.m.store.get().who.organizationId).toBeUndefined();
+    x.m.setOrganization(ORG_B);
+    expect(x.m.store.get().who.organizationId).toBe(ORG_B);
+    expect(whoStepsOf(x.m.store.get()).find((s) => s.id === 'organization')!.valid).toBe(true);
+  });
+
+  it('an empty list is a visible state with a way to try again, and Next stays closed', async () => {
+    const x = flow({ orgs: [] });
+    await answer(x);
+    expect(x.m.store.get().who.organizations).toEqual({ status: 'ready', items: [] });
+    x.m.goWhoNext();
+    expect(x.router.current()).toBe('/pay');
+    expect(x.m.store.get().who.collected).toBe(false);
+  });
+
+  it('a failed load (FEATURE_OFF or the network) is visible, makes no loop of its own, and Retry recovers', async () => {
+    for (const err of [problem('FEATURE_OFF', 404), new TypeError('offline')]) {
+      const x = flow({ orgsFail: err });
+      await x.m.loadContext();
+      await x.m.loadOrganizations();
+      expect(x.m.store.get().who.organizations).toEqual({ status: 'failed', items: [] });
+      expect(x.orgCalls).toHaveLength(1);
+      await Promise.resolve();
+      expect(x.orgCalls).toHaveLength(1);
+      x.setOrgsFail(undefined);
+      await x.m.loadOrganizations();
+      expect(x.m.store.get().who).toMatchObject({ organizationId: ORG_A, organizations: { status: 'ready' } });
+    }
+  });
+
+  it('a kept organization that is no longer listed is dropped and the sheet asks again', async () => {
+    const handoff = createWhoHandoff();
+    const a = flow({}, handoff);
+    await answer(a);
+    a.m.goWhoNext();
+    const b = flow({ orgs: [{ id: ORG_B, name: 'Org B' }, { id: CAL, name: 'Org C' }] }, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+    await b.m.loadContext();
+    expect(b.m.store.get().who).toMatchObject({ organizationId: ORG_A, collected: true });
+    await b.m.loadOrganizations();
+    expect(b.m.store.get().who).toMatchObject({ organizationId: undefined, collected: false });
+  });
+
+  it('the whole context rides on the one send, under the sheet\'s one key; a double tap and a step-up retry are one transfer', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    let stepUps = 1;
+    s.setFail(() => (stepUps-- > 0 ? problem('STEP_UP_REQUIRED', 401) : undefined));
+    await s.m.send();
+    expect(s.m.store.get().needsStepUp).toBe(true);
+    await s.m.send();
+    expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-1']);
+    expect(s.sent[0]!.input.recipientContext).toEqual({ recipientName: 'Avi Cohen', category: 'camper', israelConnection: 'Camp in the north', qualificationBasis: 'youth_program_or_camp', organizationId: ORG_A });
+    expect(s.sends).toHaveLength(1);
+    expect(s.m.store.get().result?.state).toBe('settled');
+  });
+
+  it('a wizard send reaches the sheet only through the steps: with any step missing nothing is sent and the way back is offered', async () => {
+    const x = flow({}, createWhoHandoff(), { recipient: BOB, amountText: '50', currency: 'ILS' });
+    await x.m.load();
+    await x.m.loadContext();
+    await x.m.send();
+    expect(x.sent).toHaveLength(0);
+    expect(x.m.store.get().error).toEqual({ key: 'pay.who.refused' });
+  });
+
+  it('a 422 naming a field returns the sender to that step, the typed values kept, and no text is echoed', async () => {
+    const fields = { 'recipientContext.recipientName': 'name', 'recipientContext.category': 'category', 'recipientContext.israelConnection': 'connection', 'recipientContext.qualificationBasis': 'basis', 'recipientContext.organizationId': 'organization' } as const;
+    for (const [field, step] of Object.entries(fields)) {
+      const a = flow();
+      await answer(a);
+      const s = await sheet(a);
+      s.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field, detail: 'Avi Cohen Camp in the north' } }));
+      await s.m.send();
+      expect(s.m.store.get().who.problem).toBe(step);
+      expect(JSON.stringify(s.m.store.get().error)).not.toMatch(/Avi|Camp/);
+      const back = flow({}, a.handoff);
+      await back.m.loadContext();
+      await back.m.loadOrganizations();
+      expect(back.m.store.get().who).toMatchObject({ name: '  Avi Cohen  ', basis: 'youth_program_or_camp', organizationId: ORG_A, problem: step, collected: true });
+      // Editing the named step clears the mark.
+      if (step === 'basis') back.m.setQualificationBasis('other');
+      if (step === 'organization') back.m.setOrganization(ORG_A);
+      if (step === 'name') back.m.setWhoName('Avi');
+      if (step === 'category') back.m.setContextCategory('rabbi');
+      if (step === 'connection') back.m.setContextConnection('x');
+      expect(back.m.store.get().who.problem).toBeUndefined();
+    }
+  });
+
+  it('a 409 IDEMPOTENCY_CONFLICT is today\'s message: the key is kept, the next tap reuses it, and no second key is ever minted', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    let conflicts = 2;
+    s.setFail(() => (conflicts-- > 0 ? problem('IDEMPOTENCY_CONFLICT', 409) : undefined));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ busy: false, confirmKey: 'key-1', error: { key: 'pay.inbox.gone' }, result: undefined });
+    expect(s.m.store.get().notice).toBeUndefined();
+    expect(s.router.current()).toBe('/pay');
+    await s.m.send();
+    expect(s.m.store.get().confirmKey).toBe('key-1');
+    await s.m.send();
+    expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-1', 'key-1']);
+    expect(s.sends).toHaveLength(1);
+  });
+
+  it('T-1283: a 409 with reason start_new_send drops the key, shows pay.send.restart, and the next tap mints one new key with the answers kept', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    let conflicts = 1;
+    s.setFail(() => (conflicts-- > 0 ? problem('IDEMPOTENCY_CONFLICT', 409, { problem: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } }) : undefined));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ busy: false, confirmKey: undefined, error: { key: 'pay.send.restart' }, result: undefined });
+    expect(s.m.store.get().notice).toBeUndefined();
+    expect(JSON.stringify(s.m.store.get().error)).not.toMatch(/nothing/i);
+    expect(s.m.store.get().who).toMatchObject({ name: '  Avi Cohen  ', basis: 'youth_program_or_camp', organizationId: ORG_A, collected: true });
+    await s.m.send();
+    expect(s.m.store.get().confirmKey).toBeUndefined();
+    expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-2']);
+    expect(s.sends).toHaveLength(1);
+  });
+
+  it('T-1283: the reason is read from the top level too, and any other reason keeps the key', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'something_else' }));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ confirmKey: 'key-1', error: { key: 'pay.inbox.gone' } });
+    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ confirmKey: undefined, error: { key: 'pay.send.restart' } });
+  });
+
+  it('T-1283: a 201 with state failed is never "sent": RESTART_REQUIRED shows pay.send.restart, any other failure pay.send.failed, the key is dropped and the answers kept', async () => {
+    for (const [failureCode, key] of [['RESTART_REQUIRED', 'pay.send.restart'], [undefined, 'pay.send.failed']] as const) {
+      const a = flow();
+      await answer(a);
+      const s = await sheet(a, { failed: { ...(failureCode ? { failureCode } : {}) } });
+      const real = s.m;
+      await real.send();
+      expect(real.store.get()).toMatchObject({ busy: false, confirmKey: undefined, result: undefined, error: { key } });
+      expect(real.store.get().notice).toBeUndefined();
+      expect(real.store.get().who).toMatchObject({ name: '  Avi Cohen  ', collected: true });
+    }
+  });
+
+  it('pay.send.restart is mirrored in English and Hebrew and never claims nothing was sent', () => {
+    for (const locale of ['en', 'he'] as const) {
+      const v = COPY[locale]['pay.send.restart'];
+      expect(v.length).toBeGreaterThan(10);
+      expect(v).not.toMatch(/nothing was sent|לא נשלח דבר/i);
+    }
+  });
+
+  it('two concurrent send() calls are one API call under one key', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    await Promise.all([s.m.send(), s.m.send()]);
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0]!.key).toBe('key-1');
+    expect(s.sends).toHaveLength(1);
+  });
+
+  it('a failed or empty organizations list on the sheet blocks the send, even with a kept organization; Retry unblocks it', async () => {
+    for (const fail of [true, false]) {
+      const a = flow();
+      await answer(a);
+      const s = await sheet(a, fail ? { orgsFail: new TypeError('offline') } : { orgs: [] });
+      await s.m.loadOrganizations();
+      expect(s.m.store.get().who.organizationId).toBe(fail ? ORG_A : undefined);
+      await s.m.send();
+      expect(s.sent).toHaveLength(0);
+      expect(s.m.store.get().result).toBeUndefined();
+    }
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a, { orgsFail: new TypeError('offline') });
+    await s.m.loadOrganizations();
+    await s.m.send();
+    expect(s.sent).toHaveLength(0);
+    s.setOrgsFail(undefined);
+    await s.m.loadOrganizations();
+    await s.m.send();
+    expect(s.sent).toHaveLength(1);
+  });
+
+  it('with the wizard off a 409 is today\'s message and keeps its key', async () => {
+    const f = fakePay();
+    f.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409));
+    const { m } = model(f.api, { capabilities: async () => ({ features: { 'phase1.sendWizard': false, 'phase1.recipientContext': true } }), whoHandoff: createWhoHandoff() }, { recipient: BOB, amountText: '50', currency: 'ILS' });
+    await m.load();
+    await m.loadContext();
+    await m.send();
+    expect(m.store.get()).toMatchObject({ error: { key: 'pay.inbox.gone' }, confirmKey: 'key-1' });
+  });
+
+  it('keeps out the words counsel has not answered: no donation, tax or receipt, no vendor or brand, in English and Hebrew', () => {
+    const he = /(^|[^֐-׿])(מס|קבלה|קבלות|תרומה|תרומות)([^֐-׿]|$)/;
+    for (const locale of ['en', 'he'] as const) {
+      const keys = Object.keys(COPY[locale]).filter((k) => /^pay\.(basis|org)\./.test(k) || false);
+      expect(keys.length).toBeGreaterThanOrEqual(12);
+      for (const k of keys) {
+        const v = COPY[locale][k as keyof (typeof COPY)['en']];
+        expect(v, k).not.toMatch(/donat|\btax|receipt|zuz|crowded|stripe|nefesh|jnf|idf/i);
+        expect(v, k).not.toMatch(he);
+      }
+    }
+  });
+
+  it('every pay.basis.* and pay.org.* string exists in both languages with the same placeholders', () => {
+    const pick = (l: 'en' | 'he') => Object.keys(COPY[l]).filter((k) => /^pay\.(basis|org)\./.test(k)).sort();
+    expect(pick('he')).toEqual(pick('en'));
+    for (const k of pick('en')) {
+      const e = COPY.en[k as keyof (typeof COPY)['en']];
+      const h = COPY.he[k as keyof (typeof COPY)['en']];
+      expect(h, k).toMatch(/[֐-׿]/);
+      expect([...h.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort(), k).toEqual([...e.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort());
+    }
   });
 });

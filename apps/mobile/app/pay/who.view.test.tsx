@@ -17,6 +17,7 @@ function mount(locale: Locale) {
     throw new Error('not used');
   };
   const api: PayApi = {
+    organizations: async () => ({ items: [{ id: '44444444-4444-7444-8444-444444444444', name: 'Org A' }] }),
     listAccounts: async () => ({ items: [] }),
     listRequests: async () => ({ items: [] }),
     resolveRecipient: async () => ({ partyId: BOB, displayName: 'Bob E.', canReceive: true }),
@@ -56,6 +57,9 @@ describe.each(['en', 'he'] as const)('WhoView (%s)', (locale) => {
     fireEvent.click(screen.getByTestId('who-category-camper'));
     expect(disabled()).toBe(true);
     fireEvent.change(screen.getByTestId('who-connection'), { target: { value: '<i>Camp</i>' } });
+    // T-1186: the basis is still to choose; the only organization is already preselected.
+    expect(disabled()).toBe(true);
+    fireEvent.click(screen.getByTestId('who-basis-volunteering'));
     expect(disabled()).toBe(false);
     expect((screen.getByTestId('who-name') as HTMLInputElement).value).toBe('<b>Avi</b>');
     expect(screen.queryByText('Avi')).toBeNull();
