@@ -17,7 +17,7 @@ import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { TransferService } from '../transfers/service.ts';
 import { putMarker } from '../ops/workflow-marker.ts';
 import { linkRef } from '../ops/external-ref.ts';
-import { ALLOWANCE_ATTEMPT_STALE_MS, LATE_LEG_CASE, PAYMENT_CONFLICT_CASE, RAIL_KIND, STARTED_KIND } from '../institutions/allowance/activities.ts';
+import { ALLOWANCE_ATTEMPT_STALE_MS, LATE_LEG_CASE, PAYMENT_CONFLICT_CASE, paymentConflictKey, RAIL_KIND, STARTED_KIND } from '../institutions/allowance/activities.ts';
 import { RESUME_BLOCKED_CASE as ALLOWANCE_RESUME_BLOCKED_CASE } from '../institutions/allowance/resume.ts';
 import { sweepOrphanLegs, ORPHAN_LEG } from '../institutions/allowance/orphan-legs.ts';
 import { transferKey, workflowId } from '../institutions/allowance/workflow.ts';
@@ -91,7 +91,7 @@ const moveDeps = (): PerDiemMoveDeps => ({ db, flags, transfers, port: sim, prov
 
 describe('T-1340: the per-diem and allowance cases in the ops queue', () => {
   it('lists all eight kinds with the summary each payload makes, and ?kind= filters each', async () => {
-    // The move's stuck case, the credit's stuck case, the rail conflict, the resume job's refusal and the key conflict: rows with the writer's payload.
+    // The move's stuck case, the credit's stuck case, the resume job's refusal and the key conflict: rows with the writer's payload and key.
     ids['per_diem_move_stuck'] = await insertCase(MOVE_STUCK_CASE, 'per-diem-move:wf-stuck', { workflowId: 'wf-stuck', why: 'compensation_rejected', leg: 'undo', transferIds: [uuidv7(NOW)], amount: AMOUNT });
     SUMMARIES['per_diem_move_stuck'] = 'USD 2500 · undo leg · compensation rejected';
     const creditId = uuidv7(NOW);
@@ -102,13 +102,13 @@ describe('T-1340: the per-diem and allowance cases in the ops queue', () => {
     const railTransfer = await transfers.create({ idempotencyKey: railKey, kind: 'allowance', toPartyId: uuidv7(NOW), amount: usd(2_500n), note: 'allowance run' }, NOW);
     await transfers.apply(railTransfer.id, 'submit', NOW);
     const callsBeforeRail = sim.calls;
-    await expect(creditPerDiem({ db, flags, transfers, port: sim, provider: PROVIDER, homeOf: async () => 'h:rail' }, { key: railKey, enrolmentId: uuidv7(NOW), amount: usd(2_500n) }, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(creditPerDiem({ db, flags, transfers, port: sim, provider: PROVIDER, homeOf: async () => 'h:rail' }, { key: railKey, enrolmentId: uuidv7(NOW), amount: usd(2_500n) }, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', extra: { reason: 'rail_conflict' } });
     expect(sim.calls).toBe(callsBeforeRail);
     ids['allowance_rail_conflict'] = (await caseBy(`allowance-rail:${railKey}`)).id;
     SUMMARIES['allowance_rail_conflict'] = `USD 2500 · ledger payment under this key · ${railTransfer.id}`;
     ids['allowance_resume_blocked'] = await insertCase(ALLOWANCE_RESUME_BLOCKED_CASE, 'allowance-resume:k-3', { transferKey: 'allowance:k-3', reason: 'ledger_transfer' });
     SUMMARIES['allowance_resume_blocked'] = 'ledger transfer · allowance:k-3';
-    ids['allowance_payment_conflict'] = await insertCase(PAYMENT_CONFLICT_CASE, 'allowance-conflict:k-4', { transferKey: 'allowance:k-4' });
+    ids['allowance_payment_conflict'] = await insertCase(PAYMENT_CONFLICT_CASE, paymentConflictKey('allowance:k-4'), { transferKey: 'allowance:k-4' });
     SUMMARIES['allowance_payment_conflict'] = 'allowance:k-4';
     // The run's own late leg (no reason, a status).
     ids['allowance_late_leg'] = await insertCase(LATE_LEG_CASE, 'allowance-late-leg:wf-late:0', { workflowId: 'wf-late', attempt: 0, transferKey: 'allowance:k-5', status: 'pending' });
