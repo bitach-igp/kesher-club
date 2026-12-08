@@ -1,7 +1,7 @@
 # The prod release pipeline (T-0096): Source (the release commit, cloned with history) -> Verify -> Approve (manual, on the reviewed
 # diff) -> Deploy. GitHub can only start it (StartPipelineExecution through the starter role) with a tag and a pinned revision. Both
 # buildspecs are inline, rendered here from buildspec/*.yml.tftpl and T-0082's scripts, so they change only when an administrator applies
-# envs/prod-pipeline, never from a push. Until T-1302 the Deploy build runs the gate and then refuses on purpose.
+# envs/prod-pipeline, never from a push. The Deploy build runs the gate, then the release-record check (T-1302), then deploy.sh's phases.
 
 locals {
   # T-0084's roles, composed from the created role (path "/") so the reference also orders the apply.
@@ -41,7 +41,11 @@ locals {
 
   buildspec = {
     verify = templatefile("${path.module}/buildspec/verify.yml.tftpl", { path = local.build_path, verify_sh = chomp(file("${path.module}/scripts/verify.sh")) })
-    deploy = templatefile("${path.module}/buildspec/deploy.yml.tftpl", { path = local.build_path, gate_sh = chomp(file("${path.module}/scripts/gate.sh")) })
+    deploy = templatefile("${path.module}/buildspec/deploy.yml.tftpl", {
+      path              = local.build_path, gate_sh = chomp(file("${path.module}/scripts/gate.sh")), record_sh = chomp(file("${path.module}/scripts/record.sh")),
+      guard_sh          = chomp(file("${path.module}/scripts/guard.sh")),
+      terraform_version = var.terraform_version, terraform_zip_sha256 = var.terraform_zip_sha256,
+    })
   }
 }
 
@@ -109,7 +113,7 @@ resource "aws_codebuild_project" "verify" {
 
 resource "aws_codebuild_project" "deploy" {
   name          = var.deploy_project_name
-  description   = "Prod release Deploy (T-0096): the soak gate first; the deploy body is T-1302"
+  description   = "Prod release Deploy (T-0096, T-1302): the soak gate, the release-record check, then deploy.sh for prod"
   service_role  = local.role_arn.deploy
   build_timeout = 240 # up to 60 minutes of soak wait plus the 150-minute deploy
   tags          = var.tags

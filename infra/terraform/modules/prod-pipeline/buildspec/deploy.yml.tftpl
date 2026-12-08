@@ -1,7 +1,11 @@
 version: 0.2
-# zuz-prod-deploy (T-0096), rendered by modules/prod-pipeline. The first command fixes PATH and runs T-0082's soak gate inline (in a
-# subshell, so its exit and traps stay inside it and the block's status is its own) before anything else in the build. Nothing from
-# the release revision runs here. The deploy body is T-1302: until then the build refuses after the gate. No phase continues on failure.
+# zuz-prod-deploy (T-0096, body T-1302), rendered by modules/prod-pipeline. The first command fixes PATH and runs T-0082's soak gate inline
+# (in a subshell, so its exit and traps stay inside it and the block's status is its own) before anything else in the build; the second
+# runs record.sh, which refuses unless the release record equals the digests Verify resolved. Both are embedded here, never read from the
+# revision, and run before any file of the revision is executed or sourced. Only then does the build install Terraform (a pinned zip,
+# checked against its SHA256 before it is unpacked), write Terraform's inputs and run the phases of tools/release/deploy/deploy.sh in
+# T-0079's order, with the guarded-set check (guard.sh, embedded like the gate) between `init` and `mark`. No phase continues on failure. Everything but the failure summary
+# is in the build phase, because CodeBuild runs post_build even after a failed build; the summary runs only after a failure.
 env:
   shell: bash
 phases:
@@ -15,5 +19,62 @@ phases:
         ${indent(8, gate_sh)}
         )
       - |
-        echo "DEPLOY REFUSED: the deploy body is T-1302; nothing was deployed"
-        exit 1
+        (
+        set -- "$CODEBUILD_SRC_DIR/infra/terraform/envs/prod/digests.auto.tfvars.json"
+        ${indent(8, record_sh)}
+        )
+      - 'DIGESTS="$(jq -c .image_digests "$CODEBUILD_SRC_DIR/infra/terraform/envs/prod/digests.auto.tfvars.json")" && export DIGESTS'
+      - 'export ENVIRONMENT=prod TAG="$IMAGE_TAG" GITHUB_RUN_ID="$CODEBUILD_BUILD_NUMBER" APPLY_OUTCOME=skipped'
+      - |
+        (
+        set -euo pipefail
+        dir="$(mktemp -d /tmp/zuz-terraform.XXXXXX)"
+        curl -fsSL --proto =https --tlsv1.2 --retry 3 -o "$dir/terraform.zip" "https://releases.hashicorp.com/terraform/${terraform_version}/terraform_${terraform_version}_linux_amd64.zip"
+        echo "${terraform_zip_sha256}  $dir/terraform.zip" | sha256sum -c -
+        unzip -q "$dir/terraform.zip" terraform -d "$dir/bin"
+        install -m 0755 "$dir/bin/terraform" /usr/local/bin/terraform
+        rm -rf "$dir"
+        )
+      - 'cd "$CODEBUILD_SRC_DIR/infra/terraform/envs/prod"'
+      - find . -maxdepth 1 \( -name '*.auto.tfvars' -o -name '*.auto.tfvars.json' -o -name 'terraform.tfvars' -o -name 'terraform.tfvars.json' \) ! -name digests.auto.tfvars.json -delete
+      - '( set -euo pipefail; set -C; printf "%s\n" "$TERRAFORM_VARS" > deploy.auto.tfvars )'
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/configure-profiles.sh" --codebuild
+      - export AWS_PROFILE=ci
+      - |
+        (
+        account="$(aws sts get-caller-identity --profile deploy --query Account --output text)" || account=""
+        [ "$account" = "$PROD_ACCOUNT_ID" ] || { echo "DEPLOY REFUSED: the deploy profile does not answer as the prod account ($account)."; exit 1; }
+        )
+      - EXPECTED_ACCOUNT="$PROD_ACCOUNT_ID" EXPECTED_SHARED="$SHARED_ACCOUNT_ID" bash "$CODEBUILD_SRC_DIR/tools/release/deploy/check-account.sh" deploy.auto.tfvars
+      - export ZUZ_DEPLOY_STARTED=1
+      - |
+        export GITHUB_OUTPUT="$(mktemp /tmp/zuz-previous.XXXXXX)" && bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" previous &&
+        PREVIOUS="$(sed -n 's/^value=//p' "$GITHUB_OUTPUT")" && export PREVIOUS && unset GITHUB_OUTPUT
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" init
+      - |
+        (
+        set -euo pipefail
+        dir="$(mktemp -d /tmp/zuz-guard.XXXXXX)"
+        terraform plan -no-color -lock-timeout=10m -var "image_tag=$TAG" -out="$dir/guard.tfplan" > "$dir/guard-plan.txt"
+        terraform show -json "$dir/guard.tfplan" > "$dir/guard-plan.json"
+        set -- "$dir/guard-plan.json"
+        ${indent(8, guard_sh)}
+        )
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" mark
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" migrate-plan
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" migrate-apply
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" migrate-run
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" plan
+      - export APPLY_OUTCOME=reached
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" apply
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" services
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" smoke
+      - bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" record
+  post_build:
+    commands:
+      - |
+        if [ "$CODEBUILD_BUILD_SUCCEEDING" = 0 ] && [ -n "$${ZUZ_DEPLOY_STARTED:-}" ]; then
+          PATH=${path}
+          export PATH
+          bash "$CODEBUILD_SRC_DIR/tools/release/deploy/deploy.sh" on-failure
+        fi
