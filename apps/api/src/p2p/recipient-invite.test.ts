@@ -154,7 +154,9 @@ describe('T-1104 inviting someone with no account', () => {
     const r = await invite(SENDER, { phone: '+972501110099', category: 'camper' });
     expect(r).toMatchObject({ status: 201, body: { category: 'camper' } });
     expect((await db.query<{ category: string }>('select category from ops.recipient_invite where id = $1', [(r.body as RecipientInviteView).id])).rows).toEqual([{ category: 'camper' }]);
-    expect((await invite(SENDER, { phone: '+972501110098', category: 'astronaut' })).status).toBe(422);
+    expect(await invite(SENDER, { phone: '+972501110098', category: 'astronaut' })).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'category' } });
+    expect(texts('+972501110098')).toHaveLength(0);
+    expect((await db.query<{ n: number }>("select count(*)::int as n from ops.recipient_invite where category = 'astronaut'")).rows).toEqual([{ n: 0 }]);
   });
 
   it('needs a bearer and a sender who has passed T1', async () => {
