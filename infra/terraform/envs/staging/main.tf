@@ -416,6 +416,13 @@ resource "aws_acm_certificate" "edge" {
       condition     = data.aws_region.edge.name == "us-east-1"
       error_message = "CloudFront takes certificates and CLOUDFRONT-scope WAF only in us-east-1: the edge certificate must be made by the aws.edge provider there."
     }
+
+    # It validates through the regional certificate's records, so ACM must ask for the same ones; a mismatch fails here at apply
+    # instead of waiting out aws_acm_certificate_validation.edge's timeout.
+    postcondition {
+      condition     = toset([for o in self.domain_validation_options : o.resource_record_name]) == toset([for o in aws_acm_certificate.this.domain_validation_options : o.resource_record_name])
+      error_message = "The edge certificate's DNS validation records differ from the regional certificate's, which aws_route53_record.acm_validation writes."
+    }
   }
 }
 

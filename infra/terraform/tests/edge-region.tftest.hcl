@@ -120,6 +120,14 @@ run "staging_edge_certificate_is_made_in_us_east_1" {
   command = apply
   module { source = "./envs/staging" }
   plan_options { target = [aws_acm_certificate_validation.this, aws_acm_certificate_validation.edge] }
+  # ACM asks for the same CNAME in every region (step 0); the edge certificate's postcondition checks it.
+  override_resource {
+    target = aws_acm_certificate.edge
+    values = {
+      arn                       = "arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-00000000000e"
+      domain_validation_options = [for d in ["staging.zuz.example", "*.staging.zuz.example"] : { domain_name = d, resource_record_name = "_a1.staging.zuz.example.", resource_record_type = "CNAME", resource_record_value = "_b2.acm-validations.aws." }]
+    }
+  }
 
   assert {
     condition     = split(":", aws_acm_certificate.edge.arn)[3] == "us-east-1" && split(":", aws_acm_certificate_validation.edge.certificate_arn)[3] == "us-east-1"
@@ -143,6 +151,17 @@ run "staging_edge_certificate_is_made_in_us_east_1" {
 run "staging_cloudfront_takes_the_edge_certificate" {
   command = plan
   module { source = "./envs/staging" }
+  # Turns the Client VPN on, so its server certificate can be checked (IAM wants at least 1000 characters of metadata).
+  variables { identity_center_saml_metadata = "<EntityDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"https://identitycenter.example\"/>${join("", [for i in range(1000) : " "])}" }
+
+  assert {
+    condition     = length(flatten([for m in [module.alb, module.admin_alb, module.internal_alb] : m.listener_certificate_arns])) == 4 && alltrue([for a in flatten([for m in [module.alb, module.admin_alb, module.internal_alb] : m.listener_certificate_arns]) : a == aws_acm_certificate_validation.this.certificate_arn])
+    error_message = "every ALB listener (public with its webhook listener, admin, internal) serves the regional certificate"
+  }
+  assert {
+    condition     = module.network.client_vpn_server_certificate_arn == aws_acm_certificate_validation.this.certificate_arn
+    error_message = "the Client VPN serves the regional certificate"
+  }
 
   assert {
     condition     = module.web.viewer_certificate_arn == aws_acm_certificate_validation.edge.certificate_arn && module.web.viewer_certificate_arn != aws_acm_certificate_validation.this.certificate_arn
@@ -190,6 +209,14 @@ run "prod_edge_certificate_is_made_in_us_east_1" {
   command = apply
   module { source = "./envs/prod" }
   plan_options { target = [aws_acm_certificate_validation.this, aws_acm_certificate_validation.edge] }
+  # ACM asks for the same CNAME in every region (step 0); the edge certificate's postcondition checks it.
+  override_resource {
+    target = aws_acm_certificate.edge
+    values = {
+      arn                       = "arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-00000000000e"
+      domain_validation_options = [for d in ["zuz.example", "*.zuz.example"] : { domain_name = d, resource_record_name = "_a1.zuz.example.", resource_record_type = "CNAME", resource_record_value = "_b2.acm-validations.aws." }]
+    }
+  }
 
   assert {
     condition     = split(":", aws_acm_certificate_validation.edge.certificate_arn)[3] == "us-east-1" && split(":", aws_acm_certificate_validation.this.certificate_arn)[3] == "eu-west-1"
@@ -208,6 +235,17 @@ run "prod_edge_certificate_is_made_in_us_east_1" {
 run "prod_cloudfront_takes_the_edge_certificate" {
   command = plan
   module { source = "./envs/prod" }
+  # Turns the Client VPN on, so its server certificate can be checked (IAM wants at least 1000 characters of metadata).
+  variables { identity_center_saml_metadata = "<EntityDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"https://identitycenter.example\"/>${join("", [for i in range(1000) : " "])}" }
+
+  assert {
+    condition     = length(flatten([for m in [module.alb, module.admin_alb, module.internal_alb] : m.listener_certificate_arns])) == 4 && alltrue([for a in flatten([for m in [module.alb, module.admin_alb, module.internal_alb] : m.listener_certificate_arns]) : a == aws_acm_certificate_validation.this.certificate_arn])
+    error_message = "prod: every ALB listener (public with its webhook listener, admin, internal) serves the regional certificate"
+  }
+  assert {
+    condition     = module.network.client_vpn_server_certificate_arn == aws_acm_certificate_validation.this.certificate_arn
+    error_message = "prod: the Client VPN serves the regional certificate"
+  }
 
   assert {
     condition     = module.web.viewer_certificate_arn == aws_acm_certificate_validation.edge.certificate_arn && module.web.viewer_certificate_arn != aws_acm_certificate_validation.this.certificate_arn
