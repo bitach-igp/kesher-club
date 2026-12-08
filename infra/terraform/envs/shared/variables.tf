@@ -9,20 +9,52 @@ variable "shared_account_id" {
 }
 
 variable "member_accounts" {
-  description = "Member accounts to create under the Organization, keyed by environment name."
+  description = "Member accounts to create under the Organization, keyed by environment name: staging alone. Prod is never created here (T-1305): see prod_account_id."
   type = map(object({
     name  = string
     email = string
   }))
   default = {
     staging = { name = "club-staging", email = "aws+club-staging@zuz.example" }
-    prod    = { name = "club-prod", email = "aws+club-prod@zuz.example" }
+  }
+
+  validation {
+    condition     = !contains(keys(var.member_accounts), "prod")
+    error_message = "prod is the existing account: pass prod_account_id (T-1305), do not create it through member_accounts."
   }
 
   # AWS sends each new account's root sign-in to this address. The defaults are placeholders on a reserved domain nobody owns.
   validation {
     condition     = alltrue([for a in values(var.member_accounts) : !endswith(lower(a.email), ".example")])
     error_message = "member_accounts must use real root e-mail addresses you control, not the .example placeholders (T-0057)."
+  }
+}
+
+variable "prod_account_id" {
+  description = "The existing prod account (it also runs legacy systems), which joins the Organization by invitation (T-1305). No default and never typed into a .tf file: pass it with -var or a tfvars file kept outside the repository."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.prod_account_id))
+    error_message = "prod_account_id must be a 12-digit AWS account id."
+  }
+}
+
+variable "prod_account_joined" {
+  description = "false until prod has accepted the Organization's invitation. true imports the existing account into aws_organizations_account.prod (needs prod_account_email); the import must plan no change to it."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "prod_account_email" {
+  description = "The existing prod account's REAL root e-mail, required once prod_account_joined is true. Ignored after the import, but it is the backstop: if a plan ever tried to create prod instead of importing it, AWS CreateAccount refuses an e-mail another account already has (EMAIL_ALREADY_EXISTS), so no second prod account can be made. Never a new or placeholder address."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = !var.prod_account_joined || try(trimspace(var.prod_account_email) != "" && !endswith(lower(var.prod_account_email), ".example"), false)
+    error_message = "prod_account_joined needs prod_account_email, the existing prod account's real root e-mail (not empty, not a .example placeholder)."
   }
 }
 

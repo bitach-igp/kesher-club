@@ -52,7 +52,7 @@ mock_provider "aws" {
   }
 }
 
-# The organization and the member accounts get fixed ids, so the policy names staging's account and the organization's id.
+# The organization and staging get fixed ids (prod's is prod_account_id, T-1305), so the policy names staging's account and the organization's id.
 override_resource {
   target = aws_organizations_organization.this
   values = { id = "o-test000000", roots = [{ id = "r-test", arn = "arn:aws:organizations::111111111111:root/o-test000000/r-test", name = "Root", policy_types = [] }] }
@@ -63,11 +63,6 @@ override_resource {
   values = { id = "444444444444" }
 }
 
-override_resource {
-  target = aws_organizations_account.member["prod"]
-  values = { id = "555555555555" }
-}
-
 variables {
   shared_account_id    = "111111111111"
   github_repository    = "acme/club"
@@ -75,8 +70,8 @@ variables {
   root_domain          = "zuz.test"
   member_accounts = {
     staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
-    prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
   }
+  prod_account_id = "555555555555"
 }
 
 # The organization and the member accounts are applied alone first (against the mocks), so their ids are known to the plan, as a real

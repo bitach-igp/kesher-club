@@ -12,7 +12,7 @@
 import { DomainError } from '@zuz/domain';
 import { reopenableCase } from './load-cases.ts';
 import { STUCK_CASE, legKey, parseMoveNote, runPerDiemMove, stuckCaseKey, type PerDiemMoveDeps } from './per-diem-move.ts';
-import { RESUME_CASE_PREFIX, pastHorizonMoves, unfinishedMoves, type MoveCursor, type UnfinishedMove } from './per-diem-move-select.ts';
+import { RESUME_CASE_PREFIX, heldMovesWithoutCase, pastHorizonMoves, unfinishedMoves, type MoveCursor, type UnfinishedMove } from './per-diem-move-select.ts';
 
 export const RESUME_BLOCKED_CASE = 'per_diem_move_resume_blocked';
 
@@ -20,6 +20,8 @@ export const RESUME_BLOCKED_CASE = 'per_diem_move_resume_blocked';
 export const resumeBlockedKey = (workflowId: string | undefined, outId: string): string => (workflowId !== undefined ? `${RESUME_CASE_PREFIX}${workflowId}` : `${RESUME_CASE_PREFIX}key:${outId}`);
 
 export interface MoveResumeResult {
+  /** Held `in` or `undo` legs with no case that this pass opened or reopened a case for (T-1325). */
+  held: number;
   settled: number;
   /** Compensated (or the first leg rejected): the sender is whole. */
   failed: number;
@@ -47,8 +49,8 @@ async function stuckOpen(deps: PerDiemMoveDeps, workflowId: string): Promise<boo
   return r.rows.length > 0;
 }
 
-async function block(deps: PerDiemMoveDeps, m: UnfinishedMove, reason: string, now: Date): Promise<void> {
-  await reopenableCase(deps.db, {
+async function block(deps: PerDiemMoveDeps, m: Pick<UnfinishedMove, 'workflowId' | 'outId'>, reason: string, now: Date): Promise<boolean> {
+  return reopenableCase(deps.db, {
     kind: RESUME_BLOCKED_CASE,
     dedupeKey: resumeBlockedKey(m.workflowId, m.outId),
     severity: 'high',
@@ -97,7 +99,7 @@ async function drive(deps: PerDiemMoveDeps, m: UnfinishedMove, workflowId: strin
 export async function resumePerDiemMoves(deps: PerDiemMoveDeps, now: Date, opts: { limit?: number; after?: MoveCursor } = {}): Promise<MoveResumeResult> {
   const market = deps.transfers.market;
   const page = await unfinishedMoves(deps.db, market, now, { limit: opts.limit, after: opts.after });
-  const result: MoveResumeResult = { settled: 0, failed: 0, pending: 0, stuck: 0, blocked: 0, pastHorizon: 0, errors: 0, next: page.next };
+  const result: MoveResumeResult = { held: 0, settled: 0, failed: 0, pending: 0, stuck: 0, blocked: 0, pastHorizon: 0, errors: 0, next: page.next };
   const fail = (e: unknown): void => {
     result.errors += 1;
     if (!('fault' in result)) result.fault = e;
@@ -122,6 +124,15 @@ export async function resumePerDiemMoves(deps: PerDiemMoveDeps, now: Date, opts:
     try {
       await block(deps, m, 'past_horizon', now);
       result.pastHorizon += 1;
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  // T-1325: a held leg no one is looking at. Nothing is driven or changed; a case is opened (or reopened) and counted only when a row was written.
+  for (const m of await heldMovesWithoutCase(deps.db, market, now, opts.limit)) {
+    try {
+      if (await block(deps, m, m.heldLeg === 'in' ? 'held_in' : 'held_undo', now)) result.held += 1;
     } catch (e) {
       fail(e);
     }

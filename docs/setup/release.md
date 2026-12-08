@@ -66,7 +66,8 @@ Keep this root's `terraform.tfstate` in the team password manager (`infra/terraf
 ### 3. Apply `infra/terraform/envs/shared`
 
 This step creates:
-- the Organization, the staging and prod accounts and the SCP;
+- the Organization, the staging account and the SCP. Prod is **not** created (T-1305): it is the existing account, which also runs
+  legacy systems, passed as `prod_account_id` and adopted once it has joined the Organization (the order below);
 - ECR (`modules/ecr-repositories`, T-0075, T-0086): the release repositories `zuz/api`, `zuz/worker`, `zuz/admin`, `zuz/console` and
   `zuz/migrate`, pushable only by `zuz-github-release` and never expired, and the preview repositories `zuz-preview/api`,
   `zuz-preview/worker` and `zuz-preview/admin`, pushable only by `zuz-github-ci` and expired 14 days after push; all `IMMUTABLE`;
@@ -81,20 +82,69 @@ mutability, deletion), so that no CI role can weaken the push Deny or the retent
 out of the repositories it manages, and only the account root could repair them. The plan fails if the caller's role matches the
 pattern (`modules/ecr-repositories`).
 
-The defaults for the domain and the member accounts' root e-mails are placeholders on `zuz.example`, and
-the apply refuses them (T-0057): pass your real domain and addresses you control. AWS sends each new account's
+The defaults for the domain and staging's root e-mail are placeholders on `zuz.example`, and
+the apply refuses them (T-0057): pass your real domain and an address you control. AWS sends the new staging account's
 root sign-in to that address. The domain, its delegation and the mail records are in `docs/setup/domain.md`.
+`prod_account_id` has no default and is never written into a `.tf` file: pass it with `-var` (or a tfvars file kept outside the
+repository). `member_accounts` refuses a `prod` key.
 
-```sh
-cd infra/terraform/envs/shared
-terraform init -backend-config=backend.hcl
-terraform apply \
-  -var shared_account_id=<shared id> \
-  -var github_repository=bitach-igp/zuzime \
-  -var root_domain=<your domain> \
-  -var dmarc_report_address=<mailbox that receives DMARC reports> \
-  -var 'member_accounts={staging={name="club-staging",email="<staging root e-mail>"},prod={name="club-prod",email="<prod root e-mail>"}}'
-```
+The owner's order (T-1305):
+
+1. **First apply, before prod is invited** (`prod_account_joined` at its default, false; `prod_pipeline_cutover` at T-0078's default,
+   false, which is safe before the prod pipeline exists). It creates staging and nothing that needs prod to exist or to have joined:
+
+   ```sh
+   cd infra/terraform/envs/shared
+   terraform init -backend-config=backend.hcl
+   terraform apply \
+     -var shared_account_id=<shared id> \
+     -var prod_account_id=<existing prod id> \
+     -var github_repository=bitach-igp/zuzime \
+     -var root_domain=<your domain> \
+     -var dmarc_report_address=<mailbox that receives DMARC reports> \
+     -var 'member_accounts={staging={name="club-staging",email="<staging root e-mail>"}}'
+   ```
+
+2. **Invite prod**, from club-shared: `aws organizations invite-account-to-organization --target Id=<existing prod id>,Type=ACCOUNT`.
+   T-1306 must be merged and applied first: until then the guardrail SCP sits on the Organization root and would bind the legacy
+   account the moment it joins.
+3. **Accept the handshake in prod, then adopt the account with a one-time import** (not an `import` block: Terraform 1.9.8 allows
+   those only in a root module, and the `envs/shared` tests load this root as a module). Use the same `-var` flags for all three
+   commands, `prod_account_email` being the legacy account's **real** root e-mail:
+
+   ```sh
+   cd infra/terraform/envs/shared
+   VARS=(
+     -var shared_account_id=<shared id>
+     -var prod_account_id=<existing prod id>
+     -var prod_account_joined=true
+     -var prod_account_email=<existing prod root e-mail>
+     -var github_repository=bitach-igp/zuzime
+     -var root_domain=<your domain>
+     -var dmarc_report_address=<mailbox that receives DMARC reports>
+     -var 'member_accounts={staging={name="club-staging",email="<staging root e-mail>"}}'
+   )
+   (
+     terraform import "${VARS[@]}" 'aws_organizations_account.prod[0]' <existing prod id>
+     terraform state show 'aws_organizations_account.prod[0]' >/dev/null || { echo "prod not in state: stop"; exit 1; }
+     terraform plan -out prod-joined.tfplan "${VARS[@]}"
+     terraform show -json prod-joined.tfplan | jq -e '[.resource_changes[] | select(.address=="aws_organizations_account.prod[0]") | .change.actions] == [["no-op"]]' || { echo "plan would create or change the prod account: stop"; exit 1; }
+     terraform apply prod-joined.tfplan
+   )
+   ```
+
+   The two checks are mechanical, so nothing depends on reading a long plan: the apply runs only if the account is in state after
+   the import and the saved plan's only entry for `aws_organizations_account.prod[0]` is `no-op`. The `jq` expression also fails
+   when the plan has no entry for the account at all, and on any create, update or replace. The parentheses run the block in a
+   subshell, so a failed check's `exit 1` ends the block without closing your shell. Apply only that saved plan, never a fresh
+   `terraform apply`. If a check stops the block, do not apply: re-run the import, or read the plan to see what it would change
+   (any `update` to the account means an ignored attribute is missing from `ignore_changes`: fix that by pull request). The
+   backstop if a create were applied anyway: AWS Organizations refuses to create an
+   account with an e-mail that another AWS account already has (`CreateAccount` fails with `EMAIL_ALREADY_EXISTS`), which is why
+   `prod_account_email` must be the legacy account's real root e-mail and never a new address. The account is kept with
+   `prevent_destroy` and ignores `name`, `email`, `role_name`, `iam_user_access_to_billing` and tags, so a later plan never renames,
+   retags, replaces or removes it. To stop managing it, use a `removed` block with `destroy = false`, never a plain deletion.
+4. `envs/prod-access` (T-1311).
 
 The repository was renamed from `bitach-igp/kesher-club` to `bitach-igp/zuzime` (T-1181). `github_repository` has no
 default, and the CI role trusts `repo:<github_repository>:...` subjects, so an environment applied under the old name
