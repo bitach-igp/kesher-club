@@ -6,12 +6,13 @@
 // rates unavailable reads as such. T-0530 (TST-PAY-001 recipient rows): a typed phone resolves to the member
 // before M14; a contact resolves through the same lookup; the confirm sheet names "Bob E." or "a Zuz member"
 // and never renders a uuid; a recipient who cannot receive, or is gone, says so on the sheet.
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { money } from '@zuz/domain';
 import type { Account, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
-import { available, buildQr, convertedTo, createPayModel, CONTEXT_CATEGORIES, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, type PayDeps } from './pay.model.ts';
+import { available, buildQr, convertedTo, createPayModel, CONTEXT_CATEGORIES, createWhoHandoff, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, whoStepsOf, WHO_NAME_MAX, WHO_STEPS, type PayDeps } from './pay.model.ts';
 
 const ME = '11111111-1111-7111-8111-111111111111';
 const BOB = '22222222-2222-7222-8222-222222222222';
@@ -723,5 +724,230 @@ describe('T-1197: recipient categories on the confirm sheet', () => {
       expect(COPY.he[`profile.category.${c}` as keyof typeof COPY.he]).toBeTruthy();
     }
     expect(COPY.en['profile.category.camper']).toBe('Camper');
+  });
+});
+
+// T-1185 (TST-PAY-010, client half): steps 1 to 3 of the send wizard, who the money is for. The `who` step sits between the
+// recipient (M13) and the amount only while BOTH `phase1.sendWizard` and `phase1.recipientContext` are on (T-1183 Decision 1);
+// otherwise, or with no capabilities answer, the flow is exactly today's. The name and the connection are the sender's own words.
+describe('send wizard, who the money is for (T-1185)', () => {
+  const caps = (f: Record<string, boolean>) => async () => ({ features: f });
+  const both = caps({ 'phase1.sendWizard': true, 'phase1.recipientContext': true });
+  const today = `/pay/amount?to=${BOB}&amount=&currency=ILS`;
+  const whoRoute = `/pay/who?to=${BOB}&amount=&currency=ILS`;
+  function flow(capabilities: PayDeps['capabilities'], handoff = createWhoHandoff(), initial: Parameters<typeof createPayModel>[1] = { recipient: BOB }) {
+    const f = fakePay();
+    const sent: Parameters<PayApi['send']>[0][] = [];
+    const inner = f.api.send;
+    f.api.send = async (input, key) => (sent.push(input), inner(input, key));
+    return { ...f, sent, handoff, ...model(f.api, { capabilities, whoHandoff: handoff }, initial) };
+  }
+
+  it('goes recipient, who, amount, confirm with both flags on', async () => {
+    const x = flow(both);
+    await x.m.goAmount();
+    expect(x.router.current()).toBe(whoRoute);
+    x.m.setWhoName('Avi Cohen');
+    x.m.setContextCategory('yeshiva_student');
+    x.m.setContextConnection('Studying in Jerusalem');
+    x.m.goWhoNext();
+    expect(x.router.current()).toBe(today);
+  });
+
+  it('is exactly today\'s flow with either flag off, no capabilities, or a failing answer', async () => {
+    const answers: PayDeps['capabilities'][] = [
+      caps({ 'phase1.sendWizard': true, 'phase1.recipientContext': false }),
+      caps({ 'phase1.sendWizard': false, 'phase1.recipientContext': true }),
+      caps({}),
+      undefined,
+      async () => Promise.reject(new TypeError('offline')),
+    ];
+    for (const c of answers) {
+      const x = flow(c);
+      await x.m.goAmount();
+      expect(x.router.current()).toBe(today);
+      expect(x.m.store.get().who.enabled).toBe(false);
+      expect(x.handoff.read(ME, BOB)).toBeUndefined();
+      await x.m.load();
+      x.m.setAmount('50');
+      x.m.goConfirm();
+      expect(x.router.current()).toBe(`/pay/confirm?to=${BOB}&amount=50&currency=ILS`);
+      // The flow never wrote a who handoff, and nothing about it rides on the send.
+      await x.m.loadContext();
+      expect(x.m.store.get().who).toMatchObject({ enabled: false, collected: false });
+      await x.m.send();
+      expect(x.sent[0]).not.toHaveProperty('recipientContext');
+      expect(x.sent[0]).not.toHaveProperty('recipientName');
+    }
+  });
+
+  it('a scanned code goes to the who step too when the wizard is on, and straight to the amount when it is off', async () => {
+    const camera = { scanOnce: async () => ({ status: 'granted' as const, payload: buildQr(BOB) }) };
+    for (const [c, route] of [[both, whoRoute], [undefined, today]] as const) {
+      const { m, router } = model(fakePay().api, { capabilities: c, whoHandoff: createWhoHandoff(), camera });
+      await m.scan();
+      expect(router.current()).toBe(route);
+    }
+  });
+
+  it('exposes three ordered steps, each valid on its own, and Next waits for all three', async () => {
+    expect(WHO_STEPS).toEqual(['name', 'category', 'connection']);
+    const x = flow(both);
+    await x.m.goAmount();
+    const valid = () => whoStepsOf(x.m.store.get()).map((s) => s.valid);
+    expect(whoStepsOf(x.m.store.get()).map((s) => s.id)).toEqual([...WHO_STEPS]);
+    expect(valid()).toEqual([false, false, false]);
+    x.m.setWhoName('   ');
+    expect(valid()).toEqual([false, false, false]);
+    x.m.goWhoNext();
+    expect(x.router.current()).toBe(whoRoute);
+    x.m.setWhoName('Avi');
+    x.m.setContextConnection('IDF soldier');
+    expect(valid()).toEqual([true, false, true]);
+    x.m.goWhoNext();
+    expect(x.router.current()).toBe(whoRoute);
+    x.m.setContextCategory('camper');
+    expect(valid()).toEqual([true, true, true]);
+    x.m.goWhoNext();
+    expect(x.router.current()).toBe(today);
+  });
+
+  it('step 1: the name is the sender\'s own words, at most 80 code points on one line, kept as text; the member name stays beside it', async () => {
+    const x = flow(both);
+    await x.m.goAmount();
+    await x.m.resolveRecipient();
+    expect(x.m.store.get().recipientName).toBe('Bob E.');
+    x.m.setWhoName('<b>Avi</b> {{x}} ${y} javascript:alert(1)\nline two');
+    expect(x.m.store.get().who.name).toBe('<b>Avi</b> {{x}} ${y} javascript:alert(1) line two');
+    x.m.setWhoName('🇮🇱'.repeat(100));
+    expect([...x.m.store.get().who.name]).toHaveLength(WHO_NAME_MAX);
+    expect(WHO_NAME_MAX).toBe(80);
+    expect(x.m.store.get().recipientName).toBe('Bob E.');
+  });
+
+  it('step 2 sends the chosen value as is, for each of the ten; the confirm sheet then does not ask again', async () => {
+    for (const c of CONTEXT_CATEGORIES) {
+      const handoff = createWhoHandoff();
+      const x = flow(both, handoff);
+      await x.m.goAmount();
+      x.m.setWhoName('Avi');
+      x.m.setContextCategory(c);
+      x.m.setContextConnection('Studying in Jerusalem');
+      x.m.goWhoNext();
+      const sheet = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+      await sheet.m.load();
+      await sheet.m.loadContext();
+      expect(sheet.m.store.get().who.collected).toBe(true);
+      await sheet.m.send();
+      expect(sheet.sent[0]!.recipientContext).toEqual({ category: c, israelConnection: 'Studying in Jerusalem' });
+    }
+  });
+
+  it('step 3: one plain line, 280 code points, counted live, never pre-filled', async () => {
+    const x = flow(both);
+    await x.m.goAmount();
+    expect(x.m.store.get().context.israelConnection).toBe('');
+    expect(x.m.contextCount()).toBe(0);
+    x.m.setContextConnection('a\nb');
+    expect(x.m.store.get().context.israelConnection).toBe('a b');
+    x.m.setContextConnection('x'.repeat(400));
+    expect(x.m.contextCount()).toBe(280);
+  });
+
+  it('going back keeps what was typed, and the confirm sheet then does not ask again', async () => {
+    const handoff = createWhoHandoff();
+    const a = flow(both, handoff);
+    await a.m.goAmount();
+    a.m.setWhoName('Avi');
+    a.m.setContextCategory('seminary_student');
+    a.m.setContextConnection('Seminary year');
+    a.m.goWhoNext();
+    // The who screen again, from the URL: a new model over the same handoff.
+    const back = flow(both, handoff);
+    await back.m.loadContext();
+    expect(back.m.store.get().who).toMatchObject({ name: 'Avi', collected: true });
+    expect(back.m.store.get().context).toMatchObject({ category: 'seminary_student', israelConnection: 'Seminary year' });
+    // Another recipient starts clean.
+    const other = flow(both, handoff, { recipient: CAL });
+    await other.m.loadContext();
+    expect(other.m.store.get().who).toMatchObject({ name: '', collected: false });
+    // A sent payment clears it.
+    const sendIt = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+    await sendIt.m.load();
+    await sendIt.m.loadContext();
+    await sendIt.m.send();
+    expect(sendIt.m.store.get().result?.state).toBe('settled');
+    const after = flow(both, handoff);
+    await after.m.loadContext();
+    expect(after.m.store.get().who).toMatchObject({ name: '', collected: false });
+  });
+
+  it('a handoff left by another member is never read', async () => {
+    const handoff = createWhoHandoff();
+    const a = flow(both, handoff);
+    await a.m.goAmount();
+    a.m.setWhoName('Avi');
+    const f = fakePay();
+    const b = model(f.api, { capabilities: both, whoHandoff: handoff, me: CAL }, { recipient: BOB });
+    await b.m.loadContext();
+    expect(b.m.store.get().who.name).toBe('');
+  });
+
+  it('a refusal naming a wizard field after the who step shows an error with the way back, keeps the key, and is not mapped to the category', async () => {
+    for (const field of ['recipientContext.recipientName', 'recipientContext.qualificationBasis', 'recipientContext.organizationId']) {
+      const handoff = createWhoHandoff();
+      const a = flow(both, handoff);
+      await a.m.goAmount();
+      a.m.setWhoName('Avi');
+      a.m.setContextCategory('camper');
+      a.m.setContextConnection('Camp');
+      a.m.goWhoNext();
+      const x = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+      x.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field } }));
+      await x.m.load();
+      await x.m.loadContext();
+      await x.m.send();
+      expect(x.m.store.get()).toMatchObject({ busy: false, result: undefined, error: { key: 'pay.who.refused' }, confirmKey: 'key-1' });
+      expect(x.m.store.get().context.problem).toBeUndefined();
+      x.m.backToWho();
+      expect(x.router.current()).toBe('/pay/who?to=' + BOB + '&amount=50&currency=ILS');
+      x.setFail(() => undefined);
+      await x.m.send();
+      expect(x.sent).toHaveLength(2); // the refused attempt and the retry
+      expect(x.sends).toHaveLength(1);
+      expect(x.sends[0]!.key).toBe('key-1');
+    }
+  });
+
+  it('with the wizard off the same refusal maps as today', async () => {
+    const x = flow(undefined, createWhoHandoff(), { recipient: BOB, amountText: '50', currency: 'ILS' });
+    x.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field: 'recipientContext.recipientName' } }));
+    await x.m.load();
+    await x.m.send();
+    expect(x.m.store.get().error).toBeUndefined();
+    expect(x.m.store.get().context.problem).toBe('category');
+  });
+
+  it('every pay.who.* string exists in English and Hebrew, with the same placeholders, and the Hebrew is Hebrew', () => {
+    const en = Object.keys(COPY.en).filter((k) => k.startsWith('pay.who.'));
+    const he = Object.keys(COPY.he).filter((k) => k.startsWith('pay.who.'));
+    expect(en.length).toBeGreaterThanOrEqual(10);
+    expect(he.sort()).toEqual(en.sort());
+    for (const k of en) {
+      const e = COPY.en[k as keyof typeof COPY.en];
+      const h = COPY.he[k as keyof typeof COPY.he];
+      expect(h, k).toMatch(/[\u0590-\u05FF]/);
+      expect(h, k).not.toBe(e);
+      expect([...h.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort(), k).toEqual([...e.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort());
+      expect(`${e} ${h}`, k).not.toMatch(/zuz|crowded|זוז/i);
+    }
+  });
+
+  it('the screen lists CONTEXT_CATEGORIES itself with the profile.category copy, never a list or a merged row of its own', () => {
+    const src = fs.readFileSync(new URL('./who.tsx', import.meta.url), 'utf8');
+    expect(src).toContain('CONTEXT_CATEGORIES.map');
+    expect(src).toContain('profile.category.${c}');
+    for (const c of CONTEXT_CATEGORIES) expect(src).not.toContain(`'${c}'`);
+    expect(src).not.toMatch(/console\./);
   });
 });

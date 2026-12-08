@@ -1444,6 +1444,35 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ResolvedRecipient" }
         default: { $ref: "#/components/responses/Problem" }
+  /p2p/organizations:
+    get:
+      operationId: listSendOrganizations
+      summary: The organizations a send may name while the send wizard is on
+      description: >-
+        REQ-PAY-010 (T-1184). Bearer, `p2p.enabled`, and both `phase1.sendWizard` and `phase1.recipientContext` (404 FEATURE_OFF unless
+        all are on, as POST /transfers asks for the whole context only then). Answers the organizations from configuration
+        (`SEND_WIZARD_ORGANIZATIONS`), in configured order; an `organizationId` on POST /transfers must be one of these ids. The names are
+        ours, not untrusted text. Moves nothing. No Idempotency-Key and no step-up: it is a read.
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: The organizations, possibly none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name]
+                      properties:
+                        id: { type: string, pattern: "^[a-z0-9-]{3,40}$" }
+                        name: { type: string, minLength: 1, maxLength: 80 }
+        default: { $ref: "#/components/responses/Problem" }
   /p2p/recipient-invites:
     post:
       operationId: createRecipientInvite
@@ -6217,6 +6246,12 @@ components:
       properties:
         category: { $ref: "#/components/schemas/RecipientCategory" }
         israelConnection: { type: string, maxLength: 280, description: One line of plain text, at most 280 code points after NFC and trim; no control, bidi or zero-width characters }
+        recipientName: { type: string, maxLength: 80, description: "T-1184 (REQ-PAY-010). The recipient's name as the sender writes it: plain text, at most 80 code points after NFC and trim, no control, bidi or zero-width characters. Required on a send while `phase1.sendWizard` and `phase1.recipientContext` are both on; accepted and ignored otherwise. Sealed at rest, never logged." }
+        qualificationBasis:
+          type: string
+          enum: [military_service, yeshiva_or_seminary_study, university_study, religious_service, youth_program_or_camp, volunteering, other]
+          description: "T-1184. Why the sender says the recipient qualifies: the sender's claim, a closed list (ASSUMED, pending T-1112). Required with the send wizard; accepted and ignored otherwise. Nothing that decides money reads it."
+        organizationId: { type: string, pattern: "^[a-z0-9-]{3,40}$", description: "T-1184. The id of one of the organizations GET /p2p/organizations lists. Required with the send wizard; accepted and ignored otherwise. Nothing that decides money reads it." }
     Transfer:
       type: object
       required: [id, state, amount]

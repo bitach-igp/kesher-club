@@ -194,6 +194,8 @@ export interface AppOptions {
   blobSealer?: BlobSealer;
   /** Per currency, the send amount (minor units) from which `recipientContext` is required while `phase1.recipientContext` is on (T-1105). Unset: always optional. */
   recipientContextThresholds?: Partial<Record<Currency, bigint>>;
+  /** The organizations a send may name while the send wizard is in effect (T-1183, `SEND_WIZARD_ORGANIZATIONS`). Read at each send; unset or empty: none is valid. */
+  sendWizardOrganizations?: readonly { id: string; name: string }[];
   /** The provider's id of Zuz's US collection account, for a book transfer from a platform sub-account (T-0653). */
   usCollectionAccountRef?: string;
   /**
@@ -380,7 +382,7 @@ function buildServices(o: AppOptions) {
   const consent = new ConsentService(o.db, audit, oauthConfig);
   const tokenEndpoint = new TokenEndpoint(o.db, o.signingKey, oauthConfig);
   // A send to a member who receives in the other currency prices at the club rate with their plan's markup (REQ-PAY-006).
-  const p2p = new P2pSendService({ db: o.db, ledger, accounts, transfers, limits: p2pLimits, holds: p2pHolds, kyc, identity, notify: notifyPort, preferences, rates, markups: fx, flags, pii, ...(o.recipientContextThresholds ? { contextThresholds: o.recipientContextThresholds } : {}) });
+  const p2p = new P2pSendService({ db: o.db, ledger, accounts, transfers, limits: p2pLimits, holds: p2pHolds, kyc, identity, notify: notifyPort, preferences, rates, markups: fx, flags, pii, ...(o.recipientContextThresholds ? { contextThresholds: o.recipientContextThresholds } : {}), ...(o.sendWizardOrganizations ? { wizardOrganizations: o.sendWizardOrganizations } : {}) });
   // An approved agent intent runs the member's own send or load (T-1008, T-1009), so the intents come after them, and the JIT after the intents.
   const intents = new IntentService(o.db, transfers, stepUp, { p2p, loads }, flags, undefined, identity);
   const jit = new JitService({ db: o.db, port: cardIssuing, ledger, accounts, memberships, entitlements, plans, flags, intents, fx: { rates, markups: fx } });
@@ -446,7 +448,7 @@ export function createApp(o: AppOptions): App {
     ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),
     ...perDiemReportHandlers(s.flags, perDiemReport),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
-    ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients),
+    ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients, o.sendWizardOrganizations),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
     ...phoneOptOutHandlers(s.phoneOptOuts, s.flags),
     ...requestLinkHandlers(s.requestLinks, s.flags, o.requestLinkWebOrigin),
