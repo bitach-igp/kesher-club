@@ -2809,7 +2809,7 @@ run "the_non_prod_role_describes_the_release_replica_and_cannot_write_it" {
   assert {
     condition = !anytrue(flatten([
       for s in data.aws_iam_policy_document.release.statement : [for r in s.resources : contains(var.release_replica_repository_arns, r)]
-    ])) && !anytrue(flatten([
+      ])) && !anytrue(flatten([
       for s in data.aws_iam_policy_document.ci.statement : [for a in s.actions : contains(["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload"], a) && length(setintersection(toset(s.resources), toset(var.release_replica_repository_arns))) > 0]
     ]))
     error_message = "nobody pushes to the replica from here: the release role's statements and every push action exclude the replica ARNs"
