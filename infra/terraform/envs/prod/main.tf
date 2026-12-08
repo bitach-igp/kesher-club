@@ -1209,6 +1209,47 @@ data "aws_iam_policy_document" "deploy_iam" {
     actions   = ["iam:CreateServiceLinkedRole"]
     resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/aws-service-role/*"]
   }
+
+  # T-1326: prod's self-deny, the counterpart of staging's DenySelf and DenyDeployRoles (T-0039). ManageZuzRoles covers every zuz-*
+  # role, zuz-deploy and zuz-break-glass included, so without these a deploy could rewrite its own trust or policies (dropping the
+  # zuz-prod-pipeline-guard below) or break-glass's trust. guard.sh (T-1302) refuses such a plan, but that is a tripwire in the build;
+  # these are the control on the role. Both roles are in the guarded set, so the operator applies every change to them, and this
+  # policy too. The reads Terraform's refresh needs (GetRole, GetRolePolicy, List*) are not denied.
+  statement {
+    sid    = "DenyGuardedRoles"
+    effect = "Deny"
+    actions = [
+      "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+      "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateRoleDescription", "iam:PutRolePermissionsBoundary",
+      "iam:DeleteRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole", "iam:PassRole",
+    ]
+    resources = [for n in ["zuz-deploy", "zuz-break-glass"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
+  }
+
+  # zuz-deploy may not chain into itself to refresh a session around a revoked one. Break-glass is also in the pipeline guard's
+  # AdministrationRoles (T-0085); kept there.
+  statement {
+    sid       = "DenyGuardedRoleSessions"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole", "sts:TagSession"]
+    resources = [for n in ["zuz-deploy", "zuz-break-glass"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
+  }
+
+  # No AWS administrator policy on any zuz-* role (a task role such as zuz-api-task included). iam:AttachRolePolicy is the only role
+  # action keyed on iam:PolicyARN that grants anything: Detach only removes (and is denied on the guarded roles above), and a
+  # permissions boundary only restricts. Residual: iam:PutRolePolicy on a task role can still write an inline "*" policy; T-1314's
+  # boundary closes it.
+  statement {
+    sid       = "DenyAdminPolicies"
+    effect    = "Deny"
+    actions   = ["iam:AttachRolePolicy"]
+    resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
+    condition {
+      test     = "ArnEquals"
+      variable = "iam:PolicyARN"
+      values   = [for n in ["AdministratorAccess", "IAMFullAccess", "PowerUserAccess"] : "arn:${data.aws_partition.current.partition}:iam::aws:policy/${n}"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "deploy_iam" {
@@ -1332,8 +1373,8 @@ resource "aws_iam_role_policy" "deploy_pipeline_guard" {
         Resource = ["arn:${format(local.pipeline_guard.region_prefix, "secretsmanager")}:secret:zuz/prod/pipeline/github-read-token-??????"]
       },
       {
-        # The administration paths. This role cannot be denied writes on zuz-break-glass, which this root manages, but it may never
-        # assume it or the organization's access role (T-0085 review).
+        # The administration paths. This role may never assume zuz-break-glass or the organization's access role (T-0085 review);
+        # its writes on zuz-break-glass are denied in zuz-iam-scope (T-1326), so break-glass changes are operator applies.
         Sid      = "AdministrationRoles"
         Effect   = "Deny"
         Action   = ["sts:AssumeRole"]

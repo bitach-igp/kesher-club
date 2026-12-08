@@ -93,6 +93,14 @@ through the same DNS records (T-1307).
    Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
    assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
 
+   **Prod's guarded set (T-1302, T-1326).** `zuz-deploy`, its `PowerUserAccess` attachment, its inline policies `zuz-iam-scope` and
+   `zuz-prod-pipeline-guard`, `zuz-break-glass` and its `AdministratorAccess` attachment are applied by an operator, never by the
+   pipeline (T-1302's `guard.sh` refuses a plan that changes them). IAM enforces it too: `zuz-iam-scope` denies `zuz-deploy` every
+   IAM write on, `iam:PassRole` of, and `sts:AssumeRole`/`sts:TagSession` on `zuz-deploy` and `zuz-break-glass`
+   (`DenyGuardedRoles`, `DenyGuardedRoleSessions`), and attaching `AdministratorAccess`, `IAMFullAccess` or `PowerUserAccess` to any
+   `zuz-*` role (`DenyAdminPolicies`); it still manages the service roles otherwise. An inline `*` policy on a task role is closed by
+   T-1314's boundary; until then the approver's review is the control. Operator applies of this change precede the first prod deploy.
+
    **The guarded set (T-0089, T-0076 decision (e)).** In `envs/staging` the guarded set is `zuz-deploy-record` and its policy (the only
    role that may write staging's deploy record), `zuz-deploy` and its policies (`zuz-iam-scope`, `zuz-deploy-guard`) and the
    permissions boundary `zuz-deploy-boundary` (`aws_iam_policy.deploy_boundary`, T-0039). It is created, and every later change to it
