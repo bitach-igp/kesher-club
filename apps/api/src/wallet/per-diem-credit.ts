@@ -9,8 +9,9 @@
 // (below); else `wallet.perDiem` on and a binding that passes `isMemberAccountPort` (`FEATURE_OFF`), the enrolment with a party and `verified`
 // or `active` (`NOT_FOUND`), the student's stored per-diem account (`FEATURE_OFF`, `extra { reason: 'no_per_diem_account' }`) and the home
 // (`FEATURE_OFF`).
-// RAIL GUARD: an `allowance` under the key WITHOUT the `pda1:` note was made by the ledger allowance path and is never sent to the bank nor counted as
-// this credit, settled or not (a transfer is this credit only if kind, note, amount and party match; any other kind is a plain conflict): `IDEMPOTENCY_CONFLICT` with `extra { reason: 'rail_conflict' }`
+// RAIL GUARD: an `allowance` under the key WITHOUT the `pda1:` note was made by the ledger allowance path and is never sent to the bank. The same amount and currency
+// SETTLED there answers `settled` (the student was paid on the ledger rail; no port call, no case); a different amount, or another kind, is a plain
+// IDEMPOTENCY_CONFLICT; any other state is `IDEMPOTENCY_CONFLICT` with `extra { reason: 'rail_conflict' }`
 // and ONE `allowance_rail_conflict` case (payload: the transfer id and amount only).
 // RESUME FIRST: once a transfer with the note exists past `created`, the call finishes it from what is stored, WITHOUT the flag, status, account
 // or home guard (a flag turned off, a withdrawn student or an unlinked account must never strand a payment that already left). A different
@@ -106,7 +107,12 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
   if (existing) {
     // The stored row is read before any member lookup: it is this credit only if it is an `allowance` made by this path for this enrolment and amount.
     if (existing.kind !== 'allowance') throw conflict();
-    if (!(existing.note ?? '').startsWith(NOTE_PREFIX)) return railConflict(deps, existing, key, now);
+    if (!(existing.note ?? '').startsWith(NOTE_PREFIX)) {
+      // Made by the ledger allowance path (its party is the member's wallet, so parties are not compared): the same amount settled there is paid.
+      if (existing.amount.minor !== amount.minor || existing.amount.currency !== amount.currency) throw conflict();
+      if (existing.state === 'settled') return { status: 'settled', transferId: existing.id };
+      return railConflict(deps, existing, key, now);
+    }
     stored = NOTE_SHAPE.exec(existing.note ?? '');
     if (!stored || stored[1] !== enrolmentId || existing.amount.minor !== amount.minor || existing.amount.currency !== amount.currency) throw conflict();
     const final = classify(existing);
@@ -191,7 +197,7 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
   return stuck(deps, key, transferId, amount, now, 'held_by_staff');
 }
 
-/** An `allowance` made by the ledger path under the key (no `pda1:` note): never sent to the bank and never counted as this credit, settled or not. */
+/** An unsettled `allowance` made by the ledger path under the key (no `pda1:` note): never sent to the bank. */
 async function railConflict(deps: PerDiemCreditDeps, t: { id: string; amount: Money }, key: string, now: Date): Promise<never> {
   await openCase(deps.db, { kind: RAIL_CASE, dedupeKey: railCaseKey(key), severity: 'high', payload: { transferId: t.id, amount: amountOf(t.amount) }, now });
   throw new DomainError('IDEMPOTENCY_CONFLICT', 'This key belongs to a payment made another way', { reason: 'rail_conflict' });
