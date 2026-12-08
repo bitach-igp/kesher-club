@@ -536,7 +536,7 @@ maybe('T-0079 configure-profiles --codebuild: a ci profile from the container cr
   withSandbox('', (sb) => {
     const cfgFile = path.join(sb.dir, 'cfg');
     const CIROLE = 'arn:aws:iam::111111111111:role/zuz-github-ci-prod';
-    const env = { ENVIRONMENT: 'prod', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', PROD_CI_ROLE_ARN: CIROLE, AWS_REGION: 'us-east-1', AWS_WORKLOAD_REGION: 'eu-west-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
+    const env = { ENVIRONMENT: 'prod', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', PROD_CI_ROLE_ARN: CIROLE, AWS_REGION: 'us-east-1', AWS_SHARED_REGION: 'us-east-1', AWS_WORKLOAD_REGION: 'eu-west-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
     const write = (extra = {}, args = ['--codebuild']) => {
       fs.rmSync(cfgFile, { force: true });
       const r = sb.run('configure-profiles.sh', args, { ...env, ...extra });
@@ -1369,10 +1369,16 @@ maybe('T-1309: configure-profiles writes the staging profiles in the workload re
     assert.equal(cb.status, 0, cb.stdout + cb.stderr);
     assert.deepEqual(regions(cb.cfg), { ci: SHARED, deploy: WORKLOAD, staging: WORKLOAD });
     assert.ok(rightRegions(cb.cfg));
-    // A pipeline that names one region (AWS_REGION alone) gets it everywhere, in --codebuild only.
-    const one = write({ ENVIRONMENT: 'prod', AWS_WORKLOAD_REGION: '', AWS_SHARED_REGION: '', AWS_REGION: 'eu-central-1', PROD_CI_ROLE_ARN: 'arn:aws:iam::111111111111:role/zuz-github-ci-prod' }, ['--codebuild']);
-    assert.equal(one.status, 0, one.stdout);
-    assert.deepEqual(Object.values(regions(one.cfg)), ['eu-central-1', 'eu-central-1', 'eu-central-1']);
+    // T-1310: --codebuild has no fallback to AWS_REGION: with it set but either of the two regions unset, empty or malformed, nothing is written.
+    const pipelineEnv = { ENVIRONMENT: 'prod', AWS_REGION: 'eu-central-1', PROD_CI_ROLE_ARN: 'arn:aws:iam::111111111111:role/zuz-github-ci-prod' };
+    for (const [name, other] of [['AWS_SHARED_REGION', 'AWS_WORKLOAD_REGION'], ['AWS_WORKLOAD_REGION', 'AWS_SHARED_REGION']]) {
+      for (const bad of ['', 'nowhere', 'us-east-1\nrole_arn = x']) {
+        const r = write({ ...pipelineEnv, [name]: bad, [other]: 'eu-west-1' }, ['--codebuild']);
+        assert.equal(r.status, 1, `${name}=${JSON.stringify(bad)}`);
+        assert.match(r.stdout, new RegExp(name));
+        assert.equal(r.cfg, '', 'no profile is written');
+      }
+    }
     // Broken versions: a profile written with the other region fails the rule.
     assert.ok(!rightRegions(staging.cfg.replaceAll(`region = ${WORKLOAD}`, `region = ${SHARED}`)), 'staging profiles in the shared region');
     assert.ok(!rightRegions(cb.cfg.replace(`region = ${SHARED}`, `region = ${WORKLOAD}`)), 'the ci profile in the workload region');

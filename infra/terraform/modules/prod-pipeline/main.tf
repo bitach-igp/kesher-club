@@ -31,12 +31,14 @@ locals {
   parameter_name = { for k, arn in { TERRAFORM_VARS = var.terraform_vars_parameter_arn, TF_VAR_pager_endpoint = var.pager_endpoint_parameter_arn } :
   k => "/${split(":parameter/", arn)[1]}" }
 
-  common_env = { SHARED_ACCOUNT_ID = var.shared_account_id, GITHUB_REPOSITORY = var.github_repository, AWS_REGION = local.region }
+  # T-1310: SHARED_REGION is club-shared's region (verify.sh and record.sh read ECR and the release record there); AWS_REGION stays the
+  # pipeline's. The deploy build also sets configure-profiles.sh's two variables, which it requires (no fallback).
+  common_env = { SHARED_ACCOUNT_ID = var.shared_account_id, GITHUB_REPOSITORY = var.github_repository, AWS_REGION = local.region, SHARED_REGION = var.shared_region }
   verify_env = merge(local.common_env, { REVIEW_STATUS_CREATOR = var.review_status_creator == null ? "" : var.review_status_creator },
     var.provenance_since_commit == null ? {} : { PROVENANCE_SINCE_COMMIT = var.provenance_since_commit },
   length(var.provenance_accepted_commits) == 0 ? {} : { PROVENANCE_ACCEPTED_COMMITS = join(" ", var.provenance_accepted_commits) })
   # STAGING_ACCOUNT_ID is left out while unset: the gate then refuses (it requires 12 digits).
-  deploy_env = merge(local.common_env, { PROD_ACCOUNT_ID = local.account, PROD_CI_ROLE_ARN = local.prod_ci_role_arn, WAIT_FOR_SOAK = "1" },
+  deploy_env = merge(local.common_env, { PROD_ACCOUNT_ID = local.account, PROD_CI_ROLE_ARN = local.prod_ci_role_arn, WAIT_FOR_SOAK = "1", AWS_SHARED_REGION = var.shared_region, AWS_WORKLOAD_REGION = local.region },
   var.staging_account_id == null ? {} : { STAGING_ACCOUNT_ID = var.staging_account_id })
 
   buildspec = {
