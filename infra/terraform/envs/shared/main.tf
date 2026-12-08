@@ -65,7 +65,8 @@ resource "aws_organizations_organization" "this" {
     "backup.amazonaws.com",
     "sso.amazonaws.com",
   ]
-  enabled_policy_types = ["SERVICE_CONTROL_POLICY"]
+  # T-1271: resource control policies beside SCPs (enabling them attaches AWS's RCPFullAWSAccess everywhere, which changes nothing).
+  enabled_policy_types = ["SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY"]
 }
 
 resource "aws_organizations_account" "member" {
@@ -163,6 +164,222 @@ resource "aws_organizations_policy" "guardrails" {
 resource "aws_organizations_policy_attachment" "guardrails" {
   policy_id = aws_organizations_policy.guardrails.id
   target_id = aws_organizations_organization.this.roots[0].id
+}
+
+# ---- T-1271: no staging zuz-* role trusts a principal outside the organization (RCP) ------------------------------------------
+# T-0039 lets staging's zuz-deploy (which every pull-request preview job reaches) create a zuz-* role only with zuz-deploy-boundary,
+# but IAM has no condition key on a trust policy's principals: a preview could create a bounded role with broad permissions that
+# trusts an account outside the organization (or a SAML provider it creates), lasting access to staging outside GitHub. A resource
+# control policy on the staging member account refuses the assume itself, whatever the role's trust says:
+#   - sts:AssumeRole by a principal outside the organization, AWS service principals left alone (AWS's data-perimeter example
+#     EnforceOrgIdentities). sts:TagSession and sts:SetSourceIdentity are not listed: STS authorizes them only within an assume call,
+#     which the Deny of the assume already refuses, and listing them would also refuse a federated session that carries tags.
+#   - sts:AssumeRoleWithWebIdentity unless the token is GitHub's and its subject this repository's (EnforceTrustedOIDCTenants). A web
+#     identity has no aws:PrincipalOrgID, so the organization condition would refuse GitHub's OIDC federation outright. No staging
+#     role trusts GitHub today (the GitHub roles are in club-shared), and zuz-deploy cannot create an OIDC provider.
+#   - sts:AssumeRoleWithSAML: no staging zuz-* role trusts a SAML provider (Identity Center's roles are AWSReservedSSO_*, and the
+#     Identity Center SAML provider serves the Client VPN only).
+# Not gated on staging_deploy_cutover: every staging role a workflow reaches is assumed by a club-shared role session (inside the
+# organization), and RCPs bind neither club-shared (the management account) nor service-linked roles. Out of scope: prod's roles,
+# roles not named zuz-* (zuz-deploy may create no other), and a service principal used as a confused deputy (services are left alone).
+locals {
+  staging_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-*"
+  github_sub_key        = "token.actions.githubusercontent.com:sub"
+}
+
+data "aws_iam_policy_document" "staging_external_trust" {
+  statement {
+    sid       = "DenyAssumeRoleOutsideOrganization"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "StringNotEqualsIfExists"
+      variable = "aws:PrincipalOrgID"
+      values   = [aws_organizations_organization.this.id]
+    }
+    condition {
+      test     = "BoolIfExists"
+      variable = "aws:PrincipalIsAWSService"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "DenyWebIdentityOtherThanGitHub"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRoleWithWebIdentity"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Null"
+      variable = local.github_sub_key
+      values   = ["true"]
+    }
+  }
+
+  statement {
+    sid       = "DenyWebIdentityOutsideRepository"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRoleWithWebIdentity"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    # Every subject shape this repository's tokens carry (default or T-0074's template) starts repo:<owner>/<repo>: and the colon keeps
+    # a sibling repository (<repo>-fork) out.
+    condition {
+      test     = "StringNotLikeIfExists"
+      variable = local.github_sub_key
+      values   = ["repo:${var.github_repository}:*"]
+    }
+  }
+
+  statement {
+    sid       = "DenySamlFederation"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRoleWithSAML"]
+    resources = [local.staging_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
+# Probes: request contexts with the verdict the RCP must give (denied = true: refused). Evaluated below against the policy as declared
+# and as rendered; the plan fails if the declared policy gets one wrong (tests/shared-external-trust.tftest.hcl also feeds broken
+# renderings through the same evaluator).
+locals {
+  staging_role_arn_prefix = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/"
+  github_subject_prefix   = "repo:${var.github_repository}"
+  staging_external_trust_probes = {
+    outside_organization     = { action = "sts:AssumeRole", role = "zuz-x-probe", denied = true, context = { "aws:PrincipalOrgID" = "o-outside00000", "aws:PrincipalIsAWSService" = "false" } }
+    outside_any_organization = { action = "sts:AssumeRole", role = "zuz-deploy", denied = true, context = { "aws:PrincipalIsAWSService" = "false" } }
+    # zuz-github-staging-deploy (club-shared) assuming zuz-deploy-record: deploy.yml's path.
+    organization_principal = { action = "sts:AssumeRole", role = "zuz-deploy-record", denied = false, context = { "aws:PrincipalOrgID" = aws_organizations_organization.this.id, "aws:PrincipalIsAWSService" = "false" } }
+    # ecs-tasks, monitoring.rds, backup and vpc-flow-logs assume staging's zuz-* roles as service principals.
+    aws_service               = { action = "sts:AssumeRole", role = "zuz-staging-api-task", denied = false, context = { "aws:PrincipalIsAWSService" = "true" } }
+    github_this_repository    = { action = "sts:AssumeRoleWithWebIdentity", role = "zuz-x-probe", denied = false, context = { (local.github_sub_key) = "${local.github_subject_prefix}:environment:staging:ref:refs/heads/main:job_workflow_ref:${var.github_repository}/.github/workflows/deploy.yml@refs/heads/main", "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" } }
+    github_other_owner        = { action = "sts:AssumeRoleWithWebIdentity", role = "zuz-x-probe", denied = true, context = { (local.github_sub_key) = "repo:not-${var.github_repository}:ref:refs/heads/main", "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" } }
+    github_sibling_repository = { action = "sts:AssumeRoleWithWebIdentity", role = "zuz-x-probe", denied = true, context = { (local.github_sub_key) = "${local.github_subject_prefix}-fork:ref:refs/heads/main", "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" } }
+    other_oidc_provider       = { action = "sts:AssumeRoleWithWebIdentity", role = "zuz-x-probe", denied = true, context = { "accounts.google.com:sub" = "100000000000000000000" } }
+    saml_federation           = { action = "sts:AssumeRoleWithSAML", role = "zuz-x-probe", denied = true, context = { "saml:aud" = "https://signin.aws.amazon.com/saml" } }
+  }
+
+  # One shape for the declared statements and the rendered JSON: an element the evaluator does not model marks the statement
+  # unsupported, and an unsupported statement judges no probe (null).
+  staging_external_trust_raw = {
+    declared = [for s in data.aws_iam_policy_document.staging_external_trust.statement : {
+      sid        = s.sid
+      deny       = s.effect == "Deny"
+      everyone   = s.principals == null ? false : length(s.principals) == 1 && alltrue([for p in s.principals : p.type == "*" && toset(p.identifiers) == toset(["*"])])
+      supported  = alltrue([for x in [s.not_actions, s.not_resources, s.not_principals] : x == null ? true : length(x) == 0])
+      actions    = s.actions == null ? [] : tolist(s.actions)
+      resources  = s.resources == null ? [] : tolist(s.resources)
+      conditions = [for c in(s.condition == null ? [] : s.condition) : { op = c.test, key = c.variable, values = tolist(c.values) }]
+    }]
+    rendered = [for s in try(flatten([jsondecode(data.aws_iam_policy_document.staging_external_trust.json).Statement]), []) : {
+      sid        = try(s.Sid, "")
+      deny       = try(s.Effect, "") == "Deny"
+      everyone   = try(s.Principal == "*", false) || contains(try(flatten([s.Principal.AWS]), []), "*")
+      supported  = length(setintersection(keys(s), ["NotAction", "NotResource", "NotPrincipal"])) == 0
+      actions    = try(flatten([s.Action]), [])
+      resources  = try(flatten([s.Resource]), [])
+      conditions = flatten([for op, kv in try(s.Condition, {}) : [for k, v in kv : { op = op, key = k, values = [for x in flatten([v]) : tostring(x)] }]])
+    }]
+  }
+
+  # IAM's wildcards as anchored regexes (`*` any run, `?` one character, everything else literal); actions and keys case-insensitive.
+  staging_external_trust_candidates = {
+    for name, statements in local.staging_external_trust_raw : name => [for s in statements : {
+      sid          = s.sid
+      deny         = s.deny
+      everyone     = s.everyone
+      supported    = s.supported && alltrue([for c in s.conditions : contains(local.iam_modelled_operators, c.op)])
+      actions      = [for a in s.actions : lower(a)]
+      resources    = s.resources
+      action_res   = [for a in s.actions : "^${replace(replace(replace(lower(a), "/([.+^$(){}|\\[\\]\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"]
+      resource_res = [for r in s.resources : "^${replace(replace(replace(r, "/([.+^$(){}|\\[\\]\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"]
+      conditions = [for c in s.conditions : {
+        op        = c.op
+        base      = trimsuffix(c.op, "IfExists")
+        if_exists = endswith(c.op, "IfExists")
+        key       = lower(c.key)
+        values    = c.values
+        value_res = [for v in c.values : "^${replace(replace(replace(v, "/([.+^$(){}|\\[\\]\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"]
+      }]
+    }]
+  }
+
+  iam_modelled_operators = [
+    "StringEquals", "StringEqualsIfExists", "StringNotEquals", "StringNotEqualsIfExists", "StringLike", "StringLikeIfExists",
+    "StringNotLike", "StringNotLikeIfExists", "Bool", "BoolIfExists", "Null",
+  ]
+
+  # true: some Deny statement matches (refused); false: none does; null: a statement the evaluator cannot judge.
+  staging_external_trust_verdicts = {
+    for name, statements in local.staging_external_trust_candidates : name => {
+      for probe, p in local.staging_external_trust_probes : probe => (
+        anytrue([for s in statements : !s.supported]) ? null : anytrue([
+          for s in statements : s.deny && s.everyone &&
+          anytrue([for re in s.action_res : can(regex(re, lower(p.action)))]) &&
+          anytrue([for re in s.resource_res : can(regex(re, "${local.staging_role_arn_prefix}${p.role}"))]) &&
+          alltrue([
+            for c in s.conditions : (
+              contains([for k in keys(p.context) : lower(k)], c.key)
+              ? (
+                c.base == "StringEquals" ? contains(c.values, lookup({ for k, v in p.context : lower(k) => v }, c.key, "")) :
+                c.base == "StringNotEquals" ? !contains(c.values, lookup({ for k, v in p.context : lower(k) => v }, c.key, "")) :
+                c.base == "StringLike" ? anytrue([for re in c.value_res : can(regex(re, lookup({ for k, v in p.context : lower(k) => v }, c.key, "")))]) :
+                c.base == "StringNotLike" ? !anytrue([for re in c.value_res : can(regex(re, lookup({ for k, v in p.context : lower(k) => v }, c.key, "")))]) :
+                c.base == "Bool" ? contains([for v in c.values : lower(v)], lower(lookup({ for k, v in p.context : lower(k) => v }, c.key, ""))) :
+                c.op == "Null" && try(lower(c.values[0]), "") == "false"
+              )
+              # A missing key: ...IfExists and the negated operators are true, Null true is true, the others false.
+              : (c.if_exists || contains(["StringNotEquals", "StringNotLike"], c.base) || (c.op == "Null" && try(lower(c.values[0]), "") == "true"))
+            )
+          ])
+        ])
+      )
+    }
+  }
+
+  # The probes each candidate gets wrong, sorted (a null verdict is always wrong).
+  staging_external_trust_mismatches = {
+    for name, verdicts in local.staging_external_trust_verdicts : name => sort([
+      for probe, p in local.staging_external_trust_probes : probe if verdicts[probe] == null ? true : verdicts[probe] != p.denied
+    ])
+  }
+}
+
+resource "aws_organizations_policy" "staging_external_trust" {
+  name        = "zuz-staging-external-trust"
+  description = "No staging zuz-* role may be assumed from outside the organization, by another identity provider or another repository (T-1271)"
+  type        = "RESOURCE_CONTROL_POLICY"
+  # Depends on aws_organizations_organization.this through the organization id, so RCPs are enabled first.
+  content = data.aws_iam_policy_document.staging_external_trust.json
+
+  lifecycle {
+    precondition {
+      condition     = length(local.staging_external_trust_mismatches.declared) == 0
+      error_message = "zuz-staging-external-trust gets these probes wrong: ${join(", ", local.staging_external_trust_mismatches.declared)} (T-1271)."
+    }
+  }
+}
+
+# The staging member account alone: prod's roles are a separate follow-up.
+resource "aws_organizations_policy_attachment" "staging_external_trust" {
+  policy_id = aws_organizations_policy.staging_external_trust.id
+  target_id = aws_organizations_account.member["staging"].id
 }
 
 # ---- account-wide S3 guard and log bucket ------------------------------------------------------

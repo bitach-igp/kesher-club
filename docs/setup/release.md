@@ -174,12 +174,21 @@ AWS service that, at a caller's request, writes an arbitrary SSM parameter throu
 smaller ones, by the card's design: a bounded role keeps `iam:PassRole` on roles other than the two (a role that trusts a service and
 is broader than the boundary allows could be handed to that service; this root creates none), and the boundary's `Allow *` does not
 take back the `account:` and `organizations:` actions `PowerUserAccess` withholds (the SCP denies leaving the organization). Two
-more, from review: (a) before the cut-over, `zuz-deploy` can still `UpdateAssumeRolePolicy`, `TagRole` or `PassRole` on
-`zuz-deploy-record`, because T-0089's `DenyRecordRole` is gated (its policies are already covered by `DenyUnboundedRoles`); the
-roll-out below compares the live role with the root before the cut-over's operator apply and stops on a difference (step 3a), the apply
-reverts the trust and tags, and every later staging deploy's guarded-set check refuses while they differ. (b) `zuz-deploy` can create a bounded `zuz-*` role with `AdministratorAccess` that trusts
-an account outside the organization: that role can write neither IAM nor the record, but it is lasting access to staging outside
-GitHub. T-1271 is the follow-up for both.
+more, from review (T-1271): (a) before the cut-over, `zuz-deploy` can still `UpdateAssumeRolePolicy`, `TagRole` or
+`PassRole` on `zuz-deploy-record`, because T-0089's `DenyRecordRole` is gated (its policies are already covered by
+`DenyUnboundedRoles`); the roll-out below compares the live role with the root before the cut-over's operator apply and stops on a
+difference (step 3a, shipped with T-0090; T-1271 checked it covers (a) and added nothing), the apply reverts the trust and tags, and every later
+staging deploy's guarded-set check refuses while they differ. (b) `zuz-deploy` can create a bounded `zuz-*` role with
+`AdministratorAccess` that trusts an account outside the organization (or a `zuz-*` SAML provider it creates): that role can write
+neither IAM nor the record, but it would be lasting access to staging outside GitHub. **T-1271 closes (b)** once `envs/shared` is
+applied: the organization enables resource control policies and attaches `zuz-staging-external-trust` to the staging member account,
+which denies on staging's `role/zuz-*` `sts:AssumeRole` by any principal outside the organization (`aws:PrincipalOrgID`; AWS service
+principals are left alone, `aws:PrincipalIsAWSService`), `sts:AssumeRoleWithWebIdentity` unless the token is GitHub's and its subject
+is this repository's (`repo:<owner>/<repo>:*`; a web identity has no organization id, so the organization condition alone would
+refuse GitHub's OIDC federation), and `sts:AssumeRoleWithSAML`. Whatever such a role's trust says, nobody outside the organization can
+assume it. It is not gated on `staging_deploy_cutover`: every staging role a workflow reaches is assumed by a club-shared role session,
+inside the organization. What it leaves: roles in prod (a follow-up), and a role that trusts an AWS service which another account's
+resource could point at it (a confused deputy; services are left alone by design).
 
 `envs/shared` creates these GitHub roles in club-shared through one OIDC provider (and `zuz-github-plan`, "Terraform plan on pull
 requests" below):
@@ -222,8 +231,8 @@ and what the roll-out and the follow-up cards below deal with:
    record nor change itself, the boundary or `zuz-deploy-record`. What stays: a pull request still has staging's `zuz-deploy`, so it can
    disturb staging (run another image, stop a service) but cannot write the record; the record-write deny in the `zuz-guardrails` SCP
    arrives with T-0089 and is in force once the organization is applied (until then the IAM denies alone hold it); signing the record is
-   later hardening (T-0076 decision (d)), which would also close the service-linked-role residual above; T-1271 covers a bounded role
-   that trusts an account outside the organization.
+   later hardening (T-0076 decision (d)), which would also close the service-linked-role residual above; T-1271's resource control
+   policy refuses a bounded role that trusts an account outside the organization.
 4. **Fork pull requests.** If "Send write tokens to workflows from fork pull requests" is enabled, a fork's `pull_request` run gets the
    `pull_request` subject and so the non-prod role. Keep it off (`preview.yml` already skips forks).
 5. The non-prod role (a `preview.yml` run of any pull request in this repository) can still change staging and write the previews' state, and
@@ -278,7 +287,9 @@ Steps:
 2. **Apply `envs/shared`** (club-shared admin session, the command in "One-time setup", step 3; `staging_deploy_cutover` at its default,
    true). Expect: `zuz-github-staging-deploy` and its policy (created, if T-0076's apply has not already made them); `zuz-github-ci`'s
    trust loses the `deploy.yml` `environment:staging` subject and its policy loses `envs/staging.tfstate`; `zuz-guardrails` gains
-   `ProtectStagingDeployRecord`. Nothing is destroyed. Anything else in the plan: stop and find out why.
+   `ProtectStagingDeployRecord`; T-1271: the organization's `enabled_policy_types` gains `RESOURCE_CONTROL_POLICY`, and the resource
+   control policy `zuz-staging-external-trust` and its attachment to the staging account are created. Nothing is destroyed. Anything
+   else in the plan: stop and find out why.
 3. **Apply `envs/staging` as an operator** (`-var assume_role_name=OrganizationAccountAccessRole`, `infra/terraform/README.md` step 4,
    the guarded set; the same values as `TERRAFORM_VARS`). Pass the tag staging runs now (`/zuz/staging/deployed-image-tag`) as
    `image_tag` and that tag's release-record digests as `image_digests` (`/zuz/release/images/<tag>`, its `images`), so no service rolls.
@@ -334,6 +345,12 @@ must fail with AccessDenied, not with another error:
   zuz-deploy-record …` and `aws iam create-role --role-name zuz-x-probe …` without `--permissions-boundary` all get AccessDenied; the
   same `create-role` with `--permissions-boundary <envs/staging output deploy_boundary_arn>` succeeds (then delete `zuz-x-probe`);
 - a staging deploy run writes the record and clears the mark (step 5);
+- T-1271: `aws organizations list-policies-for-target --target-id <staging id> --filter RESOURCE_CONTROL_POLICY` (club-shared) lists
+  `zuz-staging-external-trust` and `RCPFullAWSAccess`. If the owner has an AWS account outside the organization: as `zuz-deploy`,
+  create `zuz-x-probe` with `--permissions-boundary <envs/staging output deploy_boundary_arn>` and a trust naming that account (IAM
+  accepts it), then from that account `aws sts assume-role --role-arn arn:aws:iam::<staging id>:role/zuz-x-probe --role-session-name
+  probe` must get AccessDenied with "explicit deny in a resource control policy"; delete `zuz-x-probe`. The staging deploy of step 5
+  passing shows the organization's own roles are not refused.
 - a deploy whose plan would change the guarded set stops at the guarded-set check: as the operator, `aws iam update-role --role-name
   zuz-deploy-record --max-session-duration 7200`, run a staging deploy (it stops at "This deploy would change the guarded set
   (aws_iam_role.deploy_record)" with no `deploy-in-progress` mark), set it back to 3600 and run the deploy again.
