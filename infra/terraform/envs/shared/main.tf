@@ -343,12 +343,12 @@ module "oidc" {
   # T-0076: deploy.yml on environment:staging runs as its own role, the only one that may assume staging's zuz-deploy-record.
   staging_record_role_arn            = local.staging_record_role_arn
   staging_deploy_assumable_role_arns = [local.deploy_role_arns["staging"], local.staging_record_role_arn]
-  # TRANSITIONAL (T-0076). false: zuz-github-ci keeps its trust of deploy.yml on environment:staging and staging's state, because
-  # deploy.yml still runs its staging job as zuz-github-ci, so applying this root now breaks no staging deploy. T-0090 moves deploy.yml
-  # to zuz-github-staging-deploy and sets this to true in the same pull request; until then a pull-request job can still reach
-  # staging's state through zuz-github-ci, as before T-0076 (the record itself is guarded by T-0089's zuz-deploy-record).
-  # T-0089: one switch for this root (var.staging_deploy_cutover also gates the SCP statement ProtectStagingDeployRecord), so the
-  # role cut-over and the record deny cannot be flipped apart. T-0090 sets the variable's default to true.
+  # CUT-OVER (T-0076, T-0089, T-0090). true (the default since T-0090, which moved deploy.yml's staging job to
+  # zuz-github-staging-deploy and its record writes to zuz-deploy-record): zuz-github-ci no longer trusts deploy.yml on
+  # environment:staging and no longer reaches envs/staging.tfstate, so a pull-request job reaches neither staging's state nor the
+  # record role. One switch for this root (var.staging_deploy_cutover also gates the SCP statement ProtectStagingDeployRecord), so the
+  # role cut-over and the record deny cannot be flipped apart. Apply it in the order of docs/setup/release.md, "Roll-out of the
+  # staging deploy record" (this root first, with no staging deploy running); -var staging_deploy_cutover=false is the back-out.
   staging_deploy_cutover = var.staging_deploy_cutover
 
   # T-0086: release.yml on main runs as its own role, the only one that may push to the release repositories; the non-prod role pushes
