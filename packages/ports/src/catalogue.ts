@@ -25,7 +25,7 @@ export const PORTS: readonly PortDescriptor[] = [
   { capability: 'institution-banking', port: 'InstitutionBankingPort', direction: 'out+in', simulator: true, contract: 'institution-banking.contract.ts', flags: ['institutions.usBanking'], vendors: ['crowded'] },
   { capability: 'card-issuing', port: 'CardIssuingPort', direction: 'out+in', simulator: true, contract: 'card-issuing.contract.ts', flags: ['card.virtual', 'card.physical', 'card.agentic', 'card.paymentPasskey'], vendors: ['marqeta', 'galileo', 'i2c'] },
   { capability: 'wallet-provisioning', port: 'WalletProvisioningPort', direction: 'out', simulator: true, contract: 'wallet-provisioning.contract.ts', flags: ['card.pushProvisioning', 'card.webPushProvisioning'], vendors: ['processor'] },
-  { capability: 'fx', port: 'FxPort', direction: 'out', simulator: true, contract: 'fx.contract.ts', flags: ['fx.enabled'], vendors: ['processor', 'nium'] },
+  { capability: 'fx', port: 'FxPort', direction: 'out', simulator: true, contract: 'fx.contract.ts', flags: ['fx.enabled'], vendors: ['processor', 'nium', 'currencycloud'] },
   { capability: 'payout', port: 'PayoutPort', direction: 'out', simulator: true, contract: 'payout.contract.ts', flags: ['payouts.nium'], vendors: ['nium'] },
   { capability: 'esim', port: 'EsimPort', direction: 'out', simulator: true, contract: 'esim.contract.ts', flags: ['esim.airalo', 'esim.holafly'], vendors: ['airalo', 'holafly'] },
   { capability: 'insurance', port: 'InsurancePort', direction: 'out', simulator: true, contract: 'insurance.contract.ts', flags: ['insurance.coverGenius'], vendors: ['cover-genius'] },

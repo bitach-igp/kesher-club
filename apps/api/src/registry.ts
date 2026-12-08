@@ -60,13 +60,14 @@ import {
   type Market,
   type ProviderRegistry,
   CompositeAuthPort,
+  FxRouter,
   isFundingAccountPort,
   isMemberSubAccountPort,
   isMirrorPort,
   PORTS,
 } from '@zuz/ports';
-import { SimulatorHost } from '@zuz/simulators';
-import { authPasskeyConfig } from './config.ts';
+import { SimulatorHost, type FxSecondProvider } from '@zuz/simulators';
+import { authPasskeyConfig, parseFxProviders, type FxProviderChoice } from './config.ts';
 import type { SqlClient } from './db.ts';
 import { PostgresVendorKeyLedger } from './institutions/crowded-keys.ts';
 import { CROWDED_PROVIDER } from './webhooks/crowded.ts';
@@ -282,6 +283,10 @@ export interface RegistryOverrides {
   orgIdp?: WorkOsOrgIdpOverride;
   federatedIdp?: OidcFederatedIdpOverride;
   authPasskey?: AuthPasskeyOverride;
+  /** T-1195: the FX providers `FX_PROVIDERS` and `FX_PROVIDER_MODE` chose; used only while `fxSecondProvider` is true. */
+  fxProviders?: FxProviderChoice;
+  /** T-1195: `fx.secondProvider` as the process read it once at boot. Absent is off: the registry never reads a flag itself. */
+  fxSecondProvider?: boolean;
 }
 
 /** The provider each overridable port runs on, for the start-up log. Never a credential. */
@@ -300,7 +305,17 @@ export type ProviderSummary = {
   'notify-push': 'sim' | 'expo';
   /** Present (as `webauthn`) only when the passkey leg of `auth` is the WebAuthn adapter (T-1213); absent while it is the simulator. */
   'auth-passkey'?: 'webauthn';
+  /**
+   * T-1195: present only when the process was given an FX list or booted with the flag on (absent: flag off and no list, today's single provider). `fx` is the provider names joined by `_` (or `simulator`
+   * while the flag is off or there is no list), `fx-mode` only with a router, `fx-second-provider` the flag as booted. Names, never a secret.
+   */
+  fx?: string;
+  'fx-mode'?: 'primary_fallback' | 'exclusive';
+  'fx-second-provider'?: 'on' | 'off';
 };
+
+/** The registry name of the FxRouter binding (T-1195). */
+const FX_ROUTER_PROVIDER = 'fx-router';
 
 const requireHttps = (what: string, url: string): string => {
   if (!/^https:\/\/[^/\s?#]+/.test(url) || !URL.canParse(url)) throw new Error(`${what} needs an https baseUrl`);
@@ -383,32 +398,38 @@ function meterResolve(registry: ProviderRegistry, metrics: Metrics): void {
   registry.resolve = <P>(capability: string, market: Market): P => {
     const port = resolve<P>(capability, market);
     if (port === null || typeof port !== 'object') return port;
-    const provider = registry.bindingFor(capability, market)?.provider;
-    const skip = COUNTED_BY_CALLER[capability] ?? [];
-    const count = (error: unknown): void => {
-      if (isProviderFailure(error)) sink.providerError(capability, provider);
-    };
-    return new Proxy(port, {
-      get(target, key, receiver) {
-        const value: unknown = Reflect.get(target, key, receiver);
-        if (typeof value !== 'function' || typeof key !== 'string' || skip.includes(key)) return value;
-        return (...args: unknown[]): unknown => {
-          let result: unknown;
-          try {
-            result = Reflect.apply(value, target, args);
-          } catch (e) {
-            count(e);
-            throw e;
-          }
-          if (typeof (result as { then?: unknown } | null)?.then !== 'function') return result;
-          return (result as Promise<unknown>).then(undefined, (e: unknown) => {
-            count(e);
-            throw e;
-          });
-        };
-      },
-    });
+    // T-1195: a router's members are metered under their own names where it is built; wrapping it too would count a failure twice.
+    if (port instanceof FxRouter) return port;
+    return meterPort(port, capability, registry.bindingFor(capability, market)?.provider, sink);
   };
+}
+
+/** Wraps `port` so a provider failure counts once as `provider.error{port: capability, provider}` and is rethrown unchanged. */
+function meterPort<P extends object>(port: P, capability: string, provider: string | undefined, sink: Metrics): P {
+  const skip = COUNTED_BY_CALLER[capability] ?? [];
+  const count = (error: unknown): void => {
+    if (isProviderFailure(error)) sink.providerError(capability, provider);
+  };
+  return new Proxy(port, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      if (typeof value !== 'function' || typeof key !== 'string' || skip.includes(key)) return value;
+      return (...args: unknown[]): unknown => {
+        let result: unknown;
+        try {
+          result = Reflect.apply(value, target, args);
+        } catch (e) {
+          count(e);
+          throw e;
+        }
+        if (typeof (result as { then?: unknown } | null)?.then !== 'function') return result;
+        return (result as Promise<unknown>).then(undefined, (e: unknown) => {
+          count(e);
+          throw e;
+        });
+      };
+    },
+  });
 }
 
 /**
@@ -607,6 +628,28 @@ export function createRegistry(
     for (const market of ['US', 'IL'] as const) simulators.registry.bind({ capability: 'auth', market, provider: AUTH_COMPOSITE_PROVIDER, mode: 'sim' });
     providers['auth-passkey'] = 'webauthn';
   }
+  // T-1195: the second FX provider. With the flag off (or no list) the single simulator binding above stands, untouched.
+  const fxChoice = overrides.fxProviders;
+  if (fxChoice !== undefined || overrides.fxSecondProvider === true) {
+    providers.fx = 'simulator';
+    providers['fx-second-provider'] = overrides.fxSecondProvider === true ? 'on' : 'off';
+  }
+  if (overrides.fxSecondProvider === true && fxChoice) {
+    // Validated again here: a caller that skipped the config still crashes on boot, with no default and no fallback.
+    const { names, mode } = parseFxProviders(fxChoice.names.join(','), fxChoice.mode) ?? fxChoice;
+    const sink = metrics ? guarded(metrics) : undefined;
+    // Each member is metered under its own name before the router exists, so an outage the fallback hides is still counted once.
+    const members = names.map((name) => {
+      const member = simulators.fxProviders[name as FxSecondProvider];
+      return sink ? meterPort(member, 'fx', name, sink) : member;
+    });
+    const router = new FxRouter(members, { mode });
+    // Mode `sim` while any member is a simulator (all are), so the production guard refuses a boot with fx.enabled or fx.secondProvider on.
+    simulators.registry.register('fx', FX_ROUTER_PROVIDER, () => router);
+    for (const market of ['US', 'IL'] as const) simulators.registry.bind({ capability: 'fx', market, provider: FX_ROUTER_PROVIDER, mode: 'sim' });
+    providers.fx = names.join('_');
+    providers['fx-mode'] = mode;
+  }
   // T-1149: before metering wraps what resolve returns, so the check sees the bound objects themselves.
   assertNoRetiredBindings(overrides.appEnv, simulators.registry);
   if (metrics) meterResolve(simulators.registry, metrics);
@@ -707,6 +750,9 @@ export interface ProviderConfig {
   PROVIDER_AUTH_PASSKEY?: 'sim' | 'webauthn' | undefined;
   AUTH_RP_ID?: string | undefined;
   AUTH_ORIGINS?: string | undefined;
+  /** T-1195: plain names, checked by `parseFxProviders`; both unset is the single provider. */
+  FX_PROVIDERS?: string | undefined;
+  FX_PROVIDER_MODE?: string | undefined;
   EXPO_ACCESS_TOKEN?: Secret | undefined;
   EXPO_TEMPLATES?: ExpoPushOptions['templates'] | undefined;
   APPLE_CLIENT_ID?: Secret | undefined;
@@ -824,14 +870,16 @@ export function overridesFromConfig(config: ProviderConfig, db: SqlClient, warn?
   const memberAccount = memberOverride(config, db, institutionBanking !== undefined ? undefined : warn, fetch);
   const appEnv = config.APP_ENV ? { appEnv: config.APP_ENV } : {};
   const member = memberAccount ? { memberAccount } : {};
+  const fxChoice = parseFxProviders(config.FX_PROVIDERS, config.FX_PROVIDER_MODE);
+  const fx = fxChoice ? { fxProviders: fxChoice } : {};
 
   if (!institutionBanking) {
     // T-0771 slice 2: the warning reads whether a Crowded binding was declared, not the provider's name. A live setting for a
     // vendor that is not bound binds nothing; say so rather than accept it silently. Binding the per-diem adapters is a declaration too (T-1192).
     if (config.CROWDED_BINDING === 'live' && !memberAccount) warn?.(IGNORED_LIVE_BINDING_WARNING);
-    return { ...marketplace, ...member, ...appEnv };
+    return { ...marketplace, ...member, ...fx, ...appEnv };
   }
-  return { ...marketplace, institutionBanking, ...member, ...appEnv };
+  return { ...marketplace, institutionBanking, ...member, ...fx, ...appEnv };
 }
 
 /** The Crowded banking override, or `undefined` when the config does not bind Crowded (the one place the choice is read). */

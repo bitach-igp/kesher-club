@@ -62,10 +62,13 @@ export async function main(env: Record<string, string | undefined>, opts: Worker
     // Same provider choice as the API (T-0659): the worker replays webhook events and reads provider state through the same adapter.
     // T-1118: the same record as the API's, built by the same function, checked for agreement before anything runs.
     const sso = wireOrgSso(config, overridesFromConfig(config, db, (message) => emit('warning', { message })));
-    const { registry, providers } = createRegistry(config.PROVIDER_MODE_DEFAULT, undefined, sso.overrides, stdoutMetrics);
+    // T-1195: `fx.secondProvider` is read once, here, before the registry exists; turning it on or off takes effect at the next boot.
+    const bootFlags = new FlagService(db, new ApprovalService(db), new AuditService(db));
+    const fxSecondProvider = sso.overrides.fxProviders !== undefined && (await bootFlags.isOn('fx.secondProvider')); // no list: the flag changes nothing, so no new query at boot
+    const { registry, providers } = createRegistry(config.PROVIDER_MODE_DEFAULT, undefined, { ...sso.overrides, fxSecondProvider }, stdoutMetrics);
     const clock = opts.clock ?? (() => new Date());
     // T-0043: prod may leave a port on its simulator only while every flag it gates is off (registry default and store).
-    await assertProdSimulatorsSafe(config.APP_ENV, registry, config.MARKET, new FlagService(db, new ApprovalService(db), new AuditService(db)));
+    await assertProdSimulatorsSafe(config.APP_ENV, registry, config.MARKET, bootFlags);
     const app = createApp({
       refuseFlagsOnSimulators: config.APP_ENV === 'prod', db, registry, market: config.MARKET, signingKey, issuer: config.TOKEN_ISSUER, identity: new PostgresIdentityRepository(db, pii), clock, ...(sso.orgIdp ? { orgIdp: sso.orgIdp } : {}), crowdedWebhookSecrets: crowdedWebhookSecrets(registry, config.MARKET) });
     const jobs = (opts.buildJobs ?? defaultJobs)({ app, db, registry, market: config.MARKET, clock, runs: pgRunLog(db), catalogue });

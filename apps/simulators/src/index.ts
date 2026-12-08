@@ -6,8 +6,8 @@ import { SimulatorHost } from './host.ts';
 import { createServer } from './server.ts';
 import { pathToFileURL } from 'node:url';
 
-export { SimulatorHost, SIM_PROVIDER } from './host.ts';
-export type { Simulators, Hook, Fixture } from './host.ts';
+export { SimulatorHost, SIM_PROVIDER, FX_SECOND_PROVIDERS } from './host.ts';
+export type { Simulators, Hook, Fixture, FxSecondProvider } from './host.ts';
 export { createServer, handle } from './server.ts';
 export { DemoAssistant, DEMO_ASSISTANT_CLIENT_ID, DEMO_ASSISTANT_HOST, DEMO_ASSISTANT_SCOPE } from './assistant.ts';
 
