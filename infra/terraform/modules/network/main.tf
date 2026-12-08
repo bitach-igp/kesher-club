@@ -206,9 +206,10 @@ data "aws_iam_policy_document" "flow" {
 }
 
 resource "aws_iam_role" "flow" {
-  name               = "${var.name}-vpc-flow-logs"
-  assume_role_policy = data.aws_iam_policy_document.flow_trust.json
-  tags               = var.tags
+  name                 = "${var.name}-vpc-flow-logs"
+  assume_role_policy   = data.aws_iam_policy_document.flow_trust.json
+  permissions_boundary = var.permissions_boundary_arn
+  tags                 = var.tags
 }
 
 resource "aws_iam_role_policy" "flow" {
@@ -315,4 +316,14 @@ resource "aws_ec2_client_vpn_authorization_rule" "vpc" {
   access_group_id        = var.client_vpn.access_group_id
   authorize_all_groups   = var.client_vpn.access_group_id == null
   description            = "Admin group reaches the VPC"
+}
+
+# T-0019: the boundary on each role this module creates, keyed by the role's resource name, so a root's tests can see
+# which roles carry one (a root cannot read a child module's resources). Kept next to the roles, in main.tf, because the
+# card's file list is main.tf and variables.tf; a new aws_iam_role here must be added to this map.
+output "iam_role_permissions_boundaries" {
+  description = "Resource name of each aws_iam_role this module creates -> its permissions boundary ARN (null when none)."
+  value = {
+    flow = aws_iam_role.flow.permissions_boundary
+  }
 }

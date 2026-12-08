@@ -20,7 +20,7 @@
 | [T-0016](T-0016.md) | SETUP | Simulators boot under Node strip-only type stripping (no parameter properties in runtime packages) | — | 9 |
 | [T-0017](T-0017.md) | SETUP | api, worker and adapters load under Node strip-only type stripping (after T-0016) | — | 9 |
 | [T-0018](T-0018.md) | SETUP | erasableSyntaxOnly from tsconfig.base.json for every package (after T-0017) | — | 9 |
-| [T-0019](T-0019.md) | SETUP | Boundary plumbing: the four modules that create IAM roles take an optional permissions boundary, and the preview root passes staging's (part 4a of 4 of T-0076; after T-0076) | — | 16 deploy |
+| [T-0019](T-0019.md) | SETUP | Boundary plumbing: the four modules that create IAM roles take an optional permissions boundary, and the preview root passes staging's (part 4a of 4 of T-0076; after T-0076) | — | 16 deploy · built (branch `claude/t-0019-boundary-plumbing`, PR pending) |
 | [T-0020](T-0020.md) | SETUP | Postgres driver binding and the process config | — | 9 |
 | [T-0021](T-0021.md) | SETUP | The API runs as a process | — | 9 |
 | [T-0022](T-0022.md) | SETUP | The worker runs every sweep on its cycle | — | 9 |

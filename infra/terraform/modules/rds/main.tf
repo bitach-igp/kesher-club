@@ -67,9 +67,10 @@ data "aws_iam_policy_document" "monitoring_trust" {
 }
 
 resource "aws_iam_role" "monitoring" {
-  name               = "${var.name}-rds-monitoring"
-  assume_role_policy = data.aws_iam_policy_document.monitoring_trust.json
-  tags               = var.tags
+  name                 = "${var.name}-rds-monitoring"
+  assume_role_policy   = data.aws_iam_policy_document.monitoring_trust.json
+  permissions_boundary = var.permissions_boundary_arn
+  tags                 = var.tags
 }
 
 resource "aws_iam_role_policy_attachment" "monitoring" {
@@ -158,4 +159,14 @@ resource "aws_db_instance" "replica" {
   auto_minor_version_upgrade            = true
 
   tags = merge(var.tags, { Name = "${var.name}-replica" })
+}
+
+# T-0019: the boundary on each role this module creates, keyed by the role's resource name, so a root's tests can see
+# which roles carry one (a root cannot read a child module's resources). Kept next to the roles, in main.tf, because the
+# card's file list is main.tf and variables.tf; a new aws_iam_role here must be added to this map.
+output "iam_role_permissions_boundaries" {
+  description = "Resource name of each aws_iam_role this module creates -> its permissions boundary ARN (null when none)."
+  value = {
+    monitoring = aws_iam_role.monitoring.permissions_boundary
+  }
 }
