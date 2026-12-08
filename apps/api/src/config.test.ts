@@ -80,6 +80,32 @@ describe('API and worker config (T-0020)', () => {
     }
   });
 
+  it('SEND_WIZARD_ORGANIZATIONS (T-1183) is optional, a JSON array of { id, name }, and malformed JSON, a duplicate id, a bad id or a long name fail the boot without quoting the value', () => {
+    expect(loadApiConfig(env).SEND_WIZARD_ORGANIZATIONS).toBeUndefined();
+    expect(loadApiConfig({ ...env, SEND_WIZARD_ORGANIZATIONS: '[]' }).SEND_WIZARD_ORGANIZATIONS).toEqual([]);
+    const ok = JSON.stringify([{ id: 'camp-zuz', name: ' Camp Zuz Fund ' }, { id: 'a-1', name: 'x'.repeat(80) }].map((o, i) => (i === 1 ? { ...o, id: 'abc' } : o)));
+    expect(loadApiConfig({ ...env, SEND_WIZARD_ORGANIZATIONS: ok }).SEND_WIZARD_ORGANIZATIONS).toEqual([{ id: 'camp-zuz', name: 'Camp Zuz Fund' }, { id: 'abc', name: 'x'.repeat(80) }]);
+    const bad: [string, string][] = [
+      ['malformed JSON', '[{"id":"camp-zuz","name":"secret-org-name"'],
+      ['not an array', '{"id":"camp-zuz","name":"secret-org-name"}'],
+      ['a duplicate id', JSON.stringify([{ id: 'camp-zuz', name: 'secret-org-name' }, { id: 'camp-zuz', name: 'Other' }])],
+      ['an id with a capital', JSON.stringify([{ id: 'Camp-Zuz', name: 'secret-org-name' }])],
+      ['an id of two characters', JSON.stringify([{ id: 'ab', name: 'secret-org-name' }])],
+      ['an id of 41 characters', JSON.stringify([{ id: 'a'.repeat(41), name: 'secret-org-name' }])],
+      ['an id with an underscore', JSON.stringify([{ id: 'camp_zuz', name: 'secret-org-name' }])],
+      ['a name of 81 code points', JSON.stringify([{ id: 'camp-zuz', name: `secret-org-name${'x'.repeat(66)}` }])],
+      ['an empty name', JSON.stringify([{ id: 'camp-zuz', name: '  ' }])],
+      ['an extra key', JSON.stringify([{ id: 'camp-zuz', name: 'secret-org-name', url: 'x' }])],
+    ];
+    for (const [label, value] of bad) {
+      const e = thrown(() => loadApiConfig({ ...env, SEND_WIZARD_ORGANIZATIONS: value }));
+      expect(e.invalid.join(' '), label).toContain('SEND_WIZARD_ORGANIZATIONS');
+      expect(e.message, label).not.toContain('secret-org-name');
+    }
+    // 80 code points are counted, not UTF-16 units: 80 emoji pass.
+    expect(loadApiConfig({ ...env, SEND_WIZARD_ORGANIZATIONS: JSON.stringify([{ id: 'camp-zuz', name: '🇮🇱'.repeat(40) }]) }).SEND_WIZARD_ORGANIZATIONS).toHaveLength(1);
+  });
+
   it('the worker needs everything but the port', () => {
     const { PORT: _port, ...workerEnv } = env;
     expect(loadWorkerConfig(workerEnv).MARKET).toBe('IL');

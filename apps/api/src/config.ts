@@ -26,6 +26,41 @@ const jwksJson = z.string().transform((raw, ctx): JWK[] => {
   return z.NEVER;
 });
 
+/**
+ * The organizations a send may name while the send wizard is in effect (T-1183): a JSON array of `{ id, name }`, the names ours and not untrusted text.
+ * An id matches `^[a-z0-9-]{3,40}$` and is unique; a name is plain text of 1 to 80 code points after NFC and trim. Every problem names the rule and never
+ * quotes the value. Unset is an empty list (no organization is valid, so the wizard refuses every send until the owner configures one).
+ */
+const ORG_ID = /^[a-z0-9-]{3,40}$/;
+const sendWizardOrganizations = z.string().transform((raw, ctx): { id: string; name: string }[] => {
+  const fail = (message: string): never => {
+    ctx.addIssue({ code: 'custom', message });
+    return z.NEVER;
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail('must be a JSON array of { "id", "name" }');
+  }
+  if (!Array.isArray(parsed)) return fail('must be a JSON array of { "id", "name" }');
+  const seen = new Set<string>();
+  const out: { id: string; name: string }[] = [];
+  for (const item of parsed as unknown[]) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return fail('every organization must be an object { "id", "name" }');
+    const o = item as Record<string, unknown>;
+    if (Object.keys(o).some((k) => k !== 'id' && k !== 'name')) return fail('an organization has only "id" and "name"');
+    if (typeof o['id'] !== 'string' || !ORG_ID.test(o['id'])) return fail('every organization id must match ^[a-z0-9-]{3,40}$');
+    if (seen.has(o['id'])) return fail('organization ids must be distinct');
+    seen.add(o['id']);
+    if (typeof o['name'] !== 'string') return fail('every organization name must be text');
+    const name = o['name'].normalize('NFC').trim();
+    if (name === '' || [...name].length > 80 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) return fail('every organization name must be 1 to 80 characters of plain text');
+    out.push({ id: o['id'], name });
+  }
+  return out;
+});
+
 /** A 32-byte key, standard base64. Decoding is strict: Node's base64 decoder skips junk, so re-encode and compare. */
 const key32 = () =>
   secret().refine((k) => {
@@ -543,6 +578,8 @@ const shared = {
    *  a positive whole number. Unset: the context is always optional in that currency. The owner sets them with the flag (T-1106). */
   RECIPIENT_CONTEXT_THRESHOLD_ILS_MINOR: thresholdMinor().optional(),
   RECIPIENT_CONTEXT_THRESHOLD_USD_MINOR: thresholdMinor().optional(),
+  /** The organizations the send wizard offers and accepts (T-1183): see `sendWizardOrganizations`. Unset: an empty list. */
+  SEND_WIZARD_ORGANIZATIONS: sendWizardOrganizations.optional(),
   /** Distinct senders whose invite may text one phone in any rolling 7 days (T-1135): a whole number from 1 to 20. Unset: 3. */
   INVITES_PER_PHONE: z
     .string()

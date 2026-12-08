@@ -329,6 +329,17 @@ describe('when the context is required', () => {
   });
 });
 
+describe('T-1183: the send wizard off leaves T-1105 as it is', () => {
+  it('with the context on and phase1.sendWizard off, a send carrying all five (invalid values for the three new keys) is 201 with only category and israelConnection stored and echoed', async () => {
+    const key = fresh();
+    const r = await send(a, { toPartyId: b.partyId, amount: ils('5000'), recipientContext: { ...context('soldier', 'wizard off words'), recipientName: 'Ignored Name', qualificationBasis: 'not-a-basis', organizationId: 'not-an-org' } }, key);
+    expect(r.status).toBe(201);
+    expect(r.body).toEqual({ id: expect.any(String), state: 'settled', amount: ils('5000'), recipientContext: { category: 'soldier', israelConnection: 'wizard off words' } });
+    expect((await contextRows(key)).rows).toHaveLength(1);
+    expect(await count(`select count(*)::int as n from ops.transfer_send_wizard`)).toBe(0);
+  });
+});
+
 describe('who can see it', () => {
   it('only the sender, in the send answer: the cancel answer, the recipient, the notification and another member replaying the key see nothing', async () => {
     // A first ₪600 to a new counterparty waits two hours (T-0506), so there is a held transfer to cancel.
