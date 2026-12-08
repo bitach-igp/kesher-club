@@ -271,10 +271,16 @@ describe('the API reports the image tag Terraform deploys (T-0095)', () => {
       // Both services run the api image with common_env merged in first, so each gets the tag of the image it runs.
       for (const module of ['api', 'jit']) {
         const body = hcl.slice(hcl.indexOf(`module "${module}" {`), hcl.indexOf('\nmodule "', hcl.indexOf(`module "${module}" {`) + 10));
-        expect(body, `module ${module}`).toMatch(/image\s*=\s*"\$\{var\.ecr_registry\}\/zuz\/api:\$\{var\.image_tag\}"/);
+        // T-0088: the image is pinned by the release record's api digest (jit runs the api image), never by the tag.
+        expect(body, `module ${module}`).toMatch(/image\s*=\s*"\$\{var\.ecr_registry\}\/zuz\/api@\$\{var\.image_digests\["api"\]\}"/);
+        expect(body, `module ${module}`).not.toMatch(/image[ \t]*=[ \t]*".*:\$\{var\.image_tag\}"/);
         expect(body, `module ${module}`).toMatch(/environment\s*=\s*merge\(local\.common_env,/);
         expect(body, `module ${module}`).not.toMatch(/IMAGE_TAG/);
       }
+      // T-0088: no image line in the root names the tag; the tag only names the release (IMAGE_TAG above).
+      const images = [...hcl.matchAll(/^[ \t]*image[ \t]*=[ \t]*"(.*)"[ \t]*$/gm)].map((m) => m[1]);
+      expect(images).toEqual(['migrate', 'api', 'api', 'worker', 'admin', 'console'].map((r) => `\${var.ecr_registry}/zuz/${r}@\${var.image_digests["${r}"]}`));
+      expect(hcl).not.toMatch(/:\$\{var\.image_tag\}/);
       expect(loadApiConfig({ ...VALID, APP_ENV: 'staging', PROVIDER_MODE_DEFAULT: 'sandbox', IMAGE_TAG: 'sha-0123456789ab' }).IMAGE_TAG).toBe('sha-0123456789ab');
     });
   }
