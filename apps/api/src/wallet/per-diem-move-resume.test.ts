@@ -414,13 +414,39 @@ describe('resumePerDiemMoves (T-1324)', () => {
     expect(await cases()).toEqual([]);
     expect(await states(a.wf)).toEqual([['out', 'submitted']]);
     expect(await states(b.wf)).toEqual([['in', 'settled'], ['out', 'settled']]);
-    // it throws on every pass and still stops nobody
+    // it throws on every pass and still stops nobody: a move ordered after it is driven on every lap
+    const c = await world();
+    sim.pendingPayment(legKey(c.wf, 'out'));
+    await start(c, at(-20 * MIN));
     const r2 = await pass(a, 7 * HOUR, { limit: 2 });
-    expect(counts(r2)).toEqual({ ...empty, errors: 1 });
+    expect(counts(r2)).toEqual({ ...empty, settled: 1, errors: 1 });
+    expect(await states(c.wf)).toEqual([['in', 'settled'], ['out', 'settled']]);
+    expect(await states(a.wf)).toEqual([['out', 'submitted']]);
+    const d = await world();
+    sim.pendingPayment(legKey(d.wf, 'out'));
+    await start(d, at(-10 * MIN));
+    const r3 = await pass(a, 8 * HOUR, { limit: 2 });
+    expect(counts(r3)).toEqual({ ...empty, settled: 1, errors: 1 });
+    expect(await states(d.wf)).toEqual([['in', 'settled'], ['out', 'settled']]);
     failA = false;
-    expect(counts(await pass(a, 8 * HOUR, { limit: 2 }))).toEqual({ ...empty, settled: 1 });
+    expect(counts(await pass(a, 9 * HOUR, { limit: 2 }))).toEqual({ ...empty, settled: 1 });
     expect(await states(a.wf)).toEqual([['in', 'settled'], ['out', 'settled']]);
     expect(await cases()).toEqual([]);
+  });
+
+  it('an outcome stuck with no open stuck case (a person already resolved the workflow case) is counted blocked, not stuck', async () => {
+    const w = await world();
+    sim.pendingPayment(legKey(w.wf, 'out'));
+    await start(w);
+    // the workflow's own case exists but is resolved, and `openCase` never reopens it
+    await db.query(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at, resolution, resolved_at) values ($1, $2, $3, 'high', 'resolved', '{}', $4, 'x', $4)`, [uuidv7(NOW), STUCK_CASE, stuckCaseKey(w.wf), NOW]);
+    sim.before = (key) => {
+      if (key === legKey(w.wf, 'in')) sim.setStatus(w.recipientAccount, 'frozen');
+      if (key === legKey(w.wf, 'undo')) sim.setStatus(w.senderAccount, 'closed');
+    };
+    expect(counts(await pass(w, 6 * MIN))).toEqual({ ...empty, blocked: 1 });
+    expect((await states(w.wf)).at(-1)).toEqual(['undo', 'pending_hold']);
+    expect((await cases()).map((c) => [c.kind, c.status])).toEqual([[RESUME_BLOCKED_CASE, 'open'], [STUCK_CASE, 'resolved']].sort());
   });
 
   it('THE RACE: the pass and a concurrent runPerDiemMove on one move, the first move call held: one bank move per leg key and one transfer per leg', async () => {

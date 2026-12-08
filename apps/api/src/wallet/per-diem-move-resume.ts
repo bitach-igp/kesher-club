@@ -70,6 +70,12 @@ async function drive(deps: PerDiemMoveDeps, m: UnfinishedMove, workflowId: strin
   try {
     const o = await runPerDiemMove(deps, { workflowId, senderEnrolmentId: senders.sender, recipientEnrolmentId: senders.recipient, amount: m.amount }, now);
     if (o.status === 'pending') return (await stuckOpen(deps, workflowId)) ? 'stuck' : 'pending';
+    if (o.status === 'stuck') {
+      // `stuck` counts only with an open case: a person who resolved it while a leg is still held leaves nobody looking, so surface it as blocked.
+      if (await stuckOpen(deps, workflowId)) return 'stuck';
+      await block(deps, m, 'stuck', now);
+      return 'blocked';
+    }
     return o.status;
   } catch (e) {
     if (!(e instanceof DomainError)) throw e;
