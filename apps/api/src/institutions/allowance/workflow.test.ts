@@ -14,7 +14,7 @@ import { InstitutionKyb } from '../kyb.ts';
 import { KybGate } from '../kyb-gate.ts';
 import { decideKyb } from '../../test-institution.ts';
 import { PostgresAllowanceActivities } from './activities.ts';
-import { MAX_PARALLEL, preview, run, workflowId, type AllowanceActivities } from './workflow.ts';
+import { MAX_PARALLEL, PaymentRejected, preview, run, workflowId, type AllowanceActivities, type RunSummary } from './workflow.ts';
 
 let db: TestDatabase;
 let ledger: PostgresLedger;
@@ -120,7 +120,7 @@ describe('allowance workflow (REQ-INS-003)', () => {
         await new Promise((r) => setTimeout(r, 1));
         inFlight -= 1;
         if (memberPartyId === members[7]!.memberPartyId) throw new Error('processor timeout');
-        return { journalId: 'j' };
+        return { status: 'paid', journalId: 'j' };
       },
       recordPayment: async () => undefined,
       emitSummary: async () => undefined,
@@ -130,5 +130,148 @@ describe('allowance workflow (REQ-INS-003)', () => {
     expect(attempts.get(members[7]!.memberPartyId)).toBe(3);
     expect(peak).toBeLessThanOrEqual(MAX_PARALLEL);
     expect(peak).toBeGreaterThan(1);
+  });
+});
+
+/** An in-memory ledger of what the workflow records, for the pending and rejected paths (T-1286). */
+function memory(memberCount: number, payMember: AllowanceActivities['payMember']) {
+  const members = Array.from({ length: memberCount }, () => ({ memberPartyId: uuidv7() }));
+  const payments = new Map<string, { status: string; attempts: number; journalId: string | undefined; error: string | undefined }>();
+  const runStatuses: string[] = [];
+  const emitted = new Map<string, RunSummary>();
+  let emitCalls = 0;
+  const fake: AllowanceActivities = {
+    loadSchedule: async () => ({ institutionId: 'org', amount: money(100n, 'USD'), memberFilter: [], active: true }),
+    listMembers: async () => members,
+    recordRun: async (_p, status) => {
+      runStatuses.push(status);
+    },
+    isApproved: async () => true,
+    startRun: async () => undefined,
+    payMember,
+    recordPayment: async (_wf, memberPartyId, _key, status, attempts, journalId, error) => {
+      payments.set(memberPartyId, { status, attempts, journalId, error });
+    },
+    // The real activity checks the outbox: one event per run, however often it is asked.
+    emitSummary: async (s) => {
+      emitCalls += 1;
+      if (!emitted.has(s.workflowId)) emitted.set(s.workflowId, s);
+    },
+  };
+  return { fake, members, payments, runStatuses, emitted, emitCalls: () => emitCalls };
+}
+
+describe('allowance workflow: pending and finally rejected payments (T-1286, REQ-INS-029)', () => {
+  it('a pending payment keeps the run running with no summary; the rerun that pays it completes and emits once', async () => {
+    let pendingMember = '';
+    let bankAnswer: 'pending' | 'paid' = 'pending';
+    const m = memory(3, async (_wf, _key, memberPartyId) => {
+      if (memberPartyId === pendingMember && bankAnswer === 'pending') return { status: 'pending' };
+      return { status: 'paid', journalId: `j-${memberPartyId}` };
+    });
+    pendingMember = m.members[1]!.memberPartyId;
+    const first = await run(m.fake, 's', '2026-12-10', 'f');
+    expect(first).toMatchObject({ status: 'running', pending: 1, paid: 2, failures: 0, total: money(200n, 'USD') });
+    expect(m.payments.get(pendingMember)).toMatchObject({ status: 'pending', attempts: 1 });
+    expect([...m.payments.values()].filter((p) => p.status === 'paid')).toHaveLength(2);
+    expect(m.runStatuses.at(-1)).toBe('running');
+    expect(m.runStatuses).not.toContain('completed');
+    expect(m.emitCalls()).toBe(0);
+    // Asked again while the bank still says pending: still running, still no event.
+    expect(await run(m.fake, 's', '2026-12-10', 'f')).toMatchObject({ status: 'running', pending: 1 });
+    expect(m.emitCalls()).toBe(0);
+    bankAnswer = 'paid';
+    const second = await run(m.fake, 's', '2026-12-10', 'f');
+    expect(second).toMatchObject({ status: 'completed', pending: 0, paid: 3, failures: 0, total: money(300n, 'USD') });
+    expect(m.runStatuses.at(-1)).toBe('completed');
+    // Replays after completion keep the single event.
+    await run(m.fake, 's', '2026-12-10', 'f');
+    expect(m.emitted.size).toBe(1);
+    expect(m.emitted.get(workflowId('s', '2026-12-10'))).toMatchObject({ status: 'completed' });
+  });
+
+  it('a pending payment is not retried inside the run', async () => {
+    const calls = new Map<string, number>();
+    const m = memory(2, async (_wf, _key, memberPartyId) => {
+      calls.set(memberPartyId, (calls.get(memberPartyId) ?? 0) + 1);
+      return { status: 'pending' };
+    });
+    const r = await run(m.fake, 's', '2026-12-11', 'f');
+    expect(r).toMatchObject({ status: 'running', pending: 2, paid: 0 });
+    expect([...calls.values()]).toEqual([1, 1]);
+  });
+
+  it('a finally rejected payment is attempted once, recorded failed with its reason, and the run fails', async () => {
+    const attempts = new Map<string, number>();
+    let rejected = '';
+    const m = memory(3, async (_wf, _key, memberPartyId) => {
+      attempts.set(memberPartyId, (attempts.get(memberPartyId) ?? 0) + 1);
+      if (memberPartyId === rejected) throw new PaymentRejected('INSUFFICIENT_FUNDS');
+      return { status: 'paid', journalId: 'j' };
+    });
+    rejected = m.members[0]!.memberPartyId;
+    const r = await run(m.fake, 's', '2026-12-12', 'f');
+    expect(r).toMatchObject({ status: 'failed', pending: 0, paid: 2, failures: 1 });
+    expect(attempts.get(rejected)).toBe(1);
+    expect(m.payments.get(rejected)).toMatchObject({ status: 'failed', attempts: 1, error: 'INSUFFICIENT_FUNDS' });
+    expect(m.emitted.size).toBe(1);
+    expect(m.emitted.get(workflowId('s', '2026-12-12'))).toMatchObject({ status: 'failed' });
+  });
+
+  it('a rejection with another payment pending leaves the run running and emits nothing', async () => {
+    const m = memory(2, async (_wf, _key, memberPartyId) => {
+      if (memberPartyId === m.members[0]!.memberPartyId) throw new PaymentRejected('ACCOUNT_CLOSED');
+      return { status: 'pending' };
+    });
+    const r = await run(m.fake, 's', '2026-12-13', 'f');
+    expect(r).toMatchObject({ status: 'running', pending: 1, failures: 1 });
+    expect(m.runStatuses).not.toContain('failed');
+    expect(m.emitCalls()).toBe(0);
+  });
+
+  it('a rerun that is rejected again makes exactly one attempt and stays failed', async () => {
+    let calls = 0;
+    const m = memory(1, async () => {
+      calls += 1;
+      throw new PaymentRejected('ACCOUNT_CLOSED');
+    });
+    expect(await run(m.fake, 's', '2026-12-16', 'f')).toMatchObject({ status: 'failed', failures: 1 });
+    expect(calls).toBe(1);
+    const again = await run(m.fake, 's', '2026-12-16', 'f');
+    expect(calls).toBe(2); // one attempt for the rerun, never three
+    expect(again).toMatchObject({ status: 'failed', failures: 1 });
+    expect([...m.payments.values()][0]).toMatchObject({ status: 'failed', attempts: 1, error: 'ACCOUNT_CLOSED' });
+  });
+
+  it('the end of a run with a pending payment is written through recordRun(p, running, { failures })', async () => {
+    const m = memory(2, async (_wf, _key, memberPartyId) => (memberPartyId === m.members[0]!.memberPartyId ? { status: 'pending' } : { status: 'paid' }));
+    const calls: { status: string; extra: unknown }[] = [];
+    const base = m.fake.recordRun;
+    m.fake.recordRun = async (p, status, extra) => {
+      calls.push({ status, extra });
+      await base(p, status, extra);
+    };
+    await run(m.fake, 's', '2026-12-17', 'f');
+    // preview, startRun's own write is separate (startRun is a no-op here), then the end.
+    expect(calls.at(-1)).toEqual({ status: 'running', extra: { failures: 0 } });
+  });
+
+  it('a plain throw is still retried three times', async () => {
+    let calls = 0;
+    const m = memory(1, async () => {
+      calls += 1;
+      throw new Error('processor timeout');
+    });
+    const r = await run(m.fake, 's', '2026-12-14', 'f');
+    expect(calls).toBe(3);
+    expect(r).toMatchObject({ status: 'failed', failures: 1 });
+    expect([...m.payments.values()][0]).toMatchObject({ status: 'failed', attempts: 3, error: 'processor timeout' });
+  });
+
+  it('a paid answer with no journal is recorded paid with a null journal', async () => {
+    const m = memory(1, async () => ({ status: 'paid' }));
+    const r = await run(m.fake, 's', '2026-12-15', 'f');
+    expect(r).toMatchObject({ status: 'completed', paid: 1 });
+    expect([...m.payments.values()][0]).toMatchObject({ status: 'paid', journalId: undefined });
   });
 });

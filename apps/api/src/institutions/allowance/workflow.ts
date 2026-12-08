@@ -22,8 +22,10 @@ export interface Preview {
 
 export interface RunSummary {
   workflowId: string;
-  status: 'completed' | 'failed';
+  status: 'completed' | 'failed' | 'running';
   paid: number;
+  /** Payments the bank has not answered finally; while any is pending the run stays `running`. */
+  pending: number;
   failures: number;
   total: Money;
 }
@@ -40,10 +42,23 @@ export interface AllowanceActivities {
    * Throws INSUFFICIENT_FUNDS otherwise, and nobody is paid.
    */
   startRun(preview: Preview): Promise<void>;
-  /** Posts the institution's account → member wallet with `transferKey` as the idempotency key. Throws on failure. */
-  payMember(workflowId: string, transferKey: string, memberPartyId: string, amount: Money): Promise<{ journalId: string }>;
-  recordPayment(workflowId: string, memberPartyId: string, transferKey: string, status: 'paid' | 'failed', attempts: number, journalId?: string, error?: string): Promise<void>;
+  /**
+   * Pays one member under `transferKey`. Answers `paid` (a per-diem payment has no journal) or `pending` (the bank has not decided; the
+   * money may land). Throws `PaymentRejected` for a final refusal (never retried) or any other error (retried).
+   */
+  payMember(workflowId: string, transferKey: string, memberPartyId: string, amount: Money): Promise<{ status: 'paid'; journalId?: string } | { status: 'pending' }>;
+  recordPayment(workflowId: string, memberPartyId: string, transferKey: string, status: 'paid' | 'failed' | 'pending', attempts: number, journalId?: string, error?: string): Promise<void>;
   emitSummary(summary: RunSummary): Promise<void>;
+}
+
+/** A final refusal of one payment under its key: retrying asks nobody, so the workflow records it after one attempt. */
+export class PaymentRejected extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'PaymentRejected';
+    this.reason = reason;
+  }
 }
 
 export const MAX_PARALLEL = 20;
@@ -73,6 +88,7 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
   }
   await a.startRun(p);
   let paid = 0;
+  let pending = 0;
   let failures = 0;
   const queue = [...p.members];
   const worker = async () => {
@@ -83,13 +99,20 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
       while (attempts < CHILD_RETRIES) {
         attempts += 1;
         try {
-          const { journalId } = await a.payMember(p.workflowId, key, m.memberPartyId, s.amount);
-          await a.recordPayment(p.workflowId, m.memberPartyId, key, 'paid', attempts, journalId);
-          paid += 1;
+          const answer = await a.payMember(p.workflowId, key, m.memberPartyId, s.amount);
+          if (answer.status === 'pending') {
+            await a.recordPayment(p.workflowId, m.memberPartyId, key, 'pending', attempts);
+            pending += 1;
+          } else {
+            await a.recordPayment(p.workflowId, m.memberPartyId, key, 'paid', attempts, answer.journalId);
+            paid += 1;
+          }
           lastError = '';
           break;
         } catch (e) {
-          lastError = (e as Error).message;
+          lastError = e instanceof PaymentRejected ? e.reason : (e as Error).message;
+          // A rejection is final for its key: do not ask again.
+          if (e instanceof PaymentRejected) break;
         }
       }
       if (lastError) {
@@ -99,8 +122,10 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
     }
   };
   await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL, Math.max(1, p.members.length)) }, worker));
-  const summary: RunSummary = { workflowId: p.workflowId, status: failures === 0 ? 'completed' : 'failed', paid, failures, total: money(s.amount.minor * BigInt(paid), s.amount.currency) };
-  await a.recordRun(p, summary.status, { failures });
-  await a.emitSummary(summary);
+  const status = pending > 0 ? 'running' : failures === 0 ? 'completed' : 'failed';
+  const summary: RunSummary = { workflowId: p.workflowId, status, paid, pending, failures, total: money(s.amount.minor * BigInt(paid), s.amount.currency) };
+  await a.recordRun(p, status, { failures });
+  // The run's one completion event goes out only when nothing is pending (and the activity sends it at most once).
+  if (status !== 'running') await a.emitSummary(summary);
   return summary;
 }
