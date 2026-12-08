@@ -332,6 +332,48 @@ test('the image tag is the one staging runs, read as zuz-plan; a missing record 
   assert.match(fs.readFileSync(path.join(dir, 'aws.log'), 'utf8'), new RegExp(`role_arn arn:aws-us-gov:iam::${'2'.repeat(12)}:role/zuz-plan`));
 });
 
+// T-0088: envs/staging takes image_digests (no default). The plan role cannot read the release record, so the plan uses the digests the
+// state already records for staging's task definitions (read with `terraform show -json`, no write), and a placeholder the comment names
+// when the state does not hold all five; it never fails for want of them.
+test('the plan passes image_digests from the digests staging runs, or a named placeholder', { skip: !haveTools }, () => {
+  const hex = (c) => `sha256:${c.repeat(64)}`;
+  const DIG = { admin: hex('c'), api: hex('a'), console: hex('d'), migrate: hex('e'), worker: hex('b') };
+  const REG = `${'2'.repeat(12)}.dkr.ecr.region-x.amazonaws.com`;
+  const tdRes = (...images) => ({ type: 'aws_ecs_task_definition', values: { container_definitions: JSON.stringify(images.map((image) => ({ image }))) } });
+  const show = (images) => JSON.stringify({ values: { root_module: { child_modules: [{ resources: images.map((i) => tdRes(i)) }, { resources: [{ type: 'aws_s3_bucket', values: {} }] }] } } });
+  const all = Object.entries(DIG).map(([r, d]) => `${REG}/zuz/${r}@${d}`);
+  const run = (state, rc = 0) => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, 'tfplan'));
+    fs.writeFileSync(path.join(dir, 'state.json'), state);
+    const bin = stubs(dir, { terraform: `echo "$*" >> "$RUNNER_TEMP/tf.log"\n[ "$1 $2" = "show -json" ] || exit 9\ncat "$RUNNER_TEMP/state.json"\nexit ${rc}` });
+    const r = runStep('Read the image digests staging runs', {}, dir, bin);
+    const f = path.join(dir, 'tfplan', 'digests.tfvars.json');
+    const notes = path.join(dir, 'tfplan', 'notes.md');
+    return { ...r, vars: fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : undefined, notes: fs.existsSync(notes) ? fs.readFileSync(notes, 'utf8') : '' };
+  };
+  const placeholder = Object.fromEntries(Object.keys(DIG).map((k) => [k, `sha256:${'0'.repeat(64)}`]));
+
+  let r = run(show([...all, `${REG}/zuz/api@${DIG.api}`]));
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.vars, { image_digests: DIG });
+  assert.equal(r.notes, '');
+
+  // staging still on tags (before its first deploy by digest), one repository missing, or no readable state: the placeholder, named
+  for (const [state, rc] of [[show(Object.keys(DIG).map((k) => `${REG}/zuz/${k}:sha-0123456789ab`)), 0], [show(all.slice(1)), 0], ['', 1], ['not json', 0]]) {
+    r = run(state, rc);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.vars, { image_digests: placeholder });
+    assert.match(r.notes, /placeholder image digests/);
+  }
+
+  assert.match(step('Read the image digests staging runs').if, /steps\.check\.outputs\.ready == 'true'/);
+  const names = steps.map((x) => x.name);
+  assert.ok(names.indexOf('Terraform init') < names.indexOf('Read the image digests staging runs'));
+  assert.ok(names.indexOf('Read the image digests staging runs') < names.indexOf('Terraform plan'));
+  assert.match(step('Terraform plan').run, /-var-file="\$RUNNER_TEMP\/tfplan\/digests\.tfvars\.json"/);
+});
+
 test('the comment carries the plan, is truncated with a pointer to the run when long, and is updated in place', { skip: !haveTools }, () => {
   const compose = (dir, bin, planText, exitcode, limit) => {
     fs.mkdirSync(path.join(dir, 'tfplan'), { recursive: true });

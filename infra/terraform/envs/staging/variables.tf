@@ -41,8 +41,26 @@ variable "ecr_registry" {
 }
 
 variable "image_tag" {
-  description = "Image tag deployed to every service (CI passes the commit SHA)."
+  description = "The release tag (sha-<12 hex>) being deployed. It names the release, not the image: IMAGE_TAG (the API reports it), the smoke check and the deploy records use it, and every image is chosen by image_digests (T-0088)."
   type        = string
+}
+
+# T-0088: every image runs by digest, read by deploy.yml from the release record /zuz/release/images/<image_tag> (T-0087, written once
+# by the release role), never by tag. Keyed by the image's REPOSITORY (zuz/<key>), not the service: the jit service runs the api image,
+# so there is never a "jit" key.
+variable "image_digests" {
+  description = "The release's image digests, keyed by repository: exactly api, worker, admin, console and migrate, each sha256:<64 lowercase hex> (the release record's images, T-0087/T-0088)."
+  type        = map(string)
+
+  validation {
+    condition     = toset(keys(var.image_digests)) == toset(["api", "worker", "admin", "console", "migrate"])
+    error_message = "image_digests must have exactly the keys api, worker, admin, console and migrate (repositories, not services: no jit key)."
+  }
+
+  validation {
+    condition     = alltrue([for d in values(var.image_digests) : can(regex("^sha256:[0-9a-f]{64}$", d))])
+    error_message = "every image_digests value must be sha256: and 64 lowercase hex characters, as the release record holds it."
+  }
 }
 
 variable "locked_backup_vault_arn" {
@@ -132,10 +150,10 @@ variable "auth_android_apk_key_hashes" {
   }
 }
 
-# T-0089 (orchestrator default 2026-12-08, the same pattern as T-0076's flag in envs/shared): until deploy.yml writes the deploy record
-# through zuz-deploy-record (T-0090), zuz-deploy-guard would refuse deploy.yml's own record writes and leave deploy-in-progress stuck.
+# T-0089 (orchestrator default 2026-12-08, the same pattern as T-0076's flag in envs/shared); T-0090 sets the default to true in the pull
+# request that moves deploy.yml's record writes to zuz-deploy-record. zuz-deploy-guard is in the guarded set: an operator applies it.
 variable "staging_deploy_cutover" {
-  description = "TRANSITIONAL (T-0089). false: zuz-deploy carries no zuz-deploy-guard, so deploy.yml can still write the deploy record as zuz-deploy. T-0090 sets the default to true in the pull request that moves the record writes to zuz-deploy-record, together with envs/shared's variable of the same name; an operator applies this root then (the guard is in the guarded set)."
+  description = "CUT-OVER (T-0089, T-0090). true (the default since T-0090, which moved deploy.yml's record writes to zuz-deploy-record): zuz-deploy carries zuz-deploy-guard. It is in the guarded set, so an operator applies this root (docs/setup/release.md); false only to back the roll-out out. envs/shared has a variable of the same name."
   type        = bool
-  default     = false
+  default     = true
 }
