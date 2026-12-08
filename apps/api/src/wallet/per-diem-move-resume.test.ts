@@ -596,30 +596,29 @@ describe('resumePerDiemMoves (T-1324)', () => {
     expect((await cases()).map((c) => [c.status, c.payload])).toEqual([['open', { workflowId: w.wf, reason: 'other_pass' }]]);
   });
 
-  it('a throw from the case insert for a held move is counted: errors 1, fault set, next kept from a full page, nothing opened, the next pass opens both', async () => {
+  it('a throw from the case insert for one held move: the other still gets its case in the same pass, errors 1, fault set, next kept from a full page', async () => {
     const a = await heldUndoNoCase();
     const b = await heldUndoNoCase();
     await db.query(`delete from ops.case`);
-    // an unfinished move fills the page (limit 1), so the result carries a cursor
-    const c = await world();
-    sim.pendingPayment(legKey(c.wf, 'out'));
-    await start(c);
+    // two unfinished moves fill the page (limit 2), so the result carries a cursor
+    for (let i = 0; i < 2; i += 1) {
+      const c = await world();
+      sim.pendingPayment(legKey(c.wf, 'out'));
+      await start(c);
+    }
     sim.reset();
     const realQuery = db.query.bind(db);
     const flaky = Object.create(db) as TestDatabase;
     flaky.query = ((sql: string, params?: unknown[]) => {
-      if (/insert into ops\.case/.test(sql)) return Promise.reject(new Error('db down'));
+      if (/insert into ops\.case/.test(sql) && params?.[2] === resumeBlockedKey(a.wf, '')) return Promise.reject(new Error('db down'));
       return realQuery(sql, params);
     }) as TestDatabase['query'];
-    const r = await resumePerDiemMoves({ ...a.deps, db: flaky }, at(6 * MIN), { limit: 1 });
-    expect(counts(r)).toEqual({ ...empty, settled: 1, errors: 1 });
+    const r = await resumePerDiemMoves({ ...a.deps, db: flaky }, at(6 * MIN), { limit: 2 });
+    expect(counts(r)).toEqual({ ...empty, settled: 2, held: 1, errors: 1 });
     expect(r.fault).toBeInstanceOf(Error);
     expect((r.fault as Error).message).toBe('db down');
     expect(r.next).toBeDefined();
-    expect(await cases()).toEqual([]);
-    expect(counts(await pass(a, 7 * MIN, { limit: 1 }))).toEqual({ ...empty, held: 1 });
-    expect(counts(await pass(a, 8 * MIN, { limit: 1 }))).toEqual({ ...empty, held: 1 });
-    expect((await cases()).map((x) => x.dedupe_key).sort()).toEqual([resumeBlockedKey(a.wf, ''), resumeBlockedKey(b.wf, '')].sort());
+    expect((await cases()).map((c) => [c.dedupe_key, c.status])).toEqual([[resumeBlockedKey(b.wf, ''), 'open']]);
   });
 
   it('writes no hold release time and no leg state of its own', async () => {
