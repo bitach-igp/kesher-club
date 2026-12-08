@@ -6,7 +6,7 @@ import { getReactNavigationConfig } from 'expo-router/build/getReactNavigationCo
 import { getRoutes } from 'expo-router/build/getRoutes.js';
 import { getStateFromPath } from 'expo-router/build/fork/getStateFromPath.js';
 import redirectSystemPath from '../app/+native-intent.tsx';
-import { LINK_HOST, systemPathFor } from './deep-links.ts';
+import { APP_LINK_PATHS, LINK_HOST, systemPathFor } from './deep-links.ts';
 
 const opts = { linkHost: 'zuzime.com' };
 const TOKEN = 'tok_AbC123-secret';
@@ -174,5 +174,34 @@ describe('console (e)', () => {
     }
     expect(methods.length).toBeGreaterThan(5);
     for (const s of spies) expect(s).not.toHaveBeenCalled();
+  });
+});
+
+describe('APP_LINK_PATHS (T-1270)', () => {
+  it('is the frozen list of exactly the https paths the app claims', () => {
+    expect(APP_LINK_PATHS).toEqual([
+      { kind: 'exact', path: '/r' },
+      { kind: 'prefix', path: '/r/' },
+      { kind: 'exact', path: '/invite' },
+      { kind: 'exact', path: '/join' },
+      { kind: 'prefix', path: '/connect/' },
+    ]);
+    expect(Object.isFrozen(APP_LINK_PATHS)).toBe(true);
+    for (const entry of APP_LINK_PATHS) expect(Object.isFrozen(entry)).toBe(true);
+  });
+
+  it('systemPathFor answers each entry as the card says', () => {
+    const at = (p: string) => systemPathFor(`https://zuzime.com${p}`, opts);
+    expect(at('/r')).toBe('/');
+    expect(at('/r/x')).toBe('/');
+    expect(at('/invite?token=t')).toBe('/invite?token=t');
+    expect(at('/join?token=t')).toBe('/join?token=t');
+    expect(at('/connect/x')).toBe('/connect/x');
+  });
+
+  it('sends near misses to home', () => {
+    for (const p of ['/rx', '/register', '/invitefoo', '/invite/x', '/joinx', '/connect']) {
+      expect(systemPathFor(`https://zuzime.com${p}`, opts), p).toBe('/');
+    }
   });
 });

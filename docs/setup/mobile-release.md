@@ -14,7 +14,7 @@ Nothing here was run: no build has been made, no store was contacted, no device 
 | The staging apex `staging.zuzime.com` needs the same apply and the same `app-ids.ts` values for the `review` build | The review build's passkeys and links | owner apply (T-1178 built) |
 | The reviewer's sign-in needs a real passkey ceremony on staging: the API side is built (staging runs the WebAuthn leg on `staging.zuzime.com`), but the app cannot create a passkey until native passkeys exist, and staging needs its first apply and the real ids (section 8) | **Blocks the store submission** | T-1175 (design), T-1210 to T-1214 (built), T-0059, T-0060, T-0058 ids |
 | Production now refuses to boot on the simulated `auth` port (T-1176); it cannot start at all until a real `auth` adapter is bound | Any prod build | a real `auth` adapter (vendor decision) |
-| The AASA file claims more paths than the Android filter (`/r` only) | Consistency; before T-0059 tests links | T-1177 |
+| The AASA file and the Android filter must claim the same paths (settled by T-1270: both cover `/r`, `/invite`, `/join`, `/connect/*` only; served after the next web deploy) | Consistency; before T-0059 tests links | T-1270 (supersedes T-1177) |
 
 Plan context: `docs/ops/phase-1-rollout-plan.md` workstreams W2 and W3. Native bindings (passkeys, secure store, push) are T-0059 and
 are **not** in a build made from this card; a build from here cannot sign in with a real passkey yet.
@@ -30,7 +30,7 @@ are **not** in a build made from this card; a build from here cannot sign in wit
 | Launch domain | `zuzime.com` | associated domains below |
 | API (production) | `https://api.zuzime.com` | `eas.json` `production`, enforced by `src/config.ts` |
 | iOS associated domains | `webcredentials:zuzime.com`, `applinks:zuzime.com` | `expo.ios.associatedDomains` |
-| Android app link | `https://zuzime.com/r*`, auto-verified | `expo.android.intentFilters` |
+| Android app link | `https://zuzime.com` paths `/r`, `/r/*`, `/invite`, `/join`, `/connect/*`, auto-verified | `expo.android.intentFilters` |
 
 A test (`apps/mobile/src/config.test.ts`) fails if `app.json` and `apps/web/src/app-ids.ts` disagree on the two ids, or if the
 associated domains drift from the two above. The Expo `slug` is `zuz` (set by the product rename, #477; no EAS project exists yet, so it is still free to
@@ -60,8 +60,9 @@ Related and also open: `EXPO_PUBLIC_LEGAL_BASE_URL` (optional) is the web base t
 It is deliberately **not** set in `eas.json`: it must be the apex (`https://zuzime.com`) for a request link to open the app, and
 the apex serves nothing until the T-1178 apply and a web deploy. Set it per profile once it does.
 
-The Android filter claims only `/r` (the request link, `/r#token`). The AASA file claims every path except `/`, `/support` and
-`/legal*`. They are wider on iOS than on Android; narrowing the AASA file to `/r` is **T-1177** (`apps/web/src/well-known.ts`).
+Both platforms claim exactly the deep-link paths of `APP_LINK_PATHS` (`apps/mobile/src/deep-links.ts`): `/r` and `/r/*` (the request link,
+`/r#token`), `/invite`, `/join` and `/connect/*`, and nothing else (**T-1270**, which supersedes T-1177). Android lists them in the intent
+filter in `app.json`; iOS in the AASA `components` (`apps/web/src/well-known.ts`).
 
 ## 3. Build profiles (`apps/mobile/eas.json`)
 
@@ -260,8 +261,8 @@ Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout p
   features, minimum functionality, in-app account deletion, review accounts, and login credentials for reviewers.
 - Current Apple privacy manifest and required-reason API list; the report Xcode or EAS produces for the first real build.
 - The AASA and assetlinks files at `https://zuzime.com/.well-known/` as the stores fetch them (HTTPS, no redirect, correct content
-  type), with the real Team ID and fingerprint; then on a real iPhone and a real Android phone: a passkey ceremony and a `/r#token`
-  link opening the app (T-0059).
+  type), with the real Team ID and fingerprint; then on a real iPhone and a real Android phone: a passkey ceremony and each of `/r#token`,
+  `/invite?token=`, `/join?token=` and `/connect/<id>` opening the app (T-0059; a row in T-1259's handoff).
 - The staging API host in `eas.json`; the EAS CLI version pinned in `mobile-build.yml` (`EAS_CLI_VERSION`) against what EAS requires.
 - That both GitHub environments exist WITH their protections (section 6, step 2) and the tag ruleset is on, before the first run;
   that `EXPO_TOKEN` is on each and `mobile-prod` has required reviewers and administrator bypass off.

@@ -59,7 +59,7 @@ content types and cache control, invalidates CloudFront. GitHub environment vari
   version therefore shows on the site only after the next deploy. After a version is published, and again on the day a future-dated one
   takes effect, run `deploy-web` for each environment. A scheduled run was not added: the workflow needs the `prod` reviewers' approval, so
   a cron would only queue approval requests. Dates are shown in Israel time (Asia/Jerusalem).
-- The apple-app-site-association `applinks` claims every path except `/`, `/support` and `/legal*` for the app; narrow it when T-0058 defines the deep links.
+- The apple-app-site-association `applinks` claims exactly the app's deep-link paths (`/r`, `/r/*`, `/invite`, `/join`, `/connect/*`; T-1270), the same as the Android filter; every other path opens in the browser.
 
 - `module.web`'s CSP is `script-src 'self'`; Next's small inline bootstrap scripts are blocked by it. The pages are complete static HTML and
   need no hydration, so nothing visible depends on them. Do not add interactive components without changing the CSP.

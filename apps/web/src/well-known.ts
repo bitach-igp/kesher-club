@@ -3,8 +3,9 @@ import type { AppIds } from './app-ids.ts';
 
 /**
  * `/.well-known/apple-app-site-association`: `webcredentials` lets the app use passkeys for this domain (the WebAuthn relying party),
- * `applinks` lets it open links on the domain. The marketing pages (`/`, `/support`, `/legal/*`) are excluded so the app's own legal
- * links open in the browser; every other path is reserved for the app's deep links (T-0058).
+ * `applinks` lets it open links on the domain. The components are exactly the deep-link paths (`APP_LINK_PATHS` in the mobile app,
+ * T-1270), the same as the Android intent filter; every other path, marketing and legal pages included, opens in the browser.
+ * Components match the path only, so a query or fragment does not change the match.
  */
 export function renderAppleAppSiteAssociation(ids: AppIds): unknown {
   const appId = `${ids.appleTeamId}.${ids.iosBundleId}`;
@@ -14,11 +15,11 @@ export function renderAppleAppSiteAssociation(ids: AppIds): unknown {
         {
           appIDs: [appId],
           components: [
-            { '/': '/', exclude: true },
-            { '/': '/support', exclude: true },
-            { '/': '/legal', exclude: true },
-            { '/': '/legal/*', exclude: true },
-            { '/': '/*' },
+            { '/': '/r' },
+            { '/': '/r/*' },
+            { '/': '/invite' },
+            { '/': '/join' },
+            { '/': '/connect/*' },
           ],
         },
       ],
