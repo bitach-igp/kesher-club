@@ -4,7 +4,7 @@
 // invoice resumes it; the tenth paid invoice ends the academic-year term at period end.
 import { DomainError, uuidv7 } from '@zuz/domain';
 import type { BillingEvent, BillingPort, Channel, Market, NotifyPort } from '@zuz/ports';
-import type { Database } from '@zuz/api/db';
+import type { Database, SqlClient } from '@zuz/api/db';
 import type { Membership, MembershipService } from '@zuz/api/billing/memberships';
 import { refOf } from '@zuz/api/ops/external-ref';
 
@@ -57,13 +57,14 @@ export class DunningService {
     const m = await this.memberships.bySubscriptionRef(subscriptionId);
     if (!m) throw new DomainError('NOT_FOUND', 'No membership for this subscription');
     if (await this.seen(event.eventId)) return this.result(m, await this.paidCount(m.id));
-    // The dedupe marker is a processed record by construction (processed_at = now): it never reads as a pending webhook.
-    await this.db.query(`insert into ops.inbound_event (provider, event_id, signature_ok, payload, market, processed_at) values ('stripe', $1, true, $2, $3, $4) on conflict do nothing`, [`dunning:${event.eventId}`, JSON.stringify({ type: event.type }), this.market, now]);
-
-    if (event.type === 'invoice.payment_failed') return this.onFailed(m, now);
+    // The marker is written LAST, in the same transaction as the membership state change (T-0795): a failure anywhere before it leaves no
+    // marker, so the worker's retry re-applies the event. Every vendor call carries a key derived from the membership and the event, and
+    // every notice a key derived from the event, so a re-application repeats neither.
+    if (event.type === 'invoice.payment_failed') return this.onFailed(m, event.eventId, now);
     if (event.type === 'invoice.paid') return this.onPaid(m, event.eventId, now);
     const s = event.subscription.status;
-    if (s === 'cancelled' && m.status !== 'cancelled') await this.memberships.setStatus(m.id, 'cancelled', now);
+    if (s === 'cancelled' && m.status !== 'cancelled') await this.commit(m.id, event.eventId, now, 'cancelled');
+    else await this.marker(this.db, event.eventId, now);
     return this.result((await this.memberships.get(m.id))!, await this.paidCount(m.id));
   }
 
@@ -85,33 +86,46 @@ export class DunningService {
     return (await this.memberships.get(m.id))!;
   }
 
-  private async onFailed(m: Membership, now: Date): Promise<DunningResult> {
+  private async onFailed(m: Membership, eventId: string, now: Date): Promise<DunningResult> {
     const attempt = m.dunningAttempts + 1;
     if (attempt >= MAX_ATTEMPTS) {
       await this.billing.pause(await this.subRef(m.id), `dunning-pause:${m.id}:${attempt}`);
-      await this.memberships.setStatus(m.id, 'paused', now, { dunningAttempts: attempt });
-      await this.email(m, 'billing.paused', { reason: 'payment_failed', attempt: String(attempt) });
+      await this.email(m, 'billing.paused', { reason: 'payment_failed', attempt: String(attempt) }, eventId);
+      await this.commit(m.id, eventId, now, 'paused', { dunningAttempts: attempt });
       return this.result((await this.memberships.get(m.id))!, await this.paidCount(m.id), attempt);
     }
     const retryDays = DUNNING_SCHEDULE_DAYS[attempt - 1]!;
     const nextRetryAt = new Date(now.getTime() + retryDays * 86_400_000).toISOString();
-    await this.memberships.setStatus(m.id, 'past_due', now, { dunningAttempts: attempt });
-    await this.email(m, 'billing.payment_failed', { attempt: String(attempt), retryDays: String(retryDays) });
+    await this.email(m, 'billing.payment_failed', { attempt: String(attempt), retryDays: String(retryDays) }, eventId);
+    await this.commit(m.id, eventId, now, 'past_due', { dunningAttempts: attempt });
     return { ...this.result((await this.memberships.get(m.id))!, await this.paidCount(m.id), attempt), nextRetryAt };
   }
 
   private async onPaid(m: Membership, eventId: string, now: Date): Promise<DunningResult> {
     await this.db.query(`insert into billing.entitlement_consumption (idempotency_key, membership_id, key, amount, period_start) values ($1, $2, 'invoice.paid', 1, $3) on conflict do nothing`, [`paid:${eventId}`, m.id, now.toISOString().slice(0, 10)]);
     const paid = await this.paidCount(m.id);
-    if (m.status === 'paused' || m.status === 'past_due') {
-      if (m.status === 'paused') await this.billing.resume(await this.subRef(m.id), `resume:${m.id}:${eventId}`);
-      await this.memberships.setStatus(m.id, 'active', now, { dunningAttempts: 0 });
-    }
+    const reactivate = m.status === 'paused' || m.status === 'past_due';
+    if (m.status === 'paused') await this.billing.resume(await this.subRef(m.id), `resume:${m.id}:${eventId}`);
     if (paid >= m.termMonths) {
       await this.billing.cancel(await this.subRef(m.id), 'period_end', `term-end:${m.id}`);
-      await this.email(m, 'billing.term_complete', { termEnd: termEnd(m.createdAt, m.termMonths) });
+      await this.email(m, 'billing.term_complete', { termEnd: termEnd(m.createdAt, m.termMonths) }, eventId);
     }
+    if (reactivate) await this.commit(m.id, eventId, now, 'active', { dunningAttempts: 0 });
+    else await this.marker(this.db, eventId, now);
     return this.result((await this.memberships.get(m.id))!, paid);
+  }
+
+  /** The state change and the dedupe marker, or neither. */
+  private async commit(id: string, eventId: string, now: Date, status: Membership['status'], extra: { dunningAttempts?: number } = {}): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await this.memberships.setStatus(id, status, now, extra, tx);
+      await this.marker(tx, eventId, now);
+    });
+  }
+
+  /** The dedupe marker is a processed record by construction (processed_at = now): it never reads as a pending webhook. */
+  private async marker(client: SqlClient, eventId: string, now: Date): Promise<void> {
+    await client.query(`insert into ops.inbound_event (provider, event_id, signature_ok, payload, market, processed_at) values ('stripe', $1, true, $2, $3, $4) on conflict do nothing`, [`dunning:${eventId}`, JSON.stringify({ type: 'dunning' }), this.market, now]);
   }
 
   private async paidCount(membershipId: string): Promise<number> {
@@ -135,11 +149,11 @@ export class DunningService {
     return m;
   }
 
-  private async email(m: Membership, template: string, data: Record<string, string>): Promise<void> {
+  private async email(m: Membership, template: string, data: Record<string, string>, eventId?: string): Promise<void> {
     // The funder is reached through the party lookup; no contact, no notice.
     const to = await this.recipient(m.funderPartyId);
     if (!to) return;
-    await this.notify.send({ channel: to.channel, to: to.to, template, locale: 'en', data: { membershipId: m.id, ...data }, category: 'money' }, `${template}:${m.id}:${uuidv7()}`);
+    await this.notify.send({ channel: to.channel, to: to.to, template, locale: 'en', data: { membershipId: m.id, ...data }, category: 'money' }, `${template}:${m.id}:${eventId ?? uuidv7()}`);
   }
 
   private result(m: Membership, paidInvoices: number, attempt = m.dunningAttempts): DunningResult {

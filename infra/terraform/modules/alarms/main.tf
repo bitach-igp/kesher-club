@@ -21,6 +21,7 @@ locals {
     "metrics-market"       = { cycle_s = 60, money = false }
     "metrics-recon"        = { cycle_s = 60, money = false }
     "card-token-events"    = { cycle_s = 30, money = true }
+    "billing-events"       = { cycle_s = 30, money = true }
     "load-sweep"           = { cycle_s = 60, money = true }
     "send-sweep"           = { cycle_s = 60, money = true }
     "payout-sweep"         = { cycle_s = 60, money = true }

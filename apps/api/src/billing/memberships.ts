@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { DomainError, uuidv7, type Currency, type Money } from '@zuz/domain';
 import { BillingError, type BillingPort } from '@zuz/ports';
-import { isPgError, PG, type Database } from '../db.ts';
+import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';
 import { findByClaim, putMarker } from '../ops/workflow-marker.ts';
@@ -174,8 +174,9 @@ export class MembershipService {
     return r.rows[0] ? toMembership(r.rows[0]) : undefined;
   }
 
-  async setStatus(id: string, status: Membership['status'], now: Date, extra: { dunningAttempts?: number; currentPeriodEnd?: string } = {}): Promise<void> {
-    await this.db.query(
+  /** `client` lets a caller put the change in its own transaction (T-0795: dunning writes its dedupe marker in the same one). */
+  async setStatus(id: string, status: Membership['status'], now: Date, extra: { dunningAttempts?: number; currentPeriodEnd?: string } = {}, client: SqlClient = this.db): Promise<void> {
+    await client.query(
       `update billing.membership set status = $2, updated_at = $3, dunning_attempts = coalesce($4, dunning_attempts), current_period_end = coalesce($5, current_period_end),
               paused_at = case when $2 = 'paused' then $3 else paused_at end, cancelled_at = case when $2 = 'cancelled' then $3 else cancelled_at end where id = $1`,
       [id, status, now, extra.dunningAttempts ?? null, extra.currentPeriodEnd ?? null],
