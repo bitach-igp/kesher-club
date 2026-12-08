@@ -3,7 +3,7 @@
 import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberCards, CrowdedMemberSubAccounts, CrowdedPerDiemAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@zuz/adapters';
 import { generateKeyPairSync } from 'node:crypto';
 import { createMetrics, money, Secret } from '@zuz/domain';
-import { AuthSimulator, CompositeAuthPort, fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type AuthPort, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type MemberAccountPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
+import { AuthSimulator, CompositeAuthPort, FxError, FxRouter, fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type AuthPort, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type MemberAccountPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
 import { PORTS } from '@zuz/ports';
 import { describe, expect, it, vi } from 'vitest';
 import { handle } from '@zuz/simulators';
@@ -1497,5 +1497,116 @@ describe('the auth port and its passkey leg (T-1213)', () => {
     const cfg = { ...sim, PROVIDER_AUTH_PASSKEY: 'webauthn' as const, AUTH_RP_ID: 'staging.zuzime.com', AUTH_ORIGINS: 'https://staging.zuzime.com' };
     expect(overridesFromConfig(cfg, db).authPasskey).toEqual(passkey);
     expect(() => overridesFromConfig({ ...cfg, AUTH_ORIGINS: undefined }, db)).toThrow(/AUTH_RP_ID and AUTH_ORIGINS/);
+  });
+});
+
+// T-1195 (TST-FX-005, config half): provider selection, the router, per-member metering, the boot-time flag.
+describe('FX provider selection by config (T-1195)', () => {
+  const usd = money(10_000n, 'USD');
+  const ask = { from: usd, to: 'ILS', markupBps: 100n } as const;
+  const two = { names: ['crowded-ils', 'currencycloud'], mode: 'primary_fallback' } as const;
+  const lines = (): { sink: ReturnType<typeof createMetrics>; out: Record<string, unknown>[] } => {
+    const out: Record<string, unknown>[] = [];
+    return { sink: createMetrics({ write: (l) => out.push(JSON.parse(l) as Record<string, unknown>) }), out };
+  };
+  const fxErrors = (out: Record<string, unknown>[]) => out.filter((l) => l['provider.error'] === 1 && l['port'] === 'fx');
+
+  it('flag off, or no list: exactly today single simulator binding, and the summary says what booted', () => {
+    for (const overrides of [{}, { fxProviders: two }, { fxSecondProvider: true }, { fxSecondProvider: false, fxProviders: two }]) {
+      const { registry, simulators } = createRegistry('sim', systemClock(), overrides);
+      for (const market of MARKETS) {
+        expect(registry.resolve('fx', market)).toBe(simulators.simulators.fx);
+        expect(registry.bindingFor('fx', market)).toMatchObject({ provider: 'simulator', mode: 'sim' });
+      }
+    }
+    expect(createRegistry('sim').providers).toEqual(ALL_SIM);
+    expect(createRegistry('sim', systemClock(), { fxSecondProvider: false }).providers).toEqual(ALL_SIM);
+    expect(createRegistry('sim', systemClock(), { fxSecondProvider: false, fxProviders: two }).providers).toMatchObject({ fx: 'simulator', 'fx-second-provider': 'off' });
+  });
+
+  it('flag on: primary_fallback resolves an FxRouter in the order given, in both markets', async () => {
+    const { registry, providers } = createRegistry('sim', systemClock(), { fxSecondProvider: true, fxProviders: two });
+    for (const market of MARKETS) {
+      const port = registry.resolve<FxRouter>('fx', market);
+      expect(port).toBeInstanceOf(FxRouter);
+      expect(registry.bindingFor('fx', market)).toMatchObject({ mode: 'sim' });
+      expect((await port.quote(ask)).quoteId.startsWith('crowded-ils:')).toBe(true);
+    }
+    expect(providers).toMatchObject({ fx: 'crowded-ils_currencycloud', 'fx-mode': 'primary_fallback', 'fx-second-provider': 'on' });
+    const swapped = createRegistry('sim', systemClock(), { fxSecondProvider: true, fxProviders: { names: ['currencycloud', 'crowded-ils'], mode: 'primary_fallback' } });
+    expect((await swapped.registry.resolve<FxRouter>('fx', 'IL').quote(ask)).quoteId.startsWith('currencycloud:')).toBe(true);
+  });
+
+  it('flag on: exclusive resolves a router over that one provider', async () => {
+    const { registry, providers } = createRegistry('sim', systemClock(), { fxSecondProvider: true, fxProviders: { names: ['currencycloud'], mode: 'exclusive' } });
+    const q = await registry.resolve<FxRouter>('fx', 'US').quote(ask);
+    expect(q).toMatchObject({ provider: 'currencycloud' });
+    expect(q.quoteId.startsWith('currencycloud:')).toBe(true);
+    expect(providers).toMatchObject({ fx: 'currencycloud', 'fx-mode': 'exclusive', 'fx-second-provider': 'on' });
+  });
+
+  it('a bad list crashes the registry too (no default, no fallback)', () => {
+    const bad = [
+      { names: ['acme'], mode: 'exclusive' },
+      { names: ['currencycloud', 'currencycloud'], mode: 'primary_fallback' },
+      { names: ['crowded-ils', 'currencycloud'], mode: 'exclusive' },
+      { names: ['currencycloud'], mode: 'primary_fallback' },
+      { names: ['currencycloud'], mode: 'both' },
+    ];
+    for (const fxProviders of bad) expect(() => createRegistry('sim', systemClock(), { fxSecondProvider: true, fxProviders: fxProviders as never })).toThrow();
+  });
+
+  it('currencycloud and crowded-ils are simulators; sandbox and live are refused until an adapter exists', () => {
+    const { registry, simulators } = createRegistry('sim');
+    for (const provider of ['crowded-ils', 'currencycloud']) {
+      simulators.registry.bind({ capability: 'fx', market: 'US', provider, mode: 'sim' });
+      expect(registry.resolve('fx', 'US')).toBe(simulators.fxProviders[provider as 'currencycloud']);
+      for (const mode of ['sandbox', 'live'] as const) {
+        simulators.registry.bind({ capability: 'fx', market: 'US', provider, mode });
+        expect(() => registry.resolve('fx', 'US')).toThrow(/no .* adapter yet/);
+      }
+    }
+  });
+
+  it('the flag is read once at boot: flipping a store after boot changes nothing until the next boot', () => {
+    let on = true;
+    const boot = () => createRegistry('sim', systemClock(), { fxSecondProvider: on, fxProviders: two });
+    const first = boot();
+    on = false;
+    expect(first.registry.resolve('fx', 'IL')).toBeInstanceOf(FxRouter);
+    expect(first.registry.resolve('fx', 'IL')).toBeInstanceOf(FxRouter); // the built registry does not look at the flag again
+    expect(boot().registry.resolve('fx', 'IL')).not.toBeInstanceOf(FxRouter); // the next boot reads the new value
+    expect(boot().registry.bindingFor('fx', 'IL')).toMatchObject({ provider: 'simulator' });
+  });
+
+  it('metering: the primary down at quote time and the fallback serving counts the primary once, nothing under the router or the fallback', async () => {
+    const { sink, out } = lines();
+    const { registry, simulators } = createRegistry('sim', systemClock(), { fxSecondProvider: true, fxProviders: two }, sink);
+    simulators.fxProviders['crowded-ils'].setOutage({ quote: true });
+    const q = await registry.resolve<FxRouter>('fx', 'IL').quote(ask);
+    expect(q.quoteId.startsWith('currencycloud:')).toBe(true);
+    expect(fxErrors(out)).toEqual([expect.objectContaining({ port: 'fx', provider: 'crowded-ils' })]);
+  });
+
+  it('metering: both down counts each member once and the router adds nothing', async () => {
+    const { sink, out } = lines();
+    const { registry, simulators } = createRegistry('sim', systemClock(), { fxSecondProvider: true, fxProviders: two }, sink);
+    for (const p of Object.values(simulators.fxProviders)) p.setOutage({ quote: true });
+    await expect(registry.resolve<FxRouter>('fx', 'IL').quote(ask)).rejects.toBeInstanceOf(FxError);
+    expect(fxErrors(out).map((l) => l['provider'])).toEqual(['crowded-ils', 'currencycloud']);
+  });
+
+  it('metering: a real answer (an unsupported pair) is not counted', async () => {
+    const { sink, out } = lines();
+    const { registry } = createRegistry('sim', systemClock(), { fxSecondProvider: true, fxProviders: two }, sink);
+    await expect(registry.resolve<FxRouter>('fx', 'IL').quote({ ...ask, to: 'USD' })).rejects.toMatchObject({ code: 'UNSUPPORTED_PAIR' });
+    expect(fxErrors(out)).toEqual([]);
+  });
+
+  it('overridesFromConfig carries the parsed choice and fails closed on a bad one', () => {
+    const base = { PROVIDER_INSTITUTION_BANKING: 'sim' } as const;
+    expect(overridesFromConfig({ ...base }, {} as SqlClient)).not.toHaveProperty('fxProviders');
+    expect(overridesFromConfig({ ...base, FX_PROVIDERS: 'crowded-ils,currencycloud', FX_PROVIDER_MODE: 'primary_fallback' }, {} as SqlClient).fxProviders).toEqual(two);
+    expect(() => overridesFromConfig({ ...base, FX_PROVIDERS: 'nope', FX_PROVIDER_MODE: 'exclusive' }, {} as SqlClient)).toThrow();
   });
 });

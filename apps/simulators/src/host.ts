@@ -35,6 +35,14 @@ import {
 
 export const SIM_PROVIDER = 'simulator';
 
+/**
+ * T-1195: the two further FX providers a second-provider setup may name (`FX_PROVIDERS`). Each is a stateful FxSimulator under its
+ * own provider name, registered for the `fx` capability but never bound by the host itself: the registry binds them behind an
+ * FxRouter only when `fx.secondProvider` is on. `sim` only; `sandbox` and `live` are refused until an adapter exists (art. 6).
+ */
+export const FX_SECOND_PROVIDERS = ['crowded-ils', 'currencycloud'] as const;
+export type FxSecondProvider = (typeof FX_SECOND_PROVIDERS)[number];
+
 export interface Hook {
   /** Short description for the panel. */
   describe: string;
@@ -76,6 +84,8 @@ export class SimulatorHost {
   readonly clock: AdvanceableClock;
   readonly registry = new ProviderRegistry();
   readonly simulators: Simulators;
+  /** T-1195: the second-provider FX simulators by provider name; registered, bound only by a registry that wires an FxRouter. */
+  readonly fxProviders: Record<FxSecondProvider, FxSimulator>;
   readonly startedAt: string;
 
   constructor(clock: AdvanceableClock = fixedClock() as AdvanceableClock) {
@@ -105,6 +115,13 @@ export class SimulatorHost {
       events: new EventsSimulator(c),
       'il-payinit': new IlPayInitSimulator(c),
     };
+    this.fxProviders = Object.fromEntries(FX_SECOND_PROVIDERS.map((name) => [name, new FxSimulator(c, { provider: name })])) as Record<FxSecondProvider, FxSimulator>;
+    for (const name of FX_SECOND_PROVIDERS) {
+      this.registry.register('fx', name, (mode) => {
+        if (mode !== 'sim') throw new Error(`FX provider ${name} has no ${mode} adapter yet: sim only`);
+        return this.fxProviders[name];
+      });
+    }
     for (const capability of Object.keys(this.simulators) as (keyof Simulators)[]) {
       this.registry.register(capability, SIM_PROVIDER, () => this.simulators[capability]);
       for (const market of ['US', 'IL'] as Market[]) this.registry.bind({ capability, market, provider: SIM_PROVIDER, mode: 'sim' });

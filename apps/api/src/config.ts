@@ -10,6 +10,7 @@
 // PROVIDER_WEBHOOK_SECRETS as an ECS secret that no code reads yet, and refusing it would stop the boot.
 // `loadConfig` throws ConfigError naming every missing or invalid key; secrets never print.
 import { ConfigError, defineConfig, loadConfig, secret, Secret, type Config } from '@zuz/domain';
+import { FX_SECOND_PROVIDERS } from '@zuz/simulators';
 import { createPrivateKey } from 'node:crypto';
 import type { JWK } from 'jose';
 import { z } from 'zod';
@@ -174,6 +175,35 @@ export const PROVIDER_PORTS = {
  * rpId and origins are public values that Terraform passes in T-1214. Unlike a vendor set, a stray key while the port is `sim` is refused too.
  */
 export const AUTH_PASSKEY_PORT = { env: 'PROVIDER_AUTH_PASSKEY', adapters: { webauthn: ['AUTH_RP_ID', 'AUTH_ORIGINS'] } } as const;
+
+/** T-1195: how the FX providers combine. `exclusive` is exactly one provider and no standby; `primary_fallback` is two or more, the first the primary. */
+export const FX_PROVIDER_MODES = ['primary_fallback', 'exclusive'] as const;
+export type FxProviderMode = (typeof FX_PROVIDER_MODES)[number];
+export interface FxProviderChoice {
+  /** In the order given: the first is the primary. */
+  names: readonly string[];
+  mode: FxProviderMode;
+}
+
+/**
+ * T-1195: reads `FX_PROVIDERS` (comma-separated names, only the providers the simulator host registers) and `FX_PROVIDER_MODE`.
+ * Both unset: `undefined`, today's single binding. Anything half-set or malformed throws, with no default and no fallback: an unknown
+ * or duplicate name, `exclusive` with other than one name, `primary_fallback` with fewer than two, a mode that is neither. Plain,
+ * non-secret values; the messages name keys and never quote a value.
+ */
+export function parseFxProviders(providers: string | undefined, mode: string | undefined): FxProviderChoice | undefined {
+  if (providers === undefined && mode === undefined) return undefined;
+  if (providers === undefined) throw new Error('FX_PROVIDER_MODE is set without FX_PROVIDERS');
+  if (mode === undefined) throw new Error('FX_PROVIDERS needs FX_PROVIDER_MODE (primary_fallback or exclusive): there is no default');
+  if (!(FX_PROVIDER_MODES as readonly string[]).includes(mode)) throw new Error('FX_PROVIDER_MODE must be primary_fallback or exclusive');
+  const names = providers.split(',').map((n) => n.trim());
+  const known: readonly string[] = FX_SECOND_PROVIDERS;
+  if (names.some((n) => !known.includes(n))) throw new Error(`FX_PROVIDERS must name only ${FX_SECOND_PROVIDERS.join(' and ')}, comma-separated, no empty entry`);
+  if (new Set(names).size !== names.length) throw new Error('FX_PROVIDERS names a provider twice');
+  if (mode === 'exclusive' && names.length !== 1) throw new Error('FX_PROVIDER_MODE=exclusive takes exactly one provider in FX_PROVIDERS');
+  if (mode === 'primary_fallback' && names.length < 2) throw new Error('FX_PROVIDER_MODE=primary_fallback takes at least two providers in FX_PROVIDERS');
+  return { names, mode: mode as FxProviderMode };
+}
 
 /** The relying-party id each deployed environment must use, and no other environment may (owner decision R2, 2026-12-07). */
 export const AUTH_RP_IDS = { staging: 'staging.zuzime.com', prod: 'zuzime.com' } as const;
@@ -475,6 +505,12 @@ const shared = {
   AUTH_RP_ID: z.string().refine(isRpIdHost, 'must be a lower-case DNS host such as zuzime.com, with no scheme, port, path, wildcard or trailing dot').optional(),
   /** Comma-separated: `https://<rpId>`, `https://<host under rpId>` or `android:apk-key-hash:<43 base64url characters>`. Checked against the rpId in `processRules`. */
   AUTH_ORIGINS: z.string().optional(),
+  /**
+   * T-1195: plain, non-secret choice of FX providers (see `parseFxProviders`); both unset is today's single provider. Only used while the flag
+   * `fx.secondProvider` is on, which the process reads once at boot. Checked together in `processRules`.
+   */
+  FX_PROVIDERS: z.string().optional(),
+  FX_PROVIDER_MODE: z.string().optional(),
   /** The member token key: a private ES256 JWK as JSON, from Secrets Manager. Checked here, because a
    *  JSON.parse error quotes its input and would carry the key into a boot log. */
   JWT_SIGNING_KEY: secret().refine((k) => {
@@ -567,6 +603,12 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
       if (c[port.env] !== adapter && !(keys as readonly string[]).some((k) => c[k] !== undefined)) continue;
       for (const k of keys) if (c[k] === undefined) ctx.addIssue({ code: 'custom', path: [k], message: `required when any ${adapter} key is set or ${port.env}=${adapter}` });
     }
+  }
+  try {
+    parseFxProviders(c['FX_PROVIDERS'] as string | undefined, c['FX_PROVIDER_MODE'] as string | undefined);
+  } catch (e) {
+    const key = c['FX_PROVIDERS'] === undefined ? 'FX_PROVIDER_MODE' : 'FX_PROVIDERS';
+    ctx.addIssue({ code: 'custom', path: [key], message: (e as Error).message });
   }
   if (c['PROVIDER_MEMBER_ACCOUNT'] === 'crowded') {
     // The Crowded set rule above already names a URL or token left out once any Crowded key is set; do not name it twice.
@@ -697,7 +739,7 @@ export const PORT_FLAGS: Readonly<Record<string, readonly string[]>> = {
   'wallet-provisioning': ['card.pushProvisioning', 'card.webPushProvisioning'],
   kyc: ['kyc.mdl'],
   kyb: ['institutions.kyb.checks'],
-  fx: ['fx.enabled'],
+  fx: ['fx.enabled', 'fx.secondProvider'],
   payout: ['payouts.nium'],
   esim: ['esim.airalo', 'esim.holafly'],
   insurance: ['insurance.coverGenius'],
