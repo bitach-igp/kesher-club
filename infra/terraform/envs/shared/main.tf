@@ -38,11 +38,15 @@ locals {
   # Who may pull (module.ecr narrows each repository's pull Allow to these): release images by staging's and prod's ECS task execution
   # roles (modules/ecs-service and modules/migrate-task name them <zuz-env>-<service>-execution) and the prod pipeline's verify build;
   # preview images by the preview stacks' execution roles (zuz-preview-<pr>-<service>-execution) in staging only, never by prod.
+  prod_pipeline_verify_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-verify"
   release_pull_principal_patterns = [
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-staging-*-execution",
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-*-execution",
-    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-verify",
+    local.prod_pipeline_verify_role_arn,
   ]
+  # T-1282: the verify build alone may also describe release images (ecr:DescribeImages, for Verify's "all five images exist"); the
+  # execution roles only pull. module.ecr refuses a describe pattern that is not a release pull pattern.
+  release_describe_principal_patterns = [local.prod_pipeline_verify_role_arn]
   preview_pull_principal_patterns = [
     "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-preview-*-execution",
   ]
@@ -202,7 +206,8 @@ module "kms_backup" {
 # T-0086 (T-0075's module): release repositories zuz/<app>, pushable only by zuz-github-release (release.yml on main), and pull-request
 # preview repositories zuz-preview/<app>, pushable only by zuz-github-ci (preview.yml). Each repository's own policy denies the push to
 # every other principal and the admin actions to every role/zuz-*, so a later, broader identity grant cannot reopen either. Release
-# images are kept forever; previews expire after 14 days. Pull: local.release_pull_principal_patterns, local.preview_pull_principal_patterns.
+# images are kept forever; previews expire after 14 days. Pull: local.release_pull_principal_patterns, local.preview_pull_principal_patterns;
+# describe (release only, T-1282): local.release_describe_principal_patterns.
 module "ecr" {
   source = "../../modules/ecr-repositories"
 
@@ -212,8 +217,10 @@ module "ecr" {
 
   release_pull_account_ids        = [aws_organizations_account.member["staging"].id, aws_organizations_account.member["prod"].id]
   release_pull_principal_patterns = local.release_pull_principal_patterns
-  preview_pull_account_ids        = [aws_organizations_account.member["staging"].id]
-  preview_pull_principal_patterns = local.preview_pull_principal_patterns
+  # T-1282: release repositories only; previews are never described from another account.
+  release_describe_principal_patterns = local.release_describe_principal_patterns
+  preview_pull_account_ids            = [aws_organizations_account.member["staging"].id]
+  preview_pull_principal_patterns     = local.preview_pull_principal_patterns
 
   release_pusher_role_arns       = [local.release_role_arn]
   preview_pusher_role_arns       = [local.ci_role_arn]
