@@ -2348,6 +2348,36 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/InstitutionStudent" }
         default: { $ref: "#/components/responses/Problem" }
+  /institutions/{id}/members/{memberId}/per-diem:
+    post:
+      operationId: openMemberPerDiem
+      summary: Open a student's per-diem account at the bank, once
+      description: >-
+        REQ-WAL-002, REQ-INS-029 (T-1290), behind the flag wallet.perDiem (404 FEATURE_OFF when off, when the institution has no per-diem
+        home, or when the account is frozen or closed). Finance staff and admins of this institution only; anyone else, and a member of
+        another roster, get 404. Requires an Idempotency-Key and a step-up token younger than 5 minutes (REQ-AUTH-006). `memberId` is the
+        roster row. No body: the student's stored owner details go to the bank through the port and are never returned. 422
+        VALIDATION_FAILED with `detailsRequired: true` when the student has not stored them, or with `eligibilityRequired: true` while no
+        eligibility rule is in force (minors, open question I4). The same call again answers `created: false` and opens nothing twice.
+        `owner_rejected` means the bank refused the owner: a case is opened for operations.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: memberId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/StepUp" }
+      responses:
+        "200":
+          description: The account is open, or the owner was rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enrolmentId, status, created]
+                properties:
+                  enrolmentId: { type: string, format: uuid }
+                  status: { type: string, enum: [open, owner_rejected] }
+                  created: { type: boolean }
+        default: { $ref: "#/components/responses/Problem" }
   /institutions/{id}/statement:
     get:
       operationId: getInstitutionStatement
