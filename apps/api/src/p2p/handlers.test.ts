@@ -60,6 +60,7 @@ describe('the contract', () => {
     expect(block).toMatch(/required: \[category\]/);
     expect(block).toMatch(/^ {8}recipientName: .*maxLength: 80/m);
     expect(block).toMatch(/^ {8}organizationId: /m);
+    expect(block).toMatch(/^ {8}organizationId: \{ type: string, pattern: "\^\[a-z0-9-\]\{3,40\}\$"/m);
     expect(block).toMatch(/^ {8}israelConnection: /m);
     expect(block).toMatch(/additionalProperties: false/);
   });
@@ -79,6 +80,10 @@ describe('the contract', () => {
     expect(block).toMatch(/security: \[\{ bearer: \[\] \}\]/);
     expect(block).not.toMatch(/IdempotencyKey|StepUp|x-step-up/);
     expect(block).not.toMatch(/^ {4}(post|put|patch|delete):/m);
+    // The listed items carry the server's own rules (config.ts: id ^[a-z0-9-]{3,40}$, name 1 to 80 code points).
+    expect(block).toMatch(/additionalProperties: false\n\s+required: \[id, name\]/);
+    expect(block).toMatch(/id: \{ type: string, pattern: "\^\[a-z0-9-\]\{3,40\}\$" \}/);
+    expect(block).toMatch(/name: \{ type: string, minLength: 1, maxLength: 80 \}/);
   });
 
   it('the SDK header table is untouched: nothing for the new GET', () => {

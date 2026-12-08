@@ -1467,10 +1467,11 @@ paths:
                     type: array
                     items:
                       type: object
+                      additionalProperties: false
                       required: [id, name]
                       properties:
-                        id: { type: string }
-                        name: { type: string }
+                        id: { type: string, pattern: "^[a-z0-9-]{3,40}$" }
+                        name: { type: string, minLength: 1, maxLength: 80 }
         default: { $ref: "#/components/responses/Problem" }
   /p2p/recipient-invites:
     post:
@@ -6250,7 +6251,7 @@ components:
           type: string
           enum: [military_service, yeshiva_or_seminary_study, university_study, religious_service, youth_program_or_camp, volunteering, other]
           description: "T-1184. Why the sender says the recipient qualifies: the sender's claim, a closed list (ASSUMED, pending T-1112). Required with the send wizard; accepted and ignored otherwise. Nothing that decides money reads it."
-        organizationId: { type: string, description: "T-1184. The id of one of the organizations GET /p2p/organizations lists. Required with the send wizard; accepted and ignored otherwise. Nothing that decides money reads it." }
+        organizationId: { type: string, pattern: "^[a-z0-9-]{3,40}$", description: "T-1184. The id of one of the organizations GET /p2p/organizations lists. Required with the send wizard; accepted and ignored otherwise. Nothing that decides money reads it." }
     Transfer:
       type: object
       required: [id, state, amount]
