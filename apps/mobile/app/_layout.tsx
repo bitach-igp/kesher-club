@@ -21,6 +21,9 @@ import { CONSENT_HREF, ConsentGateProvider, createConsentGate, legalBuild, type 
 import { useStore } from '../src/model.ts';
 import { activeTab, ParamsProvider, RouterProvider, visibleTabs, type Router, type TabDef } from '../src/navigation.ts';
 import { AuthenticatorProvider, seededAuthenticator, webAuthnAuthenticator, type Authenticator, type SeededDevice } from '../src/passkeys.ts';
+// No extension on this one: Metro then picks native-bindings.native.ts on iOS and Android and native-bindings.ts on web and in Vitest.
+import { nativeBindings, type NativeBindings } from '../src/native-bindings';
+import { secureInstallIdStore, secureSession } from '../src/secure-session.ts';
 import { installId, memorySession, SessionProvider, type Session } from '../src/session.ts';
 import { ThemeOverrideProvider, useTheme } from '../src/theme.ts';
 import { asTheme, createSharedAppearance, overrideOf, resetSharedAppearance, SharedAppearanceProvider, type SharedAppearance } from './settings/appearance.model.ts';
@@ -399,10 +402,14 @@ export interface Platform {
   language?: string | undefined;
   /** The browser's navigator, for the device binding (T-0528). */
   navigator?: BrowserNavigator | undefined;
+  /** The native modules of a phone build (T-1250); absent on web and in tests. */
+  native?: NativeBindings | undefined;
 }
 
 export function createRootDeps(config: MobileConfig, platform: Platform = {}): RootDeps {
-  const session = memorySession(installId(platform.storage, () => uuidv7()));
+  // On a phone the tokens and the install id live in the secure store; on web and in tests (no native bindings) it is memory plus localStorage.
+  const secure = platform.native?.secureStore;
+  const session = secure ? secureSession(secure, installId(secureInstallIdStore(secure), () => uuidv7())) : memorySession(installId(platform.storage, () => uuidv7()));
   let persona = platform.persona;
   const authenticator = chooseAuthenticator(() => persona, platform.credentials);
   // Every money call carries a fresh passkey step-up (REQ-AUTH-006): the client asks for one just before
@@ -462,6 +469,7 @@ export default function RootLayout() {
     persona: params['persona'],
     language: globalThis.navigator?.language,
     navigator: globalThis.navigator,
+    native: nativeBindings(),
   });
   return (
     <RootLayoutView deps={deps.current} router={router} segments={segments} params={params} ready={ready}>
