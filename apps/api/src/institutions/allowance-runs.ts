@@ -227,8 +227,11 @@ export function allowanceRunHandlers(d: AllowanceRunDeps): Record<'runAllowance'
                 (select count(*)::int from org.allowance_payment ap where ap.workflow_id = r.workflow_id and ap.status = 'paid') as paid,
                 (select count(*)::int from org.allowance_payment ap where ap.workflow_id = r.workflow_id and ap.status = 'failed') as failed,
                 (select count(*)::int from org.allowance_payment ap where ap.workflow_id = r.workflow_id and ap.status = 'pending') as pending,
-                (select coalesce(sum(p.amount_minor), 0)::text from org.allowance_payment ap join ledger.posting p on p.journal_id = ap.journal_id
-                  where ap.workflow_id = r.workflow_id and ap.status = 'paid' and p.amount_minor > 0) as paid_minor,
+                -- A ledger payment is its journal's debit; a per-diem payment has no journal, so it is the amount of its transfer.
+                ((select coalesce(sum(p.amount_minor), 0) from org.allowance_payment ap join ledger.posting p on p.journal_id = ap.journal_id
+                   where ap.workflow_id = r.workflow_id and ap.status = 'paid' and p.amount_minor > 0)
+                 + (select coalesce(sum(t.amount_minor), 0) from org.allowance_payment ap join ops.transfer t on t.idempotency_key = ap.transfer_key
+                   where ap.workflow_id = r.workflow_id and ap.status = 'paid' and ap.journal_id is null))::text as paid_minor,
                 a.requested_by,
                 (select array_agg(dd.decided_by order by dd.at) from ops.approval_decision dd where dd.request_id = a.id and dd.decision = 'approve') as approvers
            from org.allowance_run r

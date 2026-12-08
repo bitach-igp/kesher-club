@@ -4322,7 +4322,7 @@ export interface components {
             /** @description Payments the bank has not answered finally; present when the run ends running */
             readonly pending?: number;
             /**
-             * @description The rail the run pays on (REQ-INS-029): per_diem skips the ledger headroom refusal;
+             * @description The rail the run pays on (REQ-INS-029): per_diem skips the ledger headroom refusal. On a dry run and on awaiting_second_approval it is a prediction; the stored rail decides once the run starts
              * @enum {string}
              */
             readonly rail?: "per_diem" | "ledger";
@@ -4335,6 +4335,7 @@ export interface components {
             }[];
             /** @enum {string} */
             readonly status: "preview" | "awaiting_second_approval" | "running" | "completed" | "failed";
+            /** @description On a preview, the planned total. On a run that has started, the amount paid in this attempt */
             readonly total: components["schemas"]["Money"];
             /** @description Temporal id allowance:{schedule}:{date} */
             readonly workflowId: string;

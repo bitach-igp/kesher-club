@@ -6868,9 +6868,9 @@ components:
         workflowId: { type: string, description: "Temporal id allowance:{schedule}:{date}" }
         status: { type: string, enum: [preview, awaiting_second_approval, running, completed, failed] }
         memberCount: { type: integer }
-        total: { $ref: "#/components/schemas/Money" }
+        total: { $ref: "#/components/schemas/Money", description: "On a preview, the planned total. On a run that has started, the amount paid in this attempt" }
         failures: { type: integer }
-        rail: { type: string, enum: [per_diem, ledger], description: "The rail the run pays on (REQ-INS-029): per_diem skips the ledger headroom refusal;" }
+        rail: { type: string, enum: [per_diem, ledger], description: "The rail the run pays on (REQ-INS-029): per_diem skips the ledger headroom refusal. On a dry run and on awaiting_second_approval it is a prediction; the stored rail decides once the run starts" }
         pending: { type: integer, minimum: 0, description: "Payments the bank has not answered finally; present when the run ends running" }
         rows:
           type: array

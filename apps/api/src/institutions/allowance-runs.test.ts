@@ -364,16 +364,16 @@ describe('allowance runs on the per-diem rail (T-1288, TST-INS-003, REQ-INS-029)
     expect((await db.query(`select 1 from ops.approval_request where kind = 'allowance_run' and subject = $1`, [workflowId(s.id, PD_DATE)])).rowCount).toBe(0);
   });
 
-  it('a run whose bank leg is pending ends running with pending: 1; the listing shows it and paidTotal leaves it out', async () => {
+  it('a run with one paid and one pending bank leg ends running with pending: 1; paidTotal is exactly the paid payment, none of the pending one', async () => {
     const inst = await institution(true);
-    const s = await pdSchedule(inst, 'USD', [true]);
+    const s = await pdSchedule(inst, 'USD', [true, true]);
     const wf = workflowId(s.id, PD_DATE);
-    sim.pendingPayment(`${wf}:${s.parties[0]!}`);
+    sim.pendingPayment(`${wf}:${s.parties[1]!}`);
     const r = await runPd(inst.id, { scheduleId: s.id, date: PD_DATE, dryRun: false });
-    expect(r).toMatchObject({ status: 200, body: { status: 'running', rail: 'per_diem', pending: 1, failures: 0 } });
+    expect(r).toMatchObject({ status: 200, body: { status: 'running', rail: 'per_diem', pending: 1, failures: 0, total: { minor: '2500', currency: 'USD' } } });
     const item = (await listPd(inst.id)).find((x) => x.workflowId === wf)!;
-    expect(item).toMatchObject({ status: 'running', paid: 0, failed: 0, pending: 1 });
-    expect(BigInt(item.paidTotal.minor)).toBe(0n);
+    expect(item).toMatchObject({ status: 'running', paid: 1, failed: 0, pending: 1 });
+    expect(BigInt(item.paidTotal.minor)).toBe(2_500n);
   });
 
   it('a ledger institution with no headroom still answers 422 INSUFFICIENT_FUNDS on the dry run, with the rail on the ledger answer', async () => {
