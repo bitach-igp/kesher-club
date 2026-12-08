@@ -124,6 +124,7 @@ export const ROUTES: readonly Route[] = [
   { method: 'POST', path: '/institutions/{id}/cohorts/{cohortId}/members', operationId: 'placeCohortMembers' },
   { method: 'GET', path: '/institutions/{id}/members', operationId: 'listInstitutionMembers' },
   { method: 'GET', path: '/institutions/{id}/members/{memberId}', operationId: 'getInstitutionMember' },
+  { method: 'POST', path: '/institutions/{id}/members/{memberId}/per-diem', operationId: 'openMemberPerDiem' },
   { method: 'GET', path: '/institutions/{id}/statement', operationId: 'getInstitutionStatement' },
   { method: 'GET', path: '/institutions/{id}/statement/export', operationId: 'exportInstitutionStatement' },
   { method: 'GET', path: '/institutions/{id}/team', operationId: 'getInstitutionTeam' },
