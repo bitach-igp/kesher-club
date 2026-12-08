@@ -7,7 +7,8 @@ output "role_arn" {
 }
 
 output "prod_role_arn" {
-  value = aws_iam_role.ci_prod.arn
+  description = "The prod CI role: assumed only by the prod pipeline's deploy build (T-0078); not a GitHub repository variable any more."
+  value       = aws_iam_role.ci_prod.arn
 }
 
 output "plan_role_arn" {
@@ -23,4 +24,9 @@ output "staging_deploy_role_arn" {
 output "release_role_arn" {
   description = "The release role (T-0086): release.yml on main alone, the only role that may push a release image. The AWS_RELEASE_ROLE_ARN repository variable."
   value       = aws_iam_role.release.arn
+}
+
+output "handoff_role_arn" {
+  description = "The handoff role (T-0078): release.yml on main alone; may only assume the prod pipeline's starter role. The AWS_PROD_HANDOFF_ROLE_ARN repository variable."
+  value       = aws_iam_role.handoff.arn
 }

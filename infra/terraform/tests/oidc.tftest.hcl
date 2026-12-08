@@ -6,8 +6,8 @@
 # names its workflow file and ref; pull-request subjects are StringLike patterns whose only wildcard is the PR number. The subject
 # strings below for push, pull_request and workflow_dispatch jobs are INFERRED from GitHub's one documented (environment) example, not
 # documented by GitHub; docs/setup/release.md has the owner compare them with real tokens before any apply. These tests prove the
-# module's logic over those strings, not that GitHub issues them. The prod role trusts NO GitHub OIDC subject in any shape (an Allow
-# for the account root alone, overridden by a Deny of every principal), so neither a template reset nor an apply before the template is set opens prod; no non-prod or plan subject matches a prod
+# module's logic over those strings, not that GitHub issues them. The prod role trusts NO GitHub OIDC subject in any shape (T-0078: one
+# Allow for the prod pipeline's deploy build role alone), so neither a template reset nor an apply before the template is set opens prod; no non-prod or plan subject matches a prod
 # subject in either shape (IAM's StringLike evaluated here as an anchored regex: `*` matches any run, `:` included).
 # T-0076: deploy.yml on environment:staging from main runs as its own role, zuz-github-staging-deploy, the only role that may assume
 # staging's zuz-deploy-record and write staging's state; the non-prod role loses that subject and staging's state. The trust is one
@@ -165,14 +165,20 @@ variables {
 
   # T-0087: the release record parameters, one per release tag.
   release_record_parameter_arn = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/release/images/*"
+
+  # T-0078: the prod pipeline's deploy build and starter roles, in prod's account (T-0084's default names). The runs below check the
+  # prod trust after the cut-over; "before_the_prod_pipeline_cutover_*" checks the module's default, false.
+  prod_pipeline_cutover          = true
+  prod_pipeline_deploy_role_arn  = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy"
+  prod_pipeline_starter_role_arn = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-start"
 }
 
-# ---- the prod role trusts no GitHub subject (T-0074) -----------------------------------------------------------------
+# ---- the prod role trusts no GitHub subject (T-0074, T-0078) ---------------------------------------------------------
 # A small evaluator of the prod trust document: a web-identity token with subject `s` from the GitHub provider can assume the role
 # when some Allow statement names that provider (or any principal), allows AssumeRoleWithWebIdentity (or sts:* / *) and whose subject
 # conditions all accept `s` (StringEquals exact, StringLike as an anchored regex; a statement without a subject condition accepts every
-# subject). The evaluator ignores the Deny on purpose, so it is stricter than IAM: no Allow may admit a GitHub token at all, even one
-# the Deny would override. Any probe accepted fails the run, the default-shape environment:prod first among them.
+# subject). Any Deny is ignored, so it is stricter than IAM. Any probe accepted fails the run, the default-shape environment:prod first
+# among them. "the_prod_trust_evaluators_catch_broken_trusts" below feeds the same evaluator broken documents, which it must refuse.
 
 run "no_github_oidc_subject_can_assume_the_prod_role" {
   command = apply
@@ -215,29 +221,26 @@ run "no_github_oidc_subject_can_assume_the_prod_role" {
     error_message = "a GitHub OIDC subject (the default-shape environment:prod included) can assume the prod role"
   }
 
-  # Stated directly as well. Exactly one Allow: sts:AssumeRole for the account root alone (the mocked caller identity's account), no
-  # condition, no Federated principal, no GitHub provider. It is there so IAM accepts the document; the Deny below overrides it.
+  # Stated directly as well (T-0078): exactly one statement, an Allow of sts:AssumeRole for exactly one AWS principal, the prod
+  # pipeline's deploy build role, with no condition; no Federated principal and no AssumeRoleWithWebIdentity anywhere.
   assert {
-    condition = length([
-      for st in data.aws_iam_policy_document.trust_prod.statement : st if st.effect == null || st.effect == "Allow"
-      ]) == 1 && alltrue([
+    condition = length(data.aws_iam_policy_document.trust_prod.statement) == 1 && alltrue([
       for st in data.aws_iam_policy_document.trust_prod.statement :
-      toset(st.actions) == toset(["sts:AssumeRole"]) && try(length(st.condition), 0) == 0 && length(try(tolist(st.principals), [])) == 1 &&
-      alltrue([for p in try(tolist(st.principals), []) : p.type == "AWS" && toset(p.identifiers) == toset(["arn:aws:iam::444444444444:root"])])
-      if st.effect == null || st.effect == "Allow"
+      st.effect == "Allow" && toset(st.actions) == toset(["sts:AssumeRole"]) && try(length(st.condition), 0) == 0 &&
+      length(try(tolist(st.principals), [])) == 1 &&
+      alltrue([for p in try(tolist(st.principals), []) : p.type == "AWS" && toset(p.identifiers) == toset(["arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy"])])
     ])
-    error_message = "the prod trust's only Allow is sts:AssumeRole for the account root, with no condition, no Federated principal and no GitHub provider"
+    error_message = "the prod trust is one Allow of sts:AssumeRole for the prod pipeline's deploy build role alone, with no condition"
   }
 
-  # And the Deny of every principal for every way into a role, web identity included, with no condition: it overrides the root's Allow.
   assert {
-    condition = length([
-      for st in data.aws_iam_policy_document.trust_prod.statement : st
-      if st.effect == "Deny" && try(length(st.condition), 0) == 0 &&
-      length(setsubtract(toset(["sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity", "sts:TagSession"]), toset(st.actions))) == 0 &&
-      alltrue([for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])]) && length(try(tolist(st.principals), [])) == 1
-    ]) == 1 && length(data.aws_iam_policy_document.trust_prod.statement) == 2
-    error_message = "the prod trust has a Deny of every principal for sts:AssumeRole*, SetSourceIdentity and TagSession, and nothing besides it and the root's Allow"
+    condition = !anytrue(flatten([
+      for st in data.aws_iam_policy_document.trust_prod.statement : concat(
+        [for p in try(tolist(st.principals), []) : p.type != "AWS"],
+        [contains(st.actions, "sts:AssumeRoleWithWebIdentity")]
+      )
+    ]))
+    error_message = "the prod trust names a Federated (or service, or *) principal or AssumeRoleWithWebIdentity"
   }
 
   assert {
@@ -805,6 +808,25 @@ run "each_role_carries_its_own_documents" {
   assert {
     condition     = aws_iam_role.release.assume_role_policy != aws_iam_role.ci.assume_role_policy && aws_iam_role_policy.release.policy != aws_iam_role_policy.ci.policy
     error_message = "the release role's documents are not the non-prod role's"
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.trust_handoff
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"trust-handoff\"}"
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.handoff
+    values = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"policy-handoff\"}"
+    }
+  }
+
+  assert {
+    condition     = aws_iam_role.handoff.assume_role_policy == data.aws_iam_policy_document.trust_handoff.json && aws_iam_role_policy.handoff.policy == data.aws_iam_policy_document.handoff.json
+    error_message = "the handoff role carries its own trust and permissions (T-0078)"
   }
 }
 
@@ -2116,6 +2138,16 @@ run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
     error_message = "module.oidc is given the same role names the pusher ARNs are composed from"
   }
 
+  # T-0078: the prod pipeline's deploy build and starter roles, composed from prod's account id as deploy_role_arns["prod"] is.
+  assert {
+    condition = (
+      local.prod_pipeline_deploy_role_arn == "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy" &&
+      local.prod_pipeline_starter_role_arn == "arn:aws:iam::333333333333:role/zuz-prod-pipeline-start" &&
+      split(":", local.deploy_role_arns["prod"])[4] == "333333333333"
+    )
+    error_message = "the prod CI role's trusted principal and the handoff role's starter are prod's zuz-prod-pipeline-deploy and -start"
+  }
+
   # The admin Deny's pattern covers every zuz-* role in club-shared, and each pusher falls under it.
   assert {
     condition = local.denied_admin_principal_pattern == "arn:aws:iam::111111111111:role/zuz-*" && alltrue([
@@ -2372,4 +2404,283 @@ run "staging_container_environment_holds_no_sensitive_value" {
     ])
     error_message = "staging's zuz-deploy trusts zuz-github-ci, zuz-github-ci-prod and zuz-github-staging-deploy, and nothing else (T-0076)"
   }
+}
+
+# ---- the handoff role and the prod pipeline (T-0078) -----------------------------------------------------------------
+# GitHub reaches prod only by proposing a tag: release.yml on main assumes zuz-github-prod-handoff, which may only assume the pipeline's
+# starter role (T-0084). No role that trusts the GitHub provider names prod's deploy role, prod's state, the pipeline's deploy build
+# role or a codepipeline action; the prod CI role trusts the deploy build role alone.
+
+run "the_handoff_role_trusts_exactly_release_yml_on_main" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = length(data.aws_iam_policy_document.trust_handoff.statement) == 1 && alltrue([
+      for st in data.aws_iam_policy_document.trust_handoff.statement :
+      (st.effect == null || st.effect == "Allow") && toset(st.actions) == toset(["sts:AssumeRoleWithWebIdentity"]) &&
+      alltrue([for p in st.principals : p.type == "Federated" && toset(p.identifiers) == toset(["arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"])]) &&
+      toset([for c in st.condition : "${c.test} ${c.variable} ${join(",", c.values)}"]) == toset([
+        "StringEquals token.actions.githubusercontent.com:aud sts.amazonaws.com",
+        "StringEquals token.actions.githubusercontent.com:sub repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main",
+      ])
+    ])
+    error_message = "the handoff role trusts the provider with aud sts.amazonaws.com and exactly release.yml on refs/heads/main (StringEquals, no environment)"
+  }
+
+  assert {
+    condition     = aws_iam_role.handoff.name == "zuz-github-prod-handoff" && output.handoff_role_arn == aws_iam_role.handoff.arn
+    error_message = "the handoff role is zuz-github-prod-handoff, and the module outputs its ARN"
+  }
+}
+
+run "the_handoff_role_may_only_assume_the_starter" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = length(data.aws_iam_policy_document.handoff.statement) == 1 && alltrue([
+      for st in data.aws_iam_policy_document.handoff.statement :
+      (st.effect == null || st.effect == "Allow") && tolist(st.actions) == tolist(["sts:AssumeRole"]) &&
+      tolist(st.resources) == tolist(["arn:aws:iam::333333333333:role/zuz-prod-pipeline-start"]) && try(length(st.condition), 0) == 0
+    ])
+    error_message = "the handoff role's policy is one statement: sts:AssumeRole on exactly the prod pipeline's starter role"
+  }
+}
+
+run "no_github_role_reaches_prod_or_the_pipeline" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # Every role that trusts the GitHub provider; the prod role is not one of them.
+  assert {
+    condition = alltrue([
+      for d in [data.aws_iam_policy_document.trust, data.aws_iam_policy_document.trust_plan, data.aws_iam_policy_document.trust_staging_deploy, data.aws_iam_policy_document.trust_release, data.aws_iam_policy_document.trust_handoff] :
+      anytrue([for st in d.statement : anytrue([for p in st.principals : p.type == "Federated"])])
+    ]) && !anytrue([for st in data.aws_iam_policy_document.trust_prod.statement : anytrue([for p in st.principals : p.type == "Federated"])])
+    error_message = "the five GitHub roles trust the provider, and the prod role does not"
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for st in concat(
+        data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.plan.statement, data.aws_iam_policy_document.staging_deploy.statement,
+        data.aws_iam_policy_document.release.statement, data.aws_iam_policy_document.handoff.statement,
+        ) : concat(
+        [for a in try(tolist(st.actions), []) : startswith(lower(a), "codepipeline:") || a == "*"],
+        [for r in try(tolist(st.resources), []) : (
+          r == "arn:aws:iam::333333333333:role/zuz-deploy" || r == "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy" ||
+          strcontains(r, "envs/prod") || strcontains(r, "/*/") || (startswith(r, "arn:aws:iam::333333333333:") && r != "arn:aws:iam::333333333333:role/zuz-prod-pipeline-start")
+        )],
+      )
+    ]))
+    error_message = "a role that trusts the GitHub provider names prod's deploy role, prod's (or the pipeline's) state, the deploy build role, a codepipeline action or another prod-account role"
+  }
+}
+
+# Broken versions: the evaluators these runs use must refuse documents that would open prod. Each tuple element is a trust (or the
+# handoff policy) as a list of statements: the module's own first, then broken copies. The expected list says which pass.
+run "the_prod_trust_evaluators_catch_broken_trusts" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition = [
+      for doc in [
+        data.aws_iam_policy_document.trust_prod.statement,
+        # T-0070's trust: the default-shape environment:prod subject.
+        [{ effect = "Allow", actions = ["sts:AssumeRoleWithWebIdentity"], principals = [{ type = "Federated", identifiers = ["arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"] }], condition = [{ test = "StringEquals", variable = "token.actions.githubusercontent.com:sub", values = ["repo:acme/club:environment:prod"] }] }],
+        # The deploy build plus a GitHub pattern over every subject.
+        [{ effect = "Allow", actions = ["sts:AssumeRole"], principals = [{ type = "AWS", identifiers = ["arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy"] }], condition = [] },
+        { effect = "Allow", actions = ["sts:*"], principals = [{ type = "Federated", identifiers = ["arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"] }], condition = [{ test = "StringLike", variable = "token.actions.githubusercontent.com:sub", values = ["repo:acme/club:*"] }] }],
+        # The deploy build plus the shared account's root (anyone there with sts:AssumeRole).
+        [{ effect = "Allow", actions = ["sts:AssumeRole"], principals = [{ type = "AWS", identifiers = ["arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", "arn:aws:iam::444444444444:root"] }], condition = [] }],
+        # Any principal.
+        [{ effect = "Allow", actions = ["sts:AssumeRole"], principals = [{ type = "AWS", identifiers = ["*"] }], condition = [] }],
+        # A role of the same name in the shared account.
+        [{ effect = "Allow", actions = ["sts:AssumeRole"], principals = [{ type = "AWS", identifiers = ["arn:aws:iam::444444444444:role/zuz-prod-pipeline-deploy"] }], condition = [] }],
+        ] : (
+        # No GitHub subject is admitted (the first run's evaluator)...
+        !anytrue([
+          for s in ["repo:acme/club:environment:prod", "repo:acme/club:ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:acme/club/.github/workflows/release.yml@refs/heads/main"] : anytrue([
+            for st in doc : (
+              (try(st.effect, null) == null || st.effect == "Allow") &&
+              length(setintersection(toset(st.actions), toset(["sts:AssumeRoleWithWebIdentity", "sts:*", "*"]))) > 0 &&
+              anytrue([for p in try(tolist(st.principals), []) : p.type == "*" || contains(p.identifiers, "*") || p.type == "Federated"]) &&
+              alltrue([
+                for c in try(tolist(st.condition), []) : c.test == "StringEquals" ? contains(c.values, s) : (
+                  c.test == "StringLike" ? anytrue([for v in c.values : can(regex("^${replace(replace(replace(v, "/([.+^$()\\[\\]{}|\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$", s))]) : true
+                ) if c.variable == "token.actions.githubusercontent.com:sub"
+              ])
+            )
+          ])
+        ]) &&
+        # ...and the principals allowed sts:AssumeRole are exactly the deploy build role.
+        toset(flatten([
+          for st in doc : [for p in try(tolist(st.principals), []) : [for i in p.identifiers : "${p.type} ${i}"]]
+          if(try(st.effect, null) == null || st.effect == "Allow") && length(setintersection(toset(st.actions), toset(["sts:AssumeRole", "sts:*", "*"]))) > 0
+        ])) == toset(["AWS arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy"])
+      )
+    ] == [true, false, false, false, false, false]
+    error_message = "the prod trust evaluator passes the module's trust and refuses each broken one (GitHub subject, GitHub pattern, extra root, any principal, shared-account role)"
+  }
+
+  assert {
+    condition = [
+      for doc in [
+        data.aws_iam_policy_document.handoff.statement,
+        [{ effect = "Allow", actions = ["sts:AssumeRole", "codepipeline:StartPipelineExecution"], resources = ["arn:aws:iam::333333333333:role/zuz-prod-pipeline-start"] }],
+        [{ effect = "Allow", actions = ["sts:AssumeRole"], resources = ["arn:aws:iam::333333333333:role/*"] }],
+        [{ effect = "Allow", actions = ["sts:AssumeRole"], resources = ["arn:aws:iam::333333333333:role/zuz-prod-pipeline-start", "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy"] }],
+        ] : length(doc) == 1 && alltrue([
+          for st in doc : (try(st.effect, null) == null || st.effect == "Allow") && tolist(st.actions) == tolist(["sts:AssumeRole"]) &&
+          tolist(st.resources) == tolist(["arn:aws:iam::333333333333:role/zuz-prod-pipeline-start"])
+      ])
+    ] == [true, false, false, false]
+    error_message = "the handoff evaluator passes the module's policy and refuses a codepipeline action, a wildcard role and the deploy build role"
+  }
+}
+
+# The module's default: the prod role keeps T-0074's closed trust (root Allow overridden by a Deny of every principal), so applying
+# envs/shared before envs/prod-pipeline neither fails (no trust names a missing role) nor opens prod; the handoff role already exists.
+run "before_the_prod_pipeline_cutover_the_prod_role_trusts_nobody" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    prod_pipeline_cutover = false
+  }
+
+  assert {
+    condition = length(data.aws_iam_policy_document.trust_prod.statement) == 2 && alltrue([
+      for st in data.aws_iam_policy_document.trust_prod.statement : st.effect == "Deny" ? (
+        alltrue([for p in st.principals : p.type == "*" && toset(p.identifiers) == toset(["*"])]) && contains(st.actions, "sts:AssumeRole") && contains(st.actions, "sts:AssumeRoleWithWebIdentity")
+        ) : (
+        toset(st.actions) == toset(["sts:AssumeRole"]) && alltrue([for p in st.principals : p.type == "AWS" && toset(p.identifiers) == toset(["arn:aws:iam::444444444444:root"])])
+      )
+    ]) && !strcontains(jsonencode(data.aws_iam_policy_document.trust_prod.statement), "zuz-prod-pipeline")
+    error_message = "before the cut-over the prod trust is the root's Allow plus a Deny of every principal, and names no pipeline role"
+  }
+
+  assert {
+    condition     = aws_iam_role.handoff.name == "zuz-github-prod-handoff"
+    error_message = "the handoff role exists before the cut-over, so envs/prod-pipeline's starter role can trust it"
+  }
+}
+
+run "the_handoff_role_cannot_take_the_ci_role_name" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    handoff_role_name = "zuz-github-ci"
+  }
+  expect_failures = [aws_iam_role.handoff]
+}
+
+run "the_handoff_role_cannot_take_the_prod_role_name" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    handoff_role_name = "zuz-github-ci-prod"
+  }
+  expect_failures = [aws_iam_role.handoff]
+}
+
+run "the_handoff_role_cannot_take_the_plan_role_name" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    handoff_role_name = "zuz-github-plan"
+  }
+  expect_failures = [aws_iam_role.handoff]
+}
+
+run "the_handoff_role_cannot_take_the_staging_deploy_role_name" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    handoff_role_name = "zuz-github-staging-deploy"
+  }
+  expect_failures = [aws_iam_role.handoff]
+}
+
+run "the_handoff_role_cannot_take_the_release_role_name" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    handoff_role_name = "zuz-github-release"
+  }
+  expect_failures = [aws_iam_role.handoff]
+}
+
+# Both pipeline roles in the shared account (prod_deploy_role_arn moved with them, so only the shared-account check can refuse it).
+run "the_pipeline_roles_cannot_be_in_the_shared_account" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    prod_deploy_role_arn           = "arn:aws:iam::444444444444:role/zuz-deploy"
+    prod_pipeline_deploy_role_arn  = "arn:aws:iam::444444444444:role/zuz-prod-pipeline-deploy"
+    prod_pipeline_starter_role_arn = "arn:aws:iam::444444444444:role/zuz-prod-pipeline-start"
+  }
+  expect_failures = [aws_iam_role.ci_prod]
+}
+
+run "the_deploy_build_role_must_be_in_prod_s_account" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    prod_pipeline_deploy_role_arn = "arn:aws:iam::222222222222:role/zuz-prod-pipeline-deploy"
+  }
+  expect_failures = [var.prod_pipeline_deploy_role_arn]
+}
+
+run "the_starter_role_cannot_be_a_wildcard" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    prod_pipeline_starter_role_arn = "arn:aws:iam::333333333333:role/*"
+  }
+  expect_failures = [var.prod_pipeline_starter_role_arn]
+}
+
+run "the_prod_role_cannot_be_given_the_pipeline_s_state" {
+  command = plan
+  module {
+    source = "./modules/oidc"
+  }
+  variables {
+    prod_state_object_keys = ["envs/prod.tfstate", "envs/prod-pipeline.tfstate"]
+  }
+  expect_failures = [var.prod_state_object_keys]
 }
