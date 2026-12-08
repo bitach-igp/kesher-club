@@ -14,8 +14,9 @@ is already on `main`. It pushes them to club-shared's ECR as `sha-<first 12 char
   it in the `x-zuz-version` header, so the deploy smoke check `api-tag` can prove the new image is the one serving.
 That tag is what staging and prod deploy: their roots run `${ecr_registry}/zuz/{api,worker,admin,console}:${image_tag}`; the database task runs `zuz/migrate:${image_tag}`.
 
-- **Credentials.** The workflow gets them from GitHub OIDC, the way `preview.yml` does, so no access key
-  exists anywhere.
+- **Credentials.** The workflow gets them from GitHub OIDC, so no access key exists anywhere. It runs as the release role,
+  `zuz-github-release` (`AWS_RELEASE_ROLE_ARN`, T-0086), the only role that may push to the release repositories `zuz/*`; a
+  pull-request job cannot get it ("Release images: only the release role pushes" below).
 - **Reruns.** The repositories are `IMMUTABLE`, so a second run for the same commit skips the push for
   each image already there.
 - **Scan gate, SBOM and base images (T-0049).** After each push (and on a rerun that skipped the push) the job
@@ -63,10 +64,18 @@ Keep this root's `terraform.tfstate` in the team password manager (`infra/terraf
 
 This step creates:
 - the Organization, the staging and prod accounts and the SCP;
-- ECR with `zuz/api`, `zuz/worker`, `zuz/admin`, `zuz/console` and `zuz/migrate`, all `IMMUTABLE`;
+- ECR (`modules/ecr-repositories`, T-0075, T-0086): the release repositories `zuz/api`, `zuz/worker`, `zuz/admin`, `zuz/console` and
+  `zuz/migrate`, pushable only by `zuz-github-release` and never expired, and the preview repositories `zuz-preview/api`,
+  `zuz-preview/worker` and `zuz-preview/admin`, pushable only by `zuz-github-ci` and expired 14 days after push; all `IMMUTABLE`;
 - the hosted zone;
-- the GitHub CI role;
+- the GitHub CI roles (`zuz-github-ci`, `zuz-github-release`, `zuz-github-staging-deploy`, `zuz-github-ci-prod`, `zuz-github-plan`);
 - CloudTrail, Security Hub and the locked backup vault.
+
+**Apply it as an identity NOT named `zuz-*`** (an Identity Center administrator session, as in step 1, or a future apply role with
+another name). Every repository's policy denies `role/zuz-*` in club-shared the repository-admin actions (policy, lifecycle, tag
+mutability, deletion), so that no CI role can weaken the push Deny or the retention; an identity under that pattern would lock itself
+out of the repositories it manages, and only the account root could repair them. The plan fails if the caller's role matches the
+pattern (`modules/ecr-repositories`).
 
 The defaults for the domain and the member accounts' root e-mails are placeholders on `zuz.example`, and
 the apply refuses them (T-0057): pass your real domain and addresses you control. AWS sends each new account's
@@ -95,6 +104,7 @@ from `envs/shared`, or under Settings → Secrets and variables → Actions → 
 
 ```sh
 gh variable set AWS_CI_ROLE_ARN        --repo bitach-igp/zuzime --body "$(terraform output -raw ci_role_arn)"
+gh variable set AWS_RELEASE_ROLE_ARN   --repo bitach-igp/zuzime --body "$(terraform output -raw release_role_arn)"
 gh variable set AWS_STAGING_DEPLOY_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw staging_deploy_role_arn)"
 gh variable set AWS_CI_ROLE_PROD_ARN   --repo bitach-igp/zuzime --body "$(terraform output -raw ci_prod_role_arn)"
 gh variable set AWS_SHARED_ACCOUNT_ID  --repo bitach-igp/zuzime --body "<shared id>"
@@ -107,7 +117,8 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 
 | Variable | Where the value comes from | Used by |
 |---|---|---|
-| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074) | release, preview, deploy (`verify`; staging until T-0090), deploy-web (staging) |
+| `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074; pushes only `zuz-preview/*`, T-0086) | preview, deploy (`verify`; staging until T-0090), deploy-web (staging) |
+| `AWS_RELEASE_ROLE_ARN` | `envs/shared` output `release_role_arn` (T-0086: `release.yml` on `main` alone; the only role that may push `zuz/*`) | release |
 | `AWS_STAGING_DEPLOY_ROLE_ARN` | `envs/shared` output `staging_deploy_role_arn` (T-0076: `deploy.yml` on `environment:staging` from `main` alone) | deploy (staging job), from T-0090 |
 | `AWS_CI_ROLE_PROD_ARN` | `envs/shared` output `ci_prod_role_arn` (the prod role: since T-0074 it trusts no GitHub OIDC subject at all, so a GitHub prod job fails to assume it; T-0078 re-trusts it to the AWS prod pipeline) | deploy and deploy-web, prod jobs only |
 | `AWS_SHARED_ACCOUNT_ID` | `aws sts get-caller-identity` in club-shared | release (ECR registry), preview |
@@ -166,13 +177,15 @@ cut-over's operator apply reverts that drift. (b) `zuz-deploy` can create a boun
 an account outside the organization: that role can write neither IAM nor the record, but it is lasting access to staging outside
 GitHub. T-1271 is the follow-up for both.
 
-`envs/shared` creates two roles in club-shared through one OIDC provider:
+`envs/shared` creates these GitHub roles in club-shared through one OIDC provider (and `zuz-github-plan`, "Terraform plan on pull
+requests" below):
 
 | Role | Trusted OIDC subjects (exact matches) | May assume | State objects |
 |---|---|---|---|
 | `zuz-github-ci` (`AWS_CI_ROLE_ARN`) | since T-0074, named workflows only: see "OIDC subject" below (before it: `ref:refs/heads/main`, `pull_request`, `environment:staging`); since T-0076 (once `staging_deploy_cutover` is true, T-0090) not `deploy.yml` on `environment:staging` | staging's `zuz-deploy` only (never `zuz-deploy-record`) | `preview/*` (also `envs/staging.tfstate` until `staging_deploy_cutover` is true, T-0090) |
 | `zuz-github-staging-deploy` (`AWS_STAGING_DEPLOY_ROLE_ARN`, T-0076) | exactly one: `deploy.yml` on `environment:staging` from `main` (`StringEquals`, pinned to `ref:refs/heads/main` and `deploy.yml@refs/heads/main`) | staging's `zuz-deploy` and `zuz-deploy-record` (T-0089; the only role that may write the deploy record) | `envs/staging.tfstate` |
 | `zuz-github-ci-prod` (`AWS_CI_ROLE_PROD_ARN`) | none since T-0074 (before it: `environment:prod`) | prod's and staging's `zuz-deploy` (the prod gate reads staging's record) | `envs/prod.tfstate` |
+| `zuz-github-release` (`AWS_RELEASE_ROLE_ARN`, T-0086) | exactly one: `release.yml` on `main`, no environment (`StringEquals`) | none | none (ECR push to `zuz/*` alone, the scan gate's reads) |
 
 Prod's `zuz-deploy` trusts only `zuz-github-ci-prod`. Under T-0070 AWS issued credentials that reach prod only to a job whose
 OIDC subject is `repo:<owner>/<repo>:environment:prod`, and GitHub gave a job that subject only after the `prod` environment's
@@ -190,10 +203,14 @@ and what the roll-out and the follow-up cards below deal with:
    only the environment's deployment-branch rule (selected branches: `main` only) and its required reviewers stop that job. If the
    environment is deleted or renamed, a writer's workflow naming `environment: prod` creates it again with no protection and gets the
    prod subject. Treat edits to `.github/workflows/**` as security changes (step 6).
-2. **Image-tag squatting.** The non-prod role (so any pull request job) has ECR `PutImage` on `zuz/*`. `release.yml` skips the build
-   when the tag `sha-<12 hex>` already exists, and the deploy `verify` job only checks that the tag exists. A pull request job could
-   push a malicious image under the tag of a main commit that has not been released yet, and the reviewers would approve a tag string.
-   Follow-up: T-0075.
+2. **Image-tag squatting.** Before T-0086 the non-prod role (so any pull request job) had ECR `PutImage` on `zuz/*`, and a pull
+   request job could push a malicious image under the tag `sha-<12 hex>` of a main commit not yet released; `release.yml` would then
+   skip it as "already in ECR". **T-0086 closes that path** once `envs/shared` is applied: only `zuz-github-release` (`release.yml`
+   on `main`) may push to `zuz/*`, by its own policy and by each release repository's `Deny` of every other principal (T-0075); the
+   non-prod role pushes previews to `zuz-preview/*` only, and reads `zuz/*`. What stays open: whoever can push to `main` can still
+   change `release.yml` (no branch protection on this plan), a release rerun still skips an existing tag without checking which commit
+   built it (T-0087 stamps each image with its commit and refuses a tag of another commit, and records the digests), and deploys still
+   go by tag rather than by digest (T-0088).
 3. **The soak gate can be forged.** `/zuz/staging/deployed-image-tag` and `deploy-in-progress` are written by staging's `zuz-deploy`,
    which any pull request job can assume, so the staging-soak check is not evidence. Required reviewers are the only remaining gate for
    prod. Follow-up: T-0076.
@@ -258,7 +275,7 @@ repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/
 
 | Role | Workflow and context | Subject after `repo:<owner>/<repo>:` (inferred; the environment row follows GitHub's documented example) | Match |
 |---|---|---|---|
-| `zuz-github-ci` | `release.yml`, push on `main`, no environment | `ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/release.yml@refs/heads/main` (inferred) | exact |
+| `zuz-github-release` (T-0086; `zuz-github-ci` before it) | `release.yml`, push on `main`, no environment | `ref:refs/heads/main:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/release.yml@refs/heads/main` (inferred) | exact, and the role's only subject |
 | `zuz-github-ci` | `deploy.yml` (`verify`), `workflow_dispatch` from `main`, no environment | the same with `deploy.yml` (inferred) | exact |
 | `zuz-github-ci` | `deploy-web.yml` on `environment: staging`, run from `main` | `environment:staging:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/deploy-web.yml@refs/heads/main` | exact |
 | `zuz-github-staging-deploy` (T-0076) | `deploy.yml` on `environment: staging`, run from `main` | the same with `deploy.yml` | exact, and the role's only subject |
@@ -296,7 +313,7 @@ shape (`format(local.main_subject_format, "release.yml")`); T-0079 removes the `
 
 **What it does not close.** The trust pins the workflow file's **path** and ref, **not its contents**. Whoever can open a pull request
 can edit `preview.yml` (or `terraform-plan.yml`) in it, and that run then gets the preview role, `zuz-github-ci`, which is read-write
-(ECR push, previews' and staging's state, staging's deploy role), or the read-only plan role. That is accepted: previews are already
+(ECR push to the preview repositories only since T-0086, previews' and staging's state, staging's deploy role), or the read-only plan role. That is accepted: previews are already
 controlled by the pull request's own code. Whoever can push to `main` (no branch protection on this plan) can edit `release.yml` or
 `deploy.yml`. Naming the workflow stops other workflows and other branches from borrowing a role; the roles' permissions stay the main
 control (T-0075, T-0076 and the prod pipeline deal with the rest). The subject names the repository by name, not by its numeric id;
@@ -466,10 +483,76 @@ Roll-out (a person with AWS admin; the pull request applies nothing):
 5. Push to any infra pull request: the comment shows the plan. If the refresh fails with AccessDenied on an action the deny list holds,
    that action is needed by the refresh: move it out of the deny list in its own reviewed pull request, saying why.
 
+## Release images: only the release role pushes (T-0086)
+
+Before T-0086 the release images were pushed by the non-prod role `zuz-github-ci`, which every pull-request preview job also assumes,
+so a pull request could push an image under the tag of a main commit that had not been released yet, and `release.yml` would skip
+that commit's build as "already in ECR". Now:
+
+- **`zuz-github-release`** (`AWS_RELEASE_ROLE_ARN`) trusts exactly one subject, `release.yml` on `main` (`StringEquals`, no pull
+  request, no environment). It may push to the release repositories `zuz/*`, read them back (the existing-tag check, the digest, the SBOM,
+  the scan wait), log in to ECR, and read Inspector findings and the registry's scan type; nothing else (no role to assume, no state, no
+  DNS). `release.yml` assumes it; `AWS_CI_ROLE_ARN` no longer appears in that file.
+- **`zuz-github-ci`** pushes only to the preview repositories `zuz-preview/*` (`preview.yml`) and only reads `zuz/*` (`deploy.yml`'s
+  `verify` job). `ci_workflow_subjects` refuses `release.yml`. The Inspector and registry-scan reads moved to the release role.
+- **The repositories enforce it too** (`modules/ecr-repositories`, T-0075): each release repository denies every principal but
+  `zuz-github-release` the push, image deletion and tag-mutability change, and each preview repository every principal but
+  `zuz-github-ci`; every repository denies `role/zuz-*` in club-shared the admin actions (policy, lifecycle, tag mutability, scan
+  configuration, deletion). No CI role, the release role included, may change a repository; no `zuz-*` role may ever be granted a
+  registry-level action (replication, pull-through cache rules, the registry policy), which no repository policy covers.
+- **Pull.** Release images: staging's and prod's ECS task execution roles (`zuz-staging-*-execution`, `zuz-prod-*-execution`) and the
+  prod pipeline's verify build (`zuz-prod-pipeline-verify`). Preview images: the preview stacks' execution roles in staging
+  (`zuz-preview-*-execution`) only; prod can never pull a preview image. A role renamed outside these patterns can no longer pull.
+- **Previews.** `preview.yml` pushes `zuz-preview/<app>:pr-<n>-<head sha>` and `infra/preview` runs `zuz-preview/api` and
+  `zuz-preview/worker`. The preview repositories are `IMMUTABLE` too, so a rerun of the same commit finds its tags and skips those
+  pushes (the "Which preview images are already in ECR?" step). Previews expire 14 days after push; release images are kept forever.
+  The registry's enhanced-scanning filter (`zuz/*`) does not match `zuz-preview/*`, so previews get basic scanning only.
+- **The lockout rule.** The identity that applies `envs/shared` must never be named `zuz-*` ("Apply `infra/terraform/envs/shared`"
+  above); the plan fails if it is.
+
+### Roll-out (owner, AWS admin; the pull request applies nothing)
+
+**Precondition: `envs/shared` has never been applied.** This card replaces the inline `aws_ecr_repository.this` with `module.ecr` and
+adds no `moved` blocks, because no AWS account exists yet. If `envs/shared` has been applied before, stop: the plan would destroy the
+`zuz/*` repositories and recreate them (it fails on the images they hold, `force_delete = false`), and the state needs `moved` blocks
+first, by a reviewed pull request.
+
+1. Merge the pull request. Merging runs `release.yml` (the push changes more than docs). Its `resolve` job now requires
+   `AWS_RELEASE_ROLE_ARN`: until step 3 every release run stops there with "Set the repository variables AWS_RELEASE_ROLE_ARN, …",
+   before anything is built or pushed. That is the same step at which every release run stops today, while the AWS variables are unset.
+   `deploy.yml` is unaffected (its `verify` job keeps `AWS_CI_ROLE_ARN` and read access to `zuz/*`); `preview.yml` keeps skipping while
+   `AWS_CI_ROLE_ARN` is unset.
+2. **Apply `envs/shared`** (club-shared administrator session, not a `zuz-*` role; the command in "One-time setup", step 3). Expect
+   module.ecr's eight repositories, their policies and the three preview lifecycle policies, the role `zuz-github-release` and its
+   policy, and `zuz-github-ci`'s policy without push on `zuz/*`. The outputs `ci_role_arn` and `release_role_arn` fail the plan if the
+   roles created differ from the ARNs the repository policies admit.
+3. **Set the repository variable**: `gh variable set AWS_RELEASE_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw release_role_arn)"`
+   (from `envs/shared`). Set it after step 2: before it, the role does not exist and a release fails at "Assume the release role".
+4. Re-release any commit merged between steps 1 and 3: `gh workflow run release.yml --repo bitach-igp/zuzime --ref main -f ref=<sha>`.
+5. **Post-apply check** (no AWS account exists to run it in CI, so the owner runs it once after step 3):
+   - From a throwaway branch and pull request, add a step to `preview.yml`'s `deploy` job after "Log in to ECR" that tags any small
+     image as `<registry>/zuz/api:sha-000000000000` and runs `docker push` for it. The push must fail with `denied` / `AccessDenied`
+     (`zuz-github-ci` is not authorized to perform `ecr:InitiateLayerUpload`); in the same run the `zuz-preview/*` pushes succeed, and a
+     re-run of the job reports "already in ECR (a rerun of this commit); skipping its push". Close the pull request and delete the branch.
+   - The release role cannot push a preview: it is assumable only from `release.yml` on `main`, so check it with the IAM policy
+     simulator rather than a branch:
+     `aws iam simulate-principal-policy --policy-source-arn "$(terraform output -raw release_role_arn)" --action-names ecr:PutImage ecr:InitiateLayerUpload --resource-arns arn:aws:ecr:<region>:<shared id>:repository/zuz-preview/api --resource-policy "$(aws ecr get-repository-policy --repository-name zuz-preview/api --query policyText --output text)" --query 'EvaluationResults[].EvalDecision'`
+     must print only `explicitDeny` or `implicitDeny` (a real `docker push` by the role would get `AccessDenied`); if the simulator
+     refuses the resource policy, drop `--resource-policy`: the role's own policy must already deny. The same command against `zuz/api`
+     (with that repository's policy) must print `allowed`.
+   - `aws ecr get-repository-policy --repository-name zuz/api` shows `PushOnlyByNamedRoles` naming `zuz-github-release` alone and
+     `NoPolicyChangeByZuzRoles` on `role/zuz-*`; for `zuz-preview/api`, `zuz-github-ci` alone.
+   - The next release (a merge, or step 4) is green, and its summary shows each image "pushed".
+
+Rollback: there is no plain revert once step 2 is applied. The release repositories carry `prevent_destroy` (a revert that removes
+module.ecr fails the plan), and their policies admit only `zuz-github-release` as a pusher. If the release role is broken, fix it
+forward by a reviewed pull request (the role, its policy, or `release_pusher_role_arns` in `envs/shared`); previews and deploys do not
+depend on it.
+
 ## Release a commit
 
 Merging to `main` releases the merged commit on its own (T-0095); start it by hand only to rebuild an older commit or retry a failed run.
-The non-prod CI role (`AWS_CI_ROLE_ARN`) trusts `release.yml` only as a job without an environment on `main` (`infra/terraform/modules/oidc`, T-0074). Start the workflow from `main`
+The release role (`AWS_RELEASE_ROLE_ARN`, `zuz-github-release`) trusts `release.yml` only as a job without an environment on `main` (`infra/terraform/modules/oidc`, T-0074, T-0086). Start the workflow from `main`
 and pass the commit to build as `ref`. The workflow refuses a commit that is not on `main`.
 
 ```sh

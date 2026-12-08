@@ -27,8 +27,9 @@ mock_provider "aws" {
   mock_data "aws_region" {
     defaults = { name = "il-central-1" }
   }
+  # arn: envs/shared's module.ecr (T-0086) reads the caller's issuing role through aws_iam_session_context, which validates it.
   mock_data "aws_caller_identity" {
-    defaults = { account_id = "444444444444" }
+    defaults = { account_id = "444444444444", arn = "arn:aws:sts::444444444444:assumed-role/admin/test" }
   }
 
   # envs/shared (the SCP runs at the end). ARNs are validated at plan time, so they must look real.

@@ -238,3 +238,31 @@ test('T-0095: the summary still prints the tag and exposes it as a job output', 
   assert.match(yamlBlock(yml, 'summary:', 2).join('\n'), /outputs:\n\s+tag: \$\{\{ needs\.resolve\.outputs\.tag \}\}/);
   assert.match(releaseStep(yml, 'Print the tag for terraform apply'), /image_tag=\$\{TAG\}/);
 });
+
+// T-0086: release.yml runs as its own role, zuz-github-release, the only role that may push to the release repositories (zuz/*); the
+// non-prod role, which every pull-request preview job assumes, no longer pushes a release image.
+test('T-0086: every role-to-assume in release.yml is AWS_RELEASE_ROLE_ARN, and AWS_CI_ROLE_ARN appears nowhere in the file', () => {
+  const yml = releaseYml();
+  const roles = [...yml.matchAll(/role-to-assume: (.*)$/gm)].map((m) => m[1]);
+  assert.ok(roles.length > 0, 'release.yml assumes a role');
+  for (const r of roles) assert.equal(r, '${{ vars.AWS_RELEASE_ROLE_ARN }}');
+  assert.doesNotMatch(yml, /AWS_CI_ROLE_ARN/);
+  assert.doesNotMatch(yml, /AWS_CI_ROLE_PROD_ARN|AWS_STAGING_DEPLOY_ROLE_ARN/);
+});
+
+test('T-0086: resolve requires AWS_RELEASE_ROLE_ARN before anything is built', () => {
+  const guard = releaseStep(releaseYml(), 'Require a run from main and the AWS variables');
+  assert.match(guard, /ROLE: \$\{\{ vars\.AWS_RELEASE_ROLE_ARN \}\}/);
+  assert.match(guard, /-z "\$ROLE"/);
+  assert.match(guard, /Set the repository variables AWS_RELEASE_ROLE_ARN,/);
+  // The guard is in resolve, which every image job needs.
+  assert.ok(yamlBlock(releaseYml(), 'resolve:', 2).join('\n').includes('vars.AWS_RELEASE_ROLE_ARN'));
+  assert.match(yamlBlock(releaseYml(), 'image:', 2).join('\n'), /^ {4}needs: resolve$/m);
+});
+
+test('T-0086: release pushes only to the release repositories zuz/<app>, never to a preview repository', () => {
+  const yml = releaseYml();
+  const tags = [...yml.matchAll(/^\s+tags: (.*)$/gm)].map((m) => m[1]);
+  assert.deepEqual(tags, ['${{ steps.ecr.outputs.registry }}/zuz/${{ matrix.app }}:${{ env.TAG }}']);
+  assert.doesNotMatch(yml, /zuz-preview/);
+});

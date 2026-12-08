@@ -2,6 +2,8 @@
 # every provider bound to its simulator (PROVIDER_MODE_DEFAULT=sim), a dedicated Postgres
 # database on the shared staging RDS instance and the hostname preview-<pr>.<staging domain>.
 # Everything about staging is read from the SSM parameters infra/terraform/envs/staging exports.
+# T-0086: the images come from the preview repositories (zuz-preview/<app>), the only ones preview.yml may push to; the release
+# repositories (zuz/<app>) are pushed by release.yml alone.
 
 locals {
   name = "zuz-preview-${var.pr_number}"
@@ -146,7 +148,7 @@ module "api" {
   cluster_name               = local.cfg.cluster_name
   vpc_id                     = local.cfg.vpc_id
   subnet_ids                 = split(",", local.cfg.private_subnet_ids)
-  image                      = "${local.cfg.ecr_registry}/zuz/api:${var.image_tag}"
+  image                      = "${local.cfg.ecr_registry}/zuz-preview/api:${var.image_tag}"
   cpu                        = 512
   memory                     = 1024
   desired_count              = 1
@@ -180,7 +182,7 @@ module "worker" {
   cluster_name               = local.cfg.cluster_name
   vpc_id                     = local.cfg.vpc_id
   subnet_ids                 = split(",", local.cfg.private_subnet_ids)
-  image                      = "${local.cfg.ecr_registry}/zuz/worker:${var.image_tag}"
+  image                      = "${local.cfg.ecr_registry}/zuz-preview/worker:${var.image_tag}"
   cpu                        = 256
   memory                     = 512
   desired_count              = 1
