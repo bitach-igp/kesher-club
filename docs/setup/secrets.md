@@ -12,9 +12,9 @@ value: `tfvars` carry no secrets, and the RDS master password is generated and r
 Prerequisite: `envs/<env>` applied, and an AWS session whose role may read and write `zuz/<env>/*` (the deploy role).
 
 ```sh
-node tools/secrets/index.mjs --env staging --region us-east-1 --dry-run     # what it would load, nothing written
-node tools/secrets/index.mjs --env staging --region us-east-1               # loads the ones with no value
-node tools/secrets/index.mjs --env staging --region us-east-1 --only staff-jwks,admin-api-signing-key --rotate
+node tools/secrets/index.mjs --env staging --region eu-west-1 --dry-run     # what it would load, nothing written
+node tools/secrets/index.mjs --env staging --region eu-west-1               # loads the ones with no value
+node tools/secrets/index.mjs --env staging --region eu-west-1 --only staff-jwks,admin-api-signing-key --rotate
 ```
 
 It prints one line per secret and nothing else: `loaded`, `kept`, `rotated`, `protected` (a PII key left alone), `would-load`, `would-rotate`, `invalid`, `no-container`, `pair-mismatch`, `pair-incomplete` or `failed`. A value

@@ -3,6 +3,10 @@
 # from SSM Parameter Store.
 
 locals {
+  # T-1308: the CloudWatch Logs principal of the stack region (kms_logs).
+  logs_service_principal = "logs.${var.region}.amazonaws.com"
+  # T-1308: the network module defaults to us-east-1a/b/c, so the zones follow the stack region (three, as the module requires).
+  availability_zones = [for s in ["a", "b", "c"] : "${var.region}${s}"]
   # T-0070: CI roles in club-shared. Staging's deploy role trusts the non-prod role (previews, deploy-web.yml), the prod role (the prod
   # gate reads staging's deploy record as it) and, T-0076, the staging-deploy role (deploy.yml on environment:staging from main alone,
   # which no pull-request job can assume); prod's trusts the prod role alone.
@@ -317,7 +321,7 @@ module "kms_logs" {
   source             = "../../modules/kms"
   name               = "${local.name}-logs"
   description        = "CloudWatch log groups"
-  service_principals = ["logs.${var.region}.amazonaws.com", "delivery.logs.amazonaws.com"]
+  service_principals = [local.logs_service_principal, "delivery.logs.amazonaws.com"]
 }
 
 module "kms_backup" {
@@ -351,6 +355,7 @@ resource "aws_iam_saml_provider" "identity_center" {
 
 module "network" {
   source             = "../../modules/network"
+  availability_zones = local.availability_zones
   name               = local.name
   cidr               = "10.10.0.0/16"
   single_nat_gateway = var.single_nat_gateway
@@ -1043,6 +1048,17 @@ moved {
 resource "aws_backup_vault" "this" {
   name        = local.name
   kms_key_arn = module.kms_backup.key_arn
+}
+
+# T-1308: a DR copy in the workload region is no DR copy. Terraform 1.7, the repository's floor, has no cross-variable validation, so
+# the check is a precondition (as ses_region_required is).
+resource "terraform_data" "dr_region_differs" {
+  lifecycle {
+    precondition {
+      condition     = var.dr_region != var.region
+      error_message = "dr_region must differ from region: the daily backup copy would land in the region it protects."
+    }
+  }
 }
 
 resource "aws_backup_vault" "dr" {

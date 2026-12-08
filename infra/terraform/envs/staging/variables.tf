@@ -1,6 +1,7 @@
 variable "region" {
-  type    = string
-  default = "us-east-1"
+  description = "Workload region (T-1308). club-shared stays in us-east-1; the DR copy goes to dr_region."
+  type        = string
+  default     = "eu-west-1"
 }
 
 # T-1307: CloudFront's certificate and WAF web ACL live here. An AWS requirement, not a choice: CloudFront reads ACM certificates and
@@ -17,9 +18,9 @@ variable "edge_region" {
 }
 
 variable "dr_region" {
-  description = "Region that receives the daily snapshot copy."
+  description = "Region that receives the daily snapshot copy (T-1308: eu-central-1). Must differ from region; terraform_data.dr_region_differs checks it."
   type        = string
-  default     = "us-west-2"
+  default     = "eu-central-1"
 }
 
 variable "account_id" {

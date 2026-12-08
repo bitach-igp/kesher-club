@@ -22,8 +22,9 @@ variable "shared_account_id" {
 }
 
 variable "region" {
-  type    = string
-  default = "us-east-1"
+  description = "Previews run in the staging account and follow its region (T-1308)."
+  type        = string
+  default     = "eu-west-1"
 }
 
 variable "assume_role_name" {
