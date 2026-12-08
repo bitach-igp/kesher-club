@@ -86,6 +86,12 @@ export interface RecipientContext {
 /** Per currency, the amount (minor units) from which the context is required while the flag is on; a currency with none is optional. */
 export type RecipientContextThresholds = Readonly<Partial<Record<Currency, bigint>>>;
 
+/**
+ * A ledger send carries BOTH parties; a per-diem move leg (T-1163) is a `p2p` transfer with one. Decided by the parties, never by the note
+ * (a ledger send's note is member text). Every ledger path checks it before it holds, posts or looks up an account (T-1320).
+ */
+export const isLedgerSend = (t: Transfer): boolean => t.kind === 'p2p' && t.fromPartyId !== undefined && t.toPartyId !== undefined;
+
 export interface SendInput {
   fromPartyId: string;
   toPartyId: string;
@@ -192,7 +198,7 @@ export class P2pSendService implements SendActivities {
   async send(fromPartyId: string, body: unknown, key: string, now: Date, opts: SendOptions = {}): Promise<TransferView> {
     const parsedBody = parse(fromPartyId, body);
     const existing = await this.d.transfers.byKey(key);
-    if (existing && (existing.kind !== 'p2p' || existing.fromPartyId !== fromPartyId)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+    if (existing && (!isLedgerSend(existing) || existing.fromPartyId !== fromPartyId)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
     // Flag off: a supplied context is ignored without a word (not validated, not stored, not echoed), so a send never meets it. A replay of a
     // transfer past `created` is answered as it was made: its context is not read again, so a body that would be refused today (the flag
     // toggled, a rule tightened) still returns the original transfer.
@@ -370,7 +376,8 @@ export class P2pSendService implements SendActivities {
   async begin(input: SendInput, workflowId: string, now: Date): Promise<Transfer> {
     const existing = await this.d.transfers.byKey(workflowId);
     if (existing) {
-      if (existing.kind !== 'p2p') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+      // Before any hold, post or account lookup: a per-diem move leg (one party) is never driven through the ledger (T-1320).
+      if (!isLedgerSend(existing)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
       // Still `created`: the request that made it did not get past the store below. Nothing has moved, so this replay finishes that
       // step; a transfer past `created` takes no context from a replay, so a later request can neither add one nor change it.
       if (existing.state === 'created' && input.recipientContext) await this.storeContext(existing.id, input.recipientContext, now);
@@ -379,7 +386,7 @@ export class P2pSendService implements SendActivities {
     }
     const conversion = await this.price(input, now);
     const t = await this.d.transfers.create({ idempotencyKey: workflowId, kind: 'p2p', fromPartyId: input.fromPartyId, toPartyId: input.toPartyId, amount: input.amount, ...(input.note ? { note: input.note } : {}), ...(conversion ? { conversion } : {}) }, now);
-    if (t.kind !== 'p2p') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+    if (!isLedgerSend(t)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
     // Right after the transfer and before it is submitted. A separate statement, not the transfer's transaction (TransferService is the
     // one writer of ops.transfer): were it to fail here, the transfer is `created`, no journal exists and no money has moved, the request
     // answers an error, and a retry under the key (above) stores it and goes on. A payment is never lost, never doubled and never
@@ -502,8 +509,9 @@ export class P2pSendService implements SendActivities {
   }
 
   /** P2P sends left submitted, or pending (a release that did not finish), longer than `olderThanMs`: the worker's sweep finishes them with the same keys. */
+  // The party filter in the query is `isLedgerSend` in SQL: a per-diem move leg is never swept by the ledger path.
   async stale(now: Date, olderThanMs: number, limit = 100): Promise<Transfer[]> {
-    const r = await this.d.db.query<{ id: string }>(`select id from ops.transfer where kind = 'p2p' and state in ('submitted', 'pending') and updated_at <= $1 order by updated_at limit $2`, [new Date(now.getTime() - olderThanMs), limit]);
+    const r = await this.d.db.query<{ id: string }>(`select id from ops.transfer where kind = 'p2p' and from_party_id is not null and to_party_id is not null and state in ('submitted', 'pending') and updated_at <= $1 order by updated_at limit $2`, [new Date(now.getTime() - olderThanMs), limit]);
     const out: Transfer[] = [];
     for (const row of r.rows) {
       const t = await this.d.transfers.get(row.id);
