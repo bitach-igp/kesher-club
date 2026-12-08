@@ -367,6 +367,7 @@ describe('T-1204 static probes (source, everywhere)', () => {
       for (const m of readFileSync(f, 'utf8').matchAll(/hashtextextended\('([a-z-]+):'/g)) (byPrefix[m[1]!] ??= []).push(relative(join(ROOT, 'apps/api/src'), f).replaceAll('\\', '/'));
     for (const k of Object.keys(byPrefix)) byPrefix[k]!.sort();
     expect(byPrefix).toEqual({
+      'allowance-run': ['institutions/allowance/activities.ts'], // nested: always second, after institution-credit (T-1287)
       'fx-claim': ['fx/service.ts'],
       'institution-credit': ['institutions/credit.ts'],
       'invite-phone': ['p2p/recipient-invite.ts'], // nested: always second, after recipient-invite
