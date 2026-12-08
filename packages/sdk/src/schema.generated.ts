@@ -2227,6 +2227,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/institutions/{id}/members/{memberId}/per-diem": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Open a student's per-diem account at the bank, once
+         * @description REQ-WAL-002, REQ-INS-029 (T-1290), behind the flag wallet.perDiem (404 FEATURE_OFF when off, when the institution has no per-diem home, or when the account is frozen or closed). Finance staff and admins of this institution only; anyone else, and a member of another roster, get 404. Requires an Idempotency-Key and a step-up token younger than 5 minutes (REQ-AUTH-006). `memberId` is the roster row. No body: the student's stored owner details go to the bank through the port and are never returned. 422 VALIDATION_FAILED with `detailsRequired: true` when the student has not stored them, or with `eligibilityRequired: true` while no eligibility rule is in force (minors, open question I4). The same call again answers `created: false` and opens nothing twice. `owner_rejected` means the bank refused the owner: a case is opened for operations.
+         */
+        readonly post: operations["openMemberPerDiem"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/institutions/{id}/payout-account": {
         readonly parameters: {
             readonly query?: never;
@@ -9834,6 +9854,41 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["InstitutionStudent"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly openMemberPerDiem: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Step-up token from stepUp, younger than 5 minutes (REQ-AUTH-006). */
+                readonly "X-Step-Up": components["parameters"]["StepUp"];
+            };
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+                readonly memberId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The account is open, or the owner was rejected */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly created: boolean;
+                        /** Format: uuid */
+                        readonly enrolmentId: string;
+                        /** @enum {string} */
+                        readonly status: "open" | "owner_rejected";
+                    };
                 };
             };
             readonly default: components["responses"]["Problem"];

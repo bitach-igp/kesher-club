@@ -36,25 +36,25 @@
 // sent: it is a new move and every guard applies. The note also carries a digest of the home (`:h=`, no vendor id); a resume that would pay from
 // another home, or whose member row is gone or has no party, opens the stuck case (`home_changed`, `cannot_resume`) and pays nothing.
 // No name, mobile, email, vendor ref or account id is in a memo, error, case payload or log line.
+// T-1284: THE CLAIM and everything else that drives ONE leg at the bank (create and conflict check, claim, advance, the stuck test) live in
+// per-diem-leg.ts (`PerDiemLeg`); this file keeps the guards, the note, the three-leg composition, the resume rules and the case.
 import { createHash } from 'node:crypto';
 import { DomainError, type Money } from '@zuz/domain';
-import { isMemberAccountPort, MemberAccountError, type MemberAccountPort, type MoveRejection } from '@zuz/ports';
+import { isMemberAccountPort, type MemberAccountPort, type MoveRejection } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database, SqlClient } from '../db.ts';
-import { linkRef, refOf } from '../ops/external-ref.ts';
 import { openCase } from '../ops/cases.ts';
-import { getMarker, putMarker } from '../ops/workflow-marker.ts';
-import type { Transfer, TransferService } from '../transfers/service.ts';
-import type { TransferEvent } from '../transfers/state-machine.ts';
+import type { TransferService } from '../transfers/service.ts';
 import { PER_DIEM_FLAG, perDiemAccountOf } from './member-accounts.ts';
+import { legMemo as keyMemo, PAYMENT_REF, PerDiemLeg, REJECTION_MARKER, UNVERIFIED, type LegResult } from './per-diem-leg.ts';
+
+// The one-leg driver lives in per-diem-leg.ts (T-1284); these names stay importable from here.
+export { PAYMENT_REF, REJECTION_MARKER };
 
 export const MOVE_FLAG = 'p2p.enabled';
 export const STUCK_CASE = 'per_diem_move_stuck';
-export const PAYMENT_REF = 'perdiem_payment';
 export const MAX_WORKFLOW_ID = 120;
 const MIN_WORKFLOW_ID = 5;
-const MAX_MEMO = 80;
-const DEFAULT_STUCK_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
 
 export type MoveLeg = 'out' | 'in' | 'undo';
@@ -62,10 +62,7 @@ export const legKey = (workflowId: string, leg: MoveLeg): string => `${workflowI
 export const stuckCaseKey = (workflowId: string): string => `per-diem-move:${workflowId}`;
 
 /** The workflow id in the memo (the read-back matches on it); a long id is replaced by its digest so the memo stays within 80 characters. */
-export function legMemo(workflowId: string, leg: MoveLeg): string {
-  const full = `${workflowId}:${leg}`;
-  return full.length <= MAX_MEMO ? full : `pd-${createHash('sha256').update(workflowId).digest('hex').slice(0, 48)}:${leg}`;
-}
+export const legMemo = (workflowId: string, leg: MoveLeg): string => keyMemo(legKey(workflowId, leg));
 
 export interface PerDiemMoveDeps {
   db: Database;
@@ -96,22 +93,14 @@ export interface PerDiemMoveOutcome {
   transfers: { out: string; in?: string; undo?: string };
 }
 
-type LegResult =
-  | { state: 'settled'; transfer: Transfer }
-  | { state: 'pending'; transfer: Transfer }
-  | { state: 'held'; transfer: Transfer }
-  | { state: 'rejected'; transfer: Transfer; reason: string };
-
 interface Side {
   partyId: string;
   accountRef: string | undefined;
   homeRef: string | undefined;
 }
 
-const UNVERIFIED = 'REJECTED_UNVERIFIED';
 const NOTE_PREFIX = 'pdm1:';
 const HOME_TAG = ':h=';
-export const REJECTION_MARKER = 'perdiem_rejection';
 /** A digest of the home ref: the note holds no vendor id. */
 const homeTag = (home: string | undefined): string => createHash('sha256').update(home ?? 'none').digest('hex').slice(0, 16);
 
@@ -194,14 +183,6 @@ async function resolve(deps: PerDiemMoveDeps, enrolmentId: string, strict: boole
   return { partyId: m.member_party_id, accountRef, homeRef };
 }
 
-/** A leg whose row already says where it ended (or that a person owns): no bank call. `undefined`: it still needs the bank. */
-function classify(t: Transfer): LegResult | undefined {
-  if (t.state === 'settled') return { state: 'settled', transfer: t };
-  if (t.state === 'failed') return { state: 'rejected', transfer: t, reason: t.failureCode ?? UNVERIFIED };
-  if (t.state !== 'created' && t.state !== 'submitted') return { state: 'held', transfer: t };
-  return undefined;
-}
-
 interface LegSpec {
   fromPartyId?: string;
   toPartyId?: string;
@@ -242,70 +223,28 @@ class Runner {
     return new DomainError('FEATURE_OFF', 'Per-diem moves are not available right now');
   }
 
-  /** Drives one leg as far as the bank lets it go. `refine` turns a first rejection into the failure code stored with the transfer. */
+  /** Drives one leg as far as the bank lets it go (the driver is `PerDiemLeg`). `refine` turns a first rejection into the failure code stored with the transfer. */
   async leg(leg: MoveLeg, spec: LegSpec, refine?: (reason: MoveRejection) => Promise<string>, holdOnRejection = false): Promise<LegResult> {
-    const { transfers, provider, db } = this.d;
     const key = legKey(this.workflowId, leg);
-    let t = await transfers.create({ idempotencyKey: key, kind: 'p2p', ...(spec.fromPartyId ? { fromPartyId: spec.fromPartyId } : {}), ...(spec.toPartyId ? { toPartyId: spec.toPartyId } : {}), amount: this.amount, note: this.note }, this.now);
-    if (t.kind !== 'p2p' || t.note !== this.note || t.amount.minor !== this.amount.minor || t.amount.currency !== this.amount.currency || t.fromPartyId !== spec.fromPartyId || t.toPartyId !== spec.toPartyId) {
-      throw new DomainError('IDEMPOTENCY_CONFLICT', 'This workflow id was used with different input');
-    }
-    const done = classify(t);
-    if (done) return done;
-    if (t.state === 'created') t = await this.advance(t, 'submit');
-    const after = classify(t);
-    if (after) return after;
-
-    let status: 'sent' | 'pending' | 'rejected';
-    let reason: MoveRejection | undefined;
-    try {
-      // Resolved outside the claim (it reads through the pool), and only when no payment ref is stored yet.
-      const answered = (await refOf(db, PAYMENT_REF, t.id, provider)) !== undefined || (await getMarker(db, REJECTION_MARKER, t.id)) !== undefined;
-      const refs = answered ? undefined : await spec.refs();
-      const port = this.port ?? (await this.noPort(leg));
-      const memo = legMemo(this.workflowId, leg);
-      const answer = await db.transaction(async (tx) => {
-        await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`per-diem-move:${key}`]);
-        // Re-read under the claim: a run that waited for the lock finds the first run's work and calls nobody.
-        const cur = (await tx.query<{ state: string }>('select state from ops.transfer where id = $1', [t.id])).rows[0];
-        if (!cur || cur.state !== 'submitted') return { done: true as const };
-        const paymentRef = await refOf(tx, PAYMENT_REF, t.id, provider);
-        if (paymentRef) {
-          const v = await port.moveStatus(paymentRef);
-          return { done: false as const, status: v.status, reason: v.reason };
-        }
-        const rejected = await getMarker(tx, REJECTION_MARKER, t.id);
-        if (rejected) return { done: false as const, status: 'rejected' as const, reason: rejected as MoveRejection };
-        if (!refs) throw new MemberAccountError('UNKNOWN_ACCOUNT', 'The payment ref is gone');
-        const r = await port.move({ fromRef: refs.fromRef, toRef: refs.toRef, amount: this.amount, memo }, key);
-        if (r.status === 'rejected') {
-          // Recorded in the same transaction, so a waiter (or a replay after a crash before `fail`) never asks the bank again.
-          await putMarker(tx, { kind: REJECTION_MARKER, subjectId: t.id, value: r.reason });
-          return { done: false as const, status: 'rejected' as const, reason: r.reason };
-        }
-        await linkRef(tx, { entityType: PAYMENT_REF, entityId: t.id, provider, externalId: r.paymentRef });
-        return { done: false as const, status: r.status, reason: undefined };
-      });
-      if (answer.done) {
-        const fresh = await transfers.get(t.id);
-        const r = fresh ? classify(fresh) : undefined;
-        if (r) return r;
-        throw new DomainError('IDEMPOTENCY_CONFLICT', 'This move is in a state that cannot continue');
-      }
-      status = answer.status;
-      reason = answer.reason;
-    } catch (e) {
-      throw await this.portError(e, leg, t);
-    }
-
-    if (status === 'sent') return { state: 'settled', transfer: await this.advance(t, 'settle') };
-    if (status === 'pending') {
-      if (this.now.getTime() - new Date(t.createdAt).getTime() >= (this.d.stuckAfterMs ?? DEFAULT_STUCK_AFTER_MS)) await this.openStuckCase('pending_at_bank', leg, [t.id]);
-      return { state: 'pending', transfer: t };
-    }
-    const code = reason && refine ? await refine(reason) : (reason ?? UNVERIFIED);
-    if (holdOnRejection) return { state: 'held', transfer: await this.advance(t, 'hold', { failureCode: code, reason: 'compensating leg rejected' }) };
-    return { state: 'rejected', transfer: await this.advance(t, 'fail', { failureCode: code, reason: 'rejected by the bank' }), reason: code };
+    return new PerDiemLeg({
+      db: this.d.db,
+      transfers: this.d.transfers,
+      provider: this.d.provider,
+      port: async () => this.port ?? (await this.noPort(leg)),
+      key,
+      kind: 'p2p',
+      memo: legMemo(this.workflowId, leg),
+      note: this.note,
+      amount: this.amount,
+      ...(spec.fromPartyId ? { fromPartyId: spec.fromPartyId } : {}),
+      ...(spec.toPartyId ? { toPartyId: spec.toPartyId } : {}),
+      refs: spec.refs,
+      ...(refine ? { refine } : {}),
+      holdOnRejection,
+      stuck: (why, transferIds) => this.openStuckCase(why, leg, transferIds),
+      now: this.now,
+      ...(this.d.stuckAfterMs !== undefined ? { stuckAfterMs: this.d.stuckAfterMs } : {}),
+    }).run();
   }
 
   private async noPort(leg: MoveLeg): Promise<never> {
@@ -342,32 +281,5 @@ class Runner {
       payload: { workflowId: this.workflowId, why, leg, transferIds, amount: { minor: this.amount.minor.toString(), currency: this.amount.currency } },
       now: this.now,
     });
-  }
-
-  /** The leg stays as it is; the replay (or a person) goes on from there. */
-  private async portError(e: unknown, leg: MoveLeg, t: Transfer): Promise<unknown> {
-    if (!(e instanceof MemberAccountError)) return e;
-    if (e.code === 'PROVIDER_UNAVAILABLE') {
-      if (this.now.getTime() - new Date(t.createdAt).getTime() >= (this.d.stuckAfterMs ?? DEFAULT_STUCK_AFTER_MS)) await this.openStuckCase('provider_unavailable', leg, [t.id]);
-      return new DomainError('PROVIDER_UNAVAILABLE', 'Per-diem moves are unavailable right now. Please try again later.');
-    }
-    // A key the bank will not answer, or an input it refuses: no retry under a new key without a person reading the vendor first.
-    await this.openStuckCase('port_refused', leg, [t.id]);
-    if (e.code === 'VALIDATION_FAILED') return new DomainError('VALIDATION_FAILED', 'The move was not accepted');
-    if (e.code === 'UNKNOWN_ACCOUNT') return new DomainError('NOT_FOUND', 'Per-diem account not found');
-    return new DomainError('IDEMPOTENCY_CONFLICT', 'The move could not be completed for this workflow id');
-  }
-
-  /** One event; if another process moved the row first, the row as it now is. */
-  private async advance(t: Transfer, event: TransferEvent, extra: { failureCode?: string; reason?: string } = {}): Promise<Transfer> {
-    try {
-      return await this.d.transfers.apply(t.id, event, this.now, extra);
-    } catch (e) {
-      if (e instanceof DomainError && e.code === 'IDEMPOTENCY_CONFLICT') {
-        const cur = await this.d.transfers.get(t.id);
-        if (cur && cur.state !== t.state) return cur;
-      }
-      throw e;
-    }
   }
 }
