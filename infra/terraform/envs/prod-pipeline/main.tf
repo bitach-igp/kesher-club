@@ -27,6 +27,12 @@ module "base" {
   approver_iam_group_name      = var.approver_iam_group_name
   approver_permission_set_name = var.approver_permission_set_name
   tags                         = local.tags
+
+  # T-0085: the guard on the legacy principals T-0083's audit lists.
+  codeconnections_connection_arn = var.codeconnections_connection_arn
+  guarded_role_names             = var.guarded_role_names
+  guarded_user_names             = var.guarded_user_names
+  guarded_group_names            = var.guarded_group_names
 }
 
 # T-0084: the pipeline's roles. Their names are the module defaults, the same ones module.base composes into the bucket, key and secret
@@ -57,4 +63,111 @@ output "starter_role_arn" {
     ]))
     error_message = "The roles created differ from the ARNs the artifact bucket, key and secret policies admit; keep the role names equal in both modules."
   }
+}
+
+# T-0085: the guard, checked here against the card's list, written out a second time from the resources' own ARNs rather than taken
+# from the module, so a guard that lost an action or a resource, allowed anything, or detached-denied on every principal fails the plan.
+locals {
+  iam_arn = split(":role/", module.base.pipeline_role_arns.pipeline)[0]
+  ssm_arn = split(":parameter/", module.base.terraform_vars_parameter_arn)[0]
+
+  guard_protected_policy_arns = compact([module.base.guard_policy_arn, module.base.approver_policy_arn])
+  guard_detach_actions        = ["iam:DetachRolePolicy", "iam:DetachUserPolicy", "iam:DetachGroupPolicy"]
+  guard_detach_condition      = jsonencode({ ArnEquals = { "iam:PolicyARN" = local.guard_protected_policy_arns } })
+
+  guard_required = concat(
+    [
+      {
+        actions = [
+          "codepipeline:PutApprovalResult", "codepipeline:UpdatePipeline", "codepipeline:DeletePipeline",
+          "codepipeline:StartPipelineExecution", "codepipeline:StopPipelineExecution", "codepipeline:RetryStageExecution",
+          "codepipeline:OverrideStageCondition", "codepipeline:DisableStageTransition", "codepipeline:EnableStageTransition",
+        ]
+        resources = [module.base.pipeline_arn, "${module.base.pipeline_arn}/*"]
+      },
+      {
+        actions   = ["codebuild:UpdateProject", "codebuild:DeleteProject", "codebuild:StartBuild", "codebuild:StartBuildBatch", "codebuild:RetryBuild"]
+        resources = module.base.project_arns
+      },
+      {
+        actions = [
+          "iam:PassRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+          "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:UpdateRole", "iam:PutRolePermissionsBoundary", "iam:TagRole",
+        ]
+        resources = ["${module.base.pipeline_role_arns.pipeline}*"]
+      },
+      {
+        actions   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:SetDefaultPolicyVersion"]
+        resources = local.guard_protected_policy_arns
+      },
+      {
+        actions = ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:LabelParameterVersion"]
+        resources = [
+          module.base.terraform_vars_parameter_arn, module.base.pager_endpoint_parameter_arn, "${local.ssm_arn}:parameter/zuz/prod/deployed-*",
+        ]
+      },
+      {
+        actions   = ["s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutObject", "s3:DeleteObject*"]
+        resources = [module.base.artifact_bucket_arn, "${module.base.artifact_bucket_arn}/*"]
+      },
+      {
+        actions   = ["kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey"]
+        resources = [module.base.kms_key_arn]
+      },
+      {
+        actions   = ["secretsmanager:PutSecretValue", "secretsmanager:PutResourcePolicy", "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret"]
+        resources = [module.base.github_token_secret_arn]
+      },
+    ],
+    var.approver_iam_group_name == null ? [] : [{
+      actions   = ["iam:AddUserToGroup", "iam:RemoveUserFromGroup"]
+      resources = ["${local.iam_arn}:group/${var.approver_iam_group_name}"]
+    }],
+    var.codeconnections_connection_arn == null ? [] : [{
+      actions   = ["codeconnections:UpdateConnectionInstallation", "codeconnections:DeleteConnection"]
+      resources = [var.codeconnections_connection_arn]
+    }],
+  )
+
+  guard_statements = jsondecode(module.base.guard_policy_json).Statement
+
+  # Every required action on every required resource is denied by an unconditional Deny statement.
+  guard_missing = flatten([for req in local.guard_required : [for a in req.actions : [for r in req.resources : "${a} on ${r}" if !anytrue([
+    for s in local.guard_statements : try(s.Effect, "") == "Deny" && !can(s.Condition) && contains(flatten([try(s.Action, [])]), a) && contains(flatten([try(s.Resource, [])]), r)
+  ])]]])
+}
+
+output "guard_policy_arn" {
+  description = "T-0085: the managed deny policy attached to guarded_role_names, guarded_user_names and guarded_group_names."
+  value       = module.base.guard_policy_arn
+
+  precondition {
+    condition     = length(local.guard_missing) == 0
+    error_message = "The guard does not deny: ${join("; ", local.guard_missing)}."
+  }
+
+  # Only Deny; never NotAction, NotResource or a Principal (a NotAction Deny on a principal is a lockout, and this is an identity policy).
+  precondition {
+    condition = alltrue([for s in local.guard_statements : (
+      try(s.Effect, "") == "Deny" && length(setintersection(keys(s), ["NotAction", "NotResource", "Principal", "NotPrincipal"])) == 0 &&
+      !contains(flatten([try(s.Resource, [])]), "*") && !contains(flatten([try(s.Action, [])]), "*")
+    )])
+    error_message = "The guard holds only Deny statements, each with Action and Resource lists and no bare *."
+  }
+
+  # Detaching the guard or the approver policy is denied on any principal, but only for those two policies: the one conditional
+  # statement is the Detach*Policy one, conditioned on exactly their ARNs. Without the condition it would stop every legacy detach.
+  precondition {
+    condition = anytrue([for s in local.guard_statements : (
+      length(setsubtract(local.guard_detach_actions, flatten([try(s.Action, [])]))) == 0 && try(jsonencode(s.Condition), "") == local.guard_detach_condition
+      )]) && alltrue([for s in local.guard_statements : (
+      !can(s.Condition) || (try(jsonencode(s.Condition), "") == local.guard_detach_condition && length(setsubtract(flatten([try(s.Action, [])]), local.guard_detach_actions)) == 0)
+    )])
+    error_message = "The guard denies detaching itself and the approver policy from any principal, conditioned on iam:PolicyARN being exactly those two; no other statement is conditional."
+  }
+}
+
+output "guard_policy_json" {
+  description = "T-0085: the guard's document, for an Identity Center permission set T-0083's audit lists (docs/setup/prod-pipeline.md)."
+  value       = module.base.guard_policy_json
 }

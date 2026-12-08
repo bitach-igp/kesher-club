@@ -40,3 +40,21 @@ variable "approval_topic_arn" {
   type        = string
   default     = null
 }
+
+variable "guarded_role_names" {
+  description = "T-0085: legacy IAM roles the pipeline guard is attached to (T-0083's audit prints this line). Empty attaches it nowhere."
+  type        = list(string)
+  default     = []
+}
+
+variable "guarded_user_names" {
+  description = "T-0085: legacy IAM users the pipeline guard is attached to (T-0083's audit)."
+  type        = list(string)
+  default     = []
+}
+
+variable "guarded_group_names" {
+  description = "T-0085: legacy IAM groups the pipeline guard is attached to (T-0083's audit)."
+  type        = list(string)
+  default     = []
+}

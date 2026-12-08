@@ -67,3 +67,27 @@ output "approver_policy_arn" {
   description = "The managed approver policy, attached to the approver group; null for a permission set."
   value       = one(aws_iam_policy.approver[*].arn)
 }
+
+output "project_arns" {
+  description = "The composed ARNs of T-0096's two CodeBuild projects."
+  value       = local.project_arns
+}
+
+output "guard_policy_arn" {
+  description = "The managed deny policy (T-0085), attached to the guarded principals."
+  value       = aws_iam_policy.guard.arn
+}
+
+output "guard_policy_json" {
+  description = "The guard's policy document; for an Identity Center permission set T-0083 lists, paste it into the permission set."
+  value       = local.guard_policy_json
+}
+
+output "guarded" {
+  description = "The principals the guard is attached to (T-0083's audit checks this against what it finds)."
+  value = {
+    role_names  = var.guarded_role_names
+    user_names  = var.guarded_user_names
+    group_names = var.guarded_group_names
+  }
+}
