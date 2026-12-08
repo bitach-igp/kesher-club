@@ -5,7 +5,7 @@ import { recordingOpener } from '../../src/linking.ts';
 import type { SupportContacts } from '../../src/support.ts';
 import { createEmergencyModel } from './emergency.model.ts';
 
-const support: SupportContacts = { helpLine: '+97231234567', whatsapp: '+972501234567', emergency: '+97239999999', faqUrl: 'https://help.example' };
+const support: SupportContacts = { email: 'support@zuzime.com', helpLine: '+97231234567', whatsapp: '+972501234567', emergency: '+97239999999', faqUrl: 'https://help.example' };
 
 function fakeConcierge(fail = false) {
   const opened: { key: string; input: Parameters<ConciergeApi['openEmergencyCase']>[0] }[] = [];
@@ -64,5 +64,23 @@ describe('M32 emergency', () => {
     expect(opener.opened).toEqual(['tel:+97239999999']);
     await m.callNow();
     expect(opener.opened).toHaveLength(2);
+  });
+
+  it('with an emergency number the model is available, as before', () => {
+    const m = createEmergencyModel({ concierge: fakeConcierge().api, device: fakeDevice(), opener: recordingOpener(), support, locale: 'en', newKey: () => 'k5' });
+    expect(m.available).toBe(true);
+  });
+
+  it('with no emergency number the model is unavailable and never dials or opens a case (T-1267)', async () => {
+    const { api, opened } = fakeConcierge();
+    const opener = recordingOpener();
+    const m = createEmergencyModel({ concierge: api, device: fakeDevice(), opener, support: { email: 'support@zuzime.com', helpLine: '+97231234567' }, locale: 'en', newKey: () => 'k6' });
+    expect(m.available).toBe(false);
+    await m.callForHelp();
+    await m.callNow();
+    expect(opener.opened).toEqual([]);
+    expect(opened).toEqual([]);
+    expect(m.store.get().busy).toBe(false);
+    expect(m.store.get().opened).toBeUndefined();
   });
 });

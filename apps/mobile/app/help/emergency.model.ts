@@ -36,21 +36,27 @@ export interface EmergencyModel {
   /** Dial without a case (after a failure, or again). */
   callNow(): Promise<void>;
   openSettings(): Promise<void>;
+  /** False when no emergency number is configured: nothing is dialled and no case is opened (T-1267). */
+  readonly available: boolean;
 }
 
 export function createEmergencyModel(deps: EmergencyDeps): EmergencyModel {
   const store = createStore<EmergencyState>({ shareLocation: false, notifyFunder: false, note: '', busy: false, locationDenied: false });
   // One key per screen visit: a retry after a timeout reuses it, so the help desk sees one case.
   const key = deps.newKey();
-  const dial = () => deps.opener.openURL(telUrl(deps.support.emergency));
+  const number = deps.support.emergency;
+  const available = Boolean(number);
+  const dial = () => (number ? deps.opener.openURL(telUrl(number)) : Promise.resolve());
 
   return {
     store,
+    available,
     setShareLocation: (on) => store.patch({ shareLocation: on, locationDenied: false }),
     setNotifyFunder: (on) => store.patch({ notifyFunder: on }),
     setNote: (note) => store.patch({ note: note.slice(0, 500) }),
 
     async callForHelp() {
+      if (!available) return;
       const s = store.get();
       if (s.busy) return;
       if (s.opened) return dial();

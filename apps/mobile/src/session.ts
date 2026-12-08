@@ -1,5 +1,5 @@
-// Signed-in session holder. Tokens are kept in memory here and in the secure store by the real
-// app; nothing in this module logs or serialises them.
+// Signed-in session holder. Tokens are kept in memory here; on a phone `secureSession` (secure-session.ts, T-1250)
+// also writes them to the secure store. Nothing in this module logs or serialises them.
 import { createContext, useContext } from 'react';
 
 export interface TokenPair {
@@ -45,7 +45,7 @@ export function memorySession(deviceId: string): Session {
   };
 }
 
-/** Where an install id lives between launches; the browser's localStorage on web. */
+/** Where an install id lives between launches; the browser's localStorage on web, the platform secure store on a phone. */
 export interface InstallIdStore {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -56,7 +56,7 @@ const INSTALL_ID_KEY = 'zuz.installId';
 /**
  * This install's id (T-0033): read from the store, else made once and kept there. A store that throws
  * (private window, blocked storage) still gets an id for this launch, so a sign-in never goes without
- * one. The native app keeps it in the secure store instead.
+ * one. The native app keeps it in the secure store instead (`secureInstallIdStore`, T-1250).
  */
 export function installId(store: InstallIdStore | undefined, newId: () => string): string {
   try {

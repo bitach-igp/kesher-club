@@ -10,11 +10,27 @@ import type * as ReactNative from 'react-native';
 import { COPY } from '../src/i18n.ts';
 import { memoryRouter } from '../src/navigation.ts';
 import { memorySession } from '../src/session.ts';
+import type { NativeBindings } from '../src/native-bindings.ts';
+import type { SecureKeyStore } from '../src/secure-session.ts';
 
 // The phone's light or dark setting, which react-native-web reads once at load: a test sets it here instead.
 const phone = vi.hoisted(() => ({ scheme: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async (orig) => ({ ...(await orig<typeof ReactNative>()), useColorScheme: () => phone.scheme }));
 vi.mock('expo-router', () => ({ Slot: () => null, useRouter: () => ({}), useSegments: () => [], useGlobalSearchParams: () => ({}), useRootNavigationState: () => ({ key: 'root' }) }));
+
+/** The slice of the browser's Storage the layout reads and writes, in memory. */
+class MemoryStorage {
+  private items = new Map<string, string>();
+  get length() {
+    return this.items.size;
+  }
+  getItem(key: string) {
+    return this.items.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.items.set(key, value);
+  }
+}
 
 const COPY_EN = COPY.en;
 const config = { apiUrl: 'http://localhost:3000', appEnv: 'development' as const };
@@ -37,6 +53,28 @@ beforeAll(async () => {
 function withStoredAppearance<D extends { api: { preferences: object } }>(deps: D): D {
   deps.api = { ...deps.api, preferences: { get: async () => ({ receiveCurrency: 'as_sent', theme: 'system' }), set: async () => ({ receiveCurrency: 'as_sent', theme: 'system' }) } };
   return deps;
+}
+
+/** What the tab bar reads (T-1266): the status, the club features and the two surface probes. A key set to `'fail'` rejects. */
+interface TabReads {
+  card?: 'ok' | 'degraded' | 'off';
+  p2p?: 'ok' | 'degraded' | 'off';
+  features?: Record<string, boolean>;
+  requestLinks?: boolean;
+  invites?: boolean;
+  fail?: boolean;
+}
+function withTabReads<D extends { api: object }>(deps: D, reads: TabReads = {}): { deps: D; calls: Record<'status' | 'caps' | 'links' | 'invites', ReturnType<typeof vi.fn>> } {
+  const answer = <T,>(v: T) => (reads.fail ? Promise.reject(new Error('offline')) : Promise.resolve(v));
+  const gate = (on: boolean | undefined) => (reads.fail || !on ? Promise.reject(new Error('FEATURE_OFF')) : Promise.resolve({ items: [] }));
+  const calls = {
+    status: vi.fn(() => answer({ capabilities: { card: reads.card ?? 'off', fx: 'off', p2p: reads.p2p ?? 'off', payouts: 'off', wallet: 'off' } })),
+    caps: vi.fn(() => answer({ entitlements: {}, features: reads.features ?? {} })),
+    links: vi.fn(() => gate(reads.requestLinks)),
+    invites: vi.fn(() => gate(reads.invites)),
+  };
+  deps.api = { ...deps.api, status: { get: calls.status }, club: { getCapabilities: calls.caps }, requestLinks: { list: calls.links }, recipientInvites: { list: calls.invites } };
+  return { deps, calls };
 }
 
 afterEach(() => {
@@ -213,6 +251,59 @@ describe('the authenticator follows the build, never the API', () => {
   });
 });
 
+describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', () => {
+  /** A fake of expo-secure-store's shape that keeps its items. */
+  function fakeNative(initial: Record<string, string> = {}) {
+    const items = new Map(Object.entries(initial));
+    const secureStore: SecureKeyStore = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => void items.set(key, value),
+      deleteItemAsync: async (key) => void items.delete(key),
+    };
+    return { items, native: { secureStore } satisfies NativeBindings };
+  }
+  const tokens = { accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: '2026-12-08T10:00:00.000Z' };
+
+  it('with native bindings the session is the secure one and the install id lives in the secure store, surviving sign-out', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const { items, native } = fakeNative();
+    const deps = createRootDeps(config, { native });
+    const id = deps.session.deviceId();
+    expect(items.get('zuz.installId')).toBe(id);
+    deps.session.signIn(tokens);
+    expect(JSON.parse(items.get('zuz.session')!)).toEqual(tokens);
+    deps.session.signOut();
+    expect(deps.session.accessToken()).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(items.has('zuz.session')).toBe(false);
+    expect(createRootDeps(config, { native }).session.deviceId()).toBe(id);
+  });
+
+  it('with native bindings the browser storage is not used', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const storage = new MemoryStorage();
+    createRootDeps(config, { native: fakeNative().native, storage: storage as unknown as Storage });
+    expect(storage.length).toBe(0);
+  });
+
+  it('with none (web, tests) the session is the in-memory one over localStorage exactly as before', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const storage = new MemoryStorage();
+    const deps = createRootDeps(config, { storage: storage as unknown as Storage });
+    expect(storage.getItem('zuz.installId')).toBe(deps.session.deviceId());
+    deps.session.signIn(tokens);
+    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-1');
+    expect(storage.length).toBe(1); // the install id alone: no token is ever written to the browser's storage
+    expect(createRootDeps(config, { storage: storage as unknown as Storage }).session.deviceId()).toBe(deps.session.deviceId());
+  });
+
+  it('the web and test build of the seam answers no native bindings', async () => {
+    const { nativeBindings } = await import('../src/native-bindings.ts');
+    expect(nativeBindings()).toBeUndefined();
+  });
+});
+
 describe('money calls carry a fresh passkey step-up (T-0524)', () => {
   it('asks /auth/step-up for a challenge, signs it with this build\'s authenticator, and sends the token with the load', async () => {
     const { createRootDeps } = await layoutFor('preview');
@@ -239,7 +330,7 @@ describe('build config', () => {
   it('refuses plain http unless the host is localhost, and names the key, never the value', async () => {
     const { parseMobileConfig } = await import('../src/config.ts');
     expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://localhost:3000/', EXPO_PUBLIC_APP_ENV: 'development' })).toEqual({ apiUrl: 'http://localhost:3000', appEnv: 'development' });
-    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'https://api.zuzime.com', EXPO_PUBLIC_APP_ENV: 'prod' }).apiUrl).toBe('https://api.zuzime.com');
+    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'https://api.zuzime.com', EXPO_PUBLIC_APP_ENV: 'prod', EXPO_PUBLIC_SUPPORT_EMAIL: 'support@zuzime.com' }).apiUrl).toBe('https://api.zuzime.com');
     expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://api.secret-host.example', EXPO_PUBLIC_APP_ENV: 'prod' })).toThrow(/EXPO_PUBLIC_API_URL: must be https/);
     expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://api.secret-host.example', EXPO_PUBLIC_APP_ENV: 'prod' })).not.toThrow(/secret-host/);
     expect(() => parseMobileConfig({ EXPO_PUBLIC_APP_ENV: 'nope' })).toThrow(/Missing configuration: EXPO_PUBLIC_API_URL[\s\S]*EXPO_PUBLIC_APP_ENV: must be one of/);
@@ -276,7 +367,7 @@ describe('the tab bar (T-0673)', () => {
 
   it('shows for a signed-in member on a tab screen, never signed out or on a screen outside the tabs', async () => {
     const { RootLayoutView, createRootDeps } = await layoutFor('preview');
-    const deps = withStoredAppearance(createRootDeps(config));
+    const deps = withTabReads(withStoredAppearance(createRootDeps(config)), { card: 'ok', p2p: 'ok', features: { 'esim.airalo': true } }).deps;
     const { rerender } = render(<RootLayoutView deps={deps} router={memoryRouter('/pay')} segments={['pay']} />);
     expect(screen.queryByTestId('tab-bar')).toBeNull();
     signedIn(deps);
@@ -296,7 +387,7 @@ describe('the tab bar (T-0673)', () => {
 
   it('selecting a tab replaces the route with that tab\'s root, and the screen is still rendered above the bar', async () => {
     const { RootLayoutView, createRootDeps } = await layoutFor('preview');
-    const deps = withStoredAppearance(createRootDeps(config));
+    const deps = withTabReads(withStoredAppearance(createRootDeps(config)), { card: 'ok' }).deps;
     signedIn(deps);
     const router = memoryRouter('/(tabs)/home');
     render(
@@ -312,9 +403,85 @@ describe('the tab bar (T-0673)', () => {
     expect(router.current()).toBe('/(tabs)/home');
   });
 
+  describe('only what is on (T-1266)', () => {
+    const tabsOf = () => screen.getAllByRole('tab').map((e) => e.textContent?.replace(/^\S(?=[A-Z])/, ''));
+    async function open(reads: TabReads, at = ['(tabs)', 'home']) {
+      const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+      const { deps, calls } = withTabReads(withStoredAppearance(createRootDeps(config)), reads);
+      signedIn(deps);
+      const router = memoryRouter(`/${at.join('/')}`);
+      const view = render(<RootLayoutView deps={deps} router={router} segments={at} />);
+      await act(async () => undefined);
+      return { RootLayoutView, deps, calls, router, view };
+    }
+
+    it('with everything off a signed-in member has exactly Home and Help', async () => {
+      await open({});
+      expect(tabsOf()).toEqual(['Home', 'Help']);
+    });
+
+    it('turning card on adds Card; the request-link probe alone, or the invite probe alone, adds Pay; an add-on flag adds Club', async () => {
+      await open({ card: 'ok' });
+      expect(tabsOf()).toEqual(['Home', 'Card', 'Help']);
+      cleanup();
+      await open({ requestLinks: true });
+      expect(tabsOf()).toEqual(['Home', 'Pay', 'Help']);
+      cleanup();
+      await open({ invites: true });
+      expect(tabsOf()).toEqual(['Home', 'Pay', 'Help']);
+      cleanup();
+      await open({ features: { 'concierge.partner': true } });
+      expect(tabsOf()).toEqual(['Home', 'Club', 'Help']);
+    });
+
+    it('failed reads fail closed: Home and Help only', async () => {
+      await open({ fail: true, card: 'ok', p2p: 'ok' });
+      expect(tabsOf()).toEqual(['Home', 'Help']);
+    });
+
+    it('a deep link to a hidden tab is sent Home; a visible one is left alone', async () => {
+      const hidden = await open({}, ['card', 'lost']);
+      expect(hidden.router.current()).toBe('/(tabs)/home');
+      cleanup();
+      const shown = await open({ card: 'ok' }, ['card', 'lost']);
+      expect(shown.router.current()).toBe('/card/lost');
+    });
+
+    it('is not sent Home before the reads are in', async () => {
+      const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+      const { deps } = withTabReads(withStoredAppearance(createRootDeps(config)), { card: 'ok' });
+      let release: () => void = () => undefined;
+      const status = { capabilities: { card: 'ok', fx: 'off', p2p: 'off', payouts: 'off', wallet: 'off' } } as const;
+      deps.api = { ...deps.api, status: { get: () => new Promise((res) => (release = () => res(status))) } } as typeof deps.api;
+      signedIn(deps);
+      const router = memoryRouter('/card');
+      render(<RootLayoutView deps={deps} router={router} segments={['card']} />);
+      await act(async () => undefined);
+      expect(router.current()).toBe('/card');
+      await act(async () => release());
+      expect(router.current()).toBe('/card');
+    });
+
+    it('reads once per signed-in launch, not per tab press or re-render, and again on a new sign-in', async () => {
+      const { RootLayoutView, deps, calls, router, view } = await open({ card: 'ok', requestLinks: true });
+      const total = () => [calls.status, calls.caps, calls.links, calls.invites].map((c) => c.mock.calls.length);
+      expect(total()).toEqual([1, 1, 1, 1]);
+      fireEvent.click(screen.getAllByRole('tab')[1]!);
+      view.rerender(<RootLayoutView deps={deps} router={router} segments={['card']} />);
+      await act(async () => undefined);
+      expect(total()).toEqual([1, 1, 1, 1]);
+      (deps as unknown as { session: { signOut(): void } }).session.signOut();
+      view.rerender(<RootLayoutView deps={deps} router={router} segments={['(auth)', 'sign-in']} />);
+      signedIn(deps);
+      view.rerender(<RootLayoutView deps={deps} router={router} segments={['(tabs)', 'home']} />);
+      await act(async () => undefined);
+      expect(total()).toEqual([2, 2, 2, 2]);
+    });
+  });
+
   it('in Hebrew the labels are Hebrew and the row direction is right to left', async () => {
     const { RootLayoutView, createRootDeps } = await layoutFor('preview');
-    const deps = withStoredAppearance({ ...createRootDeps(config, { language: 'he-IL' }) });
+    const deps = withTabReads(withStoredAppearance({ ...createRootDeps(config, { language: 'he-IL' }) })).deps;
     signedIn(deps);
     render(<RootLayoutView deps={deps} router={memoryRouter('/help')} segments={['help']} />);
     await act(async () => undefined);

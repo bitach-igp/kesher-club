@@ -56,6 +56,17 @@ describe('M34 close account (T-0526)', () => {
     expect(phaseOf(model.store.get().closure!)).toBe('closed');
   });
 
+  it('T-1260: a member with no purses at all (balances empty, wallet flag off) is in the empty phase and closes directly, not an error', async () => {
+    const none = closure({ balances: [] });
+    const { model } = setup([none], [{ ...none, state: 'closed', closedAt: '2026-11-01T10:00:00Z' }]);
+    await model.load();
+    expect(model.store.get().mode).toBe('ready');
+    expect(phaseOf(model.store.get().closure!)).toBe('empty');
+    expect(refundPlan(none)).toEqual([]);
+    await model.close();
+    expect(phaseOf(model.store.get().closure!)).toBe('closed');
+  });
+
   it('an empty account closes directly', async () => {
     const empty = closure({ balances: [{ currency: 'USD', available: usd('0'), holds: usd('0') }, { currency: 'ILS', available: ils('0'), holds: ils('0') }] });
     const { model } = setup([empty], [{ ...empty, state: 'closed', closedAt: '2026-11-01T10:00:00Z' }]);

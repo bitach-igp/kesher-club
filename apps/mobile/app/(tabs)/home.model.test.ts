@@ -151,6 +151,8 @@ describe('the model', () => {
     expect(router.current()).toBe('/settings/appearance');
     m.goName();
     expect(router.current()).toBe('/settings/name');
+    m.goClose();
+    expect(router.current()).toBe('/settings/close');
     m.goWallet('a-ils');
     expect(router.current()).toBe('/wallet?account=a-ils');
   });
@@ -594,5 +596,17 @@ describe('a member with a restored session and no profile is asked once (T-1138)
     createProfileGate({ store, accountId: 'p-17' }).markSeen();
     expect(createIntentGate({ store, accountId: 'p-17' }).shouldShow()).toBe(true);
     expect([...store.data.keys()]).toEqual(['profile.prompted.p-17']);
+  });
+});
+
+describe('close account link (T-1260, TST-WAL-005)', () => {
+  it('goClose pushes /settings/close, or the href a dep overrides it with', () => {
+    const f = fakes();
+    const router = memoryRouter();
+    createHomeModel({ ...f, router, now: () => NOW }).goClose();
+    expect(router.current()).toBe('/settings/close');
+    const other = memoryRouter();
+    createHomeModel({ ...f, router: other, now: () => NOW, closeHref: '/elsewhere' }).goClose();
+    expect(other.current()).toBe('/elsewhere');
   });
 });
