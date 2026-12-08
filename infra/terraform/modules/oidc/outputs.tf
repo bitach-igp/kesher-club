@@ -30,3 +30,14 @@ output "handoff_role_arn" {
   description = "The handoff role (T-0078): release.yml on main alone; may only assume the prod pipeline's starter role. The AWS_PROD_HANDOFF_ROLE_ARN repository variable."
   value       = aws_iam_role.handoff.arn
 }
+
+# For envs/shared's tests (tests/oidc.tftest.hcl): the prod trust's statements as planned, and the handoff role's name, both known at
+# plan time, so a root plan can show which trust the first apply writes.
+output "prod_trust_statements" {
+  description = "The prod CI role's trust statements (T-0074's closed shape before prod_pipeline_cutover, the deploy build alone after)."
+  value       = data.aws_iam_policy_document.trust_prod.statement
+}
+
+output "handoff_role_name" {
+  value = aws_iam_role.handoff.name
+}

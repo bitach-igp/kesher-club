@@ -2109,6 +2109,52 @@ run "shared_member_accounts_for_the_ecr_wiring" {
   }
 }
 
+# T-0078: the first apply of envs/shared is with prod_pipeline_cutover at its default, false. The plan writes T-0074's closed prod trust
+# (club-shared's root Allow plus the Deny of every principal) and names no zuz-prod-pipeline role, so it cannot fail on a principal that
+# does not exist yet; the handoff role is planned all the same, so envs/prod-pipeline's starter can trust it afterwards.
+run "shared_first_apply_keeps_the_prod_trust_closed_and_names_no_pipeline_role" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    region                = "il-central-1"
+    shared_account_id     = "111111111111"
+    dmarc_report_address  = "dmarc@zuz.test"
+    root_domain           = "zuz.test"
+    prod_pipeline_cutover = false
+    member_accounts = {
+      staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
+      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
+    }
+  }
+
+  assert {
+    condition = length(module.oidc.prod_trust_statements) == 2 && alltrue([
+      for st in module.oidc.prod_trust_statements : st.effect == "Deny" ? (
+        length(st.principals) == 1 && alltrue([for p in st.principals : p.type == "*" && toset(p.identifiers) == toset(["*"])]) &&
+        length(setsubtract(toset(["sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity", "sts:TagSession"]), toset(st.actions))) == 0
+        ) : (
+        st.effect == "Allow" && toset(st.actions) == toset(["sts:AssumeRole"]) && length(st.principals) == 1 &&
+        alltrue([for p in st.principals : p.type == "AWS" && toset(p.identifiers) == toset(["arn:aws:iam::444444444444:root"])])
+      )
+    ]) && length([for st in module.oidc.prod_trust_statements : st if st.effect == "Deny"]) == 1
+    error_message = "with prod_pipeline_cutover false, envs/shared plans T-0074's closed prod trust: the root's Allow plus a Deny of every principal"
+  }
+
+  assert {
+    condition     = !strcontains(jsonencode(module.oidc.prod_trust_statements), "zuz-prod-pipeline")
+    error_message = "with prod_pipeline_cutover false, the prod trust names no zuz-prod-pipeline role (IAM would refuse it before envs/prod-pipeline exists)"
+  }
+
+  assert {
+    condition     = module.oidc.handoff_role_name == "zuz-github-prod-handoff"
+    error_message = "the handoff role is planned by the first apply, before the cut-over"
+  }
+}
+
 run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
   command = plan
 
