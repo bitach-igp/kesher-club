@@ -201,6 +201,24 @@ describe('the one-leg per-diem driver (T-1284)', () => {
     expect((await w.transfers.byKey(w.key))!.state).toBe('submitted');
   });
 
+  it('legMemo (T-1291): a real 94-character allowance key fits and is stable; a key that fit keeps its memo; a long tail is folded into the digest', () => {
+    const real = `allowance:${uuidv7()}:2026-12-10:${uuidv7()}`;
+    expect(real.length).toBe(94);
+    const memo = legMemo(real);
+    expect(memo.length).toBeLessThanOrEqual(MAX_MEMO);
+    expect(memo).toMatch(/^pd-[0-9a-f]{40}:[0-9a-f-]{36}$/);
+    expect(legMemo(real)).toBe(memo);
+    expect(legMemo(`allowance:${uuidv7()}:2026-12-10:${real.slice(-36)}`)).not.toBe(memo);
+    const fits = `allowance:wf-1:2026-12-10:${'a'.repeat(30)}`;
+    expect(fits.length).toBeLessThanOrEqual(MAX_MEMO);
+    expect(legMemo(fits)).toBe(fits);
+    const longTail = `${'x'.repeat(40)}:${'y'.repeat(70)}`;
+    const folded = legMemo(longTail);
+    expect(folded.length).toBeLessThanOrEqual(MAX_MEMO);
+    expect(folded).toMatch(/^pd-[0-9a-f]{64}$/);
+    expect(legMemo(`${'x'.repeat(40)}:${'z'.repeat(70)}`)).not.toBe(folded);
+  });
+
   it('a key over 80 characters gets the digest memo, within 80 characters, and the port key stays the full key', async () => {
     const w = await world();
     const key = `${'x'.repeat(100)}:in`;

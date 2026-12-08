@@ -84,7 +84,7 @@ describe('an allowance payment never overdraws the institution (T-0661)', () => 
     const [a] = i.members as [string, string];
     const first = await activities.payMember(i.p.workflowId, key(i.p.workflowId, a), a, money(400_000n, ILS));
     const again = await activities.payMember(i.p.workflowId, key(i.p.workflowId, a), a, money(400_000n, ILS));
-    expect(again.journalId).toBe(first.journalId);
+    expect((again as { journalId?: string }).journalId).toBe((first as { journalId?: string }).journalId);
     expect(await held(i.master)).toBe(600_000n);
   });
 });
