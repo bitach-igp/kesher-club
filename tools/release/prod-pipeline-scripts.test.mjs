@@ -1028,8 +1028,14 @@ test('guard.sh: every guarded address exists in envs/prod, and the list holds th
   const listed = guardedList();
   assert.deepEqual(
     [...listed].sort(),
-    ['aws_iam_role.deploy', 'aws_iam_role_policy.deploy_iam', 'aws_iam_role_policy.deploy_pipeline_guard', 'aws_iam_role_policy_attachment.deploy_power_user'],
+    [
+      'aws_iam_role.break_glass', 'aws_iam_role.deploy', 'aws_iam_role_policy.deploy_iam', 'aws_iam_role_policy.deploy_pipeline_guard',
+      'aws_iam_role_policy_attachment.break_glass', 'aws_iam_role_policy_attachment.deploy_power_user',
+    ],
   );
+  const roles = /guarded_roles=\(([^)]*)\)/.exec(fs.readFileSync(GUARD, 'utf8'))?.[1].trim().split(/\s+/);
+  assert.deepEqual(roles, ['zuz-deploy', 'zuz-break-glass']);
+  for (const r of roles) assert.match(prod, new RegExp(`^\\s*name\\s*=\\s*"${r}"`, 'm'), `envs/prod declares the role ${r}`);
   for (const addr of listed) {
     const [type, name] = addr.split('.');
     assert.match(prod, new RegExp(`^resource "${type}" "${name}" \\{`, 'm'), `${addr} is declared in envs/prod`);
@@ -1046,7 +1052,15 @@ function runGuard(changes, extra = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-const rc = (type, name, actions, extra = {}) => ({ address: `${extra.module ? `${extra.module}.` : ''}${type}.${name}${extra.index ?? ''}`, type, name, mode: 'managed', change: { actions }, ...(extra.module ? { module_address: extra.module } : {}) });
+const rc = (type, name, actions, extra = {}) => ({
+  address: `${extra.module ? `${extra.module}.` : ''}${type}.${name}${extra.index ?? ''}`,
+  type,
+  name,
+  mode: 'managed',
+  ...(extra.module ? { module_address: extra.module } : {}),
+  ...(extra.previous ? { previous_address: extra.previous } : {}),
+  change: { actions, before: extra.before ?? null, after: extra.after ?? null, after_unknown: extra.unknown ?? {} },
+});
 
 maybe('guard.sh: a plan that creates, updates, replaces or deletes a guarded resource is refused, naming envs/prod', () => {
   for (const addr of guardedList()) {
@@ -1062,13 +1076,60 @@ maybe('guard.sh: a plan that creates, updates, replaces or deletes a guarded res
   assert.equal(runGuard([rc('aws_iam_role_policy', 'deploy_pipeline_guard', ['update'], { index: '[0]' })]).status, 1, 'at any index');
 });
 
-maybe('guard.sh: no-op, read, other resources and module resources pass; an unreadable or missing plan fails', () => {
+maybe('guard.sh: no-op, read and unrelated resources pass; an unreadable or missing plan fails', () => {
   assert.equal(runGuard([rc('aws_iam_role', 'deploy', ['no-op']), rc('aws_iam_role_policy', 'deploy_iam', ['read']), rc('aws_ecs_service', 'api', ['update']),
-    rc('aws_iam_role', 'deploy', ['update'], { module: 'module.x' })]).status, 0);
+    rc('aws_iam_role', 'task', ['update'], { before: { name: 'zuz-api-task' }, after: { name: 'zuz-api-task' } }),
+    rc('aws_iam_role_policy_attachment', 'task', ['create'], { after: { role: 'zuz-api-task', policy_arn: 'arn:aws:iam::aws:policy/ReadOnlyAccess' } }),
+    rc('aws_iam_policy_attachment', 'many', ['create'], { after: { roles: ['zuz-a', 'zuz-b'] }, unknown: { roles: [false, false] } }),
+    rc('aws_iam_role', 'other', ['update'], { after: { arn: 'arn:aws:iam::123456789012:role/zuz-deploy-record' }, before: { arn: 'arn:aws:iam::123456789012:role/zuz-deploy-record' } })]).status, 0);
   assert.equal(runGuard([]).status, 0);
   assert.equal(runGuard('not json').status, 1);
   assert.equal(runGuard(undefined).status, 1);
   assert.equal(runGuard([], { noArg: true }).status, 1);
+});
+
+maybe('guard.sh: a guarded resource inside a module, or moved from or to a guarded address, is refused', () => {
+  const inModule = runGuard([rc('aws_iam_role', 'deploy', ['update'], { module: 'module.x' })]);
+  assert.equal(inModule.status, 1, 'a guarded type.name at any module depth');
+  const moved = runGuard([rc('aws_iam_role_policy', 'renamed', ['no-op'], { previous: 'aws_iam_role_policy.deploy_pipeline_guard' })]);
+  assert.equal(moved.status, 1, 'moved away from a guarded address');
+  assert.match(moved.stdout, /deploy_pipeline_guard/);
+  const movedIn = runGuard([rc('aws_iam_role_policy', 'deploy_iam', ['no-op'], { previous: 'aws_iam_role_policy.elsewhere' })]);
+  assert.equal(movedIn.status, 1, 'moved to a guarded address');
+  const deep = runGuard([rc('aws_iam_role_policy', 'deploy_iam', ['delete'], { module: 'module.a.module.b', index: '["k"]' })]);
+  assert.equal(deep.status, 1, 'nested module with a keyed index');
+});
+
+maybe('guard.sh: a policy attached to or written on a guarded role under any resource name is refused, wherever it sits', () => {
+  const admin = 'arn:aws:iam::aws:policy/AdministratorAccess';
+  const cases = [
+    ['AdministratorAccess on zuz-deploy under another name', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { after: { role: 'zuz-deploy', policy_arn: admin } })],
+    ['a new inline policy on zuz-deploy', rc('aws_iam_role_policy', 'extra', ['create'], { after: { role: 'zuz-deploy', name: 'x', policy: '{}' } })],
+    ['an inline policy deleted from break-glass', rc('aws_iam_role_policy', 'extra', ['delete'], { before: { role: 'zuz-break-glass', name: 'x' } })],
+    ['aws_iam_policy_attachment naming the role in roles', rc('aws_iam_policy_attachment', 'many', ['create'], { after: { roles: ['zuz-api-task', 'zuz-deploy'], policy_arn: admin } })],
+    ['aws_iam_role_policies_exclusive', rc('aws_iam_role_policies_exclusive', 'x', ['update'], { after: { role_name: 'zuz-deploy', policy_names: [] } })],
+    ['aws_iam_role_policy_attachments_exclusive', rc('aws_iam_role_policy_attachments_exclusive', 'x', ['update'], { after: { role_name: 'zuz-break-glass', policy_arns: [] } })],
+    ['the role itself under another name', rc('aws_iam_role', 'copy', ['update'], { before: { name: 'zuz-deploy' }, after: { name: 'zuz-deploy' } })],
+    ['the role by arn', rc('aws_iam_role', 'copy', ['update'], { after: { name: 'x', arn: 'arn:aws:iam::123456789012:role/zuz-deploy' } })],
+    ['the role by arn with a path', rc('aws_iam_role', 'copy', ['update'], { after: { name: 'x', arn: 'arn:aws:iam::123456789012:role/p/zuz-break-glass' } })],
+    ['a break-glass trust change', rc('aws_iam_role', 'break_glass', ['update'], { module: undefined, index: '[0]', before: { name: 'zuz-break-glass', assume_role_policy: '{"a":1}' }, after: { name: 'zuz-break-glass', assume_role_policy: '{"a":2}' } })],
+    ['inside a module', rc('aws_iam_role_policy_attachment', 'sneaky', ['create'], { module: 'module.m', after: { role: 'zuz-deploy', policy_arn: admin } })],
+  ];
+  for (const [label, change] of cases) {
+    const res = runGuard([change]);
+    assert.equal(res.status, 1, label);
+    assert.match(res.stdout, /^DEPLOY REFUSED: .*envs\/prod/m, label);
+  }
+});
+
+maybe('guard.sh: when the plan cannot say which role an IAM resource applies to, it refuses (fail closed)', () => {
+  for (const field of ['role', 'roles', 'name', 'role_name', 'arn']) {
+    const res = runGuard([rc('aws_iam_role_policy_attachment', 'later', ['create'], { after: { policy_arn: 'arn:aws:iam::aws:policy/X' }, unknown: { [field]: true } })]);
+    assert.equal(res.status, 1, field);
+    assert.match(res.stdout, /unknown until apply/, field);
+  }
+  assert.equal(runGuard([rc('aws_iam_policy_attachment', 'later', ['create'], { after: {}, unknown: { roles: [true] } })]).status, 1, 'an unknown element of roles');
+  assert.equal(runGuard([rc('aws_s3_bucket', 'b', ['create'], { after: {}, unknown: { name: true, arn: true } })]).status, 0, 'not an IAM resource');
 });
 
 test('the deploy buildspec runs guard.sh (the module\'s), not the revision\'s check-plan.sh, for the guarded set', () => {
