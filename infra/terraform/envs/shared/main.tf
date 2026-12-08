@@ -16,13 +16,19 @@ provider "aws" {
 data "aws_partition" "current" {}
 
 locals {
-  deploy_role_arns = { for k, a in aws_organizations_account.member : k => "arn:${data.aws_partition.current.partition}:iam::${a.id}:role/zuz-deploy" }
-  member_ids       = [for a in aws_organizations_account.member : a.id]
+  # T-1305: staging is created here; prod is the existing account, passed as var.prod_account_id (never typed into a .tf file) and
+  # read from that variable everywhere, whether or not it has joined the organization yet.
+  account_ids      = merge({ for k, a in aws_organizations_account.member : k => a.id }, { prod = var.prod_account_id })
+  deploy_role_arns = { for k, id in local.account_ids : k => "arn:${data.aws_partition.current.partition}:iam::${id}:role/zuz-deploy" }
+  member_ids       = values(local.account_ids)
+  # module.ecr's pull accounts: release images by staging and prod, previews by staging alone.
+  release_pull_account_ids = [local.account_ids["staging"], local.account_ids["prod"]]
+  preview_pull_account_ids = [local.account_ids["staging"]]
   # T-0094: staging's read-only plan role (created by envs/staging), the only role the plan role may assume.
-  staging_plan_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-plan"
+  staging_plan_role_arn = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-plan"
   # T-0076: staging's zuz-deploy-record (created by envs/staging, T-0089), composed so it need not exist yet: only the staging-deploy
   # role may assume it.
-  staging_record_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-deploy-record"
+  staging_record_role_arn = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-deploy-record"
 
   # T-0086: the two CI roles that push images, composed from the account id and the role name rather than read from module.oidc,
   # because module.oidc takes the repositories' ARNs (a cycle otherwise). The outputs release_role_arn and ci_role_arn fail the plan
@@ -38,23 +44,23 @@ locals {
   # Who may pull (module.ecr narrows each repository's pull Allow to these): release images by staging's and prod's ECS task execution
   # roles (modules/ecs-service and modules/migrate-task name them <zuz-env>-<service>-execution) and the prod pipeline's verify build;
   # preview images by the preview stacks' execution roles (zuz-preview-<pr>-<service>-execution) in staging only, never by prod.
-  prod_pipeline_verify_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-verify"
+  prod_pipeline_verify_role_arn = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["prod"]}:role/zuz-prod-pipeline-verify"
   release_pull_principal_patterns = [
-    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-staging-*-execution",
-    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-*-execution",
+    "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-staging-*-execution",
+    "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["prod"]}:role/zuz-prod-*-execution",
     local.prod_pipeline_verify_role_arn,
   ]
   # T-1282: the verify build alone may also describe release images (ecr:DescribeImages, for Verify's "all five images exist"); the
   # execution roles only pull. module.ecr refuses a describe pattern that is not a release pull pattern.
   release_describe_principal_patterns = [local.prod_pipeline_verify_role_arn]
   preview_pull_principal_patterns = [
-    "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-preview-*-execution",
+    "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-preview-*-execution",
   ]
   # T-0078: the prod pipeline's deploy build and starter roles (T-0084's default names), composed from prod's account id exactly as
   # deploy_role_arns["prod"] is, so they need not exist at plan time. The prod CI role trusts the first alone; the handoff role may
   # assume the second alone.
-  prod_pipeline_deploy_role_arn  = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-deploy"
-  prod_pipeline_starter_role_arn = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["prod"].id}:role/zuz-prod-pipeline-start"
+  prod_pipeline_deploy_role_arn  = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["prod"]}:role/zuz-prod-pipeline-deploy"
+  prod_pipeline_starter_role_arn = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["prod"]}:role/zuz-prod-pipeline-start"
   # T-0087: the release record, one String parameter per release tag in club-shared (release.yml's record job writes it). Composed
   # from this root's region and account, so the module names neither.
   release_record_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${var.region}:${var.shared_account_id}:parameter/zuz/release/images/*"
@@ -86,6 +92,46 @@ resource "aws_organizations_account" "member" {
 
   lifecycle {
     ignore_changes = [role_name]
+  }
+}
+
+# T-1305: prod is NOT created here. It is the existing account (it also runs legacy systems) and joins the organization by invitation
+# (README "Bootstrap order"). Before the invitation is accepted (prod_account_joined false, the first apply) nothing of prod is planned
+# beyond the ARNs composed from var.prod_account_id; once joined, the account is imported and kept, never changed or destroyed.
+resource "terraform_data" "prod_account_guard" {
+  input = var.prod_account_id
+
+  lifecycle {
+    precondition {
+      condition     = var.prod_account_id != var.shared_account_id && !contains([for a in aws_organizations_account.member : a.id], var.prod_account_id)
+      error_message = "prod_account_id must be the existing prod account: not club-shared (shared_account_id) and not a member account created here (staging)."
+    }
+  }
+}
+
+# Adopted by a one-time `terraform import` (README "Bootstrap order", step 3), NOT an import block: Terraform 1.9.8 allows import
+# blocks only in the root module, and every envs/shared tftest loads this root as a module (T-1305 deviation). The plan after the import
+# must show no `will be created` for this resource; if it ever did, CreateAccount would refuse prod_account_email, the legacy account's
+# root e-mail (EMAIL_ALREADY_EXISTS), so no second prod account can be made.
+# NEVER destroy: for an invited account, a destroy or a replacement removes it from the organization. name, email, role_name and
+# iam_user_access_to_billing are ignored (the account is not ours to rename, and a changed email or billing setting would plan a
+# replacement); so are tags (default_tags would otherwise tag the legacy account on import). To stop managing it, use a `removed`
+# block with `lifecycle { destroy = false }`, never a plain deletion of this block.
+resource "aws_organizations_account" "prod" {
+  count = var.prod_account_joined ? 1 : 0
+
+  name              = "club-prod"
+  email             = var.prod_account_email
+  close_on_deletion = false
+
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [name, email, role_name, iam_user_access_to_billing, tags, tags_all]
+
+    postcondition {
+      condition     = self.id == var.prod_account_id
+      error_message = "the imported prod account's id differs from prod_account_id."
+    }
   }
 }
 
@@ -187,7 +233,7 @@ resource "aws_organizations_policy_attachment" "guardrails" {
 # roles not named zuz-* (zuz-deploy may create no other), and a service principal used as a confused deputy (services are left alone;
 # AWS's EnforceConfusedDeputyProtection, aws:SourceOrgID, would be the follow-up). tests/shared-external-trust.tftest.hcl.
 locals {
-  staging_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${aws_organizations_account.member["staging"].id}:role/zuz-*"
+  staging_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-*"
 }
 
 data "aws_iam_policy_document" "staging_external_trust" {
@@ -235,7 +281,7 @@ resource "aws_organizations_policy" "staging_external_trust" {
 # The staging member account alone: prod's roles are a separate follow-up.
 resource "aws_organizations_policy_attachment" "staging_external_trust" {
   policy_id = aws_organizations_policy.staging_external_trust.id
-  target_id = aws_organizations_account.member["staging"].id
+  target_id = local.account_ids["staging"]
 }
 
 # ---- account-wide S3 guard and log bucket ------------------------------------------------------
@@ -288,11 +334,11 @@ module "ecr" {
   preview_apps = var.preview_ecr_repositories
   kms_key_arn  = module.kms_ecr.key_arn
 
-  release_pull_account_ids        = [aws_organizations_account.member["staging"].id, aws_organizations_account.member["prod"].id]
+  release_pull_account_ids        = local.release_pull_account_ids
   release_pull_principal_patterns = local.release_pull_principal_patterns
   # T-1282: release repositories only; previews are never described from another account.
   release_describe_principal_patterns = local.release_describe_principal_patterns
-  preview_pull_account_ids            = [aws_organizations_account.member["staging"].id]
+  preview_pull_account_ids            = local.preview_pull_account_ids
   preview_pull_principal_patterns     = local.preview_pull_principal_patterns
 
   release_pusher_role_arns       = [local.release_role_arn]

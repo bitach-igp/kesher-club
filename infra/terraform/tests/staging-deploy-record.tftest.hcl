@@ -132,15 +132,10 @@ override_module {
   }
 }
 
-# The two member accounts get distinct ids, so the SCP's exemption can be shown to name staging's and not prod's.
+# Staging gets a fixed id and prod's is prod_account_id (T-1305), distinct, so the SCP's exemption can be shown to name staging's and not prod's.
 override_resource {
   target = aws_organizations_account.member["staging"]
   values = { id = "444444444444" }
-}
-
-override_resource {
-  target = aws_organizations_account.member["prod"]
-  values = { id = "555555555555" }
 }
 
 variables {
@@ -425,8 +420,8 @@ run "shared_member_accounts" {
     root_domain          = "zuz.test"
     member_accounts = {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
-      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
     }
+    prod_account_id = "555555555555"
   }
 
   plan_options {
@@ -448,8 +443,8 @@ run "the_scp_protects_staging_deploy_record" {
     root_domain            = "zuz.test"
     member_accounts = {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
-      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
     }
+    prod_account_id = "555555555555"
   }
 
   assert {
@@ -553,8 +548,8 @@ run "the_scp_refuses_no_record_write_before_the_cutover" {
     root_domain          = "zuz.test"
     member_accounts = {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
-      prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
     }
+    prod_account_id        = "555555555555"
     staging_deploy_cutover = false
   }
 

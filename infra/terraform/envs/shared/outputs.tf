@@ -1,6 +1,6 @@
 output "member_account_ids" {
-  description = "Account ids keyed by environment; feed these into envs/staging and envs/prod."
-  value       = { for k, a in aws_organizations_account.member : k => a.id }
+  description = "Account ids keyed by environment; feed these into envs/staging and envs/prod. prod is var.prod_account_id (T-1305), the existing account."
+  value       = local.account_ids
 }
 
 output "deploy_role_arns" {
