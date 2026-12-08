@@ -1134,6 +1134,145 @@ resource "aws_iam_role_policy" "deploy_iam" {
   policy = data.aws_iam_policy_document.deploy_iam.json
 }
 
+# T-0085: the prod pipeline's guard, inline on zuz-deploy. The pipeline's deploy build reaches this role (through zuz-github-ci-prod),
+# and PowerUserAccess plus IAM on zuz-* roles would otherwise let a reviewed envs/prod change rewrite the gate it passed through:
+# approve, edit or start the pipeline, re-point its roles, or change what Verify reads. The same statements as
+# modules/prod-pipeline-base's zuz-prod-pipeline-guard, without DeployedRecord: this role writes /zuz/prod/deployed-*. The pipeline
+# lives in another root (envs/prod-pipeline), so its ARNs are composed here from the same default names; the key and secret ids are
+# not knowable by name, so the key is matched by its alias (held in place by ArtifactKeyAlias) and the secret by its name and the
+# six-character suffix Secrets Manager adds. Removing this policy is an envs/prod diff under infra/, which Verify flags to the approver.
+locals {
+  pipeline_guard = {
+    iam_arn       = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}"
+    region_prefix = "${data.aws_partition.current.partition}:%s:${var.region}:${var.account_id}"
+    pipeline_arn  = "arn:${data.aws_partition.current.partition}:codepipeline:${var.region}:${var.account_id}:zuz-prod-release"
+  }
+}
+
+resource "aws_iam_role_policy" "deploy_pipeline_guard" {
+  name = "zuz-prod-pipeline-guard"
+  role = aws_iam_role.deploy.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "PipelineControl"
+        Effect = "Deny"
+        Action = [
+          "codepipeline:PutApprovalResult", "codepipeline:UpdatePipeline", "codepipeline:DeletePipeline",
+          "codepipeline:StartPipelineExecution", "codepipeline:StopPipelineExecution", "codepipeline:RetryStageExecution",
+          "codepipeline:OverrideStageCondition", "codepipeline:DisableStageTransition", "codepipeline:EnableStageTransition",
+          "codepipeline:RollbackStage", "codepipeline:PutActionRevision",
+        ]
+        Resource = [local.pipeline_guard.pipeline_arn, "${local.pipeline_guard.pipeline_arn}/*"]
+      },
+      {
+        Sid    = "BuildProjects"
+        Effect = "Deny"
+        Action = [
+          "codebuild:UpdateProject", "codebuild:DeleteProject", "codebuild:StartBuild", "codebuild:StartBuildBatch",
+          "codebuild:RetryBuild", "codebuild:RetryBuildBatch", "codebuild:StopBuild", "codebuild:StopBuildBatch",
+          "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:PutResourcePolicy",
+        ]
+        Resource = [for p in ["zuz-prod-verify", "zuz-prod-deploy"] : "arn:${format(local.pipeline_guard.region_prefix, "codebuild")}:project/${p}"]
+      },
+      {
+        Sid    = "PipelineRoles"
+        Effect = "Deny"
+        Action = [
+          "iam:PassRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+          "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:UpdateRole", "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole",
+        ]
+        Resource = ["${local.pipeline_guard.iam_arn}:role/zuz-prod-pipeline*"]
+      },
+      {
+        Sid       = "GuardAndApproverPolicyDetach"
+        Effect    = "Deny"
+        Action    = ["iam:DetachRolePolicy", "iam:DetachUserPolicy", "iam:DetachGroupPolicy"]
+        Resource  = ["${local.pipeline_guard.iam_arn}:role/*", "${local.pipeline_guard.iam_arn}:user/*", "${local.pipeline_guard.iam_arn}:group/*"]
+        Condition = { ArnEquals = { "iam:PolicyARN" = ["${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-guard", "${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-approve"] } }
+      },
+      {
+        Sid      = "GuardAndApproverPolicyVersions"
+        Effect   = "Deny"
+        Action   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:SetDefaultPolicyVersion"]
+        Resource = ["${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-guard", "${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-approve"]
+      },
+      {
+        # The approver group's name is an input of envs/prod-pipeline; this role has no IAM group rights at all, so any group.
+        Sid      = "ApproverGroupMembership"
+        Effect   = "Deny"
+        Action   = ["iam:AddUserToGroup", "iam:RemoveUserFromGroup"]
+        Resource = ["${local.pipeline_guard.iam_arn}:group/*"]
+      },
+      {
+        Sid    = "PipelineParameters"
+        Effect = "Deny"
+        Action = ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion"]
+        Resource = [
+          "arn:${format(local.pipeline_guard.region_prefix, "ssm")}:parameter/zuz/prod/pipeline/terraform-vars",
+          "arn:${format(local.pipeline_guard.region_prefix, "ssm")}:parameter/zuz/prod/pipeline/pager-endpoint",
+        ]
+      },
+      {
+        Sid    = "ArtifactBucket"
+        Effect = "Deny"
+        Action = [
+          "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutObject", "s3:DeleteObject*", "s3:PutBucketVersioning",
+          "s3:PutLifecycleConfiguration",
+        ]
+        Resource = [
+          "arn:${data.aws_partition.current.partition}:s3:::zuz-prod-pipeline-artifacts-${var.account_id}",
+          "arn:${data.aws_partition.current.partition}:s3:::zuz-prod-pipeline-artifacts-${var.account_id}/*",
+        ]
+      },
+      {
+        Sid       = "ArtifactKey"
+        Effect    = "Deny"
+        Action    = ["kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey"]
+        Resource  = ["arn:${format(local.pipeline_guard.region_prefix, "kms")}:key/*"]
+        Condition = { "ForAnyValue:StringEquals" = { "kms:ResourceAliases" = ["alias/zuz-prod-pipeline-artifacts"] } }
+      },
+      {
+        Sid      = "ArtifactKeyAlias"
+        Effect   = "Deny"
+        Action   = ["kms:DeleteAlias", "kms:UpdateAlias"]
+        Resource = ["arn:${format(local.pipeline_guard.region_prefix, "kms")}:alias/zuz-prod-pipeline-artifacts"]
+      },
+      {
+        Sid    = "GitHubTokenSecret"
+        Effect = "Deny"
+        Action = [
+          "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:PutResourcePolicy",
+          "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret",
+        ]
+        Resource = ["arn:${format(local.pipeline_guard.region_prefix, "secretsmanager")}:secret:zuz/prod/pipeline/github-read-token-??????"]
+      },
+      {
+        # The administration paths. This role cannot be denied writes on zuz-break-glass, which this root manages, but it may never
+        # assume it or the organization's access role (T-0085 review).
+        Sid      = "AdministrationRoles"
+        Effect   = "Deny"
+        Action   = ["sts:AssumeRole"]
+        Resource = ["${local.pipeline_guard.iam_arn}:role/zuz-break-glass", "${local.pipeline_guard.iam_arn}:role/OrganizationAccountAccessRole"]
+      },
+      {
+        # The connection's id is the owner's; this role manages no connection, so any in the account, under both prefixes.
+        Sid    = "SourceConnection"
+        Effect = "Deny"
+        Action = [
+          "codeconnections:UpdateConnectionInstallation", "codeconnections:DeleteConnection",
+          "codestar-connections:UpdateConnectionInstallation", "codestar-connections:DeleteConnection",
+        ]
+        Resource = [
+          "arn:${format(local.pipeline_guard.region_prefix, "codeconnections")}:connection/*",
+          "arn:${format(local.pipeline_guard.region_prefix, "codestar-connections")}:connection/*",
+        ]
+      },
+    ]
+  })
+}
+
 # ---- break-glass -------------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "break_glass_trust" {
