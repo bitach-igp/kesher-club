@@ -204,6 +204,37 @@ export function identityRepositoryContract(name: string, make: () => Promise<Ide
       expect(await repo.listDevices(partyId)).toEqual([{ partyId, deviceId: 'd1', firstSeenAt: at(0), lastSeenAt: at(9), pushToken: 'ExponentPushToken[abc]' }]);
     });
 
+    // T-1257: the push token of one device row; a token on a shared install id moves to the party who registered it.
+    it('sets, replaces and clears a device push token, reporting whether the row exists, and leaves other devices alone', async () => {
+      const repo = await make();
+      const partyId = randomUUID();
+      expect(await repo.setPushToken(partyId, 'd1', 'ExponentPushToken[x]')).toBe(false);
+      expect(await repo.listDevices(partyId)).toEqual([]);
+      await repo.upsertDevice({ partyId, deviceId: 'd1', firstSeenAt: at(0), lastSeenAt: at(0) });
+      await repo.upsertDevice({ partyId, deviceId: 'd2', firstSeenAt: at(0), lastSeenAt: at(0), pushToken: 'ExponentPushToken[two]' });
+      expect(await repo.setPushToken(partyId, 'd1', 'ExponentPushToken[one]')).toBe(true);
+      expect(await repo.setPushToken(partyId, 'd1', 'ExponentPushToken[uno]')).toBe(true);
+      expect((await repo.listDevices(partyId)).map((d) => d.pushToken)).toEqual(['ExponentPushToken[uno]', 'ExponentPushToken[two]']);
+      expect(await repo.setPushToken(partyId, 'd1', null)).toBe(true);
+      expect(await repo.setPushToken(partyId, 'd1', null)).toBe(true);
+      expect((await repo.listDevices(partyId)).map((d) => d.pushToken)).toEqual([undefined, 'ExponentPushToken[two]']);
+    });
+
+    it("clears every other party's token on the same device id, in the same transaction, and no other device id", async () => {
+      const repo = await make();
+      const [a, b] = [randomUUID(), randomUUID()];
+      const row = (partyId: string, deviceId: string, pushToken?: string) => ({ partyId, deviceId, firstSeenAt: at(0), lastSeenAt: at(0), ...(pushToken ? { pushToken } : {}) });
+      await repo.upsertDevice(row(a, 'shared', 'ExponentPushToken[same]'));
+      await repo.upsertDevice(row(a, 'mine', 'ExponentPushToken[mine]'));
+      await repo.upsertDevice(row(b, 'shared'));
+      expect(await repo.setPushToken(b, 'shared', 'ExponentPushToken[same]')).toBe(true);
+      expect((await repo.listDevices(b)).map((d) => d.pushToken)).toEqual(['ExponentPushToken[same]']);
+      expect(new Map((await repo.listDevices(a)).map((d) => [d.deviceId, d.pushToken]))).toEqual(new Map([['mine', 'ExponentPushToken[mine]'], ['shared', undefined]]));
+      // A refused write (no row for the caller) clears nothing.
+      expect(await repo.setPushToken(randomUUID(), 'shared', 'ExponentPushToken[z]')).toBe(false);
+      expect((await repo.listDevices(b)).map((d) => d.pushToken)).toEqual(['ExponentPushToken[same]']);
+    });
+
     it('rotates a refresh family, finds it by the current and by a rotated hash, and revokes it once', async () => {
       const repo = await make();
       const partyId = randomUUID();

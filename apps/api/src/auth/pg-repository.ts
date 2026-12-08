@@ -168,6 +168,17 @@ export class PostgresIdentityRepository implements IdentityRepository {
     }));
   }
 
+  async setPushToken(partyId: string, deviceId: string, token: string | null): Promise<boolean> {
+    // One transaction (a savepoint when nested): the caller's row first, then every other party's row on the same install id.
+    // Sealed values carry a random IV, so equal tokens cannot be matched in SQL; the device id is the key.
+    return this.db.transaction(async (tx) => {
+      const r = await tx.query(`update identity.device set push_token_sealed = $3 where party_id = $1 and device_id = $2`, [partyId, deviceId, token === null ? null : this.pii.seal(token, COL.devicePushToken)]);
+      if (r.rowCount === 0) return false;
+      await tx.query(`update identity.device set push_token_sealed = null where device_id = $1 and party_id <> $2 and push_token_sealed is not null`, [deviceId, partyId]);
+      return true;
+    });
+  }
+
   // ---- sessions (REQ-AUTH-007) ----
 
   async createSession(s: SessionFamily): Promise<void> {

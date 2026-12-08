@@ -16,6 +16,7 @@ import { legalHandlers } from './legal/routes.ts';
 import { CONSENT_GATED_OPERATIONS, withConsentGate } from './legal/gate.ts';
 import { LegalAdmin, legalAdminHandlers } from './legal/admin.ts';
 import { DisplayNameService, displayNameHandlers } from './me/display-name.ts';
+import { pushTokenHandlers } from './auth/push-token.ts';
 import { FundingDetailsService, fundingDetailsHandlers } from './me/funding-details.ts';
 import { RecipientInviteService, recipientInviteHandlers } from './p2p/recipient-invite.ts';
 import { PhoneOptOutService, phoneOptOutHandlers } from './p2p/opt-out.ts';
@@ -537,6 +538,7 @@ export function createApp(o: AppOptions): App {
     ...caseHandlers(new OpsCases(o.db, s.audit, o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator')),
     ...preferenceHandlers(s.preferences),
     ...displayNameHandlers(s.displayNames),
+    ...pushTokenHandlers(s.identity),
     ...fundingDetailsHandlers(s.fundingDetails),
     ...recipientProfileHandlers(s.recipientProfile),
     ...qualificationHandlers(s.qualification),
