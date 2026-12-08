@@ -39,7 +39,7 @@ export const ALLOWANCE_ATTEMPT_STALE_MS = 60 * 60_000;
 export const LATE_LEG_CASE = 'allowance_late_leg';
 export const lateLegKey = (wf: string, attempt: number | undefined): string => `allowance-late-leg:${wf}:${attempt ?? 0}`;
 /** The note `creditPerDiem` (T-1285) puts on its transfer: a transfer with it was started at the bank. */
-const PER_DIEM_NOTE = 'pda1:';
+export const PER_DIEM_NOTE = 'pda1:';
 /** `pda1:{enrolmentId}:h={digest}`, the shape T-1285 writes. */
 export const STORED_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
 
