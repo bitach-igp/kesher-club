@@ -20,7 +20,7 @@ export const PROGRAM_MAX = 80;
 export const CONNECTION_MAX = 280;
 
 /** The closed list, in the order shown (T-1101). Each has copy `profile.category.<value>`. */
-export const CATEGORIES: readonly RecipientCategory[] = ['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'volunteer', 'program_participant', 'other'];
+export const CATEGORIES: readonly RecipientCategory[] = ['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'camper', 'volunteer', 'program_participant', 'other'];
 export const categoryCopy = (c: RecipientCategory): CopyKey => `profile.category.${c}` as CopyKey;
 
 export type ProfileField = 'category' | 'program' | 'israelConnection';

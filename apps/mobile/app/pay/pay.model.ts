@@ -21,7 +21,7 @@ export interface Problem {
 }
 
 /** The closed list shown on the confirm sheet, in order (T-1101's; copy `profile.category.<value>`). */
-export const CONTEXT_CATEGORIES: readonly RecipientCategory[] = ['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'volunteer', 'program_participant', 'other'];
+export const CONTEXT_CATEGORIES: readonly RecipientCategory[] = ['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'camper', 'volunteer', 'program_participant', 'other'];
 export const CONTEXT_CONNECTION_MAX = 280;
 /** The flag that shows the step (the API reports it under `features`). */
 export const CONTEXT_FLAG = 'phase1.recipientContext';

@@ -13,6 +13,7 @@ import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { RECIPIENT_CATEGORIES, RecipientProfileService } from './recipient-profile.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 
 let db: TestDatabase;
 let app: App;
@@ -20,7 +21,7 @@ let appOff: App;
 const T0 = new Date('2026-11-26T09:00:00Z');
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 const tokens: Record<string, string> = {};
-const ids: Record<string, string> = { noa: uuidv7(T0), ben: uuidv7(T0), cal: uuidv7(T0), dov: uuidv7(T0), eli: uuidv7(T0), fay: uuidv7(T0), gil: uuidv7(T0), hod: uuidv7(T0), ivy: uuidv7(T0) };
+const ids: Record<string, string> = { noa: uuidv7(T0), ben: uuidv7(T0), cal: uuidv7(T0), dov: uuidv7(T0), eli: uuidv7(T0), fay: uuidv7(T0), gil: uuidv7(T0), hod: uuidv7(T0), ivy: uuidv7(T0), jax: uuidv7(T0) };
 const CONNECTION = 'My brother serves in the Golani brigade and I study in Jerusalem.';
 const SECRET_BITS = ['Golani', 'Jerusalem', 'Nefesh'];
 
@@ -70,12 +71,31 @@ describe('T-1101: reading', () => {
 });
 
 describe('T-1101: setting', () => {
-  it('accepts every category of the closed set, and the set is exactly the nine', async () => {
-    expect([...RECIPIENT_CATEGORIES]).toEqual(['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'volunteer', 'program_participant', 'other']);
+  it('accepts every category of the closed set, and the set is exactly the ten, camper after rabbi', async () => {
+    expect([...RECIPIENT_CATEGORIES]).toEqual(['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'camper', 'volunteer', 'program_participant', 'other']);
     for (const c of RECIPIENT_CATEGORIES) {
       const r = await call('dov', 'PATCH', { category: c });
       expect(r).toMatchObject({ status: 200, body: { category: c } });
       expect((await call('dov', 'GET')).body).toMatchObject({ category: c });
+    }
+  });
+
+  it('T-1197 (TST-PAY-009): a member sets camper and reads it back; astronaut is refused and leaves no row', async () => {
+    const set = await call('jax', 'PATCH', { category: 'camper' });
+    expect(set).toMatchObject({ status: 200, body: { category: 'camper' } });
+    expect((await call('jax', 'GET')).body).toMatchObject({ category: 'camper' });
+    expect(await cats('jax')).toEqual(['camper']);
+    const bad = await call('jax', 'PATCH', { category: 'astronaut' });
+    expect(bad).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'category' } });
+    expect(await cats('jax')).toEqual(['camper']);
+  });
+
+  it('T-1197: the identity migrations list exactly the domain set in every category check', () => {
+    for (const file of ['0009_recipient_profile.sql', '0017_recipient_category_camper.sql']) {
+      const sql = fs.readFileSync(new URL(`../../../../db/migrations/identity/${file}`, import.meta.url), 'utf8');
+      const lists = [...sql.matchAll(/category in \(([^)]*)\)/g)].map((m) => m[1]!.split(',').map((x) => x.trim().replace(/'/g, '')));
+      expect(lists.length).toBe(2);
+      for (const listed of lists) expect(listed).toEqual(file.startsWith('0009') ? RECIPIENT_CATEGORIES.filter((c) => c !== 'camper') : [...RECIPIENT_CATEGORIES]);
     }
   });
 
