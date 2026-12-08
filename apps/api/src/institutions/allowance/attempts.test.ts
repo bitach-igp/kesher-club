@@ -22,10 +22,16 @@ import { InstitutionCredit } from '../credit.ts';
 import { KybGate } from '../kyb-gate.ts';
 import { InstitutionKyb } from '../kyb.ts';
 import { InstitutionUsBanking } from '../us-banking.ts';
-import { LATE_LEG_CASE, PostgresAllowanceActivities, lateLegKey } from './activities.ts';
+import { ALLOWANCE_ATTEMPT_STALE_MS, LATE_LEG_CASE, PostgresAllowanceActivities, lateLegKey } from './activities.ts';
 import { AttemptSuperseded, PaymentRejected, preview, run, transferKey, workflowId, type AllowanceActivities, type Preview } from './workflow.ts';
 
 const NOW = new Date('2026-12-08T08:00:00Z');
+// Every start moves the clock past the stale age (T-1295): these tests overlap attempts on purpose, and an overlap is a takeover.
+let clockNow = NOW;
+const start = (p: Preview): Promise<number> => {
+  clockNow = new Date(clockNow.getTime() + ALLOWANCE_ATTEMPT_STALE_MS);
+  return acts.startRun(p);
+};
 const PROVIDER = 'simulator';
 const usd = (minor: bigint) => money(minor, 'USD');
 const DATE = '2026-12-10';
@@ -55,7 +61,7 @@ beforeAll(async () => {
   sim = new MemberAccountSimulator();
   const flags = { isOn: async (k: string) => k === 'wallet.perDiem', keys: () => ['wallet.perDiem'] } as unknown as StaticFlags;
   const homeOf = perDiemHome({ banking, kyb, provider: PROVIDER });
-  acts = new PostgresAllowanceActivities(db, ledger, accounts, approvals, transfers, new InstitutionCredit(db, approvals, audit, kyb), () => NOW, { flags, port: sim, provider: PROVIDER, kyb, homeOf });
+  acts = new PostgresAllowanceActivities(db, ledger, accounts, approvals, transfers, new InstitutionCredit(db, approvals, audit, kyb), () => clockNow, { flags, port: sim, provider: PROVIDER, kyb, homeOf });
   creditDeps = { db, flags, transfers, port: sim, provider: PROVIDER, homeOf };
 }, 60_000);
 afterAll(async () => db.close());
@@ -121,7 +127,7 @@ async function noOrphan(s: School) {
 /** What `run()` does for one attempt, step by step: the preview, the start (answers the attempt), and one payment. */
 async function begin(s: School): Promise<{ p: Preview; attempt: number }> {
   const p = await preview(acts, s.scheduleId, DATE);
-  return { p, attempt: await acts.startRun(p) };
+  return { p, attempt: await start(p) };
 }
 async function pay(s: School, st: Student, attempt: number, amount: Money = usd(2_500n)) {
   const answer = await acts.payMember(s.wf, keyOf(s, st), st.party, amount, attempt);
@@ -144,7 +150,7 @@ describe('the attempt travels and a superseded attempt stops paying (TST-INS-029
         await acts.recordRun(p, st, extra);
       },
       isApproved: (w, t, r) => acts.isApproved(w, t, r),
-      startRun: (p) => acts.startRun(p),
+      startRun: (p) => start(p),
       payMember: (w, k, m, a, at) => {
         seen['pay']!.push(at);
         return acts.payMember(w, k, m, a, at);
@@ -179,8 +185,8 @@ describe('the attempt travels and a superseded attempt stops paying (TST-INS-029
       recordRun: (p, st, extra) => acts.recordRun(p, st, extra),
       isApproved: (w, t, r) => acts.isApproved(w, t, r),
       startRun: async (p) => {
-        const mine = await acts.startRun(p);
-        await acts.startRun(p);
+        const mine = await start(p);
+        await start(p);
         return mine;
       },
       payMember: async (w, k, m, a, at) => {
@@ -223,7 +229,7 @@ describe('the attempt travels and a superseded attempt stops paying (TST-INS-029
       loadSchedule: (id) => acts.loadSchedule(id),
       listMembers: (i, f) => acts.listMembers(i, f),
       isApproved: (w, tt, rq) => acts.isApproved(w, tt, rq),
-      startRun: (p) => acts.startRun(p),
+      startRun: (p) => start(p),
       payMember: (w, k, m, am, at) => acts.payMember(w, k, m, am, at),
       recordPayment: (w, m, k, st, at, j, e, attempt) => acts.recordPayment(w, m, k, st, at, j, e, attempt),
       emitSummary: (x) => acts.emitSummary(x),
@@ -307,7 +313,7 @@ describe('the attempt travels and a superseded attempt stops paying (TST-INS-029
       listMembers: (i, f) => acts.listMembers(i, f),
       recordRun: (p, st, extra) => acts.recordRun(p, st, extra),
       isApproved: (w, t, r) => acts.isApproved(w, t, r),
-      startRun: (p) => acts.startRun(p),
+      startRun: (p) => start(p),
       payMember: async (w, k, m, a, at) => {
         asked.push(m);
         const out = await acts.payMember(w, k, m, a, at);
