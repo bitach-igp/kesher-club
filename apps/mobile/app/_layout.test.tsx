@@ -17,6 +17,18 @@ import type { SecureKeyStore } from '../src/secure-session.ts';
 // The phone's light or dark setting, which react-native-web reads once at load: a test sets it here instead.
 const phone = vi.hoisted(() => ({ scheme: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async (orig) => ({ ...(await orig<typeof ReactNative>()), useColorScheme: () => phone.scheme }));
+/** A stand-in for the native passkey module: records the calls, answers a canned credential. */
+function fakePasskey() {
+  const calls: { method: string; arg: unknown }[] = [];
+  const credential = { id: 'Y3JlZC0x', rawId: 'Y3JlZC0x', type: 'public-key', response: { authenticatorData: 'SZYN', clientDataJSON: 'eyJ0', signature: 'MEUC' }, clientExtensionResults: {} };
+  const passkey: NativeBindings['passkey'] = {
+    isSupported: () => true,
+    create: async (r) => (calls.push({ method: 'create', arg: r }), credential as never),
+    get: async (r) => (calls.push({ method: 'get', arg: r }), credential as never),
+  };
+  return { passkey, calls, credential };
+}
+
 const nav = vi.hoisted(() => ({ router: {} as Record<string, unknown>, native: undefined as unknown, rejectRestore: false, useApi: undefined as (() => unknown) | undefined, api: undefined as { preferences: { get(): Promise<unknown> } } | undefined }));
 vi.mock('../src/session-refresh.ts', async (orig) => {
   const real = await orig<typeof SessionRefresh>();
@@ -261,6 +273,13 @@ describe('the authenticator follows the build, never the API', () => {
   });
 });
 
+/** The secure-store half of the native bindings, for tests that care about the passkey half. */
+function fakeNativeStore() {
+  const items = new Map<string, string>();
+  const secureStore: SecureKeyStore = { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), deleteItemAsync: async (k) => void items.delete(k) };
+  return { secureStore };
+}
+
 describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', () => {
   /** A fake of expo-secure-store's shape that keeps its items. */
   function fakeNative(initial: Record<string, string> = {}) {
@@ -271,7 +290,7 @@ describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', 
       setItem: (key, value) => void items.set(key, value),
       deleteItemAsync: async (key) => void items.delete(key),
     };
-    return { items, native: { secureStore } satisfies NativeBindings };
+    return { items, native: { secureStore, passkey: fakePasskey().passkey } satisfies NativeBindings };
   }
   const tokens = { accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: '2026-12-08T10:00:00.000Z' };
 
@@ -334,7 +353,7 @@ describe('launch restores the stored session (T-1251, TST-AUTH-007)', () => {
       calls.push({ path: new URL(url).pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined });
       return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
     }) as typeof globalThis.fetch;
-    return { items, calls, reply, platform: { native: { secureStore } satisfies NativeBindings, fetch, now } };
+    return { items, calls, reply, platform: { native: { secureStore, passkey: fakePasskey().passkey } satisfies NativeBindings, fetch, now } };
   }
   const api = { apiUrl: 'http://localhost:3000/v1', appEnv: 'preview' as const };
 
@@ -415,6 +434,7 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
     const items = new Map(Object.entries({ 'zuz.installId': 'install-7', ...session } as Record<string, string>));
     nav.native = {
       secureStore: { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), deleteItemAsync: async (k: string) => void items.delete(k) },
+      passkey: fakePasskey().passkey,
     };
     nav.router = { replace: vi.fn(), push: vi.fn(), back: vi.fn() };
     vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://api.staging.zuzime.com/v1');
@@ -470,6 +490,59 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('the phone signs with the platform passkeys bound to the build (T-1252, TST-AUTH-001, TST-AUTH-002, TST-AUTH-006)', () => {
+  const stagingOptions = { challenge: 'c1', rpId: 'staging.zuzime.com', userVerification: 'required', allowCredentials: [] };
+
+  it('with native bindings and any build but development, the native authenticator runs, bound to that build\'s relying party', async () => {
+    for (const [appEnv, rpId] of [['staging', 'staging.zuzime.com'], ['preview', 'staging.zuzime.com'], ['prod', 'zuzime.com']] as const) {
+      const { createRootDeps } = await layoutFor(appEnv);
+      const { passkey, calls, credential } = fakePasskey();
+      const get = vi.fn();
+      vi.stubGlobal('PublicKeyCredential', { parseRequestOptionsFromJSON: (o: unknown) => o });
+      const deps = createRootDeps({ ...config, appEnv }, { native: { ...fakeNativeStore(), passkey }, credentials: { get, create: vi.fn() } as unknown as CredentialsContainer, persona: 'dana' });
+      expect(await deps.authenticator.get({ ...stagingOptions, rpId })).toEqual(credential);
+      await expect(deps.authenticator.get({ ...stagingOptions, rpId: rpId === 'zuzime.com' ? 'staging.zuzime.com' : 'zuzime.com' })).rejects.toMatchObject({ code: 'NO_PASSKEY' });
+      expect(calls.map((c) => c.method)).toEqual(['get']);
+      expect(get).not.toHaveBeenCalled();
+      expect(deps.personas).toBeUndefined();
+    }
+  });
+
+  it('on web (no native bindings) it is the browser\'s WebAuthn as before', async () => {
+    const { createRootDeps } = await layoutFor('prod');
+    const get = vi.fn(async () => ({ toJSON: () => ({ id: 'browser' }) }));
+    vi.stubGlobal('PublicKeyCredential', { parseRequestOptionsFromJSON: (o: unknown) => o });
+    const deps = createRootDeps({ ...config, appEnv: 'prod' }, { credentials: { get, create: vi.fn() } as unknown as CredentialsContainer });
+    expect(await deps.authenticator.get({ ...stagingOptions, rpId: 'zuzime.com' })).toEqual({ id: 'browser' });
+  });
+
+  it('development keeps the seeded personas even with native bindings', async () => {
+    const { createRootDeps } = await layoutFor('development');
+    const { passkey, calls } = fakePasskey();
+    const deps = createRootDeps(config, { native: { ...fakeNativeStore(), passkey } });
+    expect(deps.personas).toBeDefined();
+    await expect(deps.authenticator.get(stagingOptions)).rejects.toMatchObject({ code: 'NO_PASSKEY' });
+    expect(calls).toEqual([]);
+  });
+
+  it('the step-up signs with the native authenticator', async () => {
+    const { createRootDeps } = await layoutFor('staging');
+    const { passkey, calls, credential } = fakePasskey();
+    const bodies: unknown[] = [];
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      bodies.push(body);
+      const reply = path === '/v1/auth/step-up' ? (body?.['response'] ? { stepUpToken: 'su_1', expiresAt: '2026-11-01T09:05:00Z' } : { options: stagingOptions }) : { id: 'l1', amount: { minor: '5000', currency: 'USD' }, state: 'settled' };
+      return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const deps = createRootDeps({ apiUrl: 'http://localhost:3000/v1', appEnv: 'staging' }, { fetch, native: { ...fakeNativeStore(), passkey } });
+    await deps.api.fund.createLoad({ memberPartyId: 'p1', amount: { minor: '5000', currency: 'USD' }, method: 'card', purseCurrency: 'USD' }, 'attempt-1');
+    expect(calls).toEqual([{ method: 'get', arg: stagingOptions }]);
+    expect(bodies).toContainEqual({ response: credential });
   });
 });
 

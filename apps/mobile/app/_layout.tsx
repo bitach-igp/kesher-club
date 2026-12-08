@@ -14,7 +14,7 @@ import { createClient } from '@zuz/sdk';
 import { ApiProvider, sdkApi, subjectOf, surfaceOn, type Api, type Capabilities, type SavedPaymentMethod, type ServiceStatus } from '../src/api.ts';
 import { Banner, Skeleton, TabBar, Txt } from '../src/components/index.ts';
 import { type Now } from '../src/clock.ts';
-import { buildEnv, parseMobileConfig, type MobileConfig } from '../src/config.ts';
+import { buildEnv, parseMobileConfig, type AppEnv, type MobileConfig } from '../src/config.ts';
 import { DeviceProvider, type Device } from '../src/device.ts';
 import { LocaleProvider, t, useLocale, type Locale } from '../src/i18n.ts';
 import { OpenerProvider, type Opener } from '../src/linking.ts';
@@ -25,6 +25,7 @@ import { activeTab, ParamsProvider, RouterProvider, visibleTabs, type Router, ty
 import { AuthenticatorProvider, seededAuthenticator, webAuthnAuthenticator, type Authenticator, type SeededDevice } from '../src/passkeys.ts';
 // No extension on this one: Metro then picks native-bindings.native.ts on iOS and Android and native-bindings.ts on web and in Vitest.
 import { nativeBindings, type NativeBindings } from '../src/native-bindings';
+import { expectedRpId, nativeAuthenticator } from '../src/native-passkeys.ts';
 import { secureInstallIdStore, secureSession } from '../src/secure-session.ts';
 import { createSessionRefresher, sdkRefresh } from '../src/session-refresh.ts';
 import { installId, memorySession, SessionProvider, type Session } from '../src/session.ts';
@@ -380,8 +381,11 @@ function PersonaBar({ picker }: { picker: PersonaPicker }) {
   );
 }
 
-/** The development build signs as a picked persona; every other build uses the platform's passkeys. */
-export function chooseAuthenticator(persona: () => string | undefined, credentials?: CredentialsContainer): Authenticator {
+/**
+ * The development build signs as a picked persona. Every other build uses the platform's passkeys: the phone's, bound to this
+ * build's relying party, when the native bindings are present (T-1252), otherwise the browser's WebAuthn.
+ */
+export function chooseAuthenticator(persona: () => string | undefined, credentials?: CredentialsContainer, native?: NativeBindings, appEnv?: AppEnv): Authenticator {
   if (process.env.EXPO_PUBLIC_APP_ENV === 'development') {
     const devices = new Map<string, Promise<SeededDevice>>();
     return seededAuthenticator(async () => {
@@ -391,6 +395,7 @@ export function chooseAuthenticator(persona: () => string | undefined, credentia
       return devices.get(key);
     });
   }
+  if (native && appEnv) return nativeAuthenticator(native.passkey, expectedRpId(appEnv));
   return webAuthnAuthenticator(credentials);
 }
 
@@ -435,7 +440,7 @@ export function createRootDeps(config: MobileConfig, platform: Platform = {}): R
     : undefined;
   const restore = refresher?.restore();
   let persona = platform.persona;
-  const authenticator = chooseAuthenticator(() => persona, platform.credentials);
+  const authenticator = chooseAuthenticator(() => persona, platform.credentials, platform.native, config.appEnv);
   // Every money call carries a fresh passkey step-up (REQ-AUTH-006): the client asks for one just before
   // it sends, and this build's authenticator signs the challenge.
   const client: ReturnType<typeof createClient> = createClient({

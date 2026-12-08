@@ -15,7 +15,7 @@ Expo app: member mode and funder mode. Screens M01-M34 and P01-P18 (Tab 2).
   `@zuz/tokens` (light/dark, Dynamic Type, RTL for Hebrew).
 - `src/i18n.ts` — en + he screen copy; `{placeholders}` are filled as text, never interpreted.
 - Seams the root layout (`app/_layout.tsx`, T-0033) binds: `navigation.ts` (expo-router), `passkeys.ts`
-  (WebAuthn on web, seeded passkeys in a development build; expo-passkeys on native later), `linking.ts`
+  (WebAuthn on web, seeded passkeys in a development build; `native-passkeys.ts` on a phone), `linking.ts`
   (Linking), `session.ts` (install id in localStorage on web). Still to bind with the native build: `device.ts` (expo-device, expo-location, clipboard) and `support.ts`
   (public contact numbers).
 
@@ -72,6 +72,22 @@ On iOS and Android the token pair and the install id live in the platform secure
 - Every operation on the session key runs in order (T-1251): a write made while a delete is pending waits behind it, so a late sign-out
   or bad-pair delete cannot erase a newer pair. With nothing pending, `signIn` still writes before it returns, and writes before the new access token is in memory.
 - A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone and offered through `session.stored()` for the restore below.
+
+## Native passkeys (T-1252)
+
+`src/native-passkeys.ts` is the phone's `Authenticator` over `react-native-passkey` (pinned exactly, 3.6.2): iOS AuthenticationServices,
+Android Credential Manager. It imports only types from the library; `native-bindings.native.ts` wraps the module (`passkey` in `NativeBindings`).
+
+- The relying party is the build's own: `expectedRpId(appEnv)` is `zuzime.com` for `prod` and `staging.zuzime.com` for every other build
+  (`staging`, and `preview` and `development` until T-1253 decides). A test reads `AUTH_RP_IDS` in `apps/api/src/config.ts` and
+  `STAGING_WEBCREDENTIALS` in `app.config.ts` and fails if they drift.
+- Options whose `rp.id` (create) or `rpId` (get) is another host, or missing, are `NoPasskey` before the system sheet or the module is touched.
+  Otherwise the server's options go to the module unchanged.
+- The answer leaves as `PublicKeyCredential.toJSON()` (base64url, `type: 'public-key'`, `clientExtensionResults` an object).
+- Dismissed sheet: `PasskeyCancelled`. Unsupported, no credential, no create option, bad configuration or a domain the OS refuses: `NoPasskey`.
+  Anything else is an `Error` that names only the library's code, never the options, the response or the native message.
+- `chooseAuthenticator` picks it when native bindings are present and the build is not `development`; web keeps the browser's WebAuthn.
+  The step-up signs with whichever is chosen. The web bundle contains none of the library's code.
 
 ## Restoring and refreshing the session (T-1251)
 
