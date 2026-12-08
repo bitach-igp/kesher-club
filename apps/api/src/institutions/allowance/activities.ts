@@ -29,17 +29,19 @@ export const paymentConflictKey = (key: string): string => `allowance-payment:${
 /** The rail a run pays on, chosen once when it starts (T-1287, REQ-INS-029). */
 export type AllowanceRail = 'per_diem' | 'ledger';
 const PER_DIEM_FLAG = 'wallet.perDiem';
-const RAIL_KIND = 'allowance_rail';
-const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
+export const RAIL_KIND = 'allowance_rail';
+export const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
 /** Written by the latest attempt when it ends with a pending payment; the run stays `running` (T-1292). */
-const ENDED_KIND = (runDate: string): string => `allowance_ended:${runDate}`;
+export const ENDED_KIND = (runDate: string): string => `allowance_ended:${runDate}`;
+/** How long an attempt with no end counts as live (T-1295, ASSUMED, the owner may change it): an older one is taken over, as a crashed process. */
+export const ALLOWANCE_ATTEMPT_STALE_MS = 60 * 60_000;
 /** The case a leg that reached the bank after its run closed opens (T-1292): finance reconciles the closed run's summary. */
 export const LATE_LEG_CASE = 'allowance_late_leg';
 export const lateLegKey = (wf: string, attempt: number | undefined): string => `allowance-late-leg:${wf}:${attempt ?? 0}`;
 /** The note `creditPerDiem` (T-1285) puts on its transfer: a transfer with it was started at the bank. */
 const PER_DIEM_NOTE = 'pda1:';
 /** `pda1:{enrolmentId}:h={digest}`, the shape T-1285 writes. */
-const STORED_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
+export const STORED_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
 
 /** The per-diem dependencies; without them (every ledger-only caller) a run is always on the ledger rail. */
 export interface AllowanceRailOptions {
@@ -54,7 +56,7 @@ export interface AllowanceRailOptions {
 
 /** The marker seq of a run date: whole days since 1970-01-01. */
 // The run lock, always taken second (after `institution-credit`) when both are held; the one place its prefix is spelled (T-1204 P8).
-const lockRun = async (tx: SqlClient, workflowId: string): Promise<void> => {
+export const lockRun = async (tx: SqlClient, workflowId: string): Promise<void> => {
   await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [workflowId]);
 };
 const railSeq = (runDate: string): number => Math.floor(Date.parse(`${runDate}T00:00:00Z`) / 86_400_000);
@@ -181,6 +183,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
         if (won === 'per_diem' || won === 'ledger') rail = won;
       }
       if (rail === 'per_diem') {
+        await this.refuseWhileLive(tx, p);
         // `requireHeadroom` makes this check on the ledger rail; the per-diem rail skips the headroom, not the KYB gate, on every start.
         await this.rails!.kyb.require(institutionId, 'allowances', tx);
         const c = await tx.query<{ currency: Currency }>('select currency from org.allowance_schedule where id = $1', [p.scheduleId]);
@@ -195,6 +198,23 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
       await this.writeRun(tx, p, 'running', {});
       return attempt;
     });
+  }
+
+  /**
+   * The primary guard against two overlapping attempts (T-1295), per-diem rail only, in `startRun`'s transaction and before anything is
+   * written. The latest attempt is LIVE when it has no `allowance_ended` marker, the run is `running`, and it started less than
+   * `ALLOWANCE_ATTEMPT_STALE_MS` before now (a start time that is not a number counts as stale: a takeover is safe, T-1292).
+   */
+  private async refuseWhileLive(tx: SqlClient, p: Preview): Promise<void> {
+    const latest = await this.latestAttemptIn(tx, p.scheduleId, p.runDate);
+    if (latest === undefined) return;
+    const run = await tx.query<{ status: string }>('select status from org.allowance_run where workflow_id = $1', [p.workflowId]);
+    if (run.rows[0]?.status !== 'running') return;
+    if ((await getMarker(tx, ENDED_KIND(p.runDate), p.scheduleId, latest)) !== undefined) return;
+    const startedAt = Number(await getMarker(tx, STARTED_KIND(p.runDate), p.scheduleId, latest));
+    if (this.clock().getTime() - startedAt < ALLOWANCE_ATTEMPT_STALE_MS) {
+      throw new DomainError('IDEMPOTENCY_CONFLICT', 'This run is already in progress', { reason: 'run_in_progress' });
+    }
   }
 
   /** The highest attempt seq written for this run, or `undefined` when it never started. */
