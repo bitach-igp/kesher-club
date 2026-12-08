@@ -820,3 +820,103 @@ run "planner_role_path_is_matched_as_aws_principal_arn" {
     error_message = "the check uses the role ARN with its path, exactly as ArnLike on aws:PrincipalArn sees it (role/ops/zuz-apply is not role/zuz-*)"
   }
 }
+
+# T-1319: the source instance (no replication principals) keeps the single push Deny, exactly as before.
+run "source_policy_has_no_replication_exception" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  assert {
+    condition = alltrue([for set in ["release", "preview"] : (
+      [for s in output.repository_policy_statements[set] : s.sid if s.effect == "Deny"] == ["PushOnlyByNamedRoles", "NoPolicyChangeByZuzRoles"] &&
+      contains(one([for s in output.repository_policy_statements[set] : s if s.sid == "PushOnlyByNamedRoles"]).actions, "ecr:ReplicateImage")
+    )])
+    error_message = "without replication principals each set has the two Denies and ecr:ReplicateImage sits in the push Deny"
+  }
+}
+
+# The replica: the replication role is excepted for ecr:ReplicateImage alone; every other push action stays denied to it, the pusher check
+# is untouched, and a repository set with no previews needs no preview pusher.
+run "replica_excepts_the_replication_role_for_replicate_image_alone" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    preview_apps                    = []
+    preview_pusher_role_arns        = []
+    preview_pull_account_ids        = []
+    preview_pull_principal_patterns = []
+    replication_principal_arns      = ["arn:aws:iam::111111111111:role/aws-service-role/replication.ecr.amazonaws.com/AWSServiceRoleForECRReplication"]
+  }
+
+  assert {
+    condition     = length(aws_ecr_repository.preview) == 0 && length(aws_ecr_repository.release) == 5
+    error_message = "the replica has release repositories only"
+  }
+
+  assert {
+    condition = (
+      one([for s in output.repository_policy_statements["release"] : s if s.sid == "PushOnlyByNamedRoles"]).actions == sort(tolist(setsubtract(local.push_actions, ["ecr:ReplicateImage"]))) &&
+      jsonencode(one(one([for s in output.repository_policy_statements["release"] : s if s.sid == "PushOnlyByNamedRoles"]).conditions).values) == jsonencode(["arn:aws:iam::111111111111:role/zuz-github-release"])
+    )
+    error_message = "the replication role is denied every push action but ecr:ReplicateImage: the push Deny still excepts the release pusher alone"
+  }
+
+  assert {
+    condition = (
+      one([for s in output.repository_policy_statements["release"] : s if s.sid == "ReplicateOnlyByNamedRoles"]).actions == tolist(["ecr:ReplicateImage"]) &&
+      jsonencode(one(one([for s in output.repository_policy_statements["release"] : s if s.sid == "ReplicateOnlyByNamedRoles"]).conditions).values) == jsonencode(sort(["arn:aws:iam::111111111111:role/zuz-github-release", "arn:aws:iam::111111111111:role/aws-service-role/replication.ecr.amazonaws.com/AWSServiceRoleForECRReplication"]))
+    )
+    error_message = "ecr:ReplicateImage is excepted for the release pusher and the replication role"
+  }
+}
+
+# Broken version: a pusher list is not the place for the replication role (it is outside role/zuz-*): the check stays strict.
+run "replication_role_as_a_pusher_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    release_pusher_role_arns = ["arn:aws:iam::111111111111:role/zuz-github-release", "arn:aws:iam::111111111111:role/aws-service-role/replication.ecr.amazonaws.com/AWSServiceRoleForECRReplication"]
+  }
+
+  expect_failures = [aws_ecr_repository.release]
+}
+
+run "replication_principal_that_is_a_pusher_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    replication_principal_arns = ["arn:aws:iam::111111111111:role/zuz-github-release"]
+  }
+
+  expect_failures = [var.replication_principal_arns]
+}
+
+# Only the replication service-linked role may be a replication principal, not any other role (nor a zuz-* one).
+run "replication_principal_that_is_not_the_replication_role_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    replication_principal_arns = ["arn:aws:iam::111111111111:role/aws-service-role/other.amazonaws.com/AWSServiceRoleForOther"]
+  }
+
+  expect_failures = [var.replication_principal_arns]
+}

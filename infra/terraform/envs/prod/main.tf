@@ -1027,6 +1027,17 @@ resource "terraform_data" "dr_region_differs" {
   }
 }
 
+# T-1319: the images come from the ECR replica in this stack's own region (the ecr_replica_registry output of envs/shared), so a
+# deploy pulls through the VPC's ECR endpoints and does not depend on club-shared's region. ecr_registry is <account>.dkr.ecr.<region>.<suffix>.
+resource "terraform_data" "ecr_registry_in_region" {
+  lifecycle {
+    precondition {
+      condition     = try(split(".", var.ecr_registry)[3], "") == var.region
+      error_message = "ecr_registry must be the replica registry in this stack's region (envs/shared output ecr_replica_registry), not club-shared's source registry: services pull in their own region."
+    }
+  }
+}
+
 resource "aws_backup_vault" "dr" {
   provider    = aws.dr
   name        = "${local.name}-dr"

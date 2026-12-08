@@ -54,6 +54,18 @@ variable "ecr_registry" {
   type        = string
 }
 
+# T-1319: staging's pull-request previews pull zuz-preview/* from club-shared's source registry, which is not replicated (only zuz/* is),
+# so this is NOT var.ecr_registry (the eu-west-1 replica). Required: a default would be an account id in a .tf file.
+variable "preview_ecr_registry" {
+  description = "ECR registry host in club-shared that holds the zuz-preview/* repositories (the `ecr_registry` output of envs/shared, in club-shared's own region), exported to /zuz/staging/preview/ecr_registry for the preview stacks."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com$", var.preview_ecr_registry))
+    error_message = "preview_ecr_registry must be a registry host: <12 digits>.dkr.ecr.<region>.amazonaws.com."
+  }
+}
+
 variable "image_tag" {
   description = "The release tag (sha-<12 hex>) being deployed. It names the release, not the image: IMAGE_TAG (the API reports it), the smoke check and the deploy records use it, and every image is chosen by image_digests (T-0088)."
   type        = string

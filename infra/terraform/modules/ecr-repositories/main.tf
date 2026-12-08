@@ -30,6 +30,11 @@
 # Registry-level actions (replication configuration, pull-through cache rules, the registry policy) are outside any repository policy:
 # no zuz-* role may ever be granted them (T-0086), since a replication or pull-through rule could feed images in around the push Deny.
 #
+# Replica (T-1319): envs/shared calls this module a second time in the replica region, for the release repositories alone (preview_apps = []),
+# so replication never creates a repository without these policies. Replication writes as the registry's replication service-linked
+# role, which is no pusher, so var.replication_principal_arns is excepted from the push Deny for ecr:ReplicateImage alone (a separate
+# statement, ReplicateOnlyByNamedRoles; every other push action stays denied to it). The source instance passes none and keeps one push Deny.
+#
 # Tags: preview.yml tags previews pr-<n>-<head sha>, unique per commit, so previews stay IMMUTABLE like releases; a rerun of the same
 # commit must skip a push whose tag already exists rather than re-push it (T-0086).
 #
@@ -98,6 +103,7 @@ locals {
   sets = {
     release = {
       pushers        = var.release_pusher_role_arns
+      replicators    = var.replication_principal_arns
       pull_principal = [for id in var.release_pull_account_ids : "arn:${local.partition}:iam::${id}:root"]
       pull_patterns  = var.release_pull_principal_patterns
       # Only the accounts the describe patterns name (prod in envs/shared), not every pull account.
@@ -106,6 +112,7 @@ locals {
     }
     preview = {
       pushers        = var.preview_pusher_role_arns
+      replicators    = []
       pull_principal = [for id in var.preview_pull_account_ids : "arn:${local.partition}:iam::${id}:root"]
       pull_patterns  = var.preview_pull_principal_patterns
       # Previews are never described from another account.
@@ -190,9 +197,10 @@ data "aws_iam_policy_document" "repository" {
   for_each = local.sets
 
   statement {
-    sid     = "PushOnlyByNamedRoles"
-    effect  = "Deny"
-    actions = local.push_actions
+    sid    = "PushOnlyByNamedRoles"
+    effect = "Deny"
+    # T-1319: with replicators, ecr:ReplicateImage moves to its own statement below; without, this is the single statement it always was.
+    actions = length(each.value.replicators) > 0 ? [for a in local.push_actions : a if a != "ecr:ReplicateImage"] : local.push_actions
     principals {
       type        = "*"
       identifiers = ["*"]
@@ -201,6 +209,26 @@ data "aws_iam_policy_document" "repository" {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
       values   = each.value.pushers
+    }
+  }
+
+  # T-1319: the replica's registry replicates into it as the replication service-linked role, which is no pusher; it may do that and
+  # nothing else (PutImage and the rest stay denied to it by the statement above).
+  dynamic "statement" {
+    for_each = length(each.value.replicators) > 0 ? [1] : []
+    content {
+      sid     = "ReplicateOnlyByNamedRoles"
+      effect  = "Deny"
+      actions = ["ecr:ReplicateImage"]
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
+      condition {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = concat(each.value.pushers, each.value.replicators)
+      }
     }
   }
 

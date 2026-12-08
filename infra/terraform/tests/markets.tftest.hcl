@@ -121,7 +121,8 @@ variables {
   account_id              = "111111111111"
   shared_account_id       = "222222222222"
   hosted_zone_id          = "Z0000000000000000000"
-  ecr_registry            = "222222222222.dkr.ecr.il-central-1.amazonaws.com"
+  ecr_registry            = "222222222222.dkr.ecr.eu-west-1.amazonaws.com"
+  preview_ecr_registry    = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
   image_tag               = "abc1234"
   locked_backup_vault_arn = "arn:aws:backup:il-central-1:222222222222:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
@@ -181,7 +182,7 @@ run "staging_with_us_enabled_runs_one_service_per_market" {
   }
 
   assert {
-    condition     = toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) && toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+    condition     = toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) && toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
     error_message = "both markets run the same image, by the release record's digest"
   }
 
@@ -208,7 +209,7 @@ run "staging_with_us_enabled_runs_one_service_per_market" {
   # T-0047: the console runs as a service from its own image. The ALB attachment (host, priority, health path) lives in
   # the ecs-service module's listener rule, which a root test cannot read; only the image and settings are asserted here.
   assert {
-    condition     = module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" && module.console.environment["CONSOLE_ENVIRONMENT"] == "staging" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.staging.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.staging.zuz.example/v1"
+    condition     = module.console.image == "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" && module.console.environment["CONSOLE_ENVIRONMENT"] == "staging" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.staging.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.staging.zuz.example/v1"
     error_message = "T-0047: staging runs the console from zuz/console@<digest> with CONSOLE_ENVIRONMENT=staging and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
   }
 
@@ -280,7 +281,7 @@ run "prod_with_us_enabled_runs_one_service_per_market" {
 
   # T-0047: as staging.
   assert {
-    condition     = module.console.environment["CONSOLE_ENVIRONMENT"] == "production" && module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.zuz.example/v1"
+    condition     = module.console.environment["CONSOLE_ENVIRONMENT"] == "production" && module.console.image == "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" && module.console.environment["CONSOLE_API_URL"] == "https://api-il-internal.zuz.example/v1" && module.console.environment["CONSOLE_API_URL"] != "https://api-il.zuz.example/v1"
     error_message = "T-0047: prod runs the console from zuz/console@<digest> with CONSOLE_ENVIRONMENT=production and CONSOLE_API_URL on the internal API host, not the public one (T-0069)"
   }
 
@@ -864,16 +865,16 @@ run "staging_runs_every_image_by_the_release_digest" {
 
   assert {
     condition = (
-      toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) &&
-      toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]) &&
-      module.admin.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/admin@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" &&
-      module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) &&
+      toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]) &&
+      module.admin.image == "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/admin@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" &&
+      module.console.image == "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     )
     error_message = "T-0088: api, worker, admin and console run <ecr_registry>/zuz/<repo>@<image_digests[repo]>"
   }
 
   assert {
-    condition     = toset([for m in values(module.jit) : m.image]) == toset([for m in values(module.api) : m.image]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
+    condition     = toset([for m in values(module.jit) : m.image]) == toset([for m in values(module.api) : m.image]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
     error_message = "T-0088: the jit service runs exactly the api image (zuz/api@<image_digests[\"api\"]>), never a jit repository"
   }
 
@@ -985,16 +986,16 @@ run "prod_runs_every_image_by_the_release_digest" {
 
   assert {
     condition = (
-      toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) &&
-      toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]) &&
-      module.admin.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/admin@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" &&
-      module.console.image == "222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      toset([for m in values(module.api) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) &&
+      toset([for m in values(module.worker) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]) &&
+      module.admin.image == "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/admin@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" &&
+      module.console.image == "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/console@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     )
     error_message = "T-0088: api, worker, admin and console run <ecr_registry>/zuz/<repo>@<image_digests[repo]>"
   }
 
   assert {
-    condition     = toset([for m in values(module.jit) : m.image]) == toset([for m in values(module.api) : m.image]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.il-central-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
+    condition     = toset([for m in values(module.jit) : m.image]) == toset([for m in values(module.api) : m.image]) && toset([for m in values(module.jit) : m.image]) == toset(["222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
     error_message = "T-0088: the jit service runs exactly the api image (zuz/api@<image_digests[\"api\"]>), never a jit repository"
   }
 

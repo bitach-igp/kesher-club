@@ -63,6 +63,26 @@ variables {
 # The organization and staging are applied alone first (against the mocks), so their ids are known to the plans below, as a real
 # organization's are after its first apply.
 
+# T-1319: envs/shared's aws.ecr_replica provider (the release repositories' replica region), mocked so it never looks for real credentials.
+mock_provider "aws" {
+  alias = "ecr_replica"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111", arn = "arn:aws:sts::111111111111:assumed-role/admin/test" }
+  }
+  mock_resource "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000003" }
+  }
+  mock_resource "aws_ecr_repository" {
+    defaults = { arn = "arn:aws:ecr:eu-west-1:111111111111:repository/zuz/api" }
+  }
+}
+
 mock_provider "aws" {
   alias = "vault"
   mock_data "aws_iam_policy_document" {

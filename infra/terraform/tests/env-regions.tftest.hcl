@@ -74,7 +74,8 @@ variables {
   account_id              = "111111111111"
   shared_account_id       = "222222222222"
   hosted_zone_id          = "Z0000000000000000000"
-  ecr_registry            = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
+  ecr_registry            = "222222222222.dkr.ecr.eu-west-1.amazonaws.com"
+  preview_ecr_registry    = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
   image_tag               = "abc1234"
   locked_backup_vault_arn = "arn:aws:backup:us-east-1:222222222222:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
@@ -266,4 +267,38 @@ run "prod_refuses_dr_region_equal_to_region" {
   module { source = "./envs/prod" }
   variables { dr_region = "eu-west-1" }
   expect_failures = [terraform_data.dr_region_differs]
+}
+
+# T-1319: images are pulled from the replica in the stack's own region. Broken version: club-shared's us-east-1 source registry.
+run "staging_refuses_a_registry_outside_its_region" {
+  command = plan
+  module { source = "./envs/staging" }
+  variables { ecr_registry = "222222222222.dkr.ecr.us-east-1.amazonaws.com" }
+  expect_failures = [terraform_data.ecr_registry_in_region]
+}
+
+run "prod_refuses_a_registry_outside_its_region" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables { ecr_registry = "222222222222.dkr.ecr.us-east-1.amazonaws.com" }
+  expect_failures = [terraform_data.ecr_registry_in_region]
+}
+
+# T-1319: previews pull zuz-preview/* from club-shared's source registry, which is not replicated: the preview SSM export is
+# preview_ecr_registry, not ecr_registry (the eu-west-1 replica).
+run "staging_preview_export_is_the_source_registry_not_the_replica" {
+  command = plan
+  module { source = "./envs/staging" }
+
+  assert {
+    condition     = aws_ssm_parameter.preview["ecr_registry"].value == var.preview_ecr_registry && aws_ssm_parameter.preview["ecr_registry"].value != var.ecr_registry
+    error_message = "the preview stacks read the source registry, which holds zuz-preview/*, not the release replica"
+  }
+}
+
+run "staging_refuses_a_preview_registry_that_is_not_a_host" {
+  command = plan
+  module { source = "./envs/staging" }
+  variables { preview_ecr_registry = "zuz-preview" }
+  expect_failures = [var.preview_ecr_registry]
 }

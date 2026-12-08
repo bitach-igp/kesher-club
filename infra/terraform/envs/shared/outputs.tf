@@ -65,6 +65,13 @@ output "ecr_registry" {
   value = "${var.shared_account_id}.dkr.ecr.${var.region}.amazonaws.com"
 }
 
+# T-1319: what staging and prod's ecr_registry is set to (their root fails the plan if its region is not their own). The source
+# registry above stays where release.yml pushes and scans.
+output "ecr_replica_registry" {
+  description = "The release repositories' replica registry: <club-shared account>.dkr.ecr.<ecr_replica_region>.<dns suffix>. Set staging's and prod's ecr_registry to it."
+  value       = "${var.shared_account_id}.dkr.ecr.${var.ecr_replica_region}.${data.aws_partition.current.dns_suffix}"
+}
+
 output "hosted_zone_id" {
   value = aws_route53_zone.root.zone_id
 }

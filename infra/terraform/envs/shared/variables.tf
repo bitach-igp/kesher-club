@@ -134,6 +134,12 @@ variable "locked_vault_region" {
   default     = "eu-central-1"
 }
 
+variable "ecr_replica_region" {
+  description = "Region the release repositories (zuz/*) replicate to, and staging and prod pull them from (T-1319, owner decision 2026-12-08). Must be in allowed_regions and not club-shared's own region."
+  type        = string
+  default     = "eu-west-1"
+}
+
 variable "attach_region_scp_to_prod" {
   description = "false (default): zuz-guardrails binds staging alone. true attaches it to prod too (needs prod_account_joined), and only after T-1316's audit of prod's legacy systems and a before-and-after prod plan show it breaks nothing. Once true, re-apply envs/prod-access only as OrganizationAccountAccessRole itself (docs/setup/release.md)."
   type        = bool

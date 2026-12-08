@@ -139,6 +139,26 @@ override_module {
 }
 
 # Staging gets a fixed id and prod's is prod_account_id (T-1305), distinct, so the SCP's exemption can be shown to name staging's and not prod's.
+# T-1319: envs/shared's aws.ecr_replica provider (the release repositories' replica region), mocked so it never looks for real credentials.
+mock_provider "aws" {
+  alias = "ecr_replica"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111", arn = "arn:aws:sts::111111111111:assumed-role/admin/test" }
+  }
+  mock_resource "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000003" }
+  }
+  mock_resource "aws_ecr_repository" {
+    defaults = { arn = "arn:aws:ecr:eu-west-1:111111111111:repository/zuz/api" }
+  }
+}
+
 # T-1317: envs/shared's aws.vault provider (zuz-locked's region), mocked so it never looks for real credentials.
 mock_provider "aws" {
   alias = "vault"
@@ -163,6 +183,7 @@ variables {
   shared_account_id       = "111111111111"
   hosted_zone_id          = "Z0000000000000000000"
   ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+  preview_ecr_registry    = "111111111111.dkr.ecr.us-east-1.amazonaws.com"
   image_tag               = "abc1234"
   image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
   locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
