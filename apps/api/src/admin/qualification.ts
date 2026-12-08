@@ -17,6 +17,10 @@
 // One current row per member and an insert-only history numbered by a per-member `revision`. Every write takes a per-member advisory
 // lock (`qualification:` prefix, one bigint key) and refuses any isolation level but READ COMMITTED, like T-1101. Every decision writes
 // one hash-chained audit entry (REQ-ADM-001) in the same transaction: ids and statuses only.
+//
+// T-1237 (race audit P3-F1): a decision names the request it decides. The queue item carries `revision` (the member's latest history row,
+// the pending one), the decision body sends it back, and `decide` answers IDEMPOTENCY_CONFLICT (409) under the lock when it is not the
+// revision now pending, so a reviewer who read an older request never decides a later re-request. The audit entry records it.
 import { DomainError, uuidv7 } from '@zuz/domain';
 import { DOCUMENT_ID_PATTERN } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
@@ -48,7 +52,7 @@ const DIGIT_RUN = /[0-9]{7,}/;
 const MAX_DIGITS = 6;
 /** Control (newline aside), format (bidi, zero-width) and separator characters. */
 const BAD_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-const DECISION_KEYS = new Set(['status', 'basis', 'evidenceRef', 'evidenceDocumentId', 'reasonCode', 'note']);
+const DECISION_KEYS = new Set(['revision', 'status', 'basis', 'evidenceRef', 'evidenceDocumentId', 'reasonCode', 'note']);
 const PAGE_DEFAULT = 25;
 const PAGE_MAX = 100;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -64,6 +68,8 @@ export interface MyQualification {
 
 export interface QualificationQueueItem {
   partyId: string;
+  /** The pending revision (the member's latest history row): send it back with the decision. */
+  revision: number;
   requestedAt: string;
   category: string | null;
   program: string | null;
@@ -71,6 +77,8 @@ export interface QualificationQueueItem {
 }
 
 export interface QualificationDecisionInput {
+  /** The pending revision the reviewer read in the queue. */
+  revision: number;
   status: QualificationDecisionStatus;
   basis?: string;
   evidenceRef?: string;
@@ -168,10 +176,12 @@ export class QualificationService {
   parseDecision(body: unknown, evidenceOn = false): QualificationDecisionInput {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new DomainError('VALIDATION_FAILED', 'send status and the fields it needs');
     const b = body as Record<string, unknown>;
-    for (const k of Object.keys(b)) if (!DECISION_KEYS.has(k)) throw bad(k.slice(0, 40), 'unknown field; send status, basis, evidenceRef, evidenceDocumentId, reasonCode or note');
+    for (const k of Object.keys(b)) if (!DECISION_KEYS.has(k)) throw bad(k.slice(0, 40), 'unknown field; send revision, status, basis, evidenceRef, evidenceDocumentId, reasonCode or note');
     const status = b['status'];
     if (status !== 'verified' && status !== 'rejected' && status !== 'needs_more') throw bad('status', 'status must be verified, rejected or needs_more');
-    const out: QualificationDecisionInput = { status };
+    const rev = b['revision'];
+    if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) throw bad('revision', 'send the revision of the request you read in the queue');
+    const out: QualificationDecisionInput = { revision: rev, status };
     if (b['basis'] !== undefined && b['basis'] !== null) {
       if (typeof b['basis'] !== 'string' || !this.bases.includes(b['basis'])) throw bad('basis', 'basis must be one of the approved evidence kinds');
       out.basis = b['basis'];
@@ -228,6 +238,9 @@ export class QualificationService {
       const before = cur.rows[0];
       if (!before) throw new DomainError('NOT_FOUND', 'No qualification request for this member');
       if (before.status !== 'pending') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This request is not waiting for a decision');
+      // The pending request is the member's latest history row, read under the lock every write takes.
+      const pending = await tx.query<{ revision: number }>('select max(revision) as revision from identity.qualification_history where party_id = $1', [partyId]);
+      if (Number(pending.rows[0]?.revision) !== input.revision) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This request changed after you read it; reload the queue');
       if (input.evidenceDocumentId) {
         // THAT member's copy, uploaded at the revision now pending (the member's latest history row, read under the same lock the upload takes).
         const doc = await tx.query(
@@ -241,10 +254,11 @@ export class QualificationService {
         `update identity.qualification set status = $2, basis = $3, evidence_ref = $4, evidence_document_id = $8, reason_code = $5, reviewer_party_id = $6, decided_at = $7, updated_at = $7 where party_id = $1`,
         [partyId, input.status, input.basis ?? null, input.evidenceRef ?? null, input.reasonCode ?? null, by.partyId, now, input.evidenceDocumentId ?? null],
       );
-      const h = await this.history(tx, partyId, { ...input, reviewer: by.partyId }, now);
+      const { revision: decided, ...fields } = input;
+      const h = await this.history(tx, partyId, { ...fields, reviewer: by.partyId }, now);
       // ids and statuses only: no note, no evidenceRef, no basis (a document id is an id, never content)
       await this.d.audit.record(
-        { actorId: by.partyId, actorRole: by.role, action: 'qualification.decide', subject: partyId, reason: `qualification ${input.status}${input.reasonCode ? ` (${input.reasonCode})` : ''}`, before: { status: before.status }, after: { status: input.status }, payload: { status: input.status, historyId: h.id, revision: h.revision, ...(input.evidenceDocumentId ? { evidenceDocumentId: input.evidenceDocumentId } : {}) } },
+        { actorId: by.partyId, actorRole: by.role, action: 'qualification.decide', subject: partyId, reason: `qualification ${input.status}${input.reasonCode ? ` (${input.reasonCode})` : ''}`, before: { status: before.status }, after: { status: input.status }, payload: { status: input.status, historyId: h.id, revision: h.revision, decidedRevision: decided, ...(input.evidenceDocumentId ? { evidenceDocumentId: input.evidenceDocumentId } : {}) } },
         now,
         inTx(tx),
       );
@@ -255,17 +269,18 @@ export class QualificationService {
   /** The pending queue, newest request first (requested_at, then party_id as a stable tie-break), cursor-paged. */
   async queue(cursor: string | undefined, limit: number): Promise<{ items: QualificationQueueItem[]; nextCursor?: string }> {
     const after = decodeCursor(cursor);
-    const r = await this.d.db.query<{ party_id: string; requested_at: string | Date }>(
-      `select party_id, requested_at from identity.qualification
-       where status = 'pending' and ($1::timestamptz is null or (requested_at, party_id) < ($1::timestamptz, $2::uuid))
-       order by requested_at desc, party_id desc limit $3`,
+    const r = await this.d.db.query<{ party_id: string; requested_at: string | Date; revision: number }>(
+      `select q.party_id, q.requested_at, (select max(h.revision) from identity.qualification_history h where h.party_id = q.party_id) as revision
+       from identity.qualification q
+       where q.status = 'pending' and ($1::timestamptz is null or (q.requested_at, q.party_id) < ($1::timestamptz, $2::uuid))
+       order by q.requested_at desc, q.party_id desc limit $3`,
       [after?.at ?? null, after?.party ?? null, limit + 1],
     );
     const page = r.rows.slice(0, limit);
     const items: QualificationQueueItem[] = [];
     for (const x of page) {
       const p = await this.d.profiles.get(x.party_id);
-      items.push({ partyId: x.party_id, requestedAt: iso(x.requested_at), category: p.category, program: p.program, israelConnection: p.israelConnection });
+      items.push({ partyId: x.party_id, revision: Number(x.revision), requestedAt: iso(x.requested_at), category: p.category, program: p.program, israelConnection: p.israelConnection });
     }
     const last = items[items.length - 1];
     return { items, ...(r.rows.length > limit && last ? { nextCursor: encodeCursor({ at: last.requestedAt, party: last.partyId }) } : {}) };

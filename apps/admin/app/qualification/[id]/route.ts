@@ -11,7 +11,10 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const form = await request.formData();
   const status = field(form, 'status');
   if (!status || !STATUSES.has(status)) return problem(400, 'VALIDATION_FAILED', 'A decision is required');
+  // T-1237: the decision names the request revision the reviewer read; the API answers 409 when a later one is pending.
+  const revision = Number(field(form, 'revision'));
+  if (!Number.isSafeInteger(revision) || revision < 1) return problem(400, 'VALIDATION_FAILED', 'The request revision is required; reload the queue');
   return adminAction('/qualification', async (by) =>
-    (await getAdminData()).decideQualification(id, { status: status as 'verified' | 'rejected' | 'needs_more', basis: field(form, 'basis'), evidenceRef: field(form, 'evidenceRef'), reasonCode: field(form, 'reasonCode'), note: field(form, 'note') }, by),
+    (await getAdminData()).decideQualification(id, { revision, status: status as 'verified' | 'rejected' | 'needs_more', basis: field(form, 'basis'), evidenceRef: field(form, 'evidenceRef'), reasonCode: field(form, 'reasonCode'), note: field(form, 'note') }, by),
   );
 }

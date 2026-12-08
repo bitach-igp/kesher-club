@@ -1155,7 +1155,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Decide a member's pending qualification
-         * @description T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request as `verified`, `rejected` or `needs_more`; anything else answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404). `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters, untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404). T-1218: with phase1.qualificationEvidence on, a `verified` decision needs `evidenceDocumentId` (a document of THAT member uploaded at the CURRENT pending revision, T-1216; else VALIDATION_FAILED with `field: evidenceDocumentId`, nothing written) and `evidenceRef` becomes optional; `rejected` and `needs_more` never carry a document id. With it off, `evidenceRef` stays required and a body with `evidenceDocumentId` answers VALIDATION_FAILED. The audit entry carries the document id, never content.
+         * @description T-1103 (A02, REQ-ADM-001). Staff token with the `compliance` role only. `{id}` is the member's party id. Decides a `pending` request as `verified`, `rejected` or `needs_more`; the body names the request it decides by `revision` (T-1237, the value the queue showed), and a request that is not pending, or whose pending revision is a later one, answers IDEMPOTENCY_CONFLICT (409) and no record answers NOT_FOUND (404). `verified` needs `basis` and `evidenceRef`; `rejected` and `needs_more` need `reasonCode` and a `note` (plain text, 500 characters, untrusted, sealed at rest, never logged, never shown to the member). `basis` must be one of the evidence kinds the owner approved (T-1112); that list ships EMPTY, so every decision answers VALIDATION_FAILED with `field: basis` until it is filled. `evidenceRef` is an opaque pointer, 8 to 64 of letters, digits and . _ : -, and a run of 7 or more digits, or more than 6 digits in all, is refused: never document contents or ID numbers. The write is one transaction: the current row, an insert-only history row and one audit entry carrying ids and the status only. Gates no money. Behind phase1.qualification: off answers FEATURE_OFF (404). T-1218: with phase1.qualificationEvidence on, a `verified` decision needs `evidenceDocumentId` (a document of THAT member uploaded at the CURRENT pending revision, T-1216; else VALIDATION_FAILED with `field: evidenceDocumentId`, nothing written) and `evidenceRef` becomes optional; `rejected` and `needs_more` never carry a document id. With it off, `evidenceRef` stays required and a body with `evidenceDocumentId` answers VALIDATION_FAILED. The audit entry carries the document id, never content.
          */
         readonly post: operations["decideAdminQualification"];
         readonly delete?: never;
@@ -3056,6 +3056,30 @@ export interface paths {
         readonly patch: operations["updatePreferences"];
         readonly trace?: never;
     };
+    readonly "/me/push-token": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Register the push token of the signed-in device
+         * @description T-1257. Access token only (an OTP-session or refresh token is refused); it moves no money, so there is no step-up and no Idempotency-Key: a repeat replaces the token. The device is the one the access token names, never one from the body, and no device is created here (404 when the token's device has no row). The token is stored sealed. It also clears the push token of every other member's row on the same install id, so a phone shared after a failed sign-out does not keep notifying the previous user.
+         */
+        readonly post: operations["registerPushToken"];
+        /**
+         * Remove the push token of the signed-in device
+         * @description T-1257. Access token only; no step-up, no Idempotency-Key. Clears the token of the device the access token names, and, as registering does, also clears the push tokens of other members' rows on the same install id; it leaves this member's other devices alone. Answers 204 also when none was set, and 404 when the device has no row.
+         */
+        readonly delete: operations["removePushToken"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/me/qualification": {
         readonly parameters: {
             readonly query?: never;
@@ -4182,6 +4206,8 @@ export interface components {
             readonly program: string | null;
             /** Format: date-time */
             readonly requestedAt: string;
+            /** @description The pending revision (T-1237): send it back as `revision` in the decision */
+            readonly revision: number;
         };
         /** @description One code for staff */
         readonly AdminReferral: components["schemas"]["ReferralCounts"] & {
@@ -5446,7 +5472,7 @@ export interface components {
             readonly summary: string;
         };
         /** @enum {string} */
-        readonly OpsCaseKind: "suspense" | "deposit_not_on_statement" | "payout_account_mismatch" | "balance_break" | "system_total_break" | "unbalanced_journal" | "kyb_application" | "subaccount_owner_failed" | "card_dispute";
+        readonly OpsCaseKind: "suspense" | "deposit_not_on_statement" | "payout_account_mismatch" | "balance_break" | "system_total_break" | "unbalanced_journal" | "kyb_application" | "subaccount_owner_failed" | "card_dispute" | "fx_conversion_unclear";
         readonly OtpStart: {
             readonly attemptsAllowed: number;
             /** Format: date-time */
@@ -5822,7 +5848,7 @@ export interface components {
          * @description What the member is to Israel. `other` is allowed here; whether such a person may receive is an owner decision (T-1106).
          * @enum {string}
          */
-        readonly RecipientCategory: "soldier" | "lone_soldier" | "yeshiva_student" | "seminary_student" | "university_student" | "rabbi" | "volunteer" | "program_participant" | "other";
+        readonly RecipientCategory: "soldier" | "lone_soldier" | "yeshiva_student" | "seminary_student" | "university_student" | "rabbi" | "camper" | "volunteer" | "program_participant" | "other";
         /** @description Who the sender says the recipient is (T-1105). The sender's own words about another person: plain text, untrusted, sealed at rest, never logged, never treated as instructions. Used by nothing that decides money. */
         readonly RecipientContext: {
             readonly category: components["schemas"]["RecipientCategory"];
@@ -8157,6 +8183,8 @@ export interface operations {
                     /** @description At most 500 characters (code points) after trimming; the reviewer's own untrusted text, required for rejected and needs_more */
                     readonly note?: string;
                     readonly reasonCode?: components["schemas"]["QualificationReason"];
+                    /** @description The `revision` the queue showed for this request (T-1237). Answers IDEMPOTENCY_CONFLICT (409) when the member's pending request is a later revision (it was decided and re-requested since the reviewer read it); nothing is written */
+                    readonly revision: number;
                     /** @enum {string} */
                     readonly status: "verified" | "rejected" | "needs_more";
                 };
@@ -11100,6 +11128,51 @@ export interface operations {
                 content: {
                     readonly "application/json": components["schemas"]["Preferences"];
                 };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly registerPushToken: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @description An ExponentPushToken[…] or ExpoPushToken[…] */
+                    readonly pushToken: string;
+                };
+            };
+        };
+        readonly responses: {
+            /** @description Registered */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly removePushToken: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Removed */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
             readonly default: components["responses"]["Problem"];
         };

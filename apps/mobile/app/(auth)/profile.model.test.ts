@@ -41,7 +41,7 @@ describe('the step after sign-up (flag on, profile unset)', () => {
     const { m, router } = onboard(api);
     await m.load();
     expect(m.store.get()).toMatchObject({ mode: 'ready', category: undefined, program: '', israelConnection: '' });
-    expect(CATEGORIES).toEqual(['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'volunteer', 'program_participant', 'other']);
+    expect(CATEGORIES).toEqual(['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'camper', 'volunteer', 'program_participant', 'other']);
     expect(m.canContinue()).toBe(false);
     await m.save();
     expect(sets).toEqual([]);

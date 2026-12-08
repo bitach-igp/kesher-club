@@ -403,3 +403,50 @@ describe('simulators in production (T-0043)', () => {
     expect(String(err)).toMatch(/port card-issuing is a simulator but flag card\.virtual is on/);
   });
 });
+
+// T-1195: `fx.secondProvider` is read once at boot, and the start-up line names what the process booted with (never /status).
+describe('FX providers at boot (T-1195)', () => {
+  const FX_ENV = { FX_PROVIDERS: 'crowded-ils,currencycloud', FX_PROVIDER_MODE: 'primary_fallback' };
+  const setFlag = async (value: boolean) => {
+    await lite.exec(`set session_replication_role = replica;
+      insert into ops.flag_state (key, value, changed_at, approval_id, audit_id) values ('fx.secondProvider', ${value}, now(), gen_random_uuid(), gen_random_uuid()) on conflict (key) do update set value = ${value};
+      reset session_replication_role;`);
+  };
+  afterAll(async () => {
+    await lite.exec(`delete from ops.flag_state where key = 'fx.secondProvider'`);
+  });
+  const bootLine = async (e: Record<string, string>): Promise<{ providers: Record<string, string> }> => {
+    await new Promise((r) => setTimeout(r, 250)); // the wire server serves one client at a time; let the closed one go
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    let out: string;
+    let status: string;
+    try {
+      const api = await main({ ...e, PORT: String(await freePort()) });
+      status = JSON.stringify(await (await fetch(`http://127.0.0.1:${api.port}/v1/status`)).json());
+      await api.shutdown();
+      out = write.mock.calls.map((c) => String(c[0])).join('');
+    } finally {
+      write.mockRestore();
+    }
+    for (const word of ['crowded-ils', 'currencycloud', 'primary_fallback']) expect(status).not.toContain(word);
+    return out.split('\n').filter((l) => l.includes('"event":"listening"')).map((l) => JSON.parse(l) as { providers: Record<string, string> })[0]!;
+  };
+
+  it('with the flag on the line names the providers, the mode and the flag; a flip after boot changes nothing until the next boot; /status names none', async () => {
+    await setFlag(true);
+    expect((await bootLine({ ...env, ...FX_ENV })).providers).toMatchObject({ fx: 'crowded-ils_currencycloud', 'fx-mode': 'primary_fallback', 'fx-second-provider': 'on' });
+    await setFlag(false);
+    const off = (await bootLine({ ...env, ...FX_ENV })).providers;
+    expect(off).toMatchObject({ fx: 'simulator', 'fx-second-provider': 'off' });
+    expect(off).not.toHaveProperty('fx-mode');
+  });
+
+  it('without a list and with the flag off the line is exactly as before', async () => {
+    await setFlag(false);
+    expect(Object.keys((await bootLine({ ...env })).providers).filter((k) => k.startsWith('fx'))).toEqual([]);
+  });
+
+  it('a bad list refuses to boot and listens on nothing', async () => {
+    await expect(main({ ...env, FX_PROVIDERS: 'acme', FX_PROVIDER_MODE: 'exclusive', PORT: String(await freePort()) })).rejects.toThrow(/FX_PROVIDERS/);
+  });
+});

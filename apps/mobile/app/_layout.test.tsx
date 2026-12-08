@@ -13,6 +13,7 @@ import { fakeDevice } from '../src/device.ts';
 import { memoryRouter } from '../src/navigation.ts';
 import { memorySession } from '../src/session.ts';
 import type { NativeBindings } from '../src/native-bindings.ts';
+import type { PushRegistrar, PushSource } from '../src/push.ts';
 import type { SecureKeyStore } from '../src/secure-session.ts';
 
 // The phone's light or dark setting, which react-native-web reads once at load: a test sets it here instead.
@@ -32,6 +33,14 @@ function fakePasskey() {
 
 /** A stand-in for the phone's device facts (T-1254), distinct from what the browser would say. */
 const nativeDevice = fakeDevice({ platform: 'android', osVersion: '14', esimCapable: true, model: 'Pixel 8' });
+
+/** A stand-in for the phone's push source (T-1255): answers one token, or none, and lets a test fire the device's token change. */
+function fakePush(token: () => Promise<string | undefined> = async () => 'ExponentPushToken[PUSH-SECRET-1]') {
+  const listeners = new Set<() => void>();
+  const push: PushSource = { token, onTokenChange: (l) => (listeners.add(l), () => void listeners.delete(l)) };
+  return { push, changed: () => listeners.forEach((l) => l()) };
+}
+const noPush = fakePush(async () => undefined).push;
 
 const nav = vi.hoisted(() => ({ router: {} as Record<string, unknown>, native: undefined as unknown, rejectRestore: false, useApi: undefined as (() => unknown) | undefined, api: undefined as { preferences: { get(): Promise<unknown> } } | undefined }));
 vi.mock('../src/session-refresh.ts', async (orig) => {
@@ -281,7 +290,7 @@ describe('the authenticator follows the build, never the API', () => {
 function fakeNativeStore() {
   const items = new Map<string, string>();
   const secureStore: SecureKeyStore = { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), deleteItemAsync: async (k) => void items.delete(k) };
-  return { secureStore, device: nativeDevice };
+  return { secureStore, device: nativeDevice, push: noPush };
 }
 
 describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', () => {
@@ -294,7 +303,7 @@ describe('the native bindings choose the session store (T-1250, TST-AUTH-002)', 
       setItem: (key, value) => void items.set(key, value),
       deleteItemAsync: async (key) => void items.delete(key),
     };
-    return { items, native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice } satisfies NativeBindings };
+    return { items, native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice, push: noPush } satisfies NativeBindings };
   }
   const tokens = { accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: '2026-12-08T10:00:00.000Z' };
 
@@ -371,7 +380,7 @@ describe('launch restores the stored session (T-1251, TST-AUTH-007)', () => {
       calls.push({ path: new URL(url).pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined });
       return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
     }) as typeof globalThis.fetch;
-    return { items, calls, reply, platform: { native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice } satisfies NativeBindings, fetch, now } };
+    return { items, calls, reply, platform: { native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice, push: noPush } satisfies NativeBindings, fetch, now } };
   }
   const api = { apiUrl: 'http://localhost:3000/v1', appEnv: 'preview' as const };
 
@@ -454,6 +463,7 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
       secureStore: { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), deleteItemAsync: async (k: string) => void items.delete(k) },
       passkey: fakePasskey().passkey,
       device: nativeDevice,
+      push: noPush,
     };
     nav.router = { replace: vi.fn(), push: vi.fn(), back: vi.fn() };
     vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://api.staging.zuzime.com/v1');
@@ -1365,5 +1375,148 @@ describe('a request link opens the app (T-1136)', () => {
     render(none.view(HOME));
     await flush();
     expect(none.claimed).toEqual([]);
+  });
+});
+
+describe('the push token follows the session on a phone (T-1255)', () => {
+  const START = Date.parse('2026-12-08T09:00:00.000Z');
+  const pair = (n: number, expiresInMs = 600_000) => ({ accessToken: `ACCESS-SECRET-${n}`, refreshToken: `REFRESH-SECRET-${n}`, accessExpiresAt: new Date(START + expiresInMs).toISOString() });
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const PUSH = 'ExponentPushToken[PUSH-SECRET-1]';
+
+  function registrar() {
+    const calls: { method: 'register' | 'remove'; arg: string }[] = [];
+    const pushRegistrar: PushRegistrar = { register: async (t) => void calls.push({ method: 'register', arg: t }), remove: async (a) => void calls.push({ method: 'remove', arg: a }) };
+    return { pushRegistrar, calls };
+  }
+  function phone(push: PushSource, initial: Record<string, string> = {}) {
+    const items = new Map(Object.entries(initial));
+    const secureStore: SecureKeyStore = { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), deleteItemAsync: async (k) => void items.delete(k) };
+    return { items, native: { secureStore, passkey: fakePasskey().passkey, device: nativeDevice, push } satisfies NativeBindings, now: () => new Date(START) };
+  }
+
+  it('registers after sign-in and after a restored session, and removes on sign-out with the access token held before it', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const r = registrar();
+    const p = phone(fakePush().push);
+    const deps = createRootDeps(config, { native: p.native, now: p.now, pushRegistrar: r.pushRegistrar });
+    deps.session.signIn(pair(1));
+    await settle();
+    expect(r.calls).toEqual([{ method: 'register', arg: PUSH }]);
+    deps.session.signOut();
+    expect(deps.session.accessToken()).toBeUndefined();
+    await settle();
+    expect(r.calls.at(-1)).toEqual({ method: 'remove', arg: 'ACCESS-SECRET-1' });
+
+    const r2 = registrar();
+    const restored = phone(fakePush().push, { 'zuz.session': JSON.stringify(pair(1)) });
+    const launch = createRootDeps(config, { native: restored.native, now: restored.now, pushRegistrar: r2.pushRegistrar });
+    await launch.restore;
+    await settle();
+    expect(launch.session.accessToken()).toBe('ACCESS-SECRET-1');
+    expect(r2.calls).toEqual([{ method: 'register', arg: PUSH }]);
+  });
+
+  it('a token change while signed in registers again; signed out it does nothing', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const r = registrar();
+    const source = fakePush();
+    const deps = createRootDeps(config, { native: phone(source.push).native, pushRegistrar: r.pushRegistrar });
+    source.changed();
+    await settle();
+    expect(r.calls).toEqual([]);
+    deps.session.signIn(pair(1));
+    await settle();
+    source.changed();
+    await settle();
+    expect(r.calls.map((c) => c.method)).toEqual(['register', 'register']);
+  });
+
+  it('web (no native bindings) has no push: nothing is registered or removed', async () => {
+    const { createRootDeps } = await layoutFor('preview');
+    const r = registrar();
+    const deps = createRootDeps(config, { pushRegistrar: r.pushRegistrar });
+    deps.session.signIn(pair(1));
+    await settle();
+    deps.session.signOut();
+    await settle();
+    expect(r.calls).toEqual([]);
+  });
+
+  // T-1258: with no registrar passed, the app's own is bound to the push-token operations through the SDK, over a recording fetch.
+  describe('bound to the API (T-1258)', () => {
+    function wire(answer: () => Response | Promise<Response> = () => new Response(null, { status: 204 })) {
+      const seen: { method: string; path: string; authorization: string | null; body: unknown }[] = [];
+      const fetch = (async (url: URL, init?: RequestInit) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith('/me/push-token')) seen.push({ method: init?.method ?? 'GET', path: u.pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        return answer();
+      }) as typeof globalThis.fetch;
+      return { seen, fetch };
+    }
+
+    it('sign in: one POST with the access token; sign out: the member is out at once, then one DELETE with the token held before', async () => {
+      const { createRootDeps } = await layoutFor('preview');
+      const w = wire();
+      const deps = createRootDeps(config, { native: phone(fakePush().push).native, now: () => new Date(START), fetch: w.fetch });
+      deps.session.signIn(pair(1));
+      await settle();
+      expect(w.seen).toEqual([{ method: 'POST', path: '/me/push-token', authorization: 'Bearer ACCESS-SECRET-1', body: { pushToken: PUSH } }]);
+      deps.session.signOut();
+      expect(deps.session.accessToken()).toBeUndefined();
+      await settle();
+      expect(w.seen).toHaveLength(2);
+      expect(w.seen[1]).toEqual({ method: 'DELETE', path: '/me/push-token', authorization: 'Bearer ACCESS-SECRET-1', body: undefined });
+    });
+
+    it('a 401 or a network error on the delete does not sign the member back in or surface an error', async () => {
+      const { createRootDeps } = await layoutFor('preview');
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      for (const fail of [() => new Response(JSON.stringify({ type: 'about:blank', title: 'x', status: 401, code: 'UNAUTHENTICATED' }), { status: 401, headers: { 'content-type': 'application/problem+json' } }), () => Promise.reject(new TypeError('offline'))]) {
+        let failing = false;
+        const w = wire(() => (failing ? fail() : new Response(null, { status: 204 })));
+        const deps = createRootDeps(config, { native: phone(fakePush().push).native, now: () => new Date(START), fetch: w.fetch });
+        deps.session.signIn(pair(1));
+        await settle();
+        failing = true;
+        deps.session.signOut();
+        await settle();
+        expect(w.seen.map((c) => c.method)).toEqual(['POST', 'DELETE']);
+        expect(deps.session.accessToken()).toBeUndefined();
+      }
+      process.off('unhandledRejection', unhandled);
+      expect(unhandled).not.toHaveBeenCalled();
+    });
+
+    it('the T-1255 unbound entry is gone: nothing in the push path rejects with "Not available in this build yet"', async () => {
+      const { createRootDeps } = await layoutFor('preview');
+      const w = wire();
+      const deps = createRootDeps(config, { native: phone(fakePush().push).native, now: () => new Date(START), fetch: w.fetch });
+      deps.session.signIn(pair(1));
+      await settle();
+      await expect(deps.api.push.register(PUSH)).resolves.toBeUndefined();
+    });
+  });
+
+  it('sign-in reaches Home even when push never answers or the registrar fails (push is not on the critical path)', async () => {
+    const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+    for (const [push, pushRegistrar] of [
+      [fakePush(() => new Promise<string>(() => undefined)).push, registrar().pushRegistrar],
+      [fakePush(() => Promise.reject(new Error('nope'))).push, registrar().pushRegistrar],
+      [fakePush().push, { register: () => Promise.reject(new Error('offline')), remove: () => Promise.reject(new Error('offline')) } satisfies PushRegistrar],
+    ] as const) {
+      const deps = withStoredAppearance(createRootDeps(config, { native: phone(push).native, pushRegistrar }));
+      const router = memoryRouter('/');
+      const { rerender, unmount } = render(<RootLayoutView deps={deps} router={router} segments={['(auth)', 'sign-in']} />);
+      deps.session.signIn(pair(1));
+      rerender(<RootLayoutView deps={deps} router={router} segments={['(auth)', 'sign-in']} />);
+      expect(router.current()).toBe('/(tabs)/home');
+      await settle();
+      deps.session.signOut();
+      rerender(<RootLayoutView deps={deps} router={router} segments={['(tabs)', 'home']} />);
+      expect(router.current()).toBe('/(auth)/sign-in');
+      unmount();
+    }
   });
 });

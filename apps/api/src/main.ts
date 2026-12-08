@@ -42,9 +42,11 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
     // The banking port's provider is chosen by config (T-0659); its idempotency keys live in Postgres so a restart loses none.
     // T-1118: the adapter's `orgs` and the app's `orgIdp` come from one record and must agree, or this throws before anything listens.
     const sso = wireOrgSso(config, overridesFromConfig(config, db, (message) => logger('warning', { message })));
-    const { registry, providers } = createRegistry(config.PROVIDER_MODE_DEFAULT, undefined, sso.overrides, stdoutMetrics);
-    // T-0043: prod may leave a port on its simulator only while every flag it gates is off (registry default and store).
+    // T-1195: `fx.secondProvider` is read once, here, before the registry exists; turning it on or off takes effect at the next boot.
     const bootFlags = new FlagService(db, new ApprovalService(db), new AuditService(db));
+    const fxSecondProvider = sso.overrides.fxProviders !== undefined && (await bootFlags.isOn('fx.secondProvider')); // no list: the flag changes nothing, so no new query at boot
+    const { registry, providers } = createRegistry(config.PROVIDER_MODE_DEFAULT, undefined, { ...sso.overrides, fxSecondProvider }, stdoutMetrics);
+    // T-0043: prod may leave a port on its simulator only while every flag it gates is off (registry default and store).
     await assertProdSimulatorsSafe(config.APP_ENV, registry, config.MARKET, bootFlags);
     // T-1216: sealed evidence copies need DOCUMENT_KEK; with the flag on and no key a deployed process refuses to start, with no fallback.
     // Read only where there is no key and the environment is deployed: development and test never seal real evidence, and without a key

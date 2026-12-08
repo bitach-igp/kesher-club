@@ -16,8 +16,8 @@ Expo app: member mode and funder mode. Screens M01-M34 and P01-P18 (Tab 2).
 - `src/i18n.ts` — en + he screen copy; `{placeholders}` are filled as text, never interpreted.
 - Seams the root layout (`app/_layout.tsx`, T-0033) binds: `navigation.ts` (expo-router), `passkeys.ts`
   (WebAuthn on web, seeded passkeys in a development build; `native-passkeys.ts` on a phone), `linking.ts`
-  (Linking), `session.ts` (install id in localStorage on web). Still to bind with the native build: `device.ts` (expo-device, expo-location, clipboard) and `support.ts`
-  (public contact numbers).
+  (Linking), `session.ts` (install id in localStorage on web), `device.ts` (`native-device.ts` on a phone) and `push.ts` (`native-push.ts` on a phone; no push on web).
+  Still to bind with the native build: `support.ts` (public contact numbers).
 
 ## Screens built
 
@@ -88,6 +88,30 @@ Android Credential Manager. It imports only types from the library; `native-bind
   Anything else is an `Error` that names only the library's code, never the options, the response or the native message.
 - `chooseAuthenticator` picks it when native bindings are present and the build is not `development`; web keeps the browser's WebAuthn.
   The step-up signs with whichever is chosen. The web bundle contains none of the library's code.
+
+## Native push token (T-1255)
+
+`src/native-push.ts` is the phone's `PushSource` over `expo-notifications` 58.1.9 (pinned exactly) and `expo-constants`. It imports only types
+from them and takes each module as an argument; `native-bindings.native.ts` is the one file that imports the code (`push` in `NativeBindings`).
+`src/push.ts` is the seam: `PushRegistrar` (`register(pushToken)`, `remove(accessToken)`) and `withPush(session, registrar, push)`, which
+`createRootDeps` wraps around the session on a phone only (web has no push), so every sign-in and sign-out goes through it.
+
+- After sign-in (and after a restored session at launch, T-1251) the app asks for notification permission once if it is undetermined, then
+  gets the Expo push token with the EAS `projectId` and calls `registrar.register(token)` once. A permission granted earlier does not
+  prompt again; a denial means no token, no call and no later prompt. A build with no `projectId` (no `eas init` yet) skips push with no
+  prompt. Android creates the `default` channel once, before the first prompt. A sign-in while signed in (the refresh rotating the pair)
+  registers nothing new.
+- `signOut()` clears the session first (the member is signed out even offline), then calls `registrar.remove(accessToken)` with the access
+  token held before the clear, best effort: a failure is swallowed. Nothing is removed when no token was ever fetched.
+- A change of the device's push token (`addPushTokenListener`) fetches the Expo token again and re-registers while signed in; signed out it is ignored.
+- Push is never on the sign-in critical path: the permission, the token and the registrar run after the session is set, and whatever they do
+  is swallowed. No push token reaches a log, an error message or a route.
+- The registrar is `api.push` (T-1258), bound through the SDK: `register(pushToken)` is `POST /me/push-token { pushToken }` with the client's
+  current access token; `remove(accessToken)` is `DELETE /me/push-token` sent with the token it is given (a client made for that one token, `clientFor`),
+  because the session is already cleared by then. A 401 or a network error on either is swallowed by `withPush`. `Platform.pushRegistrar` lets a test pass a fake.
+- Known gap: the server's DELETE clears the device's token by device, not by push token, so a late removal from the old session can land after
+  the new session's registration on the same device and clear it. Closing it needs the API to match on the push token (a recommendation for a later API card).
+- APNs key and FCM credentials are a person's, set in Expo (`docs/setup/mobile-release.md` section 7).
 
 ## Native device facts (T-1254)
 

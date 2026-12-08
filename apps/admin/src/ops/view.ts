@@ -7,7 +7,7 @@ import { money, type Money } from '@zuz/domain';
 import type { AdminActor, DepositRail, OpsCase, OpsCaseFilter, OpsCaseKind, OpsCaseStatus } from '../data/types.ts';
 
 /** The queue's order: money with no owner first, then what the bank statement disagrees with, then the proofs. */
-export const KINDS: readonly OpsCaseKind[] = ['suspense', 'deposit_not_on_statement', 'payout_account_mismatch', 'balance_break', 'system_total_break', 'unbalanced_journal', 'kyb_application', 'subaccount_owner_failed', 'card_dispute'];
+export const KINDS: readonly OpsCaseKind[] = ['suspense', 'deposit_not_on_statement', 'payout_account_mismatch', 'balance_break', 'system_total_break', 'unbalanced_journal', 'kyb_application', 'subaccount_owner_failed', 'card_dispute', 'fx_conversion_unclear'];
 export const STATUSES: readonly OpsCaseStatus[] = ['open', 'investigating', 'resolved', 'dismissed'];
 
 export const KIND_WORDS: Record<OpsCaseKind, { label: string; hint: string }> = {
@@ -19,6 +19,7 @@ export const KIND_WORDS: Record<OpsCaseKind, { label: string; hint: string }> = 
   unbalanced_journal: { label: 'Unbalanced journal', hint: 'A journal whose postings do not sum to zero.' },
   kyb_application: { label: 'Organisation applied', hint: 'A self-serve application waits for KYB review. Run the checks and decide on the institution\'s KYB page, then resolve this case.' },
   card_dispute: { label: 'Card dispute', hint: "The card network opened a dispute on a cleared purchase. No money has moved. The case records the outcome (won or lost); to correct the member's balance, finance proposes a correction of the clearing journal in the payload." },
+  fx_conversion_unclear: { label: 'FX conversion unclear', hint: "The vendor never gave a definite answer; the member's reserve is held. See RUN-03." },
   subaccount_owner_failed: { label: 'Member owner refused', hint: 'The vendor refused a member sub-account owner, so loads to it wait uncredited. Fix or re-invite the owner at the vendor, then resolve this case: that lets the loads be credited. Dismissing keeps them blocked and the case reopens when the next load is blocked.' },
 };
 

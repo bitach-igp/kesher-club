@@ -239,13 +239,13 @@ export function httpAdminData(o: HttpAdminDataOptions): AdminData & { apiFor(mar
     },
     async listQualifications(cursor) {
       const r = await run(() => client.get('/admin/qualifications', { query: cursor ? { cursor } : {} }));
-      return { items: r.items.map((x) => ({ partyId: x.partyId, requestedAt: x.requestedAt, category: x.category, program: x.program, israelConnection: x.israelConnection })), ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}) };
+      return { items: r.items.map((x) => ({ partyId: x.partyId, revision: x.revision, requestedAt: x.requestedAt, category: x.category, program: x.program, israelConnection: x.israelConnection })), ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}) };
     },
     async decideQualification(partyId, input) {
       const r = await run(() =>
         client.post('/admin/qualifications/{id}/decisions', {
           path: { id: partyId },
-          body: { status: input.status, ...(input.basis ? { basis: input.basis } : {}), ...(input.evidenceRef ? { evidenceRef: input.evidenceRef } : {}), ...(input.reasonCode ? { reasonCode: input.reasonCode as 'other' } : {}), ...(input.note ? { note: input.note } : {}) },
+          body: { revision: input.revision, status: input.status, ...(input.basis ? { basis: input.basis } : {}), ...(input.evidenceRef ? { evidenceRef: input.evidenceRef } : {}), ...(input.reasonCode ? { reasonCode: input.reasonCode as 'other' } : {}), ...(input.note ? { note: input.note } : {}) },
         }),
       );
       return { status: r.status, revision: r.revision };

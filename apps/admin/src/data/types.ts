@@ -134,7 +134,7 @@ export interface DepositInput {
 }
 
 /** The ops queue (A12, T-0930/T-0931): every ops case that is not a compliance alert. */
-export type OpsCaseKind = 'suspense' | 'deposit_not_on_statement' | 'payout_account_mismatch' | 'balance_break' | 'system_total_break' | 'unbalanced_journal' | 'kyb_application' | 'subaccount_owner_failed' | 'card_dispute';
+export type OpsCaseKind = 'suspense' | 'deposit_not_on_statement' | 'payout_account_mismatch' | 'balance_break' | 'system_total_break' | 'unbalanced_journal' | 'kyb_application' | 'subaccount_owner_failed' | 'card_dispute' | 'fx_conversion_unclear';
 export type OpsCaseStatus = 'open' | 'investigating' | 'resolved' | 'dismissed';
 export interface OpsCase {
   id: string;
@@ -286,6 +286,8 @@ export interface ReferralRow {
 /** One pending qualification request for the reviewer (T-1103). `program` and `israelConnection` are the member's own untrusted text: render as text only. */
 export interface QualificationRow {
   partyId: string;
+  /** The pending revision (T-1237): send it back with the decision, so a decision never lands on a later re-request. */
+  revision: number;
   requestedAt: string;
   category: string | null;
   program: string | null;
@@ -294,6 +296,8 @@ export interface QualificationRow {
 
 export type QualificationDecisionStatus = 'verified' | 'rejected' | 'needs_more';
 export interface QualificationDecisionInput {
+  /** The `revision` of the queue row the reviewer read; a stale one is refused with CONFLICT. */
+  revision: number;
   status: QualificationDecisionStatus;
   basis?: string | undefined;
   evidenceRef?: string | undefined;

@@ -31,7 +31,7 @@ const REF = 'ref_a1b2c3d4';
 const tokens: Record<string, string> = {};
 const offTokens: Record<string, string> = {};
 const ids: Record<string, string> = {};
-const who = ['noa', 'ben', 'cal', 'dov', 'eli', 'fay', 'gil', 'hod', 'ivy', 'jon', 'kai', 'lia', 'max'] as const;
+const who = ['noa', 'ben', 'cal', 'dov', 'eli', 'fay', 'gil', 'hod', 'ivy', 'jon', 'kai', 'lia', 'max', 'rex'] as const;
 let staffCompliance: string;
 let staffSupport: string;
 
@@ -42,7 +42,11 @@ const member = (w: string, method: string, url: string, body?: unknown, now: Dat
 const staff = (token: string | undefined, method: string, url: string, body?: unknown, now: Date = T0, target: App = app) =>
   dispatch(target, { method, url: `/v1${url}`, headers: token ? { authorization: `Bearer ${token}` } : {}, rawBody: body === undefined ? '' : JSON.stringify(body), now });
 const queue = (qs = '', token = staffCompliance, target: App = app) => staff(token, 'GET', `/admin/qualifications${qs}`, undefined, T0, target);
-const decide = (w: string, body: unknown, now: Date = T0, token = staffCompliance, target: App = app) => staff(token, 'POST', `/admin/qualifications/${ids[w]}/decisions`, body, now, target);
+// T-1237: a decision names the revision it decides. These tests decide whatever is pending now, so the helper reads the member's latest history
+// revision and adds it unless the body already says one (the stale-revision tests do).
+const named = async (w: string, body: unknown): Promise<unknown> =>
+  typeof body === 'object' && body !== null && !('revision' in body) ? { revision: Number((await db.query<{ r: number }>('select max(revision) as r from identity.qualification_history where party_id = $1', [ids[w]])).rows[0]?.r ?? 1), ...body } : body;
+const decide = async (w: string, body: unknown, now: Date = T0, token = staffCompliance, target: App = app) => staff(token, 'POST', `/admin/qualifications/${ids[w]}/decisions`, await named(w, body), now, target);
 const profile = (w: string) => member(w, 'PATCH', '/me/recipient-profile', { category: 'yeshiva_student', program: 'Mir', israelConnection: 'I study in <b>Jerusalem</b>' });
 const ask = async (w: string, now: Date = T0) => {
   expect((await profile(w)).status).toBe(200);
@@ -170,7 +174,7 @@ describe('T-1103: deciding', () => {
     expect(a).toHaveLength(1);
     expect(a[0]).toMatchObject({ actor_role: 'compliance', action: 'qualification.decide', subject: ids.hod });
     expect(a[0]!.actor_id).toBe(h[1]!.reviewer_party_id);
-    expect(a[0]!.payload).toEqual({ status: 'verified', historyId: expect.any(String), revision: 2 });
+    expect(a[0]!.payload).toEqual({ status: 'verified', historyId: expect.any(String), revision: 2, decidedRevision: 1 });
     expect(JSON.stringify(a[0])).not.toContain(REF);
     expect(JSON.stringify(a[0])).not.toContain('test_basis_a');
     expect(await app.services.audit.verify()).toMatchObject({ ok: true });
@@ -249,13 +253,48 @@ describe('T-1103: deciding', () => {
   it('only a pending request can be decided: a second decision is 409, an unknown member 404, a malformed id 404', async () => {
     expect((await decide('hod', verifiedBody, at(20))).status).toBe(409);
     expect((await decide('hod', { status: 'rejected', reasonCode: 'other', note: 'late' }, at(20))).body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
-    expect((await staff(staffCompliance, 'POST', `/admin/qualifications/${uuidv7(T0)}/decisions`, verifiedBody)).status).toBe(404);
-    expect((await staff(staffCompliance, 'POST', '/admin/qualifications/not-a-uuid/decisions', verifiedBody)).status).toBeGreaterThanOrEqual(404);
+    expect((await staff(staffCompliance, 'POST', `/admin/qualifications/${uuidv7(T0)}/decisions`, { revision: 1, ...verifiedBody })).status).toBe(404);
+    expect((await staff(staffCompliance, 'POST', '/admin/qualifications/not-a-uuid/decisions', { revision: 1, ...verifiedBody })).status).toBeGreaterThanOrEqual(404);
     expect((await hist('hod')).map((h) => h.status)).toEqual(['pending', 'verified']);
   });
 
   it('a reason category can be any of the closed list, and nothing else', () => {
     expect([...QUALIFICATION_REASONS]).toEqual(['evidence_missing', 'evidence_unclear', 'evidence_expired', 'details_mismatch', 'not_eligible', 'other']);
+  });
+});
+
+describe('T-1237: a decision names the request revision it decides', () => {
+  const body = (revision: unknown, extra: object = verifiedBody) => ({ revision, ...extra });
+  const post = (revision: unknown, extra: object | undefined, now: Date) => staff(staffCompliance, 'POST', `/admin/qualifications/${ids.rex}/decisions`, body(revision, extra), now);
+
+  it('the queue shows the pending revision, and a reviewer who read revision 1 cannot decide the re-request at revision 3: 409, nothing written', async () => {
+    await ask('rex', at(800));
+    const read = (await queue('?limit=100')).body as { items: { partyId: string; revision: number }[] };
+    expect(read.items.find((i) => i.partyId === ids.rex)).toMatchObject({ revision: 1 });
+    expect(await post(1, { status: 'needs_more', reasonCode: 'evidence_unclear', note: 'clearer copy please' }, at(801))).toMatchObject({ status: 200, body: { revision: 2 } }); // reviewer A
+    expect((await member('rex', 'POST', '/me/qualification/request', undefined, at(802))).body).toMatchObject({ status: 'pending' }); // revision 3
+    const audits = (await auditRows()).length;
+    const stale = await post(1, undefined, at(803)); // reviewer B, who read revision 1
+    expect(stale).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT' } });
+    expect((await hist('rex')).map((h) => [h.revision, h.status])).toEqual([[1, 'pending'], [2, 'needs_more'], [3, 'pending']]);
+    expect((await cur('rex'))[0]).toMatchObject({ status: 'pending', basis: null });
+    expect(await auditRows()).toHaveLength(audits);
+    expect((await queue('?limit=100')).body).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ partyId: ids.rex, revision: 3 })]) });
+  });
+
+  it('a revision from the future is refused too; the current one lands, and the audit entry records the revision decided', async () => {
+    expect((await post(4, undefined, at(810))).status).toBe(409);
+    expect(await post(3, undefined, at(811))).toMatchObject({ status: 200, body: { status: 'verified', revision: 4 } });
+    const a = (await auditRows()).filter((e) => e.subject === ids.rex).at(-1)!;
+    expect(a.payload).toMatchObject({ decidedRevision: 3, revision: 4 });
+  });
+
+  it('a decision with no revision, or one that is not a whole number from 1, is 422 on field revision', async () => {
+    await ask('rex', at(820));
+    for (const rev of [undefined, 0, -1, 1.5, '1', null]) {
+      const r = await staff(staffCompliance, 'POST', `/admin/qualifications/${ids.rex}/decisions`, rev === undefined ? verifiedBody : body(rev), at(821));
+      expect(r, JSON.stringify(rev)).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED', field: 'revision' } });
+    }
   });
 });
 
@@ -300,11 +339,11 @@ describe('T-1103: the pending queue', () => {
     const items = (r.body as { items: { partyId: string; requestedAt: string; category: string; program: string; israelConnection: string }[] }).items;
     const mine = items.filter((i) => [ids.q1, ids.q2, ids.q3].includes(i.partyId));
     expect(mine.map((i) => i.partyId)).toEqual([ids.q3, ids.q2, ids.q1]);
-    expect(mine[0]).toEqual({ partyId: ids.q3, requestedAt: at(102).toISOString(), category: 'yeshiva_student', program: 'Mir', israelConnection: 'I study in <b>Jerusalem</b>' });
+    expect(mine[0]).toEqual({ partyId: ids.q3, revision: 1, requestedAt: at(102).toISOString(), category: 'yeshiva_student', program: 'Mir', israelConnection: 'I study in <b>Jerusalem</b>' });
     const times = items.map((i) => Date.parse(i.requestedAt));
     expect(times).toEqual([...times].sort((a, b) => b - a));
     expect(items.map((i) => i.partyId)).not.toContain(ids.hod);
-    expect(Object.keys(items[0]!).sort()).toEqual(['category', 'israelConnection', 'partyId', 'program', 'requestedAt']);
+    expect(Object.keys(items[0]!).sort()).toEqual(['category', 'israelConnection', 'partyId', 'program', 'requestedAt', 'revision']);
   });
 
   it('pages by cursor without repeating or skipping, including requests made in the same instant', async () => {
@@ -395,7 +434,7 @@ describe('T-1103: append-only, locked, and not logged', () => {
     expect(seen[lockAt]!.held).toBe(1);
     expect(seen.findIndex((e) => e.sql.includes('from identity.qualification where'))).toBeGreaterThan(lockAt);
     seen.length = 0;
-    await svc.decide(p, verifiedBody, { partyId: uuidv7(T0), role: 'compliance' }, at(2));
+    await svc.decide(p, { revision: 1, ...verifiedBody }, { partyId: uuidv7(T0), role: 'compliance' }, at(2));
     expect(seen.findIndex((e) => e.sql.includes('hashtextextended(\'qualification:\''))).toBe(0);
     expect(seen.findIndex((e) => e.sql.includes('update identity.qualification '))).toBeGreaterThan(0);
   });
@@ -411,13 +450,14 @@ describe('T-1103: append-only, locked, and not logged', () => {
   it('a failing audit write rolls the decision back', async () => {
     const p = uuidv7(T0);
     await db.query(`insert into identity.qualification (party_id, status, requested_at, updated_at) values ($1, 'pending', $2, $2)`, [p, T0]);
+    await db.query(`insert into identity.qualification_history (id, party_id, revision, status, recorded_at) values ($1, $2, 1, 'pending', $3)`, [uuidv7(T0), p, T0]);
     const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
     const flags = new StaticFlags();
     const failing = { record: async () => { throw new Error('audit down'); } } as unknown as typeof app.services.audit;
     const svc = new QualificationService({ db, pii, flags, audit: failing, profiles: new RecipientProfileService({ db, pii, flags }), bases: BASES });
-    await expect(svc.decide(p, verifiedBody, { partyId: uuidv7(T0), role: 'compliance' }, at(1))).rejects.toThrow('audit down');
+    await expect(svc.decide(p, { revision: 1, ...verifiedBody }, { partyId: uuidv7(T0), role: 'compliance' }, at(1))).rejects.toThrow('audit down');
     expect((await db.query<{ status: string }>('select status from identity.qualification where party_id = $1', [p])).rows[0]!.status).toBe('pending');
-    expect((await db.query('select 1 from identity.qualification_history where party_id = $1', [p])).rows).toHaveLength(0);
+    expect((await db.query('select 1 from identity.qualification_history where party_id = $1', [p])).rows).toHaveLength(1); // only the pending row
   });
 
   it('logs nothing: not the note, the reference, the Israel connection, in the console, stdout, stderr or an error body', async () => {
@@ -463,7 +503,8 @@ describe('T-1218: a verified decision names an uploaded evidence document', () =
     expect(r.status).toBe(201);
     return (r.body as { documentId: string }).documentId;
   };
-  const decideEv = (w: string, body: unknown) => send(appEv, staffCompliance, 'POST', `/admin/qualifications/${ev[w]!.id}/decisions`, body);
+  const decideEv = async (w: string, body: unknown) =>
+    send(appEv, staffCompliance, 'POST', `/admin/qualifications/${ev[w]!.id}/decisions`, { revision: Number((await rows('select max(revision) as r from identity.qualification_history where party_id = $1', [ev[w]!.id]))[0]!.r), ...(body as object) });
   const state = async (w: string) => ({
     cur: (await rows('select status, evidence_ref, evidence_document_id from identity.qualification where party_id = $1', [ev[w]!.id]))[0],
     hist: await rows('select revision, status, evidence_ref, evidence_document_id from identity.qualification_history where party_id = $1 order by revision', [ev[w]!.id]),

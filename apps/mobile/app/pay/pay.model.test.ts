@@ -11,7 +11,7 @@ import { money } from '@zuz/domain';
 import type { Account, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
-import { available, buildQr, convertedTo, createPayModel, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, type PayDeps } from './pay.model.ts';
+import { available, buildQr, convertedTo, createPayModel, CONTEXT_CATEGORIES, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, type PayDeps } from './pay.model.ts';
 
 const ME = '11111111-1111-7111-8111-111111111111';
 const BOB = '22222222-2222-7222-8222-222222222222';
@@ -712,5 +712,16 @@ describe('the invite offer follows the surface (T-1136)', () => {
       expect(copy).not.toMatch(/zuz|זוז/i);
     }
     expect(COPY.en['pay.invite.sent']).toMatch(/let them know/);
+  });
+});
+
+describe('T-1197: recipient categories on the confirm sheet', () => {
+  it('lists the ten, camper after rabbi and before volunteer, each with copy in English and Hebrew', () => {
+    expect(CONTEXT_CATEGORIES).toEqual(['soldier', 'lone_soldier', 'yeshiva_student', 'seminary_student', 'university_student', 'rabbi', 'camper', 'volunteer', 'program_participant', 'other']);
+    for (const c of CONTEXT_CATEGORIES) {
+      expect(COPY.en[`profile.category.${c}` as keyof typeof COPY.en]).toBeTruthy();
+      expect(COPY.he[`profile.category.${c}` as keyof typeof COPY.he]).toBeTruthy();
+    }
+    expect(COPY.en['profile.category.camper']).toBe('Camper');
   });
 });

@@ -5,7 +5,7 @@ import { ConfigError, Secret } from '@zuz/domain';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SimulatorHost } from '@zuz/simulators';
-import { assertAuthNotSimulated, assertDocumentKek, assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, authPasskeyConfig, buildOrgSso, loadApiConfig, loadWorkerConfig, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
+import { assertAuthNotSimulated, assertDocumentKek, assertNoLiveFlagOnSimulator, assertOrgSsoAgreement, authPasskeyConfig, buildOrgSso, loadApiConfig, loadWorkerConfig, parseFxProviders, PORT_FLAGS, simulatorFlagViolations, wireOrgSso } from './config.ts';
 
 const SIGNING_JWK = '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"super-secret-d"}';
 const DATA_KEY = randomBytes(32).toString('base64');
@@ -1048,5 +1048,50 @@ describe('passkey provider, rpId and origins (T-1212)', () => {
     expect(Object.isFrozen(a)).toBe(true);
     expect(Object.isFrozen(a?.origins)).toBe(true);
     expect(authPasskeyConfig(loadWorkerConfig(env))).toBeUndefined();
+  });
+});
+
+// T-1195 (TST-FX-005, config half): which FX providers run is plain config; nothing defaults and nothing falls back.
+describe('FX_PROVIDERS and FX_PROVIDER_MODE (T-1195)', () => {
+  it('both unset is today: no choice', () => {
+    expect(parseFxProviders(undefined, undefined)).toBeUndefined();
+    expect(loadApiConfig(env)).not.toHaveProperty('FX_PROVIDERS');
+  });
+
+  it('reads the names in the order given, the first being the primary', () => {
+    expect(parseFxProviders('crowded-ils,currencycloud', 'primary_fallback')).toEqual({ names: ['crowded-ils', 'currencycloud'], mode: 'primary_fallback' });
+    expect(parseFxProviders('currencycloud, crowded-ils', 'primary_fallback')?.names).toEqual(['currencycloud', 'crowded-ils']);
+    expect(parseFxProviders('currencycloud', 'exclusive')).toEqual({ names: ['currencycloud'], mode: 'exclusive' });
+  });
+
+  it.each([
+    ['an unknown name', 'crowded-ils,acme', 'primary_fallback'],
+    ['the plain simulator name', 'simulator', 'exclusive'],
+    ['a duplicate', 'currencycloud,currencycloud', 'primary_fallback'],
+    ['an empty entry', 'currencycloud,', 'primary_fallback'],
+    ['an empty list', '', 'exclusive'],
+    ['exclusive with two', 'crowded-ils,currencycloud', 'exclusive'],
+    ['primary_fallback with one', 'currencycloud', 'primary_fallback'],
+    ['a mode word that is neither', 'currencycloud', 'both'],
+    ['no mode (no default)', 'currencycloud', undefined],
+    ['a mode with no list', undefined, 'exclusive'],
+  ])('refuses %s', (_name, providers, mode) => {
+    expect(() => parseFxProviders(providers, mode)).toThrow();
+  });
+
+  it('a bad choice crashes the API and the worker config on boot, naming the key and never a value', () => {
+    for (const load of [loadApiConfig, loadWorkerConfig]) {
+      const e = thrown(() => load({ ...env, FX_PROVIDERS: 'crowded-ils,acme-secret-name', FX_PROVIDER_MODE: 'primary_fallback' }));
+      expect(e.message).toContain('FX_PROVIDERS');
+      expect(e.message).not.toContain('acme-secret-name');
+      expect(() => load({ ...env, FX_PROVIDERS: 'currencycloud' })).toThrow(/FX_PROVIDER_MODE/);
+      expect(load({ ...env, FX_PROVIDERS: 'currencycloud', FX_PROVIDER_MODE: 'exclusive' })).toMatchObject({ FX_PROVIDERS: 'currencycloud', FX_PROVIDER_MODE: 'exclusive' });
+    }
+  });
+
+  it('the production simulator guard also watches fx.secondProvider on the fx port', () => {
+    expect(PORT_FLAGS['fx']).toEqual(['fx.enabled', 'fx.secondProvider']);
+    const on = new Set(['fx.secondProvider']);
+    expect(simulatorFlagViolations(() => 'sim', (k) => on.has(k))).toEqual([{ port: 'fx', flag: 'fx.secondProvider' }]);
   });
 });

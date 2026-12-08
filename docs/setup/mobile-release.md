@@ -184,7 +184,7 @@ and Google treat that as collection by us, not as sharing (**verify** the curren
 | Name | Account, sending and receiving, receipts | `NSPrivacyCollectedDataTypeName` | Contact Info, Name | Personal info, Name | Yes | Sign-up and profile |
 | E-mail address | Account, receipts, notices | `NSPrivacyCollectedDataTypeEmailAddress` | Contact Info, Email Address | Personal info, Email address | Yes | Sign-up, profile |
 | Phone number | Sign-in code, recipient lookup, notices | `NSPrivacyCollectedDataTypePhoneNumber` | Contact Info, Phone Number | Personal info, Phone number | Yes | Sign-up; a recipient's number when the member picks or types one |
-| Device and install id, push token | Passkey and session binding, fraud limits, push delivery | `NSPrivacyCollectedDataTypeDeviceID` | Identifiers, Device ID | Device or other IDs | Yes | After sign-in; push token once T-0059 registers it (removed on sign-out) |
+| Device and install id, push token | Passkey and session binding, fraud limits, push delivery | `NSPrivacyCollectedDataTypeDeviceID` | Identifiers, Device ID | Device or other IDs | Yes | After sign-in; push token registered after sign-in and removed on sign-out through `POST` and `DELETE /me/push-token` (T-1255 and T-1258; the APNs key and FCM credentials are a person's, in Expo, H) |
 | Financial info (balances, transfers, payment methods as the API stores them; never card numbers in the app) | The product's money features, when switched on | `NSPrivacyCollectedDataTypeOtherFinancialInfo` | Financial Info, Other Financial Info (and Payment Info if the bank partner's flow collects it in the app: **verify**) | Financial info, Other financial info | Yes | Only for members whose money features are on |
 | Precise location, once | Emergency help: shares one fix when the member turns it on | `NSPrivacyCollectedDataTypePreciseLocation` | Location, Precise Location | Location, Precise location | Yes | Only on the emergency screen, only when the member opts in |
 | A picked contact (name, number) | Choose a recipient | none beyond Name and Phone Number above | Contact Info (as above); Contacts is **not** collected, since the app reads one contact the member chooses, not the list | Contacts: not collected (**verify**) | Yes | Only when the member picks one |
@@ -255,16 +255,13 @@ What the reviewer sees:
   skips the passkey is exactly the back door R2 rejects, so there is none.
 - Staging data is not real; the notes say so. Staging must be up for the whole review window (a stable HTTPS URL, rollout plan 1.4).
 
-**Review notes (plain text for the "Notes for review" and Play "App access" fields; H owns and edits):**
-
-> Zuz is a membership app for [one sentence from the listing]. This build is connected to our test environment, so all data is
-> sample data and no real money moves. To sign in: choose Create account, enter any phone number, and enter the one-time code
-> [the staging one-time code, `SIM_OTP_CODE`; H copies it in] when asked, then accept the "Create a passkey" prompt (screen lock required;
-> a screen recording of this flow is attached). The money features (adding money, sending, cards) are not
-> enabled in this release; they will appear in the app only when we turn them on for all members. Account deletion is in
-> Settings, Close account. Support: [support address, once decided]. Contact for questions: [name, phone, e-mail].
+**Review notes:** the text for the three console fields (App Store Connect "Notes for review" and "Sign-in required", Play "App access") is one source file, `docs/setup/store-review-notes.md` (T-1265), in English, with each blank a person fills written as an `H:` label in double square brackets (the one-time code, the screen-recording link, the review contact, the support address, and a confirm per "on" row). `tools/store-review-notes.test.mjs` holds each block to its field limit (**verify** both limits), keeps the simulator code and any number or secret out of the file, and checks every claim against `config/flags.json`. This section keeps the reasoning; the file carries the words. H owns and edits the notes and pastes them. Deletion is described as `listing.json` does ("Home, Close account"), with no erasure claim while `phase1.accountErasure` is off.
 
 Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout plan 4.3).
+
+### Listing text (T-1262)
+
+The store text (name, subtitle, promotional text, description, keywords, Play short and full description, in English and Hebrew) and the support, privacy and marketing URLs are one file, `apps/mobile/store/listing.json`. `tools/store-listing.test.mjs` checks it against the store limits (one table at the top of the test; **verify** each number against the current App Store Connect and Play Console help before the first submission) and bans anything a reviewer could read as an off feature or a promise. **H pastes it into both consoles and owns any change**: edit the file first, run `node --test tools/store-listing.test.mjs`, then paste. The text claims only what the phase 1 build shows with every money flag off, and says money features are not in this release. The Hebrew is a draft, unreviewed by a native speaker. Open owner questions are in the PR for T-1262 (subtitle and one-sentence pitch, the support URL and whether that page is served on the apex, the account-deletion web link Google asks for, deletion wording while `phase1.accountErasure` is off).
 
 ## 9. Verify before the first submission
 

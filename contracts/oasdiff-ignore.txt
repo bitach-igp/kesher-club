@@ -49,3 +49,12 @@ GET /admin/cases added the new `card_dispute` enum value to the `items/items/kin
 GET /admin/cases/{id} added the new `card_dispute` enum value to the `kind` response property for the response status `200`
 POST /admin/cases/{id}/assign added the new `card_dispute` enum value to the `kind` response property for the response status `200`
 POST /admin/cases/{id}/decisions added the new `card_dispute` enum value to the `kind` response property for the response status `200`
+
+# T-1206 (REQ-FX-006, REQ-FX-007): a hedged FX conversion the vendor never answers opens an ops case of kind `fx_conversion_unclear`, so OpsCaseKind gains the word. OpsCase is read only by the admin console, which is ours (ADR-013), ships with the API and gains the kind's words in the same change.
+GET /admin/cases added the new `fx_conversion_unclear` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `fx_conversion_unclear` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `fx_conversion_unclear` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `fx_conversion_unclear` enum value to the `kind` response property for the response status `200`
+
+# T-1237 (race audit P3-F1): a qualification decision names the request revision it decides, so the body gains a required `revision` (the queue item carries it). The feature is dark behind phase1.qualification, whose evidence list ships empty (T-1112), so no decision has ever been accepted and no client sends the old body; the admin console, the only client, sends the revision in the same change.
+POST /admin/qualifications/{id}/decisions added the new required request property 'revision'
