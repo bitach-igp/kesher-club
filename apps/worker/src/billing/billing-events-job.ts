@@ -11,6 +11,13 @@ import type { InboundEvent, InboundEventStore } from '@zuz/api/webhooks/store';
 export const BILLING_EVENTS_CYCLE_MS = 30_000;
 export const BILLING_EVENTS_PROVIDER = 'stripe';
 
+/**
+ * ASSUMED (not from a spec): how long an event for an unknown subscription may wait before it is given up on. `MembershipService.create`
+ * calls the vendor before it writes `ops.external_ref`, so the first invoice.paid can arrive in that gap. Within the grace the event stays
+ * pending with the error recorded; after it, NOT_FOUND is permanent and the event is skipped.
+ */
+export const NOT_FOUND_GRACE_MS = 60 * 60_000;
+
 export interface BillingEventsReport {
   ranAt: string;
   /** False when the flag or the binding kept the job idle. */
@@ -75,7 +82,7 @@ export class BillingEventsJob {
           applied += 1;
         }
       } catch (err) {
-        if (err instanceof DomainError && err.code === 'NOT_FOUND') {
+        if (err instanceof DomainError && err.code === 'NOT_FOUND' && now.getTime() - new Date(e.receivedAt).getTime() > NOT_FOUND_GRACE_MS) {
           await this.store.markSkipped(e.provider, e.eventId, now, err.message.slice(0, 500));
           skipped += 1;
           continue;

@@ -4,7 +4,7 @@
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Secret, uuidv7, money } from '@zuz/domain';
-import { BillingSimulator, fixedClock, NotifySimulator, type AdvanceableClock } from '@zuz/ports';
+import { BillingError, BillingSimulator, fixedClock, NotifySimulator, type AdvanceableClock } from '@zuz/ports';
 import { createApp, type App } from '@zuz/api/app';
 import { generateSigningKey } from '@zuz/api/auth/tokens';
 import type { FeatureFlags } from '@zuz/api/billing/capabilities';
@@ -15,7 +15,7 @@ import { dispatch } from '@zuz/api/server';
 import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import type { InboundEventStore } from '@zuz/api/webhooks/store';
 import { DunningService } from './dunning.ts';
-import { BillingEventsJob, fromStoredBillingEvent } from './billing-events-job.ts';
+import { BillingEventsJob, fromStoredBillingEvent, NOT_FOUND_GRACE_MS } from './billing-events-job.ts';
 
 const NOW = new Date('2026-12-08T10:00:00Z');
 const SECRET = 'whsec_t0795_test';
@@ -30,6 +30,9 @@ let billing: BillingSimulator;
 let notify: NotifySimulator;
 let dunning: DunningService;
 let job: BillingEventsJob;
+/** The same job run after the grace for an unknown subscription has passed (events are received at NOW). */
+let lateJob: BillingEventsJob;
+const LATER = new Date(NOW.getTime() + NOT_FOUND_GRACE_MS + 1);
 
 /** A Stripe-Signature header exactly as Stripe builds it (the worker does not depend on the adapters package). */
 const signStripePayload = (secret: string, rawBody: string, at: number) => `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${rawBody}`, 'utf8').digest('hex')}`;
@@ -62,6 +65,7 @@ beforeAll(async () => {
   memberships = new MembershipService(db, plans, billing);
   dunning = new DunningService(db, memberships, billing, notify, async (p) => ({ channel: 'email', to: `${p}@funders.test` }));
   job = new BillingEventsJob(store, dunning, async () => flagState.on, () => NOW);
+  lateJob = new BillingEventsJob(store, dunning, async () => true, () => LATER);
   await plans.ensurePlan('club', 'Club');
   await plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
 }, 120_000);
@@ -153,11 +157,11 @@ describe('BillingEventsJob (T-0795)', () => {
     expect(await row('evt_f6')).toMatchObject({ processed_at: null, error: 'database unavailable' });
     const later = new Date(NOW.getTime() + 6 * 60_000);
     expect(await store.reportLag(later)).toBe(6 * 60_000);
-    // The next cycle applies it (the service marker was written before the failure only when the failure came after it; here the
-    // status change never happened, so one attempt is counted exactly once).
+    // The service wrote no marker, so the next cycle applies it: exactly one attempt, one notice.
     await job.run();
     expect(await pendingIds()).toEqual([]);
-    expect((await memberships.get(m.id))!.dunningAttempts).toBeLessThanOrEqual(1);
+    expect((await memberships.get(m.id))!.dunningAttempts).toBe(1);
+    expect(noticesFor(m.id)).toHaveLength(1);
   });
 
   it('(7) the dunning markers never appear in the lag gauge', async () => {
@@ -186,15 +190,43 @@ describe('BillingEventsJob (T-0795)', () => {
     await job.run();
   });
 
-  it('an unknown subscription is marked processed with the error recorded, and is not retried', async () => {
+  it('an unknown subscription stays pending with the error recorded within the grace, then is processed with the error kept', async () => {
     await deliver(failedBody('evt_unknown', 'sub_nobody', 1));
-    const r = await job.run();
-    expect(r).toMatchObject({ applied: 0, skipped: 1, failed: [] });
+    const within = await job.run();
+    expect(within).toMatchObject({ applied: 0, skipped: 0, failed: [{ eventId: 'evt_unknown' }] });
+    expect(await row('evt_unknown')).toMatchObject({ processed_at: null, error: expect.stringMatching(/No membership/) });
+    // The boundary: exactly the grace is still within it; one millisecond more is past it.
+    const atBoundary = new BillingEventsJob(store, dunning, async () => true, () => new Date(NOW.getTime() + NOT_FOUND_GRACE_MS));
+    expect(await atBoundary.run()).toMatchObject({ skipped: 0 });
+    expect((await row('evt_unknown'))!.processed_at).toBeNull();
+    expect(await lateJob.run()).toMatchObject({ applied: 0, skipped: 1, failed: [] });
     const stored = await row('evt_unknown');
     expect(stored!.processed_at).not.toBeNull();
     expect(stored!.error).toMatch(/No membership/);
     expect(await pendingIds()).toEqual([]);
-    expect(await job.run()).toMatchObject({ attempted: 0 });
+    expect(await lateJob.run()).toMatchObject({ attempted: 0 });
+  });
+
+  it('an event that arrives before the membership row is applied once the row exists (the create gap)', async () => {
+    const sub = `sub_gap_${uuidv7()}`;
+    await deliver(paidBody('evt_gap', sub));
+    expect(await job.run()).toMatchObject({ applied: 0, failed: [{ eventId: 'evt_gap' }] });
+    expect(await pendingIds()).toContain('evt_gap');
+    const { m } = await membership();
+    await db.query(`update ops.external_ref set external_id = $1 where entity_type = 'membership' and entity_id = $2`, [sub, m.id]);
+    expect(await job.run()).toMatchObject({ applied: 1, failed: [] });
+    expect((await row('evt_gap'))!.processed_at).not.toBeNull();
+  });
+
+  it('hands DunningService the invoice amount as a bigint', async () => {
+    const { sub } = await membership();
+    await deliver(paidBody('evt_bigint', sub));
+    const seen: unknown[] = [];
+    const spy = new BillingEventsJob(store, { onBillingEvent: (e, n) => (seen.push(e), dunning.onBillingEvent(e, n)) }, async () => true, () => NOW);
+    await spy.run();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ type: 'invoice.paid', amount: { minor: 4900n, currency: 'USD' } });
+    expect(typeof (seen[0] as { amount: { minor: unknown } }).amount.minor).toBe('bigint');
   });
 
   it('a verified event type the adapter does not handle is stored unmapped and skipped without touching a membership', async () => {
@@ -205,7 +237,7 @@ describe('BillingEventsJob (T-0795)', () => {
   });
 
   it('any other error leaves the event pending, never processed', async () => {
-    const { sub } = await membership();
+    const { m, sub } = await membership();
     await deliver(failedBody('evt_other', sub, 1));
     const flaky = new DunningService(db, memberships, billing, notify, async () => {
       throw new Error('contact lookup down');
@@ -213,8 +245,12 @@ describe('BillingEventsJob (T-0795)', () => {
     const r = await new BillingEventsJob(store, flaky, async () => true, () => NOW).run();
     expect(r.failed).toEqual([{ eventId: 'evt_other', error: 'contact lookup down' }]);
     expect(await row('evt_other')).toMatchObject({ processed_at: null, error: 'contact lookup down' });
+    expect(noticesFor(m.id)).toHaveLength(0);
     await job.run();
     expect((await row('evt_other'))!.processed_at).not.toBeNull();
+    // The retry applied the event once: one attempt, exactly one notice.
+    expect((await memberships.get(m.id))).toMatchObject({ status: 'past_due', dunningAttempts: 1 });
+    expect(noticesFor(m.id)).toHaveLength(1);
   });
 
   it('replay-revert: a webhook-replay (router) pass after the job applied an event leaves it processed, even a racing one', async () => {
@@ -232,7 +268,7 @@ describe('BillingEventsJob (T-0795)', () => {
     expect((await row('evt_replay'))!.processed_at).not.toBeNull();
     // A job-skipped event (NOT_FOUND) keeps its recorded error and stays processed under the same replay.
     await deliver(failedBody('evt_replay_unknown', 'sub_ghost', 1));
-    await job.run();
+    await lateJob.run();
     await store.markProcessed('stripe', 'evt_replay_unknown', NOW, 'FEATURE_OFF: stale replay');
     expect(await row('evt_replay_unknown')).toMatchObject({ error: expect.stringMatching(/No membership/) });
     expect((await row('evt_replay_unknown'))!.processed_at).not.toBeNull();
@@ -247,5 +283,35 @@ describe('BillingEventsJob (T-0795)', () => {
     await app.services.webhooks.replay({ now: NOW });
     expect(await row('evt_pending_replay')).toMatchObject({ processed_at: null, error: 'database unavailable' });
     await job.run();
+  });
+
+  it('a vendor failure on the third failure (PROVIDER_UNAVAILABLE) leaves the row pending; the next cycle pauses exactly once', async () => {
+    const { m, sub } = await membership();
+    for (const n of [1, 2]) await deliver(failedBody(`evt_pu_${n}`, sub, n));
+    await job.run();
+    expect(await memberships.get(m.id)).toMatchObject({ status: 'past_due', dunningAttempts: 2 });
+    await deliver(failedBody('evt_pu_3', sub, 3));
+    const pause = vi.spyOn(billing, 'pause').mockRejectedValueOnce(new BillingError('PROVIDER_UNAVAILABLE', 'vendor down'));
+    const r = await job.run();
+    expect(r.failed).toHaveLength(1);
+    expect(await pendingIds()).toEqual(['evt_pu_3']);
+    expect(await memberships.get(m.id)).toMatchObject({ status: 'past_due', dunningAttempts: 2 });
+    expect((await db.query(`select 1 from ops.inbound_event where event_id = 'dunning:evt_pu_3'`)).rowCount).toBe(0);
+    await job.run();
+    expect(await pendingIds()).toEqual([]);
+    expect(pause).toHaveBeenCalledTimes(2);
+    expect(pause).toHaveBeenLastCalledWith(sub, `dunning-pause:${m.id}:3`);
+    pause.mockRestore();
+    expect(await memberships.get(m.id)).toMatchObject({ status: 'paused', dunningAttempts: 3 });
+    expect((await billing.get(sub)).status).toBe('paused');
+    expect(noticesFor(m.id).filter((n) => n.template === 'billing.paused')).toHaveLength(1);
+  });
+
+  it('a success mark never erases a skip note', async () => {
+    await deliver(failedBody('evt_note', 'sub_ghost2', 1));
+    await lateJob.run();
+    await store.markProcessed('stripe', 'evt_note', NOW);
+    expect(await row('evt_note')).toMatchObject({ error: expect.stringMatching(/No membership/) });
+    expect((await row('evt_note'))!.processed_at).not.toBeNull();
   });
 });
