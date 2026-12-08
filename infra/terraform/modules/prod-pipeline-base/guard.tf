@@ -168,13 +168,15 @@ locals {
     }],
     length(local.protected_user_arns) == 0 ? [] : [{
       # Minting a key or a password for an approver (or an administrator user), or turning off its MFA, would let a guarded principal
-      # approve as them; so would a policy written onto them. The approvers are read from the group at every plan: re-apply after
+      # approve as them; so would a policy written onto them. A service-specific credential (CodeCommit, Bedrock) and an SSH public
+      # key (T-1300) are credentials minted for the user too: hardening, since neither approves a pipeline by itself. The approvers are read from the group at every plan: re-apply after
       # adding one.
       Sid    = "ApproverAndAdminUserCredentials"
       Effect = "Deny"
       Action = [
         "iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:EnableMFADevice",
         "iam:DeactivateMFADevice", "iam:ResyncMFADevice", "iam:PutUserPolicy", "iam:AttachUserPolicy",
+        "iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey",
       ]
       Resource = local.protected_user_arns
     }],
