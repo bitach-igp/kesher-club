@@ -266,3 +266,15 @@ variable "release_role_name" {
   type        = string
   default     = "zuz-github-release"
 }
+
+# ---- the release record (T-0087) -------------------------------------------------------------------------------------
+
+variable "release_record_parameter_arn" {
+  description = "The release record parameters, one per release tag: arn:<partition>:ssm:<region>:<club-shared>:parameter/zuz/release/images/* (composed by envs/shared). Only the release role may write them (create, never overwrite); the non-prod and prod roles may read them."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:[a-z-]+:ssm:[a-z0-9-]+:[0-9]{12}:parameter/zuz/release/images/\\*$", var.release_record_parameter_arn))
+    error_message = "release_record_parameter_arn must be arn:<partition>:ssm:<region>:<12-digit account>:parameter/zuz/release/images/* exactly (T-0087)."
+  }
+}

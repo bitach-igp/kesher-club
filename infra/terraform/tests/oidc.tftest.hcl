@@ -162,6 +162,9 @@ variables {
 
   # The runs below check the strict shape (after T-0090's cut-over); "before_the_cutover_*" checks the module's default, false.
   staging_deploy_cutover = true
+
+  # T-0087: the release record parameters, one per release tag.
+  release_record_parameter_arn = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/release/images/*"
 }
 
 # ---- the prod role trusts no GitHub subject (T-0074) -----------------------------------------------------------------
@@ -1615,27 +1618,28 @@ run "the_release_role_pushes_release_images_and_nothing_else" {
   }
 
   # Everything it may do: push, read back what it pushed (release.yml's tag check, digest, SBOM pull, referrer lookup and scan wait),
-  # log in, the scan gate's Inspector findings and the registry's scan type. Nothing else.
+  # log in, the scan gate's Inspector findings and the registry's scan type, and get or create the release record (T-0087). Nothing else.
   assert {
-    condition = toset(flatten([for s in data.aws_iam_policy_document.release.statement : s.actions])) == toset([
+    condition = toset(flatten([for s in data.aws_iam_policy_document.release.statement : s.actions if s.effect == null || s.effect == "Allow"])) == toset([
       "ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload",
       "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:DescribeImageScanFindings", "ecr:DescribeImages",
       "ecr:GetDownloadUrlForLayer", "ecr:ListImages",
       "ecr:GetAuthorizationToken", "inspector2:ListFindings", "ecr:GetRegistryScanningConfiguration",
+      "ssm:GetParameter", "ssm:PutParameter",
     ])
-    error_message = "the release role pushes, reads back, logs in and reads the scan gate's inputs, nothing else"
+    error_message = "the release role pushes, reads back, logs in, reads the scan gate's inputs and gets or creates the release record, nothing else"
   }
 
   assert {
     condition = alltrue(flatten([
       for s in data.aws_iam_policy_document.release.statement : [
-        for a in s.actions : !startswith(a, "sts:") && !startswith(a, "s3:") && !startswith(a, "dynamodb:") && !startswith(a, "route53:") && !startswith(a, "kms:") && !startswith(a, "ssm:") && !startswith(a, "iam:")
+        for a in s.actions : !startswith(a, "sts:") && !startswith(a, "s3:") && !startswith(a, "dynamodb:") && !startswith(a, "route53:") && !startswith(a, "kms:") && !startswith(a, "iam:") && (!startswith(a, "ssm:") || contains(["ssm:GetParameter", "ssm:PutParameter"], a))
       ]
     ]))
-    error_message = "no sts:AssumeRole, no S3, no DynamoDB, no Route 53, no KMS (no state, no DNS, no other role)"
+    error_message = "no sts:AssumeRole, no S3, no DynamoDB, no Route 53, no KMS (no state, no DNS, no other role), and no SSM action but the record's get and put"
   }
 
-  # Read actions only on the release repositories, never on a preview repository.
+  # Read actions only on the release repositories, never on a preview repository; SSM only on the release record.
   assert {
     condition = alltrue([
       for s in data.aws_iam_policy_document.release.statement :
@@ -1643,9 +1647,9 @@ run "the_release_role_pushes_release_images_and_nothing_else" {
         "arn:aws:ecr:us-east-1:111111111111:repository/zuz/api",
         "arn:aws:ecr:us-east-1:111111111111:repository/zuz/worker",
         "arn:aws:ecr:us-east-1:111111111111:repository/zuz/migrate",
-      ]) || toset(s.resources) == toset(["*"])
+      ]) || toset(s.resources) == toset(["*"]) || (toset(s.resources) == toset(["arn:aws:ssm:us-east-1:111111111111:parameter/zuz/release/images/*"]) && alltrue([for a in s.actions : startswith(a, "ssm:")]))
     ]) && !anytrue(flatten([for s in data.aws_iam_policy_document.release.statement : [for r in s.resources : strcontains(r, "zuz-preview/")]]))
-    error_message = "every release role statement is on the release repositories (or an account-scoped action on *); none names a preview repository"
+    error_message = "every release role statement is on the release repositories (or an account-scoped action on *, or SSM on the release record); none names a preview repository"
   }
 
   assert {
@@ -1926,6 +1930,141 @@ run "the_release_repositories_cannot_be_a_wildcard" {
 
 # envs/shared wires the roles into the repositories (T-0086). The member accounts are applied alone first (against the mocks), so
 # their ids are known to the plan, as a real organization's are after its first apply.
+# ---- the release record (T-0087) -------------------------------------------------------------------------------------
+# /zuz/release/images/<tag>: the five digests of a release, written once by release.yml's record job. Only the release role may write
+# it; the non-prod role (deploy.yml) and the prod role read it; the plan and staging-deploy roles have nothing on it. SSM parameters in
+# club-shared have no resource policy in play (Standard tier) and no SCP binds the management account, so these identity policies are
+# the whole control short of an account administrator (docs/setup/release.md).
+
+run "the_release_record_is_written_by_the_release_role_alone" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  # The release role: GetParameter and PutParameter on exactly the record ARN, and on nothing else.
+  assert {
+    condition = alltrue([
+      for a in ["ssm:GetParameter", "ssm:PutParameter"] :
+      toset(flatten([for s in data.aws_iam_policy_document.release.statement : tolist(s.resources) if contains(s.actions, a) && (s.effect == null || s.effect == "Allow")])) == toset([
+        "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/release/images/*",
+      ])
+    ])
+    error_message = "the release role gets and puts exactly var.release_record_parameter_arn"
+  }
+
+  # ... and is denied an overwrite of it (create, never overwrite), on the same ARN.
+  assert {
+    condition = length([
+      for s in data.aws_iam_policy_document.release.statement : s
+      if s.effect == "Deny" && toset(s.actions) == toset(["ssm:PutParameter"]) &&
+      toset(s.resources) == toset(["arn:aws:ssm:us-east-1:111111111111:parameter/zuz/release/images/*"]) &&
+      length([for c in s.condition : c if c.test == "StringEquals" && c.variable == "ssm:Overwrite" && toset(c.values) == toset(["true"])]) == 1
+    ]) == 1
+    error_message = "the release role is denied PutParameter with Overwrite=true on the release record"
+  }
+
+  # The non-prod and prod roles read it, and only that SSM action on it.
+  assert {
+    condition = alltrue([
+      for doc in [data.aws_iam_policy_document.ci, data.aws_iam_policy_document.ci_prod] :
+      toset(flatten([for s in doc.statement : s.actions if contains(tolist(s.resources), "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/release/images/*")])) == toset(["ssm:GetParameter"])
+    ])
+    error_message = "the non-prod and prod roles may only GetParameter on the release record"
+  }
+
+  # No role but the release role may change a record: no write, delete, label or tag action on any SSM resource, and no ssm:* anywhere.
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(
+        data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.ci_prod.statement,
+        data.aws_iam_policy_document.plan.statement, data.aws_iam_policy_document.staging_deploy.statement,
+        ) : [
+        for a in s.actions : contains([
+          "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
+          "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
+        ], a)
+      ] if s.effect == null || s.effect == "Allow"
+    ]))
+    error_message = "a role other than the release role holds an SSM write, delete, label, tag or policy action"
+  }
+
+  # The release role itself: nothing on the record beyond get and put (no delete, label, tag or policy).
+  assert {
+    condition = toset(flatten([
+      for s in data.aws_iam_policy_document.release.statement : [for a in s.actions : a if startswith(a, "ssm:")] if s.effect == null || s.effect == "Allow"
+    ])) == toset(["ssm:GetParameter", "ssm:PutParameter"])
+    error_message = "the release role's only SSM actions are GetParameter and PutParameter"
+  }
+
+  # The plan and staging-deploy roles have nothing on it.
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(data.aws_iam_policy_document.plan.statement, data.aws_iam_policy_document.staging_deploy.statement) :
+      [for r in(s.resources == null ? [] : tolist(s.resources)) : strcontains(r, ":parameter/zuz/release/")]
+    ])) && !anytrue(flatten([for s in concat(data.aws_iam_policy_document.plan.statement, data.aws_iam_policy_document.staging_deploy.statement) : [for a in s.actions : startswith(a, "ssm:")]]))
+    error_message = "the plan and staging-deploy roles have no SSM action and nothing on the release record"
+  }
+
+  # No role has an ssm:* (or *) action, nor any SSM action on a wildcard resource beyond the record's own path.
+  assert {
+    condition = !anytrue(flatten([
+      for s in concat(
+        data.aws_iam_policy_document.ci.statement, data.aws_iam_policy_document.ci_prod.statement, data.aws_iam_policy_document.plan.statement,
+        data.aws_iam_policy_document.staging_deploy.statement, data.aws_iam_policy_document.release.statement,
+        ) : [
+        for a in s.actions : a == "*" || (startswith(a, "ssm:") && (can(regex("[*?]", a)) || anytrue([
+          for r in(s.resources == null ? [] : tolist(s.resources)) : r != "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/release/images/*"
+        ])))
+      ]
+    ]))
+    error_message = "a role has ssm:* or *, or an SSM action on a resource other than the release record"
+  }
+}
+
+run "the_release_record_arn_must_be_the_release_images_path" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_record_parameter_arn = "arn:aws:ssm:us-east-1:111111111111:parameter/*"
+  }
+
+  expect_failures = [var.release_record_parameter_arn]
+}
+
+run "the_release_record_arn_cannot_reach_the_staging_record" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_record_parameter_arn = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/staging/deployed-*"
+  }
+
+  expect_failures = [var.release_record_parameter_arn]
+}
+
+run "the_release_record_arn_names_one_account" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_record_parameter_arn = "arn:aws:ssm:us-east-1:*:parameter/zuz/release/images/*"
+  }
+
+  expect_failures = [var.release_record_parameter_arn]
+}
+
 run "shared_member_accounts_for_the_ecr_wiring" {
   command = apply
 
@@ -1956,6 +2095,7 @@ run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
   }
 
   variables {
+    region               = "il-central-1"
     shared_account_id    = "111111111111"
     dmarc_report_address = "dmarc@zuz.test"
     root_domain          = "zuz.test"
@@ -2003,6 +2143,11 @@ run "shared_names_the_release_role_and_the_non_prod_role_as_the_only_pushers" {
   assert {
     condition     = toset(var.ecr_repositories) == toset(["api", "worker", "admin", "console", "migrate"]) && toset(var.preview_ecr_repositories) == toset(["api", "worker", "admin"])
     error_message = "five release repositories and the three preview.yml builds"
+  }
+  # T-0087: the release record's ARN is composed from this root's region and club-shared's id, and passed to module.oidc.
+  assert {
+    condition     = local.release_record_parameter_arn == "arn:aws:ssm:il-central-1:111111111111:parameter/zuz/release/images/*"
+    error_message = "the release record ARN is arn:<partition>:ssm:<var.region>:<shared>:parameter/zuz/release/images/*"
   }
 }
 
