@@ -1150,6 +1150,103 @@ resource "aws_iam_role_policy" "deploy_iam" {
   policy = data.aws_iam_policy_document.deploy_iam.json
 }
 
+# ---- deploy record role (T-0089, part 2 of T-0076) ----------------------------------------------------------------------
+# The staging deploy record (/zuz/staging/deployed-image-tag, deployed-at, deploy-in-progress) is what the prod soak gate reads. Every
+# pull-request preview job reaches zuz-deploy through zuz-github-ci, and inside zuz-deploy nothing unforgeable tells a preview from the
+# staging deploy (session tags and source identity are the caller's choice: T-0076's finding 1). So the record has its own role,
+# zuz-deploy-record, which only club-shared's zuz-github-staging-deploy (deploy.yml on environment:staging from main) may assume, and
+# zuz-deploy is explicitly denied the record and the record role (zuz-deploy-guard below; PowerUserAccess would otherwise allow ssm:*).
+# The record stays in SSM Parameter Store (T-0076 decision (b)): the gate, the plan workflow and the rollback hint already read it there.
+# The parameters are not Terraform resources: deploy.yml writes them (T-0090, `--type String`), so this root does not fight the workflow.
+# The record stays String, never SecureString: this role has no kms: action, and T-0082's gate.sh refuses a record of another type.
+# Guarded set (T-0076 decision (e)): zuz-deploy-record, its policy, and zuz-deploy and its policies are created and changed only by an
+# operator apply (-var assume_role_name=OrganizationAccountAccessRole); T-0090's deploy refuses a plan that changes them. Until T-0039,
+# zuz-deploy can still edit its own policies and create zuz-* roles (ManageZuzRoles above), so nothing yet stops a CI apply from doing it.
+# CUT-OVER: the guard exists only when var.staging_deploy_cutover is true (T-0090 flips it, with envs/shared's SCP statement
+# ProtectStagingDeployRecord): before that deploy.yml still writes the record as zuz-deploy, and the guard would refuse those writes and
+# leave deploy-in-progress stuck. The record role and its Allow are not gated: they refuse nothing, and they let T-0090 switch the
+# writes over without first creating a role.
+
+locals {
+  deploy_record_parameter_arns = [
+    for n in ["deployed-image-tag", "deployed-at", "deploy-in-progress"] :
+    "arn:${data.aws_partition.current.partition}:ssm:${var.region}:${var.account_id}:parameter/zuz/staging/${n}"
+  ]
+
+  # Every SSM call that changes a parameter, its labels, tags or resource policy. envs/shared's SCP denies the same list.
+  deploy_record_write_actions = [
+    "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
+    "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
+  ]
+
+  deploy_record_role_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-deploy-record"
+}
+
+data "aws_iam_policy_document" "deploy_record_trust" {
+  statement {
+    sid     = "StagingDeployRoleOnly"
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = [local.staging_deploy_ci_role_arn]
+    }
+  }
+}
+
+resource "aws_iam_role" "deploy_record" {
+  name                 = "zuz-deploy-record"
+  assume_role_policy   = data.aws_iam_policy_document.deploy_record_trust.json
+  max_session_duration = 3600
+}
+
+data "aws_iam_policy_document" "deploy_record" {
+  statement {
+    sid       = "WriteDeployRecord"
+    effect    = "Allow"
+    actions   = ["ssm:PutParameter", "ssm:DeleteParameter"]
+    resources = local.deploy_record_parameter_arns
+  }
+}
+
+resource "aws_iam_role_policy" "deploy_record" {
+  name   = "zuz-deploy-record"
+  role   = aws_iam_role.deploy_record.name
+  policy = data.aws_iam_policy_document.deploy_record.json
+}
+
+# zuz-deploy keeps reading the record (the prod gate reads it through zuz-deploy as zuz-github-ci-prod; T-0096), but may not write it.
+# T-0039 extends this policy (self-edit and the boundary).
+data "aws_iam_policy_document" "deploy_guard" {
+  # The region is a wildcard on purpose: a deny may be broader than the record, and a write in another region is refused too.
+  statement {
+    sid     = "DenyRecordWrites"
+    effect  = "Deny"
+    actions = local.deploy_record_write_actions
+    resources = [
+      "arn:${data.aws_partition.current.partition}:ssm:*:${var.account_id}:parameter/zuz/staging/deployed-*",
+      "arn:${data.aws_partition.current.partition}:ssm:*:${var.account_id}:parameter/zuz/staging/deploy-in-progress*",
+    ]
+  }
+
+  # Everything but reads on the record role: its trust (UpdateAssumeRolePolicy), its policies, DeleteRole, tagging, PassRole and
+  # sts:AssumeRole (whose resource is the role ARN).
+  statement {
+    sid         = "DenyRecordRole"
+    effect      = "Deny"
+    not_actions = ["iam:Get*", "iam:List*"]
+    resources   = [local.deploy_record_role_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "deploy_guard" {
+  count = var.staging_deploy_cutover ? 1 : 0
+
+  name   = "zuz-deploy-guard"
+  role   = aws_iam_role.deploy.name
+  policy = data.aws_iam_policy_document.deploy_guard.json
+}
+
 # ---- plan role (assumed by the read-only plan role in club-shared, T-0094) -----------------------------------------------
 # terraform-plan.yml plans this root from a pull request as zuz-plan (-var assume_role_name=zuz-plan). ReadOnlyAccess lets the
 # refresh describe everything; the explicit deny below takes back every action in it that returns data rather than configuration

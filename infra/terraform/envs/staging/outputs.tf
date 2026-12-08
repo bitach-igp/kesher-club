@@ -38,6 +38,11 @@ output "deploy_role_arn" {
   value = aws_iam_role.deploy.arn
 }
 
+output "deploy_record_role_arn" {
+  description = "zuz-deploy-record (T-0089), the only role that may write staging's deploy record; composed, so it equals the ARN envs/shared passes to module.oidc (T-0076)."
+  value       = local.deploy_record_role_arn
+}
+
 output "client_vpn_endpoint_id" {
   value = module.network.client_vpn_endpoint_id
 }
