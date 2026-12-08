@@ -91,3 +91,8 @@ output "guarded" {
     group_names = var.guarded_group_names
   }
 }
+
+output "approver_user_arns" {
+  description = "The approver group's members when the guard was planned; their credentials are denied to the guarded principals."
+  value       = local.approver_user_arns
+}

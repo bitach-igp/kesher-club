@@ -1249,6 +1249,14 @@ resource "aws_iam_role_policy" "deploy_pipeline_guard" {
         Resource = ["arn:${format(local.pipeline_guard.region_prefix, "secretsmanager")}:secret:zuz/prod/pipeline/github-read-token-??????"]
       },
       {
+        # The administration paths. This role cannot be denied writes on zuz-break-glass, which this root manages, but it may never
+        # assume it or the organization's access role (T-0085 review).
+        Sid      = "AdministrationRoles"
+        Effect   = "Deny"
+        Action   = ["sts:AssumeRole"]
+        Resource = ["${local.pipeline_guard.iam_arn}:role/zuz-break-glass", "${local.pipeline_guard.iam_arn}:role/OrganizationAccountAccessRole"]
+      },
+      {
         # The connection's id is the owner's; this role manages no connection, so any in the account, under both prefixes.
         Sid    = "SourceConnection"
         Effect = "Deny"

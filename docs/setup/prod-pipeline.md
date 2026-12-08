@@ -102,6 +102,8 @@ policy of `Deny` statements only (an explicit deny wins over any allow), and att
 | `ArtifactBucket` | bucket policy, object writes and deletes, versioning, lifecycle | the artifact bucket |
 | `ArtifactKey`, `ArtifactKeyAlias` | `PutKeyPolicy`, `ScheduleKeyDeletion`, `DisableKey`; `DeleteAlias`, `UpdateAlias` | the artifact key; its alias |
 | `GitHubTokenSecret` | `PutSecretValue`, `UpdateSecret`, `Put`/`DeleteResourcePolicy`, `DeleteSecret` | the GitHub read-token secret |
+| `ExemptRoles` | `sts:AssumeRole`, `PassRole` and every role write (trust, inline and attached policies, boundary, update, delete, tags) | `zuz-deploy`, `OrganizationAccountAccessRole`, `zuz-break-glass` and the roles in `secret_admin_principal_arns` |
+| `ApproverAndAdminUserCredentials` | `Create`/`UpdateAccessKey`, `Create`/`UpdateLoginProfile`, `Enable`/`Deactivate`/`ResyncMFADevice`, `PutUserPolicy`, `AttachUserPolicy` | each approver group member (read from the group at every plan) and the users in `secret_admin_principal_arns` |
 | `SourceConnection` | `UpdateConnectionInstallation`, `DeleteConnection` (both the `codeconnections` and `codestar-connections` prefixes) | the connection |
 
 Nothing here denies a read, and nothing names a resource outside the pipeline's own, so a legacy workload keeps everything else it does.
@@ -117,6 +119,17 @@ if an action or resource is missing, a statement is anything but `Deny`, or the 
   the account's root user could undo it;
 - the approvers: the approver group and, when users are guarded, each of its members (read with `iam:GetGroup` at plan time);
 - Identity Center (`AWSReservedSSO_*`) and service-linked (`AWSServiceRoleFor*`) roles, which IAM does not let you attach to.
+
+**The exempt principals cannot be taken over by a guarded one.** Being exempt would be a way around the guard: a guarded legacy
+administrator could rewrite `zuz-break-glass`'s trust (dropping its MFA condition), assume it and detach the guard, or mint an access key
+for an approver and approve a release. `ExemptRoles` and `ApproverAndAdminUserCredentials` deny that. Their legitimate users are not
+affected, because none is a guarded principal: `zuz-deploy` is assumed from club-shared's `zuz-github-ci-prod`, `zuz-break-glass` from
+club-shared's Identity Center roles (`break_glass_principal_arns`, MFA enforced by Identity Center), `OrganizationAccountAccessRole` from
+the management account, and the Identity Center administrators sign in through SAML. The guard is attached only to principals of this
+account. If you ever trust a principal of this account to assume `zuz-break-glass`, do not guard it: it would lose break-glass.
+The approver list is read when the root is planned, so **re-apply after adding an approver**; each one adds about 50 characters, and the
+plan fails if the guard passes the 6,144 characters of a managed policy (about a dozen approvers more than one; past that, move the
+approvers to a permission set).
 
 **Attaching it.** Run T-0083's audit (`tools/release/pipeline/audit-iam.sh`), paste its `guarded_*` lines into the apply, and apply:
 
@@ -134,8 +147,15 @@ terraform apply ... -var 'guarded_role_names=["legacy-ci"]' -var 'guarded_user_n
 `PowerUserAccess` and IAM on `zuz-*` roles. It carries the same statements inline (`zuz-prod-pipeline-guard`), without
 `DeployedRecord`, so a reviewed `envs/prod` change cannot rewrite the gate it passed through. Since `envs/prod` cannot know the key and
 secret ids, its copy matches the key by its alias (which `ArtifactKeyAlias` holds in place), the secret by its name, and any connection
-in the account. It is applied by the next prod deploy, like any `envs/prod` change; removing it is a diff under `infra/`, which Verify
-flags to the approver.
+in the account. It also denies `zuz-deploy` assuming `zuz-break-glass` or `OrganizationAccountAccessRole` (`AdministrationRoles`). It is applied by
+the next prod deploy, like any `envs/prod` change.
+
+**`zuz-deploy` can still escape, and only the approver stops it.** Its `ManageZuzRoles` statement lets it create, trust and attach
+policies to any `zuz-*` role, `zuz-break-glass` and its own role included (this root manages both, so those writes cannot be denied to it
+without breaking the deploy), and delete its own inline guard. A reviewed `envs/prod` change can therefore create an unguarded `zuz-*`
+role that the pipeline's resources are open to, rewrite break-glass's trust, or drop the guard. Every such change is a diff under
+`infra/`: Verify flags it in `SENSITIVE_PATHS`, and the approver's reading of that diff (and of the plan the deploy prints) is the only
+control on this path.
 
 **What the guard does not stop.** A guarded principal that keeps IAM write rights (`iam:CreateRole`, `CreateUser`, `AttachRolePolicy`
 on others) can create a new, unguarded principal and act through it. Only an Organizations service control policy (the account layout,

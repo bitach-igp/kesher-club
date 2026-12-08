@@ -119,6 +119,24 @@ locals {
         resources = [module.base.github_token_secret_arn]
       },
     ],
+    [
+      {
+        # T-0085 review: the exempt roles cannot be taken over (trust, policies, passing, assuming) by a guarded principal.
+        actions = ["sts:AssumeRole", "iam:PassRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy"]
+        resources = concat(
+          [for n in ["zuz-deploy", "OrganizationAccountAccessRole", "zuz-break-glass"] : "${local.iam_arn}:role/${n}"],
+          [for a in var.secret_admin_principal_arns : a if strcontains(a, ":role/")],
+        )
+      },
+      {
+        # Nor the approvers (or administrator users): no new key, password, MFA change or policy on them.
+        actions = [
+          "iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:DeactivateMFADevice",
+          "iam:PutUserPolicy", "iam:AttachUserPolicy",
+        ]
+        resources = concat(module.base.approver_user_arns, [for a in var.secret_admin_principal_arns : a if strcontains(a, ":user/")])
+      },
+    ],
     var.approver_iam_group_name == null ? [] : [{
       actions   = ["iam:AddUserToGroup", "iam:RemoveUserFromGroup"]
       resources = ["${local.iam_arn}:group/${var.approver_iam_group_name}"]

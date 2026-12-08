@@ -150,6 +150,34 @@ locals {
         Resource = [aws_secretsmanager_secret.github_token.arn]
       },
     ],
+    [{
+      # The principals the guard is never attached to are the way around it: a guarded administrator that could rewrite
+      # zuz-break-glass's trust (dropping its MFA condition), attach a policy to it, pass it to a service or assume it would act as an
+      # unguarded administrator and detach the guard. So the exempt roles may not be changed, passed or assumed by a guarded
+      # principal. Their legitimate users are not guarded: zuz-deploy is assumed from club-shared's zuz-github-ci-prod, zuz-break-glass
+      # from club-shared's Identity Center roles (break_glass_principal_arns), OrganizationAccountAccessRole from the management
+      # account, the secret admins through Identity Center (SAML); the guard is attached only to principals of this account.
+      Sid    = "ExemptRoles"
+      Effect = "Deny"
+      Action = [
+        "sts:AssumeRole", "iam:PassRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy", "iam:DeleteRolePolicy", "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary",
+        "iam:UpdateRole", "iam:DeleteRole", "iam:TagRole", "iam:UntagRole",
+      ]
+      Resource = local.exempt_role_arns
+    }],
+    length(local.protected_user_arns) == 0 ? [] : [{
+      # Minting a key or a password for an approver (or an administrator user), or turning off its MFA, would let a guarded principal
+      # approve as them; so would a policy written onto them. The approvers are read from the group at every plan: re-apply after
+      # adding one.
+      Sid    = "ApproverAndAdminUserCredentials"
+      Effect = "Deny"
+      Action = [
+        "iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:EnableMFADevice",
+        "iam:DeactivateMFADevice", "iam:ResyncMFADevice", "iam:PutUserPolicy", "iam:AttachUserPolicy",
+      ]
+      Resource = local.protected_user_arns
+    }],
     length(local.connection_arns) == 0 ? [] : [{
       Sid    = "SourceConnection"
       Effect = "Deny"
@@ -175,6 +203,13 @@ locals {
   admin_user_regexes = [for a in local.admin_arn_names : a.regex if a.kind == "user"]
 
   approver_user_names = flatten([for g in data.aws_iam_group.approvers : [for u in g.users : u.user_name]])
+  approver_user_arns  = flatten([for g in data.aws_iam_group.approvers : [for u in g.users : u.arn]])
+
+  exempt_role_arns = distinct(concat(
+    [for n in concat([var.prod_deploy_role_name], var.admin_role_names) : "${local.iam_arn}:role/${n}"],
+    [for a in var.secret_admin_principal_arns : a if strcontains(a, ":role/")],
+  ))
+  protected_user_arns = distinct(concat(local.approver_user_arns, [for a in var.secret_admin_principal_arns : a if strcontains(a, ":user/")]))
 
   refused_pipeline_roles = [for n in var.guarded_role_names : n if startswith(n, var.pipeline_role_name) || contains(local.pipeline_own_role_names, n)]
   refused_deploy_roles   = [for n in var.guarded_role_names : n if n == var.prod_deploy_role_name]
@@ -189,9 +224,9 @@ locals {
   refused_groups = [for n in var.guarded_group_names : n if local.has_group && n == var.approver_iam_group_name]
 }
 
-# The approver group's members, to refuse guarding one of them (they would lose PutApprovalResult). Read only when users are guarded.
+# The approver group's members: never guarded (they would lose PutApprovalResult), and their credentials are denied to the guarded.
 data "aws_iam_group" "approvers" {
-  count = local.has_group && length(var.guarded_user_names) > 0 ? 1 : 0
+  count = local.has_group ? 1 : 0
 
   group_name = var.approver_iam_group_name
 }
@@ -203,6 +238,10 @@ resource "aws_iam_policy" "guard" {
   tags        = var.tags
 
   lifecycle {
+    precondition {
+      condition     = length(local.guard_policy_json) <= 6144
+      error_message = "The guard is ${length(local.guard_policy_json)} characters, over the 6,144 of a managed policy (each approver adds about 50)."
+    }
     precondition {
       condition     = length(local.refused_pipeline_roles) == 0
       error_message = "The guard would be attached to one of the pipeline's own roles (${join(", ", local.refused_pipeline_roles)}); it would stop the pipeline. Remove it from guarded_role_names."
