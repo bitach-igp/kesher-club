@@ -12,8 +12,9 @@ import { createRegistry } from '@zuz/api/registry';
 import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
 import { PERDIEM_ACCOUNT_REF } from '@zuz/api/wallet/member-accounts';
 import { legKey, runPerDiemMove, type PerDiemMoveDeps } from '@zuz/api/wallet/per-diem-move';
+import { MOVE_PAST_HORIZON_SQL, MOVE_RESUME_SQL } from '@zuz/api/wallet/per-diem-move-select';
 import { TransferService } from '@zuz/api/transfers/service';
-import { money, uuidv7 } from '@zuz/domain';
+import { DomainError, money, uuidv7 } from '@zuz/domain';
 import { fixedClock, MemberAccountSimulator, type AdvanceableClock, type MemberAccountPort } from '@zuz/ports';
 import { buildJobs, loadCatalogueConfig, pgRunLog } from '../jobs.ts';
 import { noLock, Scheduler, type Job } from '../scheduler.ts';
@@ -26,13 +27,22 @@ const usd = (minor: bigint) => money(minor, 'USD');
 const at = (ms: number) => new Date(NOW.getTime() + ms);
 const ZERO = { held: 0, settled: 0, failed: 0, pending: 0, stuck: 0, blocked: 0, pastHorizon: 0, errors: 0 };
 
+/** A plain Error the leg driver passes through unwrapped (PerDiemLeg.portError only maps a MemberAccountError). */
+class SimFault extends Error {
+  override name = 'SimFault';
+  code = 'SIM_FAULT';
+}
+
 class Sim extends MemberAccountSimulator {
-  /** Throws a plain Error from this many `moveStatus` reads, naming a key and a ref the log must never carry. */
+  /** Throws a SimFault from this many `moveStatus` reads, naming a key and a ref the log must never carry. */
   failStatusReads = 0;
+  /** The instance thrown last. */
+  thrown: SimFault | undefined;
   override async moveStatus(ref: string) {
     if (this.failStatusReads > 0) {
       this.failStatusReads -= 1;
-      throw Object.assign(new Error('failed for per-diem-move:abc:out on h:chap1:acct1'), { code: 'PROVIDER_UNAVAILABLE' });
+      this.thrown = new SimFault('failed for per-diem-move:abc:out on h:chap1:acct1');
+      throw this.thrown;
     }
     return super.moveStatus(ref);
   }
@@ -141,22 +151,49 @@ describe('the rotating cursor (T-1323)', () => {
     await expect(job.run()).resolves.toEqual({ ...ZERO, blocked: 2 });
   });
 
-  it('a fault is raised only after `next` is stored: the next run starts after that page and still goes', async () => {
+  it('a fault is raised only after `next` is stored: the rejection is the returned fault (not the selection), and the next run starts after that page and still goes', async () => {
     const flags = new StaticFlags(undefined, { 'p2p.enabled': true, 'wallet.perDiem': true });
     const a = await pendingMove(flags, -2 * HOUR);
     const b = await pendingMove(flags, -HOUR);
     const job = jobOf({ flags, limit: 1 });
+    const orig = db.query.bind(db);
+    const selection: string[] = [];
+    vi.spyOn(db, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+      const r = await orig(sql, params);
+      if (sql === MOVE_RESUME_SQL) selection.push('resolved');
+      return r;
+    }) as typeof db.query);
     sim.failStatusReads = 1;
     const first = await job.run().then(
       () => undefined,
       (e: unknown) => e,
     );
-    expect(first).toBeDefined();
+    expect(first).toBe(sim.thrown);
+    expect(first).toBeInstanceOf(SimFault);
+    expect(first).not.toBeInstanceOf(DomainError);
+    expect((first as SimFault).code).toBe('SIM_FAULT');
+    // The selection of run 1 resolved: the rejection came from a returned fault, not from the selection.
+    expect(selection).toEqual(['resolved']);
     expect(await bal(a.recipient.account)).toBe(0n);
     // Had the cursor not been kept, this run would read A again.
     await expect(job.run()).resolves.toEqual({ ...ZERO, settled: 1 });
     expect(await bal(b.recipient.account)).toBe(2_500n);
     expect(await bal(a.recipient.account)).toBe(0n);
+  });
+
+  it('a past-horizon read that fails on every run does not strand the moves beyond page 1: run 2 blocks the third move', async () => {
+    for (let i = 0; i < 3; i++) await blockedMove(-i * MIN - 10 * MIN);
+    const boom = new Error('past horizon read failed');
+    const orig = db.query.bind(db);
+    vi.spyOn(db, 'query').mockImplementation(((sql: string, params?: unknown[]) => (sql === MOVE_PAST_HORIZON_SQL ? Promise.reject(boom) : orig(sql, params))) as typeof db.query);
+    const blockedCases = async () => Number((await db.query<{ n: string }>(`select count(*) as n from ops.case where kind = 'per_diem_move_resume_blocked'`)).rows[0]!.n);
+    const job = jobOf({ limit: 2 });
+    await expect(job.run()).rejects.toBe(boom);
+    expect(await blockedCases()).toBe(2);
+    await expect(job.run()).rejects.toBe(boom);
+    expect(await blockedCases()).toBe(3);
+    const keys = (await db.query<{ dedupe_key: string }>(`select dedupe_key from ops.case where kind = 'per_diem_move_resume_blocked'`)).rows.map((r) => r.dedupe_key);
+    expect(new Set(keys).size).toBe(3);
   });
 
   it('a throw of the selection itself leaves the cursor where it was', async () => {
@@ -233,5 +270,28 @@ describe('under the scheduler (T-1323)', () => {
     expect(lines[0]).toMatch(/^job_failed /);
     expect(lines.join('\n')).not.toMatch(/per-diem-move:|h:chap|acct1/);
     expect(lines[1]).toMatch(/^job_ran /);
+  });
+
+  it('a returned fault is logged by class and code only, and the next run still goes on from the kept cursor', async () => {
+    const flags = new StaticFlags(undefined, { 'p2p.enabled': true, 'wallet.perDiem': true });
+    const a = await pendingMove(flags, -2 * HOUR);
+    const b = await pendingMove(flags, -HOUR);
+    const job = jobOf({ flags, limit: 1 });
+    sim.failStatusReads = 1;
+    const table: Job = { name: 'per-diem-moves', scope: 'market', everyMs: PER_DIEM_MOVES_CYCLE_MS, run: () => job.run() };
+    const lines: string[] = [];
+    const s = new Scheduler([table], noLock, (event, fields) => lines.push(`${event} ${JSON.stringify(fields)}`));
+    s.start();
+    await vi.advanceTimersByTimeAsync(PER_DIEM_MOVES_CYCLE_MS);
+    await s.stop();
+    expect(lines[0]).toMatch(/^job_failed /);
+    const failed = JSON.parse(lines[0]!.slice('job_failed '.length)) as Record<string, unknown>;
+    expect(Object.keys(failed).sort()).toEqual(['code', 'error', 'job', 'ms']);
+    expect(failed).toMatchObject({ job: 'per-diem-moves', error: 'SimFault', code: 'SIM_FAULT' });
+    expect(lines.join('\n')).not.toMatch(/per-diem-move:|h:chap|acct1/);
+    expect(lines.join('\n')).not.toContain(a.sender.account);
+    expect(lines[1]).toMatch(/^job_ran /);
+    expect(await bal(b.recipient.account)).toBe(2_500n);
+    expect(await bal(a.recipient.account)).toBe(0n);
   });
 });
