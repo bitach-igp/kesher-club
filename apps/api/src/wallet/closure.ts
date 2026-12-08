@@ -11,7 +11,7 @@
 // delivered, so what is left in the purse goes back at the rate before markup, rounded down, and never
 // more than the load paid. No second markup is charged on the way back.
 import { DomainError, money, toWire, type Currency, type Money, type Posting } from '@zuz/domain';
-import { FundingError, RATE_SCALE, type FundingPort, type Refund } from '@zuz/ports';
+import { FundingError, isMemberAccountPort, MemberAccountError, RATE_SCALE, type FundingPort, type Refund } from '@zuz/ports';
 import type { IdentityRepository } from '../auth/repository.ts';
 import type { SocialTokenRevoker } from '../auth/social.ts';
 import type { AuditService } from '../audit/service.ts';
@@ -23,10 +23,28 @@ import type { PostgresLedger } from '../ledger/post.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
+import { reopenableCase } from './load-cases.ts';
+import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
 
 export const REFUND_JOURNAL_KIND = 'refund';
 export type ClosureState = 'open' | 'refunding' | 'blocked' | 'closed';
-export type BlockedReason = 'HOLDS_OUTSTANDING' | 'OVERDRAWN' | 'NO_REFUND_SOURCE' | 'REFUND_FAILED';
+export type BlockedReason = 'HOLDS_OUTSTANDING' | 'OVERDRAWN' | 'NO_REFUND_SOURCE' | 'REFUND_FAILED' | 'PER_DIEM_OPEN';
+/** T-1332 (REQ-WAL-010): why a per-diem account stops the closure. */
+export type PerDiemBlockWhy = 'account_open' | 'unreadable' | 'unknown_account';
+export const PER_DIEM_CLOSURE_CASE = 'per_diem_closure_blocked';
+export const perDiemClosureCaseKey = (partyId: string): string => `per-diem-closure:${partyId}`;
+
+/** One per-diem account ref stored for an enrolment (any provider). */
+export interface PerDiemRef {
+  enrolmentId: string;
+  provider: string;
+  externalId: string;
+}
+/** The gate's decision: pass (undefined) or block, with why and the enrolments whose account blocks. Separate from the case write (T-1335 writes it after its commit). */
+export interface PerDiemBlock {
+  why: PerDiemBlockWhy;
+  enrolmentIds: string[];
+}
 
 export interface ClosureView {
   state: ClosureState;
@@ -50,6 +68,8 @@ interface Deps {
   /** Erases the closed member's contact data (T-1261); used only while phase1.accountErasure is on. */
   erasure?: ErasureService;
   flags?: FeatureFlags;
+  /** The `member-account` binding, when one exists (T-1332): the port is checked with `isMemberAccountPort` before it is read. */
+  perDiem?: { port: unknown; provider: string };
 }
 
 export const refundKey = (partyId: string, loadTransferId: string): string => `closure:${partyId}:${loadTransferId}`;
@@ -71,6 +91,8 @@ export class ClosureService {
       await this.eraseIfOn(partyId, now);
       return this.status(partyId, now);
     }
+    const gated = await this.perDiemBlocked(partyId, now);
+    if (gated) return gated;
     const purses = await this.d.accounts.purses(partyId);
     if (purses.some((p) => p.holds.minor !== 0n)) return this.blocked(partyId, 'HOLDS_OUTSTANDING', now);
     if (purses.some((p) => p.available.minor < 0n)) return this.blocked(partyId, 'OVERDRAWN', now);
@@ -186,6 +208,8 @@ export class ClosureService {
     const refunds = await this.refundTransfers(partyId);
     if (refunds.some((t) => t.state === 'submitted')) return this.view(partyId, 'refunding', now);
     if (purses.every((p) => p.available.minor === 0n && p.holds.minor === 0n)) {
+      const gated = await this.perDiemBlocked(partyId, now);
+      if (gated) return gated;
       await this.d.identity.setUserStatus(partyId, 'closed');
       await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
       // Only now that the account is closed: a refund that failed above never reaches here, so it never revokes Apple access.
@@ -195,6 +219,47 @@ export class ClosureService {
     }
     const lastFailed = refunds.filter((t) => t.state === 'failed').sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
     return this.blocked(partyId, lastFailed && Date.parse(lastFailed.updatedAt) >= now.getTime() - 60_000 ? 'REFUND_FAILED' : 'NO_REFUND_SOURCE', now);
+  }
+
+  /** T-1332: the gate, then (only when it blocks) the case write and the blocked view. An outage throws PROVIDER_UNAVAILABLE and writes no case. */
+  private async perDiemBlocked(partyId: string, now: Date): Promise<ClosureView | undefined> {
+    const { enrolmentIds, refs } = await this.perDiemRefs(partyId);
+    const block = await this.perDiemGate(refs);
+    if (!block) return undefined;
+    await reopenableCase(this.d.db, { kind: PER_DIEM_CLOSURE_CASE, dedupeKey: perDiemClosureCaseKey(partyId), severity: 'medium', payload: { partyId, enrolmentIds: block.enrolmentIds.length > 0 ? block.enrolmentIds : enrolmentIds, why: block.why }, now });
+    return this.blocked(partyId, 'PER_DIEM_OPEN', now);
+  }
+
+  /** The member's enrolments (any status) and the per-diem account refs stored for them under any provider; owner-only refs are not accounts. */
+  private async perDiemRefs(partyId: string): Promise<{ enrolmentIds: string[]; refs: PerDiemRef[] }> {
+    const m = await this.d.db.query<{ id: string }>(`select id from org.member where member_party_id = $1 order by id`, [partyId]);
+    const enrolmentIds = m.rows.map((r) => r.id);
+    if (enrolmentIds.length === 0) return { enrolmentIds, refs: [] };
+    const r = await this.d.db.query<{ entity_id: string; provider: string; external_id: string }>(`select entity_id, provider, external_id from ops.external_ref where entity_type = $1 and entity_id = any($2::uuid[]) order by entity_id, provider`, [PERDIEM_ACCOUNT_REF, enrolmentIds]);
+    return { enrolmentIds, refs: r.rows.map((x) => ({ enrolmentId: x.entity_id, provider: x.provider, externalId: x.external_id })) };
+  }
+
+  /** The decision: undefined passes; a ref that reads other than `closed` (or cannot be read, fail secure) blocks. No refs, no port call. */
+  private async perDiemGate(refs: readonly PerDiemRef[]): Promise<PerDiemBlock | undefined> {
+    const bound = this.d.perDiem;
+    const port = bound && isMemberAccountPort(bound.port) ? bound.port : undefined;
+    const blocking: { enrolmentId: string; why: PerDiemBlockWhy }[] = [];
+    for (const ref of refs) {
+      if (!bound || !port || ref.provider !== bound.provider) {
+        blocking.push({ enrolmentId: ref.enrolmentId, why: 'unreadable' });
+        continue;
+      }
+      try {
+        if ((await port.account(ref.externalId)).status !== 'closed') blocking.push({ enrolmentId: ref.enrolmentId, why: 'account_open' });
+      } catch (e) {
+        if (!(e instanceof MemberAccountError)) throw e;
+        if (e.code === 'UNKNOWN_ACCOUNT') blocking.push({ enrolmentId: ref.enrolmentId, why: 'unknown_account' });
+        else if (e.code === 'PROVIDER_UNAVAILABLE') throw new DomainError('PROVIDER_UNAVAILABLE', 'Per-diem accounts are unavailable right now. Please try again later.');
+        else throw e;
+      }
+    }
+    const first = blocking[0];
+    return first ? { why: first.why, enrolmentIds: [...new Set(blocking.map((b) => b.enrolmentId))] } : undefined;
   }
 
   /** T-1261: erases the closed member's contact data, once, while phase1.accountErasure is on. A failure surfaces; the retry path mends it. */
