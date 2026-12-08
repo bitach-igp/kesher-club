@@ -57,6 +57,18 @@ On Windows PowerShell, set `$env:EXPO_PUBLIC_API_URL` and `$env:EXPO_PUBLIC_APP_
     file there for a route. Moving the view models out of `app/` silences it.
   - React Native Web logs "Invalid style property of direction" from a dependency.
 
+## Deep links (T-1256)
+
+`app/+native-intent.tsx` is expo-router's `redirectSystemPath`: every URL the system opens the app with (the `zuz` scheme, or
+`https://zuzime.com`) goes through `systemPathFor` in `src/deep-links.ts`, which answers from an allowlist and otherwise `/` (home,
+where the guard decides). It never logs a URL, path or token.
+
+- `/invite?token=…` and `/join?token=…` (route groups such as `(auth)` are not in a URL) and `/connect/<id>` (id percent-encoded).
+- A request link `https://zuzime.com/r#<token>` answers `/`: the token never enters a route or query string. The link holder (T-1136)
+  reads the full URL from `Linking`. `zuz://r#…` is not a request link.
+- Anything else (unknown path, other host, `http:`, userinfo, a port, a malformed or over-2 KB URL) answers `/`.
+- The link host is `zuzime.com` for every build.
+
 ## Tests
 
 `pnpm --filter @zuz/mobile test` runs the view-model tests on Node and screen smoke tests
