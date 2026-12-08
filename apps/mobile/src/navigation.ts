@@ -2,6 +2,7 @@
 // (see README.md: a one-line adapter maps `useRouter` from expo-router onto this interface).
 // Keeping the seam lets the view models and tests run without the Expo SDK.
 import { createContext, useContext } from 'react';
+import type { ServiceStatus } from './api.ts';
 import type { CopyKey } from './i18n.ts';
 
 export type Href = string;
@@ -69,4 +70,25 @@ export const TABS: readonly TabDef[] = [
 
 /** The tab a route belongs to, or undefined for a screen outside the tabs (sign-in, add money, wallet detail, settings). */
 export const activeTab = (segments: readonly string[]): TabDef['key'] | undefined => TABS.find((t) => t.root === segments[0])?.key;
+
+/** The add-on flags the Club tab opens onto (config/flags.json); the API reports them under `features`. */
+const CLUB_FLAGS = ['esim.airalo', 'esim.holafly', 'insurance.coverGenius', 'concierge.partner'] as const;
+
+/**
+ * The tabs worth showing (T-1266), in `TABS` order. Home and Help always. Card while the card capability answers (ok or degraded: Home shows
+ * the incident). Pay while p2p does, or the request-link or recipient-invite surface answers. Club while any add-on flag is on.
+ * Anything not read (no status, no features, a failed probe) leaves its tab out: a tab stays hidden until it is known to lead somewhere.
+ */
+export function visibleTabs(input: { status: ServiceStatus | undefined; features: Readonly<Record<string, boolean>> | undefined; requestLinkOn: boolean; inviteOn: boolean }): readonly TabDef[] {
+  const up = (s: string | undefined) => s === 'ok' || s === 'degraded';
+  const caps = input.status?.capabilities;
+  const on: Record<TabDef['key'], boolean> = {
+    home: true,
+    help: true,
+    card: up(caps?.card),
+    pay: up(caps?.p2p) || input.requestLinkOn || input.inviteOn,
+    club: CLUB_FLAGS.some((f) => input.features?.[f] === true),
+  };
+  return TABS.filter((t) => on[t.key]);
+}
 

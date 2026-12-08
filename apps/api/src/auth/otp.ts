@@ -59,9 +59,12 @@ export class OtpService {
     return { verified: true, attemptsLeft: result.attemptsLeft, otpSessionToken: token };
   }
 
-  /** Single use. Throws UNAUTHENTICATED when unknown, used, expired or for another purpose. */
-  async consumeSession(token: string, purpose: OtpPurpose): Promise<{ phone: string }> {
-    const s = await this.repo.takeOtpSession(token);
+  /**
+   * Single use. Throws UNAUTHENTICATED when unknown, used, expired or for another purpose. `on` is the repository to take it through:
+   * a transaction's (T-1238, sign-up), so a sign-up that fails before its commit leaves the session unspent; this service's own by default.
+   */
+  async consumeSession(token: string, purpose: OtpPurpose, on: Pick<IdentityRepository, 'takeOtpSession'> = this.repo): Promise<{ phone: string }> {
+    const s = await on.takeOtpSession(token);
     if (!s || s.purpose !== purpose || Date.parse(s.expiresAt) <= this.clock.now().getTime()) {
       throw new DomainError('UNAUTHENTICATED', 'Phone verification missing, used or expired');
     }

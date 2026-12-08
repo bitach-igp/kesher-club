@@ -73,6 +73,18 @@ On iOS and Android the token pair and the install id live in the platform secure
   could remove the new pair. T-1251 should serialize the store operations.
 - A stored pair that is not valid JSON or has no `refreshToken` is deleted at start. A good one is left alone: restoring it is T-1251.
 
+## Deep links (T-1256)
+
+`app/+native-intent.tsx` is expo-router's `redirectSystemPath`: every URL the system opens the app with (the `zuz` scheme, or
+`https://zuzime.com`) goes through `systemPathFor` in `src/deep-links.ts`, which answers from an allowlist and otherwise `/` (home,
+where the guard decides). It never logs a URL, path or token.
+
+- `/invite?token=…` and `/join?token=…` (route groups such as `(auth)` are not in a URL) and `/connect/<id>` (id percent-encoded).
+- A request link `https://zuzime.com/r#<token>` answers `/`: the token never enters a route or query string. The link holder (T-1136)
+  reads the full URL from `Linking`. `zuz://r#…` is not a request link.
+- Anything else (unknown path, other host, `http:`, userinfo, a port, a malformed or over-2 KB URL) answers `/`.
+- The link host is `zuzime.com` for every build.
+
 ## Tests
 
 `pnpm --filter @zuz/mobile test` runs the view-model tests on Node and screen smoke tests
