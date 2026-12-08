@@ -2,6 +2,7 @@
 // identity.device). The interface is what the Postgres implementation must satisfy; the in-memory
 // implementation backs unit tests and the preview simulators. PII fields are kept to what REQ-AUTH
 // needs (constitution art. 9); the phone is stored once, as E.164.
+import type { SqlClient } from '../db.ts';
 
 export type UserStatus = 'pending' | 'active' | 'restricted' | 'closed';
 
@@ -172,6 +173,14 @@ export interface IdentityRepository {
   findFederatedToken(partyId: string, provider: FederatedLinkProvider): Promise<Uint8Array | undefined>;
   /** Deletes only the token row; the link stays. True when a row was deleted. */
   deleteFederatedToken(partyId: string, provider: FederatedLinkProvider): Promise<boolean>;
+
+  /**
+   * Runs `fn` with a repository whose every call is one transaction (T-1238): all of its writes commit together when `fn` returns,
+   * and none of them when `fn` throws (the error is re-thrown). `sql` is the transaction's own client, for a write another feature
+   * makes on it (the referral attribution); undefined where there is no SQL (in memory). The bound repository keeps the caller's
+   * overrides (it derives from `this`), so a test that replaces one method still sees it inside.
+   */
+  withTransaction<T>(fn: (repo: IdentityRepository, sql: SqlClient | undefined) => Promise<T>): Promise<T>;
 }
 
 export class InMemoryIdentityRepository implements IdentityRepository {
@@ -187,6 +196,44 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   private readonly stepUps = new Map<string, StepUpRecord>();
   private readonly federatedLinks = new Map<string, string>(); // `${partyId}|${provider}` -> subject
   private readonly federatedTokens = new Map<string, Uint8Array>();
+  /**
+   * The undo log of the transaction this object is bound to (T-1238). Set only on the object `withTransaction` derives, so only writes
+   * made through it are undone on failure; a write another caller makes meanwhile is not touched (unless it is to the same key).
+   */
+  private journal: (() => void)[] | undefined;
+
+  private put<K, V>(m: Map<K, V>, k: K, v: V): void {
+    if (this.journal) {
+      const had = m.has(k);
+      const prior = m.get(k);
+      this.journal.push(() => void (had ? m.set(k, prior as V) : m.delete(k)));
+    }
+    m.set(k, v);
+  }
+  private del<K, V>(m: Map<K, V>, k: K): boolean {
+    if (this.journal && m.has(k)) {
+      const prior = m.get(k) as V;
+      this.journal.push(() => void m.set(k, prior));
+    }
+    return m.delete(k);
+  }
+
+  async withTransaction<T>(fn: (repo: IdentityRepository, sql: SqlClient | undefined) => Promise<T>): Promise<T> {
+    const bound = Object.create(this) as this;
+    const journal: (() => void)[] = [];
+    bound.journal = journal;
+    try {
+      const out = await fn(bound, undefined);
+      // Nested in an outer transaction: what committed here is undone with the outer one.
+      this.journal?.push(...journal);
+      return out;
+    } catch (e) {
+      for (const undo of journal.reverse()) undo();
+      throw e;
+    } finally {
+      bound.journal = undefined;
+    }
+  }
 
   async findUserByPhone(phone: string) {
     return [...this.users.values()].find((u) => u.phone === phone);
@@ -203,37 +250,38 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     return found;
   }
   async createUser(user: UserAccount) {
-    this.users.set(user.partyId, user);
+    this.put(this.users, user.partyId, user);
     return user;
   }
   async setUserStatus(partyId: string, status: UserStatus) {
     const u = this.users.get(partyId);
-    if (u) this.users.set(partyId, { ...u, status });
+    if (u) this.put(this.users, partyId, { ...u, status });
   }
 
   async setUserRoles(partyId: string, roles: readonly string[]) {
     const u = this.users.get(partyId);
-    if (u) this.users.set(partyId, { ...u, roles: [...roles] });
+    if (u) this.put(this.users, partyId, { ...u, roles: [...roles] });
   }
 
   async recordOtpStart(record: OtpRecord) {
     this.otpStarts.push(record);
+    this.journal?.push(() => void this.otpStarts.splice(this.otpStarts.indexOf(record), 1));
   }
   async countOtpStarts(phone: string, since: string) {
     return this.otpStarts.filter((r) => r.phone === phone && r.startedAt >= since).length;
   }
   async saveOtpSession(session: OtpSession) {
-    this.otpSessions.set(session.token, session);
+    this.put(this.otpSessions, session.token, session);
   }
   async takeOtpSession(token: string) {
     const s = this.otpSessions.get(token);
     if (!s || s.consumedAt) return undefined;
-    this.otpSessions.set(token, { ...s, consumedAt: new Date().toISOString() });
+    this.put(this.otpSessions, token, { ...s, consumedAt: new Date().toISOString() });
     return s;
   }
 
   async addPasskey(p: StoredPasskey) {
-    this.passkeys.set(p.credentialId, p);
+    this.put(this.passkeys, p.credentialId, p);
   }
   async listPasskeys(partyId: string) {
     return [...this.passkeys.values()].filter((p) => p.partyId === partyId);
@@ -244,17 +292,17 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   async updatePasskeyCounter(credentialId: string, counter: number, usedAt: string) {
     const p = this.passkeys.get(credentialId);
     if (!p || !(p.counter < counter || (p.counter === 0 && counter === 0))) return false;
-    this.passkeys.set(credentialId, { ...p, counter, lastUsedAt: usedAt });
+    this.put(this.passkeys, credentialId, { ...p, counter, lastUsedAt: usedAt });
     return true;
   }
   async removePasskeys(partyId: string) {
-    for (const [id, p] of this.passkeys) if (p.partyId === partyId) this.passkeys.delete(id);
+    for (const [id, p] of this.passkeys) if (p.partyId === partyId) this.del(this.passkeys, id);
   }
 
   async upsertDevice(d: Device) {
     const key = `${d.partyId}|${d.deviceId}`;
     const prior = this.devices.get(key);
-    this.devices.set(key, prior ? { ...prior, lastSeenAt: d.lastSeenAt, ...(d.pushToken ? { pushToken: d.pushToken } : {}) } : d);
+    this.put(this.devices, key, prior ? { ...prior, lastSeenAt: d.lastSeenAt, ...(d.pushToken ? { pushToken: d.pushToken } : {}) } : d);
     return { isNew: !prior };
   }
   async listDevices(partyId: string) {
@@ -262,7 +310,7 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   }
 
   async createSession(s: SessionFamily) {
-    this.sessions.set(s.sessionId, s);
+    this.put(this.sessions, s.sessionId, s);
   }
   async findSession(sessionId: string) {
     return this.sessions.get(sessionId);
@@ -276,60 +324,60 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   }
   async rotateSession(sessionId: string, newHash: string, previousHash: string) {
     const s = this.sessions.get(sessionId);
-    if (s) this.sessions.set(sessionId, { ...s, currentRefreshHash: newHash, rotatedHashes: [...s.rotatedHashes, previousHash] });
+    if (s) this.put(this.sessions, sessionId, { ...s, currentRefreshHash: newHash, rotatedHashes: [...s.rotatedHashes, previousHash] });
   }
   async revokeSession(sessionId: string, reason: string, at: string) {
     const s = this.sessions.get(sessionId);
-    if (s && !s.revokedAt) this.sessions.set(sessionId, { ...s, revokedAt: at, revokedReason: reason });
+    if (s && !s.revokedAt) this.put(this.sessions, sessionId, { ...s, revokedAt: at, revokedReason: reason });
   }
   async listSessions(partyId: string) {
     return [...this.sessions.values()].filter((s) => s.partyId === partyId);
   }
 
   async setRestriction(partyId: string, until: string, reason: Restriction['reason']) {
-    this.restrictions.set(partyId, { partyId, until, reason, createdAt: new Date().toISOString() });
+    this.put(this.restrictions, partyId, { partyId, until, reason, createdAt: new Date().toISOString() });
   }
   async getRestriction(partyId: string) {
     return this.restrictions.get(partyId);
   }
 
   async saveCeremony(c: Ceremony, staleBefore: string) {
-    for (const [k, v] of this.ceremonies) if (v.issuedAt < staleBefore) this.ceremonies.delete(k);
-    this.ceremonies.set(`${c.kind}|${c.key}`, c);
+    for (const [k, v] of this.ceremonies) if (v.issuedAt < staleBefore) this.del(this.ceremonies, k);
+    this.put(this.ceremonies, `${c.kind}|${c.key}`, c);
   }
   async takeCeremony(kind: CeremonyKind, key: string) {
     const k = `${kind}|${key}`;
     const c = this.ceremonies.get(k);
     if (!c || c.consumed) return undefined;
-    this.ceremonies.set(k, { ...c, consumed: true });
+    this.put(this.ceremonies, k, { ...c, consumed: true });
     return c;
   }
 
   async hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string) {
     const k = `${Buffer.from(addressIndex).toString('hex')}|${windowStart}`;
     const hits = (this.authRate.get(k)?.hits ?? 0) + 1;
-    this.authRate.set(k, { windowStart, hits });
-    if (hits === 1) for (const [key, v] of this.authRate) if (v.windowStart < staleBefore) this.authRate.delete(key);
+    this.put(this.authRate, k, { windowStart, hits });
+    if (hits === 1) for (const [key, v] of this.authRate) if (v.windowStart < staleBefore) this.del(this.authRate, key);
     return hits;
   }
 
   async putStepUp(r: StepUpRecord, now: string) {
-    for (const [k, v] of this.stepUps) if (v.expiresAt < now) this.stepUps.delete(k);
-    this.stepUps.set(r.sessionId, r);
+    for (const [k, v] of this.stepUps) if (v.expiresAt < now) this.del(this.stepUps, k);
+    this.put(this.stepUps, r.sessionId, r);
   }
   async findStepUp(sessionId: string) {
     return this.stepUps.get(sessionId);
   }
   async deleteStepUp(sessionId: string) {
-    this.stepUps.delete(sessionId);
+    this.del(this.stepUps, sessionId);
   }
 
   async linkFederated(l: FederatedLinkInput): Promise<FederatedLinkResult> {
     const key = `${l.partyId}|${l.provider}`;
     if (this.federatedLinks.has(key)) return 'member_already_linked';
     for (const [k, subject] of this.federatedLinks) if (k.endsWith(`|${l.provider}`) && subject === l.subject) return 'subject_taken';
-    this.federatedLinks.set(key, l.subject);
-    if (l.refreshTokenSealed) this.federatedTokens.set(key, Uint8Array.from(l.refreshTokenSealed));
+    this.put(this.federatedLinks, key, l.subject);
+    if (l.refreshTokenSealed) this.put(this.federatedTokens, key, Uint8Array.from(l.refreshTokenSealed));
     return 'linked';
   }
   async findFederatedSubject(partyId: string, provider: FederatedLinkProvider) {
@@ -339,6 +387,6 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     return this.federatedTokens.get(`${partyId}|${provider}`);
   }
   async deleteFederatedToken(partyId: string, provider: FederatedLinkProvider) {
-    return this.federatedTokens.delete(`${partyId}|${provider}`);
+    return this.del(this.federatedTokens, `${partyId}|${provider}`);
   }
 }

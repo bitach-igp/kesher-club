@@ -206,16 +206,47 @@ export class ReferralService {
    * simultaneous attributions, and the loser inserts nothing.
    */
   async attribute(referredPartyId: string, raw: unknown, now: Date): Promise<void> {
+    const code = await this.attributable(referredPartyId, raw);
+    if (code) await this.attributeOn(undefined, referredPartyId, code, now);
+  }
+
+  /**
+   * Sign-up's first half of `attribute` (T-1238), run BEFORE its transaction: the normalised code when it is well formed and the flag is
+   * on for the member, else undefined. It reads the flag on the pool, which must not happen inside the sign-up transaction (a second
+   * connection while one is held: PGlite's single connection would wait forever, and a busy pool could run dry). Never throws.
+   */
+  async attributable(referredPartyId: string, raw: unknown): Promise<string | undefined> {
     try {
       const code = normaliseReferralCode(raw);
-      if (!code || !(await this.flags.isOn(REFERRAL_FLAG, { partyId: referredPartyId }))) return;
-      await this.db.query(
-        `insert into identity.referral_attribution (id, referred_party_id, ambassador_party_id, recorded_at)
-         select $1::uuid, $2::uuid, c.party_id, $4::timestamptz from identity.referral_code c where c.code = $3 and c.party_id <> $2::uuid and ${NOT_REVOKED}
-         on conflict do nothing`,
-        [uuidv7(now), referredPartyId, code, now],
-      );
+      return code && (await this.flags.isOn(REFERRAL_FLAG, { partyId: referredPartyId })) ? code : undefined;
     } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The write of `attribute`, on the given transaction (T-1238: the sign-up's, so the attribution commits with the account or not at
+   * all), in a savepoint of its own: a failing insert is rolled back to it and the transaction goes on. Undefined `tx`: on the pool.
+   * Never throws; `code` is what `attributable` returned.
+   */
+  async attributeOn(tx: SqlClient | undefined, referredPartyId: string, code: string, now: Date): Promise<void> {
+    const sql: SqlClient = tx ?? this.db;
+    try {
+      if (tx) await tx.query('savepoint referral_attribution');
+      try {
+        await sql.query(
+          `insert into identity.referral_attribution (id, referred_party_id, ambassador_party_id, recorded_at)
+           select $1::uuid, $2::uuid, c.party_id, $4::timestamptz from identity.referral_code c where c.code = $3 and c.party_id <> $2::uuid and ${NOT_REVOKED}
+           on conflict do nothing`,
+          [uuidv7(now), referredPartyId, code, now],
+        );
+      } catch {
+        if (tx) await tx.query('rollback to savepoint referral_attribution');
+        return;
+      }
+      if (tx) await tx.query('release savepoint referral_attribution');
+    } catch {
+      // The savepoint statements themselves failed (the connection is gone): the sign-up transaction cannot commit either.
       return;
     }
   }

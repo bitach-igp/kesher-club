@@ -39,6 +39,28 @@ function withStoredAppearance<D extends { api: { preferences: object } }>(deps: 
   return deps;
 }
 
+/** What the tab bar reads (T-1266): the status, the club features and the two surface probes. A key set to `'fail'` rejects. */
+interface TabReads {
+  card?: 'ok' | 'degraded' | 'off';
+  p2p?: 'ok' | 'degraded' | 'off';
+  features?: Record<string, boolean>;
+  requestLinks?: boolean;
+  invites?: boolean;
+  fail?: boolean;
+}
+function withTabReads<D extends { api: object }>(deps: D, reads: TabReads = {}): { deps: D; calls: Record<'status' | 'caps' | 'links' | 'invites', ReturnType<typeof vi.fn>> } {
+  const answer = <T,>(v: T) => (reads.fail ? Promise.reject(new Error('offline')) : Promise.resolve(v));
+  const gate = (on: boolean | undefined) => (reads.fail || !on ? Promise.reject(new Error('FEATURE_OFF')) : Promise.resolve({ items: [] }));
+  const calls = {
+    status: vi.fn(() => answer({ capabilities: { card: reads.card ?? 'off', fx: 'off', p2p: reads.p2p ?? 'off', payouts: 'off', wallet: 'off' } })),
+    caps: vi.fn(() => answer({ entitlements: {}, features: reads.features ?? {} })),
+    links: vi.fn(() => gate(reads.requestLinks)),
+    invites: vi.fn(() => gate(reads.invites)),
+  };
+  deps.api = { ...deps.api, status: { get: calls.status }, club: { getCapabilities: calls.caps }, requestLinks: { list: calls.links }, recipientInvites: { list: calls.invites } };
+  return { deps, calls };
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
@@ -276,7 +298,7 @@ describe('the tab bar (T-0673)', () => {
 
   it('shows for a signed-in member on a tab screen, never signed out or on a screen outside the tabs', async () => {
     const { RootLayoutView, createRootDeps } = await layoutFor('preview');
-    const deps = withStoredAppearance(createRootDeps(config));
+    const deps = withTabReads(withStoredAppearance(createRootDeps(config)), { card: 'ok', p2p: 'ok', features: { 'esim.airalo': true } }).deps;
     const { rerender } = render(<RootLayoutView deps={deps} router={memoryRouter('/pay')} segments={['pay']} />);
     expect(screen.queryByTestId('tab-bar')).toBeNull();
     signedIn(deps);
@@ -296,7 +318,7 @@ describe('the tab bar (T-0673)', () => {
 
   it('selecting a tab replaces the route with that tab\'s root, and the screen is still rendered above the bar', async () => {
     const { RootLayoutView, createRootDeps } = await layoutFor('preview');
-    const deps = withStoredAppearance(createRootDeps(config));
+    const deps = withTabReads(withStoredAppearance(createRootDeps(config)), { card: 'ok' }).deps;
     signedIn(deps);
     const router = memoryRouter('/(tabs)/home');
     render(
@@ -312,9 +334,85 @@ describe('the tab bar (T-0673)', () => {
     expect(router.current()).toBe('/(tabs)/home');
   });
 
+  describe('only what is on (T-1266)', () => {
+    const tabsOf = () => screen.getAllByRole('tab').map((e) => e.textContent?.replace(/^\S(?=[A-Z])/, ''));
+    async function open(reads: TabReads, at = ['(tabs)', 'home']) {
+      const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+      const { deps, calls } = withTabReads(withStoredAppearance(createRootDeps(config)), reads);
+      signedIn(deps);
+      const router = memoryRouter(`/${at.join('/')}`);
+      const view = render(<RootLayoutView deps={deps} router={router} segments={at} />);
+      await act(async () => undefined);
+      return { RootLayoutView, deps, calls, router, view };
+    }
+
+    it('with everything off a signed-in member has exactly Home and Help', async () => {
+      await open({});
+      expect(tabsOf()).toEqual(['Home', 'Help']);
+    });
+
+    it('turning card on adds Card; the request-link probe alone, or the invite probe alone, adds Pay; an add-on flag adds Club', async () => {
+      await open({ card: 'ok' });
+      expect(tabsOf()).toEqual(['Home', 'Card', 'Help']);
+      cleanup();
+      await open({ requestLinks: true });
+      expect(tabsOf()).toEqual(['Home', 'Pay', 'Help']);
+      cleanup();
+      await open({ invites: true });
+      expect(tabsOf()).toEqual(['Home', 'Pay', 'Help']);
+      cleanup();
+      await open({ features: { 'concierge.partner': true } });
+      expect(tabsOf()).toEqual(['Home', 'Club', 'Help']);
+    });
+
+    it('failed reads fail closed: Home and Help only', async () => {
+      await open({ fail: true, card: 'ok', p2p: 'ok' });
+      expect(tabsOf()).toEqual(['Home', 'Help']);
+    });
+
+    it('a deep link to a hidden tab is sent Home; a visible one is left alone', async () => {
+      const hidden = await open({}, ['card', 'lost']);
+      expect(hidden.router.current()).toBe('/(tabs)/home');
+      cleanup();
+      const shown = await open({ card: 'ok' }, ['card', 'lost']);
+      expect(shown.router.current()).toBe('/card/lost');
+    });
+
+    it('is not sent Home before the reads are in', async () => {
+      const { RootLayoutView, createRootDeps } = await layoutFor('preview');
+      const { deps } = withTabReads(withStoredAppearance(createRootDeps(config)), { card: 'ok' });
+      let release: () => void = () => undefined;
+      const status = { capabilities: { card: 'ok', fx: 'off', p2p: 'off', payouts: 'off', wallet: 'off' } } as const;
+      deps.api = { ...deps.api, status: { get: () => new Promise((res) => (release = () => res(status))) } } as typeof deps.api;
+      signedIn(deps);
+      const router = memoryRouter('/card');
+      render(<RootLayoutView deps={deps} router={router} segments={['card']} />);
+      await act(async () => undefined);
+      expect(router.current()).toBe('/card');
+      await act(async () => release());
+      expect(router.current()).toBe('/card');
+    });
+
+    it('reads once per signed-in launch, not per tab press or re-render, and again on a new sign-in', async () => {
+      const { RootLayoutView, deps, calls, router, view } = await open({ card: 'ok', requestLinks: true });
+      const total = () => [calls.status, calls.caps, calls.links, calls.invites].map((c) => c.mock.calls.length);
+      expect(total()).toEqual([1, 1, 1, 1]);
+      fireEvent.click(screen.getAllByRole('tab')[1]!);
+      view.rerender(<RootLayoutView deps={deps} router={router} segments={['card']} />);
+      await act(async () => undefined);
+      expect(total()).toEqual([1, 1, 1, 1]);
+      (deps as unknown as { session: { signOut(): void } }).session.signOut();
+      view.rerender(<RootLayoutView deps={deps} router={router} segments={['(auth)', 'sign-in']} />);
+      signedIn(deps);
+      view.rerender(<RootLayoutView deps={deps} router={router} segments={['(tabs)', 'home']} />);
+      await act(async () => undefined);
+      expect(total()).toEqual([2, 2, 2, 2]);
+    });
+  });
+
   it('in Hebrew the labels are Hebrew and the row direction is right to left', async () => {
     const { RootLayoutView, createRootDeps } = await layoutFor('preview');
-    const deps = withStoredAppearance({ ...createRootDeps(config, { language: 'he-IL' }) });
+    const deps = withTabReads(withStoredAppearance({ ...createRootDeps(config, { language: 'he-IL' }) })).deps;
     signedIn(deps);
     render(<RootLayoutView deps={deps} router={memoryRouter('/help')} segments={['help']} />);
     await act(async () => undefined);

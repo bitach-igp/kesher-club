@@ -3,8 +3,9 @@
 // verifies. Passkeys are the only sign-in; the response carries the recovery entry point as a link.
 import { randomUUID } from 'node:crypto';
 import { DomainError, uuidv7 } from '@zuz/domain';
-import { passkeyCredentialId, type AuthPort, type Clock, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse, type PasskeyRegistrationOptions, type PasskeyRegistrationResponse } from '@zuz/ports';
+import { passkeyCredentialId, type AuthPort, type Clock, type PasskeyCredential, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse, type PasskeyRegistrationOptions, type PasskeyRegistrationResponse } from '@zuz/ports';
 import { sha256Url } from '../crypto/hash.ts';
+import { isPgError, PG, type SqlClient } from '../db.ts';
 import { MemoryAuthEvents, type AuthEventSink } from './auth-events.ts';
 import type { Principal } from '../http.ts';
 import type { OtpService } from './otp.ts';
@@ -27,10 +28,19 @@ export interface RegisterInput {
   referralCode?: unknown;
 }
 
-/** What sign-up needs of the referral feature: record the code once, never throw, never tell the caller anything. */
+/**
+ * What sign-up needs of the referral feature: record the code once, never throw, never tell the caller anything. Two halves (T-1238):
+ * `attributable` before the sign-up transaction (it may read the pool), `attributeOn` inside it, on its client, in a savepoint.
+ */
 export interface ReferralAttributor {
-  attribute(partyId: string, code: unknown, now: Date): Promise<void>;
+  attributable(partyId: string, code: unknown): Promise<string | undefined>;
+  attributeOn(tx: SqlClient | undefined, partyId: string, code: string, now: Date): Promise<void>;
 }
+
+/** The unique index on the member's phone (identity.user_account.phone_index): its violation is a lost sign-up race. */
+const PHONE_UNIQUE = 'user_account_phone_index_key';
+/** The one answer to "this phone already has an account", from the check and from the race alike (T-1238). */
+const phoneTaken = (): DomainError => new DomainError('IDEMPOTENCY_CONFLICT', 'An account with this phone already exists; sign in or recover');
 
 export interface RegisterResult {
   options?: PasskeyRegistrationOptions;
@@ -104,6 +114,9 @@ export class PasskeyService {
       throw new DomainError('UNAUTHENTICATED', 'Passkey registration could not be verified');
     }
 
+    if (!input.recoveryFor && !input.principal) return this.signUp(input, cred, now);
+
+    // Recovery (re-keys an existing account) and add-device (a signed-in member): unchanged by T-1238, no transaction, no OTP here.
     let partyId = pending.partyId;
     let roles: readonly string[] = ['member'];
     if (input.recoveryFor) {
@@ -111,13 +124,6 @@ export class PasskeyService {
       roles = (await this.repo.findUser(partyId))?.roles ?? roles;
     } else if (input.principal) {
       roles = input.principal.roles;
-    } else {
-      if (!input.otpSessionToken || !this.otp) throw new DomainError('UNAUTHENTICATED', 'Phone verification required');
-      const { phone } = await this.otp.consumeSession(input.otpSessionToken, 'register');
-      if (await this.repo.findUserByPhone(phone)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'An account with this phone already exists; sign in or recover');
-      partyId = randomUUID();
-      await this.repo.createUser({ partyId, phone, status: 'active', roles, createdAt: now.toISOString() });
-      if (input.referralCode !== undefined) await this.referral?.attribute(partyId, input.referralCode, now);
     }
 
     const stored: StoredPasskey = { credentialId: cred.credentialId, partyId, publicKey: cred.publicKey, counter: cred.counter, deviceId: input.deviceId, deviceName: input.deviceName, createdAt: now.toISOString() };
@@ -129,6 +135,41 @@ export class PasskeyService {
     await this.repo.upsertDevice({ partyId, deviceId: input.deviceId, firstSeenAt: now.toISOString(), lastSeenAt: now.toISOString() });
     const tokens = input.principal ? undefined : await this.tokens.issue({ partyId, deviceId: input.deviceId, roles });
     return { credentialId: cred.credentialId, ...(tokens ? { tokens } : {}) };
+  }
+
+  /**
+   * A brand-new account (T-1238, REQ-AUTH-001): all or nothing. The OTP session is taken, the phone checked, and the account, its referral
+   * attribution, its passkey and its device written in ONE transaction; tokens are issued only after it commits. Any failure before the
+   * commit (or of the commit) leaves no account and an unspent OTP session, so the member retries the ceremony with the same session.
+   * The registration ceremony was taken before verification and stays spent: it is replay protection only, and the retry asks for a
+   * new one. The attribution keeps its never-throw contract (flag read before the transaction, write in a savepoint of it). Two sign-ups
+   * for one phone that both pass the check are settled by the unique phone index; the loser gets the check's own error, so the race
+   * says nothing the check would not.
+   */
+  private async signUp(input: RegisterInput, cred: PasskeyCredential, now: Date): Promise<RegisterResult> {
+    const otp = this.otp;
+    const otpSessionToken = input.otpSessionToken;
+    if (!otpSessionToken || !otp) throw new DomainError('UNAUTHENTICATED', 'Phone verification required');
+    const partyId = randomUUID();
+    const roles: readonly string[] = ['member'];
+    const at = now.toISOString();
+    const referral = this.referral;
+    const code = referral && input.referralCode !== undefined ? await referral.attributable(partyId, input.referralCode) : undefined;
+    try {
+      await this.repo.withTransaction(async (tx, sql) => {
+        const { phone } = await otp.consumeSession(otpSessionToken, 'register', tx);
+        if (await tx.findUserByPhone(phone)) throw phoneTaken();
+        await tx.createUser({ partyId, phone, status: 'active', roles, createdAt: at });
+        if (referral && code) await referral.attributeOn(sql, partyId, code, now);
+        await tx.addPasskey({ credentialId: cred.credentialId, partyId, publicKey: cred.publicKey, counter: cred.counter, deviceId: input.deviceId, deviceName: input.deviceName, createdAt: at });
+        await tx.upsertDevice({ partyId, deviceId: input.deviceId, firstSeenAt: at, lastSeenAt: at });
+      });
+    } catch (e) {
+      if (isPgError(e, PG.UNIQUE_VIOLATION) && (e.constraint === PHONE_UNIQUE || e.detail?.includes('(phone_index)') === true)) throw phoneTaken();
+      throw e;
+    }
+    const tokens = await this.tokens.issue({ partyId, deviceId: input.deviceId, roles });
+    return { credentialId: cred.credentialId, tokens };
   }
 
   async authenticate(input: AuthenticateInput): Promise<AuthenticateResult> {

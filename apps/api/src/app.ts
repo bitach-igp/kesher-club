@@ -240,7 +240,7 @@ function buildServices(o: AppOptions) {
   // T-1127: every sign-in method emits its auth events to this durable outbox; the worker's auth-event-deliver sends them.
   const authEvents = new AuthEventOutbox(o.db);
   const authEventDelivery = new AuthEventDelivery({ db: o.db, identity, notify: () => notifyPort, clock, metrics: stdoutMetrics });
-  const passkeys = new PasskeyService(authPort, identity, tokens, clock, otp, { attribute: (partyId, code, now) => referral.attribute(partyId, code, now) }, authEvents);
+  const passkeys = new PasskeyService(authPort, identity, tokens, clock, otp, { attributable: (partyId, code) => referral.attributable(partyId, code), attributeOn: (tx, partyId, code, now) => referral.attributeOn(tx, partyId, code, now) }, authEvents);
   const stepUp = new StepUpService(authPort, identity, clock);
   const recovery = new RecoveryService(identity, otp, passkeys, tokens, notifyPort, clock);
   const ledger = new PostgresLedger(o.db);

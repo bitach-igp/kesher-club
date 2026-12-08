@@ -68,4 +68,16 @@ describe('OtpService (REQ-AUTH-001)', () => {
     await expect(svc.start({ phone: '+972501234567', locale: 'en' })).rejects.toMatchObject({ code: 'RATE_LIMITED' });
     await expect(svc.start({ phone: SIM_OTP_OUTAGE_PHONE, locale: 'en' })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
   });
+
+  it('takes the session on a given transaction (T-1238): undone with it, so a failed sign-up leaves the session for the retry', async () => {
+    const { svc, repo } = setup();
+    const { otpId } = await svc.start({ phone: '+972501234567', locale: 'en' });
+    const token = (await svc.verify({ otpId, code: SIM_OTP_CODE, purpose: 'register' })).otpSessionToken!;
+    await expect(repo.withTransaction(async (tx) => {
+      expect(await svc.consumeSession(token, 'register', tx)).toEqual({ phone: '+972501234567' });
+      throw new Error('sign-up failed after the take');
+    })).rejects.toThrow('sign-up failed after the take');
+    expect(await repo.withTransaction((tx) => svc.consumeSession(token, 'register', tx))).toEqual({ phone: '+972501234567' });
+    await expect(svc.consumeSession(token, 'register')).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
 });
