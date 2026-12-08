@@ -19,7 +19,7 @@ import { openCase } from '../../ops/cases.ts';
 import { creditPerDiem } from '../../wallet/per-diem-credit.ts';
 import { owedByRun, type InstitutionCredit } from '../credit.ts';
 import type { KybGate } from '../kyb-gate.ts';
-import { PaymentRejected, type AllowanceActivities, type Preview, type RunSummary } from './workflow.ts';
+import { AttemptSuperseded, PaymentRejected, type AttemptEnd, type AllowanceActivities, type Preview, type RunSummary } from './workflow.ts';
 
 export const ALLOWANCE_JOURNAL_KIND = 'allowance';
 /** The case a per-diem payment opens when its key was used with different input (T-1291). */
@@ -31,6 +31,11 @@ export type AllowanceRail = 'per_diem' | 'ledger';
 const PER_DIEM_FLAG = 'wallet.perDiem';
 const RAIL_KIND = 'allowance_rail';
 const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
+/** Written by the latest attempt when it ends with a pending payment; the run stays `running` (T-1292). */
+const ENDED_KIND = (runDate: string): string => `allowance_ended:${runDate}`;
+/** The case a leg that reached the bank after its run closed opens (T-1292): finance reconciles the closed run's summary. */
+export const LATE_LEG_CASE = 'allowance_late_leg';
+export const lateLegKey = (wf: string, attempt: number | undefined): string => `allowance-late-leg:${wf}:${attempt ?? 0}`;
 /** The note `creditPerDiem` (T-1285) puts on its transfer: a transfer with it was started at the bank. */
 const PER_DIEM_NOTE = 'pda1:';
 /** `pda1:{enrolmentId}:h={digest}`, the shape T-1285 writes. */
@@ -48,6 +53,10 @@ export interface AllowanceRailOptions {
 }
 
 /** The marker seq of a run date: whole days since 1970-01-01. */
+// The run lock, always taken second (after `institution-credit`) when both are held; the one place its prefix is spelled (T-1204 P8).
+const lockRun = async (tx: SqlClient, workflowId: string): Promise<void> => {
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [workflowId]);
+};
 const railSeq = (runDate: string): number => Math.floor(Date.parse(`${runDate}T00:00:00Z`) / 86_400_000);
 
 export class PostgresAllowanceActivities implements AllowanceActivities {
@@ -94,8 +103,64 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     return r.rows.map((x) => ({ memberPartyId: x.member_party_id }));
   }
 
-  async recordRun(p: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra: { failures?: number } = {}) {
-    await this.writeRun(this.db, p, status, extra);
+  async recordRun(p: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra: { failures?: number; attempt?: number } = {}): Promise<AttemptEnd | void> {
+    if (extra.attempt !== undefined && (status === 'running' || status === 'completed' || status === 'failed') && (await this.railOf(p.workflowId)) === 'per_diem') {
+      return this.endAttempt(p, extra.attempt);
+    }
+    await this.writeRun(this.db, p, status, extra.failures === undefined ? {} : { failures: extra.failures });
+  }
+
+  /**
+   * The per-diem end of an attempt (T-1292), one transaction under the run lock. Only the latest attempt ends the run, and it reads the
+   * ROWS, not its own counts: a pending row (one a superseded attempt raised that this one never saw) keeps the run `running` with an
+   * `allowance_ended` marker; otherwise the run closes and ONE event (per workflow id and attempt) is enqueued in the same transaction.
+   */
+  private async endAttempt(p: Preview, attempt: number): Promise<AttemptEnd> {
+    return this.db.transaction(async (tx) => {
+      await lockRun(tx, p.workflowId);
+      const c = await tx.query<{ status: string; n: string }>('select status, count(*)::text as n from org.allowance_payment where workflow_id = $1 group by status', [p.workflowId]);
+      const count = (st: string) => Number(c.rows.find((r) => r.status === st)?.n ?? 0);
+      const paid = await tx.query<{ total: string }>(
+        `select coalesce(sum(t.amount_minor), 0)::text as total from org.allowance_payment ap join ops.transfer t on t.idempotency_key = ap.transfer_key where ap.workflow_id = $1 and ap.status = 'paid'`,
+        [p.workflowId],
+      );
+      const failures = count('failed');
+      const pending = count('pending');
+      const total = { minor: BigInt(paid.rows[0]?.total ?? '0'), currency: p.total.currency };
+      const cur = await tx.query<{ status: string }>('select status from org.allowance_run where workflow_id = $1', [p.workflowId]);
+      let status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed' = (cur.rows[0]?.status ?? 'running') as 'running' | 'completed' | 'failed';
+      const latest = await this.latestAttemptIn(tx, p.scheduleId, p.runDate);
+      // A superseded attempt's end writes nothing, and a closed run is never written back to running; both answer what the run is now.
+      if (latest === attempt && status !== 'completed' && status !== 'failed') {
+        if (pending > 0) {
+          await putMarker(tx, { kind: ENDED_KIND(p.runDate), subjectId: p.scheduleId, seq: attempt, value: 'pending' });
+          await this.writeRun(tx, p, 'running', { failures });
+          status = 'running';
+        } else {
+          status = failures === 0 ? 'completed' : 'failed';
+          await this.writeRun(tx, p, status, { failures });
+          const sent = await tx.query(`select 1 from ops.outbox where aggregate = 'allowance_run' and type = 'allowance.run.completed' and payload->>'workflowId' = $1 and payload->>'attempt' = $2`, [p.workflowId, String(attempt)]);
+          if (sent.rowCount === 0) {
+            await enqueue(tx, 'allowance_run', p.scheduleId, 'allowance.run.completed', {
+              institutionId: await this.institutionOf(p.workflowId, tx),
+              workflowId: p.workflowId,
+              attempt,
+              status,
+              paid: String(count('paid')),
+              failures: String(failures),
+              total,
+            });
+          }
+        }
+      }
+      const now: AttemptEnd['status'] = status === 'completed' || status === 'failed' ? status : 'running';
+      return { status: now, paid: count('paid'), pending, failures, total };
+    });
+  }
+
+  private async latestAttemptIn(client: SqlClient, scheduleId: string, runDate: string): Promise<number | undefined> {
+    const r = await client.query<{ seq: number | null }>('select max(seq) as seq from ops.workflow_marker where kind = $1 and subject_id = $2', [STARTED_KIND(runDate), scheduleId]);
+    return r.rows[0]?.seq ?? undefined;
   }
 
   /**
@@ -103,15 +168,11 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
    * (a stored `allowance_rail` marker is never re-chosen; the marker is written before the checks and rolls back with them), refuses a non-USD schedule on the per-diem rail, checks the headroom on the
    * ledger rail only, writes the next `allowance_started:{runDate}` attempt marker and the `running` row, and answers the attempt's seq.
    */
-  startRun(p: Preview): Promise<number>;
-  // The `AllowanceActivities` interface still says `Promise<void>` until T-1292 widens it (workflow.ts is not this card's file); this
-  // second signature keeps the class assignable to it. Callers of the class resolve to the first, which answers the attempt.
-  startRun(p: Preview): Promise<void>;
-  async startRun(p: Preview): Promise<number | void> {
+  async startRun(p: Preview): Promise<number> {
     const institutionId = await this.institutionOf(p.workflowId);
     if (!institutionId) throw new DomainError('NOT_FOUND', 'The run names no institution');
     return this.credit.withLock(institutionId, async (tx) => {
-      await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [p.workflowId]);
+      await lockRun(tx, p.workflowId);
       const stored = await getMarker(tx, RAIL_KIND, p.scheduleId, railSeq(p.runDate));
       let rail: AllowanceRail = stored === 'per_diem' || stored === 'ledger' ? stored : await this.chooseRail(institutionId, tx);
       if (stored === undefined && !(await putMarker(tx, { kind: RAIL_KIND, subjectId: p.scheduleId, seq: railSeq(p.runDate), value: rail }))) {
@@ -193,8 +254,15 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     return (await this.approvals.decide(req.id, by, 'approve', now, 'second finance approver')).status === 'approved';
   }
 
-  async payMember(wf: string, key: string, memberPartyId: string, amount: Money) {
-    if ((await this.railOf(wf)) === 'per_diem') return this.payPerDiem(wf, key, memberPartyId, amount);
+  async payMember(wf: string, key: string, memberPartyId: string, amount: Money, attempt?: number) {
+    if ((await this.railOf(wf)) === 'per_diem') {
+      // A superseded attempt calls nothing: read the latest attempt BEFORE the leg lock and the bank call (T-1292).
+      // No caller may bypass supersession: the per-diem rail needs the attempt.
+      if (attempt === undefined) throw new Error('A per-diem payment needs its attempt');
+      const latest = await this.latestAttempt(wf);
+      if (latest !== undefined && attempt !== latest) throw new AttemptSuperseded(attempt);
+      return this.payPerDiem(wf, key, memberPartyId, amount);
+    }
     const now = this.clock();
     let t = await this.transfers.create({ idempotencyKey: key, kind: 'allowance', toPartyId: memberPartyId, amount }, now);
     // A payment started at the bank (`creditPerDiem`'s note) is never finished on the ledger: no journal, final for this key (T-1287).
@@ -273,7 +341,11 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     }
   }
 
-  async recordPayment(wf: string, memberPartyId: string, key: string, status: 'paid' | 'failed' | 'pending', attempts: number, journalId?: string, error?: string) {
+  async recordPayment(wf: string, memberPartyId: string, key: string, status: 'paid' | 'failed' | 'pending', attempts: number, journalId?: string, error?: string, attempt?: number) {
+    if ((await this.railOf(wf)) === 'per_diem') {
+      await this.recordPerDiemPayment(wf, memberPartyId, key, status, attempts, error, attempt);
+      return;
+    }
     await this.db.query(
       `insert into org.allowance_payment (workflow_id, member_party_id, transfer_key, status, attempts, error, journal_id, updated_at) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workflow_id, member_party_id) do update set status = excluded.status, attempts = excluded.attempts, error = excluded.error, journal_id = coalesce(excluded.journal_id, org.allowance_payment.journal_id), updated_at = excluded.updated_at`,
@@ -281,8 +353,50 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     );
   }
 
+  /**
+   * A payment row on the per-diem rail follows the leg at the bank (T-1292), one transaction under the run lock: the status is DERIVED from the
+   * transfer a per-diem credit started under the key (whatever the caller passed); the caller's status is used only when no such leg exists.
+   * A row is inserted whichever attempt writes, a `paid` row never changes, a `pending` row turns `failed` only on a definite bank rejection,
+   * and a superseded attempt writes only what raises a row. A leg that lands under a closed run opens one `allowance_late_leg` case.
+   */
+  private async recordPerDiemPayment(wf: string, memberPartyId: string, key: string, passed: 'paid' | 'failed' | 'pending', attempts: number, passedError: string | undefined, attempt: number | undefined) {
+    const now = this.clock();
+    await this.db.transaction(async (tx) => {
+      await lockRun(tx, wf);
+      const run = await tx.query<{ schedule_id: string; run_date: string; status: string }>('select schedule_id, run_date::text as run_date, status from org.allowance_run where workflow_id = $1', [wf]);
+      const r = run.rows[0];
+      if (!r) throw new DomainError('NOT_FOUND', 'Run not found');
+      const latest = await this.latestAttemptIn(tx, r.schedule_id, r.run_date.slice(0, 10));
+      const superseded = attempt !== undefined && latest !== undefined && attempt !== latest;
+      // Only a transfer a per-diem credit started (the `pda1:` note) is a leg at the bank; a ledger-made or conflicting one never was.
+      const leg = await tx.query<{ state: string; failure_code: string | null }>(`select state, failure_code from ops.transfer where idempotency_key = $1 and kind = 'allowance' and note like $2`, [key, `${PER_DIEM_NOTE}%`]);
+      const t = leg.rows[0];
+      const status: 'paid' | 'failed' | 'pending' = t ? (t.state === 'settled' ? 'paid' : t.state === 'failed' ? 'failed' : 'pending') : passed;
+      const error = status !== 'failed' ? null : t ? (t.failure_code ?? passedError ?? 'failed') : (passedError ?? 'failed');
+      const row = await tx.query<{ status: string }>('select status from org.allowance_payment where workflow_id = $1 and member_party_id = $2', [wf, memberPartyId]);
+      const cur = row.rows[0]?.status;
+      // What may be written over the current row. A pending row turns failed only on a failed transfer (T-1289's locked `not_sent` is its own write).
+      const raises = status === 'paid' || (status === 'pending' && cur === 'failed');
+      const sameOrFinal = cur === 'pending' ? (status === 'pending' || (status === 'failed' && t !== undefined)) && !superseded : !superseded || status !== 'failed';
+      const write: 'insert' | 'update' | 'none' = cur === undefined ? 'insert' : cur === 'paid' ? 'none' : raises || sameOrFinal ? 'update' : 'none';
+      if (write === 'none') return;
+      if (write === 'insert') {
+        await tx.query(`insert into org.allowance_payment (workflow_id, member_party_id, transfer_key, status, attempts, error, journal_id, updated_at) values ($1, $2, $3, $4, $5, $6, null, $7)`, [wf, memberPartyId, key, status, attempts, error, now]);
+      } else {
+        await tx.query(`update org.allowance_payment set status = $3, attempts = $4, error = $5, updated_at = $6 where workflow_id = $1 and member_party_id = $2`, [wf, memberPartyId, status, attempts, error, now]);
+      }
+      // A row inserted or raised (to pending or paid) under a closed run: the run and its event stay; finance reconciles through the case.
+      const raised = status !== 'failed' && cur !== status;
+      if ((r.status === 'completed' || r.status === 'failed') && raised) {
+        await openCase(tx, { kind: LATE_LEG_CASE, dedupeKey: lateLegKey(wf, latest), severity: 'high', payload: { workflowId: wf, attempt: latest ?? null, transferKey: key, status }, now });
+      }
+    });
+  }
+
   /** One `allowance.run.completed` per run, through the outbox, carrying the institution its webhooks go to. */
   async emitSummary(s: RunSummary) {
+    // On the per-diem rail the event is enqueued by the run's end, in the same transaction that closes it (T-1292): nothing more to send.
+    if ((await this.railOf(s.workflowId)) === 'per_diem') return;
     const run = await this.db.query<{ schedule_id: string }>('select schedule_id from org.allowance_run where workflow_id = $1', [s.workflowId]);
     const scheduleId = run.rows[0]?.schedule_id;
     if (!scheduleId) return;
@@ -291,8 +405,8 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     await enqueue(this.db, 'allowance_run', scheduleId, 'allowance.run.completed', { institutionId: await this.institutionOf(s.workflowId), workflowId: s.workflowId, status: s.status, paid: String(s.paid), failures: String(s.failures), total: s.total });
   }
 
-  private async institutionOf(wf: string): Promise<string | undefined> {
-    const r = await this.db.query<{ institution_id: string }>('select s.institution_id from org.allowance_run r join org.allowance_schedule s on s.id = r.schedule_id where r.workflow_id = $1', [wf]);
+  private async institutionOf(wf: string, client: SqlClient = this.db): Promise<string | undefined> {
+    const r = await client.query<{ institution_id: string }>('select s.institution_id from org.allowance_run r join org.allowance_schedule s on s.id = r.schedule_id where r.workflow_id = $1', [wf]);
     return r.rows[0]?.institution_id;
   }
 }

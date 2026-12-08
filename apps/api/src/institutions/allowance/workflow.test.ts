@@ -112,7 +112,7 @@ describe('allowance workflow (REQ-INS-003)', () => {
       listMembers: async () => members,
       recordRun: async () => undefined,
       isApproved: async () => true,
-      startRun: async () => undefined,
+      startRun: async () => 0,
       payMember: async (_wf, _key, memberPartyId) => {
         inFlight += 1;
         peak = Math.max(peak, inFlight);
@@ -147,7 +147,7 @@ function memory(memberCount: number, payMember: AllowanceActivities['payMember']
       runStatuses.push(status);
     },
     isApproved: async () => true,
-    startRun: async () => undefined,
+    startRun: async () => 0,
     payMember,
     recordPayment: async (_wf, memberPartyId, _key, status, attempts, journalId, error) => {
       payments.set(memberPartyId, { status, attempts, journalId, error });
@@ -253,7 +253,7 @@ describe('allowance workflow: pending and finally rejected payments (T-1286, REQ
     };
     await run(m.fake, 's', '2026-12-17', 'f');
     // preview, startRun's own write is separate (startRun is a no-op here), then the end.
-    expect(calls.at(-1)).toEqual({ status: 'running', extra: { failures: 0 } });
+    expect(calls.at(-1)).toEqual({ status: 'running', extra: { failures: 0, attempt: 0 } });
   });
 
   it('a plain throw is still retried three times', async () => {
