@@ -1,4 +1,4 @@
-h1:Zrb4xN8NpNIiLDWnuwu/uRIpGVjRdvVLDcJ6ESYDLlY=
+h1:6eOkpw5D1lfR+NFPdya+m5PAE1hSw2O/Jwuj0wbwUPY=
 0001_kyc.sql h1:FpvIGeWI6qULwIcRVQsX2b0iWZH2NQNoChGmS/7+b74=
 0002_member_preference.sql h1:YIyQ9EcJSY/sXcRG+pkWoTZghqAK8VU9PIuD8PqRjM8=
 0003_accounts_and_sessions.sql h1:KOfIoCFz2Rlp+SauWFZJbEn8yNpaJ4EPtwTZJQPw5Tg=
@@ -14,3 +14,4 @@ h1:Zrb4xN8NpNIiLDWnuwu/uRIpGVjRdvVLDcJ6ESYDLlY=
 0013_qualification_evidence.sql h1:RsgXtA3iwrr465ZGXHDySaEW9u1wxNqCAlcYTv4Udbs=
 0014_auth_rate_bucket.sql h1:R+w/9JipjxAAlypR4hzxHSVbFYG/Sam5vnoPRN/SyPk=
 0015_qualification_evidence_link.sql h1:CigSvKhjcK1xZAZCaJ0pDJ66fnNMkwpHVtpBaBhEu3Q=
+0016_account_erasure.sql h1:VWgpRkxj+lQwFrX4ttgvtnNsR9b4NnuaQNKbhnpPUpM=

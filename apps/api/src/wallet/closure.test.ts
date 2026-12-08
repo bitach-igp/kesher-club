@@ -17,6 +17,8 @@ import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { refundKey, refundSettleKey, type ClosureView } from './closure.ts';
 import { refOf } from '../ops/external-ref.ts';
 import { runLoad } from './loads.ts';
+import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
+import { ErasureService } from '../identity/erasure.ts';
 
 let db: TestDatabase;
 let app: App;
@@ -610,5 +612,67 @@ describe('T-0778: closure status reads the pending refunds\' vendor ids in one q
     expect(seen.noref).toBeGreaterThan(0);
     expect(seen.settledThenOpen).toBeGreaterThan(0);
     expect(seen.many).toBeGreaterThan(0);
+  });
+});
+
+// T-1261 (REQ-WAL-005, REQ-AUTH-005): erasure at closure is retried until it holds, and it is atomic with its audit row.
+describe('T-1261: erasure survives a crash and an audit failure', () => {
+  let edb: TestDatabase;
+  let eapp: App;
+  const epii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+
+  beforeAll(async () => {
+    edb = await createTestDatabase();
+    const ehost = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
+    eapp = createApp({ db: edb, registry: ehost.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'phase1.accountErasure': true }), pii: epii, identity: new PostgresIdentityRepository(edb, epii) });
+  }, 60_000);
+  afterAll(async () => edb.close());
+
+  async function member(phone: string): Promise<string> {
+    const s = eapp.services;
+    const started = await s.otp.start({ phone, locale: 'en' });
+    const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
+    const device = new SimPasskeyDevice();
+    const r1 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: 'iphone-1', deviceName: 'Dana' });
+    const r2 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: 'iphone-1', deviceName: 'Dana', response: await device.register(r1.options!) });
+    return (await s.tokens.verifyAccess(r2.tokens!.accessToken)).partyId;
+  }
+  const state = async (partyId: string) => (await edb.query<{ status: string; erased_at: Date | null; passkeys: number }>(`select status::text, erased_at, (select count(*)::int from identity.passkey p where p.party_id = u.party_id) as passkeys from identity.user_account u where party_id = $1`, [partyId])).rows[0]!;
+  const erasedRows = async (partyId: string) => (await edb.query<{ n: number }>(`select count(*)::int as n from audit.entry where action = 'account.erased' and subject = $1`, [partyId])).rows[0]!.n;
+
+  it('a crash after closed, in the erasure: the second call erases, the third is a no-op that still answers closed; one audit row', async () => {
+    const partyId = await member('+12125550701');
+    const crash = vi.spyOn(ErasureService.prototype, 'eraseClosed').mockRejectedValueOnce(new Error('connection lost'));
+    await expect(eapp.services.closure.close(partyId, NOW)).rejects.toThrow('connection lost');
+    expect(await state(partyId)).toMatchObject({ status: 'closed', erased_at: null, passkeys: 1 });
+    expect(await erasedRows(partyId)).toBe(0);
+
+    expect((await eapp.services.closure.close(partyId, NOW)).state).toBe('closed');
+    expect(await state(partyId)).toMatchObject({ status: 'closed', passkeys: 0 });
+    expect((await state(partyId)).erased_at).not.toBeNull();
+    expect(await erasedRows(partyId)).toBe(1);
+
+    expect((await eapp.services.closure.close(partyId, NOW)).state).toBe('closed');
+    expect(await erasedRows(partyId)).toBe(1);
+    crash.mockRestore();
+  });
+
+  it('a failing audit write rolls the erasure back; the retry erases once and leaves exactly one account.erased row', async () => {
+    const partyId = await member('+12125550702');
+    const original = eapp.services.audit.record.bind(eapp.services.audit);
+    const spy = vi.spyOn(eapp.services.audit, 'record').mockImplementation(async (input, now, db) => {
+      if (input.action === 'account.erased') throw new Error('audit unavailable');
+      return original(input, now, db);
+    });
+    await expect(eapp.services.closure.close(partyId, NOW)).rejects.toThrow('audit unavailable');
+    expect(await state(partyId)).toMatchObject({ status: 'closed', erased_at: null, passkeys: 1 });
+    expect(await erasedRows(partyId)).toBe(0);
+    spy.mockRestore();
+
+    await eapp.services.closure.close(partyId, NOW);
+    expect(await state(partyId)).toMatchObject({ status: 'closed', passkeys: 0 });
+    expect(await erasedRows(partyId)).toBe(1);
+    await eapp.services.closure.close(partyId, NOW);
+    expect(await erasedRows(partyId)).toBe(1);
   });
 });
