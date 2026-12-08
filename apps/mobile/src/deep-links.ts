@@ -5,6 +5,29 @@
 /** The one host in `applinks` and the Android intent filter. The same for every build. */
 export const LINK_HOST = 'zuzime.com';
 
+export interface AppLinkPath {
+  readonly kind: 'exact' | 'prefix';
+  readonly path: string;
+}
+
+/**
+ * The https paths the app claims (T-1270): the Android intent filter (`exact` is `path`, `prefix` is `pathPrefix`) and the iOS `applinks`
+ * components both mirror it, and `systemPathFor` answers only these. A bare `/r` prefix would also claim `/rx` and `/register`.
+ */
+export const APP_LINK_PATHS: readonly AppLinkPath[] = Object.freeze(
+  [
+    { kind: 'exact', path: '/r' },
+    { kind: 'prefix', path: '/r/' },
+    { kind: 'exact', path: '/invite' },
+    { kind: 'exact', path: '/join' },
+    { kind: 'prefix', path: '/connect/' },
+  ].map((e) => Object.freeze(e) as AppLinkPath),
+);
+
+function isAppLinkPath(pathname: string): boolean {
+  return APP_LINK_PATHS.some((e) => (e.kind === 'exact' ? pathname === e.path : pathname.startsWith(e.path)));
+}
+
 const MAX_URL_LENGTH = 2048;
 const HOME = '/';
 
@@ -45,6 +68,7 @@ export function systemPathFor(url: string, { linkHost }: LinkOptions): string {
       return routeFor([u.hostname, ...rest], u.searchParams);
     }
     if (u.protocol === 'https:' && u.hostname === linkHost) {
+      if (!isAppLinkPath(u.pathname)) return HOME;
       if (u.pathname === '/r' || u.pathname.startsWith('/r/')) return HOME;
       return routeFor(u.pathname.split('/').slice(1), u.searchParams);
     }

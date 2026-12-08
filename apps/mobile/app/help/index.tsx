@@ -1,23 +1,33 @@
-// M31 Help hub: 24/7 call, WhatsApp, in-app chat, FAQs, and the emergency entry.
+// M31 Help hub (T-1267): the support contacts that exist (call, WhatsApp, e-mail, FAQ) and, with an emergency number, the emergency entry.
 import { Button, Card, ListRow, Screen } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useOpener } from '../../src/linking.ts';
 import { useRouter } from '../../src/navigation.ts';
-import { telUrl, useSupport, whatsappUrl } from '../../src/support.ts';
+import { emergencyAvailable, helpRows, useSupport, type HelpRow } from '../../src/support.ts';
+
+const LABELS: Record<HelpRow['key'], { title: 'help.call' | 'help.whatsapp' | 'help.email' | 'help.faq'; sub: 'help.call.sub' | 'help.whatsapp.sub' | 'help.email.sub' | 'help.faq.sub' }> = {
+  call: { title: 'help.call', sub: 'help.call.sub' },
+  whatsapp: { title: 'help.whatsapp', sub: 'help.whatsapp.sub' },
+  email: { title: 'help.email', sub: 'help.email.sub' },
+  faq: { title: 'help.faq', sub: 'help.faq.sub' },
+};
 
 export default function HelpHubScreen() {
   const locale = useLocale();
   const opener = useOpener();
   const router = useRouter();
   const support = useSupport();
+  const rows = helpRows(support);
+  const footer = emergencyAvailable(support) ? <Button label={t('help.emergency', locale)} variant="destructive" accessibilityHint={t('help.emergency.sub', locale)} onPress={() => router.push('/help/emergency')} testID="help-emergency" /> : undefined;
   return (
-    <Screen title={t('help.title', locale)} subtitle={t('help.subtitle', locale)} testID="screen-help" footer={<Button label={t('help.emergency', locale)} variant="destructive" accessibilityHint={t('help.emergency.sub', locale)} onPress={() => router.push('/help/emergency')} testID="help-emergency" />}>
-      <Card>
-        <ListRow title={t('help.call', locale)} subtitle={t('help.call.sub', locale)} onPress={() => void opener.openURL(telUrl(support.helpLine))} testID="help-call" />
-        <ListRow title={t('help.whatsapp', locale)} subtitle={t('help.whatsapp.sub', locale)} onPress={() => void opener.openURL(whatsappUrl(support.whatsapp))} testID="help-whatsapp" />
-        <ListRow title={t('help.chat', locale)} subtitle={t('help.chat.sub', locale)} onPress={() => router.push('/help/chat')} testID="help-chat" />
-        <ListRow title={t('help.faq', locale)} subtitle={t('help.faq.sub', locale)} onPress={() => void opener.openURL(support.faqUrl)} testID="help-faq" last />
-      </Card>
+    <Screen title={t('help.title', locale)} subtitle={t('help.subtitle', locale)} testID="screen-help" {...(footer ? { footer } : {})}>
+      {rows.length > 0 ? (
+        <Card>
+          {rows.map((r, i) => (
+            <ListRow key={r.key} title={t(LABELS[r.key].title, locale)} subtitle={t(LABELS[r.key].sub, locale)} onPress={() => void opener.openURL(r.url)} testID={`help-${r.key}`} last={i === rows.length - 1} />
+          ))}
+        </Card>
+      ) : null}
     </Screen>
   );
 }

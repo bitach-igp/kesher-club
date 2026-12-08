@@ -498,7 +498,7 @@ describe('build config', () => {
   it('refuses plain http unless the host is localhost, and names the key, never the value', async () => {
     const { parseMobileConfig } = await import('../src/config.ts');
     expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://localhost:3000/', EXPO_PUBLIC_APP_ENV: 'development' })).toEqual({ apiUrl: 'http://localhost:3000', appEnv: 'development' });
-    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'https://api.zuzime.com', EXPO_PUBLIC_APP_ENV: 'prod' }).apiUrl).toBe('https://api.zuzime.com');
+    expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: 'https://api.zuzime.com', EXPO_PUBLIC_APP_ENV: 'prod', EXPO_PUBLIC_SUPPORT_EMAIL: 'support@zuzime.com' }).apiUrl).toBe('https://api.zuzime.com');
     expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://api.secret-host.example', EXPO_PUBLIC_APP_ENV: 'prod' })).toThrow(/EXPO_PUBLIC_API_URL: must be https/);
     expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: 'http://api.secret-host.example', EXPO_PUBLIC_APP_ENV: 'prod' })).not.toThrow(/secret-host/);
     expect(() => parseMobileConfig({ EXPO_PUBLIC_APP_ENV: 'nope' })).toThrow(/Missing configuration: EXPO_PUBLIC_API_URL[\s\S]*EXPO_PUBLIC_APP_ENV: must be one of/);

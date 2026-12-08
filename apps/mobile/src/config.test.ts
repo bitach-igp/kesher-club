@@ -6,12 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError } from '@zuz/domain';
 import appConfig, { STAGING_WEBCREDENTIALS } from '../app.config.ts';
+import { APP_LINK_PATHS, LINK_HOST } from './deep-links.ts';
 import { parseMobileConfig, PROD_API_URL, STAGING_API_URL } from './config.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(path.resolve(here, rel), 'utf8');
 const json = <T>(rel: string) => JSON.parse(read(rel)) as T;
-const prod = (url?: string) => ({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: 'prod' });
+const EMAIL = 'support@zuzime.com';
+const prod = (url?: string) => ({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: 'prod', EXPO_PUBLIC_SUPPORT_EMAIL: EMAIL });
 const messageOf = (f: () => unknown): string => {
   try {
     f();
@@ -24,7 +26,7 @@ const messageOf = (f: () => unknown): string => {
 
 describe('parseMobileConfig per environment (T-0058)', () => {
   it('a production build takes only the production API, with or without /v1 and a trailing slash', () => {
-    expect(parseMobileConfig(prod(PROD_API_URL))).toEqual({ apiUrl: 'https://api.zuzime.com', appEnv: 'prod' });
+    expect(parseMobileConfig(prod(PROD_API_URL))).toEqual({ apiUrl: 'https://api.zuzime.com', appEnv: 'prod', support: { email: EMAIL } });
     expect(parseMobileConfig(prod(`${PROD_API_URL}/v1/`)).apiUrl).toBe('https://api.zuzime.com/v1');
     expect(parseMobileConfig(prod('https://API.ZUZIME.COM')).apiUrl).toBe('https://api.zuzime.com');
   });
@@ -35,8 +37,8 @@ describe('parseMobileConfig per environment (T-0058)', () => {
   });
 
   it('a production build with no API URL, no environment, or an empty one fails closed, naming the keys', () => {
-    expect(messageOf(() => parseMobileConfig({ EXPO_PUBLIC_APP_ENV: 'prod' }))).toMatch(/Missing configuration: EXPO_PUBLIC_API_URL/);
-    expect(messageOf(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: PROD_API_URL }))).toMatch(/Missing configuration: EXPO_PUBLIC_APP_ENV/);
+    expect(messageOf(() => parseMobileConfig({ EXPO_PUBLIC_APP_ENV: 'prod', EXPO_PUBLIC_SUPPORT_EMAIL: EMAIL }))).toMatch(/Missing configuration: EXPO_PUBLIC_API_URL/);
+    expect(messageOf(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: PROD_API_URL, EXPO_PUBLIC_SUPPORT_EMAIL: EMAIL }))).toMatch(/Missing configuration: EXPO_PUBLIC_APP_ENV/);
     expect(messageOf(() => parseMobileConfig(prod('')))).toMatch(/Missing configuration: EXPO_PUBLIC_API_URL/);
     expect(() => parseMobileConfig({})).toThrow(ConfigError);
   });
@@ -49,7 +51,7 @@ describe('parseMobileConfig per environment (T-0058)', () => {
 
   it('staging and preview builds take a host under zuzime.com that is not the production one', () => {
     for (const appEnv of ['staging', 'preview']) {
-      expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: STAGING_API_URL, EXPO_PUBLIC_APP_ENV: appEnv }).apiUrl).toBe(STAGING_API_URL);
+      expect(parseMobileConfig({ EXPO_PUBLIC_API_URL: STAGING_API_URL, EXPO_PUBLIC_APP_ENV: appEnv, EXPO_PUBLIC_SUPPORT_EMAIL: EMAIL }).apiUrl).toBe(STAGING_API_URL);
       for (const url of ['https://api.other.example', 'http://localhost:3000', 'https://evilzuzime.com', 'https://zuzime.com.evil.example']) {
         expect(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: url, EXPO_PUBLIC_APP_ENV: appEnv }), `${appEnv} ${url}`).toThrow(ConfigError);
       }
@@ -106,9 +108,54 @@ interface Eas {
   build: Record<string, EasProfile>;
 }
 
+describe('support contacts in the build config (T-1267)', () => {
+  const build = (appEnv: string, extra: Record<string, string | undefined> = {}) => ({ EXPO_PUBLIC_API_URL: STAGING_API_URL, EXPO_PUBLIC_APP_ENV: appEnv, ...extra });
+  const email = { EXPO_PUBLIC_SUPPORT_EMAIL: EMAIL };
+
+  it('the support e-mail is required for every build but development, and must be an address; the error names the key, not the value', () => {
+    for (const appEnv of ['preview', 'staging', 'test']) expect(messageOf(() => parseMobileConfig(build(appEnv))), appEnv).toMatch(/Missing configuration: EXPO_PUBLIC_SUPPORT_EMAIL/);
+    expect(messageOf(() => parseMobileConfig({ EXPO_PUBLIC_API_URL: PROD_API_URL, EXPO_PUBLIC_APP_ENV: 'prod' }))).toMatch(/Missing configuration: EXPO_PUBLIC_SUPPORT_EMAIL/);
+    expect(() => parseMobileConfig(build('preview', { EXPO_PUBLIC_SUPPORT_EMAIL: '' }))).toThrow(/EXPO_PUBLIC_SUPPORT_EMAIL/);
+    for (const bad of ['not-an-address', 'a@b', 'two words@zuzime.com', '@zuzime.com']) {
+      const msg = messageOf(() => parseMobileConfig(build('preview', { EXPO_PUBLIC_SUPPORT_EMAIL: bad })));
+      expect(msg, bad).toContain('EXPO_PUBLIC_SUPPORT_EMAIL');
+      expect(msg).not.toContain(bad);
+    }
+    expect(() => parseMobileConfig(build('development', { EXPO_PUBLIC_SUPPORT_EMAIL: 'not-an-address' }))).toThrow(/EXPO_PUBLIC_SUPPORT_EMAIL/);
+  });
+
+  it('a development build may leave every contact out, and then carries no support at all', () => {
+    expect(parseMobileConfig(build('development'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'development' });
+    expect('support' in parseMobileConfig(build('development'))).toBe(false);
+  });
+
+  it('reads the optional phone, WhatsApp, emergency number and FAQ address, only when present', () => {
+    expect(parseMobileConfig(build('preview', email)).support).toEqual({ email: EMAIL });
+    expect(
+      parseMobileConfig(build('preview', { ...email, EXPO_PUBLIC_SUPPORT_PHONE: '+97231234567', EXPO_PUBLIC_SUPPORT_WHATSAPP: '+972501234567', EXPO_PUBLIC_EMERGENCY_PHONE: '+97239999999', EXPO_PUBLIC_FAQ_URL: 'https://zuzime.com/help' })).support,
+    ).toEqual({ email: EMAIL, helpLine: '+97231234567', whatsapp: '+972501234567', emergency: '+97239999999', faqUrl: 'https://zuzime.com/help' });
+    // An empty value is an absent one.
+    expect(parseMobileConfig(build('preview', { ...email, EXPO_PUBLIC_SUPPORT_PHONE: '', EXPO_PUBLIC_EMERGENCY_PHONE: '' })).support).toEqual({ email: EMAIL });
+  });
+
+  it('refuses a phone that is not E.164 and an FAQ address that is not https on zuzime.com, naming the key only', () => {
+    for (const key of ['EXPO_PUBLIC_SUPPORT_PHONE', 'EXPO_PUBLIC_SUPPORT_WHATSAPP', 'EXPO_PUBLIC_EMERGENCY_PHONE']) {
+      for (const bad of ['0501234567', '+0123456789', '972501234567', '+97250 123', '+972abc']) {
+        const msg = messageOf(() => parseMobileConfig(build('preview', { ...email, [key]: bad })));
+        expect(msg, `${key} ${bad}`).toContain(key);
+        expect(msg).not.toContain(bad);
+      }
+    }
+    for (const bad of ['http://zuzime.com/help', 'https://evil.example/help', 'https://zuzime.com.evil.example', 'https://evilzuzime.com', 'https://u:p@zuzime.com', 'not a url']) {
+      expect(() => parseMobileConfig(build('preview', { ...email, EXPO_PUBLIC_FAQ_URL: bad })), bad).toThrow(/EXPO_PUBLIC_FAQ_URL/);
+    }
+    expect(parseMobileConfig(build('preview', { ...email, EXPO_PUBLIC_FAQ_URL: 'https://help.zuzime.com/faq' })).support?.faqUrl).toBe('https://help.zuzime.com/faq');
+  });
+});
+
 describe('eas.json (T-0058)', () => {
   const eas = json<Eas>('../eas.json');
-  const envOf = (name: string) => ({ EXPO_PUBLIC_API_URL: eas.build[name]?.env?.EXPO_PUBLIC_API_URL, EXPO_PUBLIC_APP_ENV: eas.build[name]?.env?.EXPO_PUBLIC_APP_ENV });
+  const envOf = (name: string) => ({ EXPO_PUBLIC_API_URL: eas.build[name]?.env?.EXPO_PUBLIC_API_URL, EXPO_PUBLIC_APP_ENV: eas.build[name]?.env?.EXPO_PUBLIC_APP_ENV, EXPO_PUBLIC_SUPPORT_EMAIL: eas.build[name]?.env?.EXPO_PUBLIC_SUPPORT_EMAIL });
 
   it('has the profiles development, preview and production, plus review (the D4 review build)', () => {
     expect(Object.keys(eas.build).sort()).toEqual(['development', 'preview', 'production', 'review']);
@@ -116,9 +163,9 @@ describe('eas.json (T-0058)', () => {
 
   it('every profile parses under the app config rules, with its own environment and API', () => {
     expect(parseMobileConfig(envOf('development'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'development' });
-    expect(parseMobileConfig(envOf('preview'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'preview' });
-    expect(parseMobileConfig(envOf('review'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'staging' });
-    expect(parseMobileConfig(envOf('production'))).toEqual({ apiUrl: PROD_API_URL, appEnv: 'prod' });
+    expect(parseMobileConfig(envOf('preview'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'preview', support: { email: EMAIL } });
+    expect(parseMobileConfig(envOf('review'))).toEqual({ apiUrl: STAGING_API_URL, appEnv: 'staging', support: { email: EMAIL } });
+    expect(parseMobileConfig(envOf('production'))).toEqual({ apiUrl: PROD_API_URL, appEnv: 'prod', support: { email: EMAIL } });
   });
 
   it('the production profile is the only one that can point at production, and it is a store build', () => {
@@ -142,9 +189,14 @@ describe('eas.json (T-0058)', () => {
     expect(new Set(channels).size).toBe(4);
   });
 
-  it('holds no secret: only the two EXPO_PUBLIC_ keys, no token, key, password or credentials path', () => {
-    for (const [name, p] of Object.entries(eas.build)) expect(Object.keys(p.env ?? {}).sort(), name).toEqual(['EXPO_PUBLIC_API_URL', 'EXPO_PUBLIC_APP_ENV']);
+  it('holds no secret: only the EXPO_PUBLIC_ keys (the support e-mail on the three non-development profiles), no token, key, password or credentials path', () => {
+    for (const [name, p] of Object.entries(eas.build)) expect(Object.keys(p.env ?? {}).sort(), name).toEqual(name === 'development' ? ['EXPO_PUBLIC_API_URL', 'EXPO_PUBLIC_APP_ENV'] : ['EXPO_PUBLIC_API_URL', 'EXPO_PUBLIC_APP_ENV', 'EXPO_PUBLIC_SUPPORT_EMAIL']);
     expect(read('../eas.json')).not.toMatch(/token|secret|password|passwd|api[_-]?key|credentialsSource|\.p8|\.p12|\.jks|keystore|serviceAccount|ascApp|appleId/i);
+  });
+
+  it('the preview, review and production profiles carry the support e-mail and no other contact (T-1267)', () => {
+    for (const name of ['preview', 'review', 'production']) expect(eas.build[name]?.env?.EXPO_PUBLIC_SUPPORT_EMAIL, name).toBe('support@zuzime.com');
+    for (const p of Object.values(eas.build)) for (const key of ['EXPO_PUBLIC_SUPPORT_PHONE', 'EXPO_PUBLIC_SUPPORT_WHATSAPP', 'EXPO_PUBLIC_EMERGENCY_PHONE', 'EXPO_PUBLIC_FAQ_URL']) expect(p.env?.[key]).toBeUndefined();
   });
 
   it('pins the EAS CLI range and takes the build number from the store side, not from a file edit', () => {
@@ -168,7 +220,7 @@ interface AppJson {
         NSPrivacyAccessedAPITypes?: { NSPrivacyAccessedAPIType: string; NSPrivacyAccessedAPITypeReasons: string[] }[];
       };
     };
-    android?: { package?: string; permissions?: string[]; intentFilters?: { autoVerify?: boolean; data?: { scheme: string; host: string; pathPrefix?: string }[]; category?: string[] }[] };
+    android?: { package?: string; permissions?: string[]; intentFilters?: { autoVerify?: boolean; data?: { scheme: string; host: string; path?: string; pathPrefix?: string; pathPattern?: string }[]; category?: string[] }[] };
   };
 }
 
@@ -193,11 +245,22 @@ describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', 
     expect([...(app.ios?.associatedDomains ?? [])].sort()).toEqual(['applinks:zuzime.com', 'webcredentials:zuzime.com']);
   });
 
-  it('the Android app link is verified, https only, on the launch domain, and only for the request-link path', () => {
+  it('the Android app link is verified, https only, on the launch domain, and only for the deep-link paths (T-1270)', () => {
     const filters = app.android?.intentFilters ?? [];
     expect(filters).toHaveLength(1);
     expect(filters[0]?.autoVerify).toBe(true);
-    expect(filters[0]?.data).toEqual([{ scheme: 'https', host: 'zuzime.com', pathPrefix: '/r' }]);
+    // A bare pathPrefix "/r" would also claim /rx and /register, so /r is an exact path and /r/ a prefix.
+    expect(filters[0]?.data).toEqual([
+      { scheme: 'https', host: 'zuzime.com', path: '/r' },
+      { scheme: 'https', host: 'zuzime.com', pathPrefix: '/r/' },
+      { scheme: 'https', host: 'zuzime.com', path: '/invite' },
+      { scheme: 'https', host: 'zuzime.com', path: '/join' },
+      { scheme: 'https', host: 'zuzime.com', pathPrefix: '/connect/' },
+    ]);
+    expect(filters[0]?.data).toEqual(
+      APP_LINK_PATHS.map((e) => ({ scheme: 'https', host: LINK_HOST, ...(e.kind === 'exact' ? { path: e.path } : { pathPrefix: e.path }) })),
+    );
+    for (const d of filters[0]?.data ?? []) expect(d.pathPattern).toBeUndefined();
     expect([...(filters[0]?.category ?? [])].sort()).toEqual(['BROWSABLE', 'DEFAULT']);
   });
 

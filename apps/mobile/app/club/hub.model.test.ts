@@ -1,31 +1,59 @@
 import { describe, expect, it } from 'vitest';
-import type { ClubApi } from '../../src/api.ts';
+import type { Capabilities, ClubApi } from '../../src/api.ts';
+import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
 import { createHubModel, hubView } from './hub.model.ts';
 
-const club: ClubApi = {
+const clubWith = (caps: Capabilities): ClubApi => ({
   listCatalogue: async () => ({ items: [] }),
   createAddonOrder: async () => {
     throw new Error('unused');
   },
-  getCapabilities: async () => ({ features: { 'esim.airalo': true, 'insurance.coverGenius': false }, entitlements: { 'esim.data': { remaining: '3', unit: 'GB', resetsAt: '2026-12-01T00:00:00Z' } } }),
-};
+  getCapabilities: async () => caps,
+});
 
-describe('M25 hub', () => {
-  it('shows entitlements left and marks feature-off add-ons as coming soon', async () => {
+const caps: Capabilities = { features: { 'esim.airalo': true, 'insurance.coverGenius': false }, entitlements: { 'esim.dataGb': { remaining: '3', unit: 'GB', resetsAt: '2026-12-01T00:00:00Z' } } };
+
+describe('M25 hub (T-0713, T-1268)', () => {
+  it('lists only the add-ons whose flag is on, and opens them', async () => {
     const router = memoryRouter('/club');
-    const m = createHubModel({ club, router });
+    const m = createHubModel({ club: clubWith(caps), router });
     await m.load();
-    expect(m.store.get().entitlements).toEqual([{ key: 'esim.data', remaining: 3, unit: 'GB', resetsAt: '2026-12-01T00:00:00Z' }]);
-    expect(m.store.get().addons.map((a) => [a.kind, a.on])).toEqual([
-      ['esim', true],
-      ['insurance', false],
-      ['concierge', false],
-    ]);
-    m.open('insurance');
-    expect(router.current()).toBe('/club');
+    expect(m.store.get().entitlements).toEqual([{ key: 'esim.dataGb', copyKey: 'hub.entitlement.esim.dataGb', remaining: 3, unit: 'GB', resetsAt: '2026-12-01T00:00:00Z' }]);
+    expect(m.store.get().addons.map((a) => [a.kind, a.on])).toEqual([['esim', true]]);
     m.open('esim');
     expect(router.current()).toBe('/club/esim');
-    expect(hubView({ features: {}, entitlements: {} })).toEqual({ entitlements: [], addons: expect.any(Array) });
+  });
+
+  it('shows no add-on and no badge when none is on (the screen renders an EmptyState)', async () => {
+    const m = createHubModel({ club: clubWith({ features: {}, entitlements: {} }), router: memoryRouter('/club') });
+    await m.load();
+    expect(m.store.get().status).toBe('ready');
+    expect(m.store.get().addons).toEqual([]);
+    expect(hubView({ features: {}, entitlements: {} })).toEqual({ entitlements: [], addons: [] });
+  });
+
+  it('does not navigate for an off kind, as from a stale deep link', async () => {
+    const router = memoryRouter('/club');
+    const m = createHubModel({ club: clubWith(caps), router });
+    await m.load();
+    m.open('insurance');
+    m.open('concierge');
+    expect(router.current()).toBe('/club');
+  });
+
+  it('carries a copy key per known entitlement and drops an unknown key rather than print it', () => {
+    const v = hubView({
+      features: {},
+      entitlements: { 'esim.dataGb': { remaining: '1', unit: 'GB' }, 'concierge.calls': { remaining: '2', unit: 'calls' }, 'mystery.key': { remaining: '9', unit: 'x' } },
+    });
+    expect(v.entitlements.map((e) => [e.key, e.copyKey])).toEqual([
+      ['esim.dataGb', 'hub.entitlement.esim.dataGb'],
+      ['concierge.calls', 'hub.entitlement.concierge.calls'],
+    ]);
+    for (const e of v.entitlements) {
+      expect(COPY.en[e.copyKey]).toBeTruthy();
+      expect(COPY.he[e.copyKey]).toBeTruthy();
+    }
   });
 });

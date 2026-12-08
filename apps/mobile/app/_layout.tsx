@@ -20,6 +20,7 @@ import { LocaleProvider, t, useLocale, type Locale } from '../src/i18n.ts';
 import { OpenerProvider, type Opener } from '../src/linking.ts';
 import { CONSENT_HREF, ConsentGateProvider, createConsentGate, legalBuild, type ConsentGate } from '../src/consent.ts';
 import { useStore } from '../src/model.ts';
+import { NO_SUPPORT, SupportProvider, type SupportContacts } from '../src/support.ts';
 import { activeTab, ParamsProvider, RouterProvider, visibleTabs, type Router, type TabDef } from '../src/navigation.ts';
 import { AuthenticatorProvider, seededAuthenticator, webAuthnAuthenticator, type Authenticator, type SeededDevice } from '../src/passkeys.ts';
 // No extension on this one: Metro then picks native-bindings.native.ts on iOS and Android and native-bindings.ts on web and in Vitest.
@@ -60,6 +61,8 @@ export interface RootDeps {
   personas?: PersonaPicker | undefined;
   /** The member's stored appearance (T-1021): `system` until a signed-in member's preference is read. */
   appearance: SharedAppearance;
+  /** The support contacts from the build config (T-1267); absent only in a development build with none, which lists no contact. */
+  support?: SupportContacts | undefined;
   /** The web base request links open on (T-1136); absent: the app takes no request link. */
   linkBase?: string | undefined;
   /** URLs that open the app (T-1136): the one it launched on, and later ones. Absent: none. */
@@ -200,6 +203,7 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
                 <AuthenticatorProvider value={deps.authenticator}>
                   <OpenerProvider value={deps.opener}>
                     <DeviceProvider value={deps.device}>
+                     <SupportProvider value={deps.support ?? NO_SUPPORT}>
                       <RouterProvider value={router}>
                         <ParamsProvider value={params}>
                           <View style={{ flex: 1 }}>
@@ -219,6 +223,7 @@ export function RootLayoutView({ deps, router, segments, params = {}, ready = tr
                           </View>
                         </ParamsProvider>
                       </RouterProvider>
+                     </SupportProvider>
                     </DeviceProvider>
                   </OpenerProvider>
                 </AuthenticatorProvider>
@@ -462,6 +467,7 @@ export function createRootDeps(config: MobileConfig, platform: Platform = {}): R
       signOutListeners.add(listener);
       return () => void signOutListeners.delete(listener);
     },
+    ...(config.support ? { support: config.support } : {}),
     linkBase: legalBuild().webBaseUrl,
     scrubUrl: () => {
       // Web only: native has no address bar. Keeps the path and query, drops the fragment (the request link's token).
