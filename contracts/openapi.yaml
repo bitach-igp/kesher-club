@@ -1399,6 +1399,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Transfer" }
+        "409":
+          description: >-
+            IDEMPOTENCY_CONFLICT. With `reason: start_new_send` (T-1283) this send can never finish under this Idempotency-Key (a stored
+            send without the Israel connection, T-1183): the transfer under the key was closed (failed) before this answer, so the key can
+            never finish and nothing moves under it; the app starts a new send under a new key. Every other 409 carries no `reason`
+            and the same key may still be retried.
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - type: object
+                    properties:
+                      reason: { type: string, enum: [start_new_send] }
         default: { $ref: "#/components/responses/Problem" }
   /transfers/preview:
     post:
@@ -6262,6 +6276,7 @@ components:
         holdReleasesAt: { type: string, format: date-time }
         received: { $ref: "#/components/schemas/Money", description: "The recipient's leg when their receiving currency differs from the sent one: converted at the club rate at send time, less their plan markup (REQ-PAY-006). Absent for a same-currency send." }
         rateVersion: { type: integer, description: The club rate version the send was priced from; present with `received` }
+        failureCode: { type: string, description: "Why a send failed (T-1283); present only with state `failed`. RESTART_REQUIRED: the send could not finish under its key; start a new one." }
         recipientContext: { $ref: "#/components/schemas/RecipientContext", description: "What the sender stated about the recipient (T-1105), the FIRST one stored under the key. Only POST /transfers answers it, and only to the sender; the cancel answer and every other view of a transfer omit it." }
     PaymentRequestCreate:
       type: object

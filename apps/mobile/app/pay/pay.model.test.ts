@@ -38,6 +38,8 @@ function fakePay(
     /** T-1186: what GET /p2p/organizations answers (default: one), or the failure it throws. */
     orgs?: readonly { id: string; name: string }[];
     orgsFail?: unknown;
+    /** T-1283: answer a failed transfer (a 201 with state failed), with this failure code. */
+    failed?: { failureCode?: string };
   } = {},
 ) {
   const orgCalls: number[] = [];
@@ -85,8 +87,9 @@ function fakePay(
       sends.push({ key, toPartyId: input.toPartyId, amount: input.amount.minor, ...(input.note ? { note: input.note } : {}) });
       const t: Transfer = {
         id: `t-${sends.length}`,
-        state: opts.hold ? 'pending_hold' : 'settled',
+        state: opts.failed ? 'failed' : opts.hold ? 'pending_hold' : 'settled',
         amount: input.amount,
+        ...(opts.failed?.failureCode ? { failureCode: opts.failed.failureCode } : {}),
         ...(opts.hold ? { holdReleasesAt: new Date(NOW.getTime() + 2 * 3_600_000).toISOString() } : {}),
         ...(opts.received ? { received: opts.received, rateVersion: 1 } : {}),
       };
@@ -1155,6 +1158,56 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
     await s.m.send();
     expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-1', 'key-1']);
     expect(s.sends).toHaveLength(1);
+  });
+
+  it('T-1283: a 409 with reason start_new_send drops the key, shows pay.send.restart, and the next tap mints one new key with the answers kept', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    let conflicts = 1;
+    s.setFail(() => (conflicts-- > 0 ? problem('IDEMPOTENCY_CONFLICT', 409, { problem: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } }) : undefined));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ busy: false, confirmKey: undefined, error: { key: 'pay.send.restart' }, result: undefined });
+    expect(s.m.store.get().notice).toBeUndefined();
+    expect(JSON.stringify(s.m.store.get().error)).not.toMatch(/nothing/i);
+    expect(s.m.store.get().who).toMatchObject({ name: '  Avi Cohen  ', basis: 'youth_program_or_camp', organizationId: ORG_A, collected: true });
+    await s.m.send();
+    expect(s.m.store.get().confirmKey).toBeUndefined();
+    expect(s.sent.map((x) => x.key)).toEqual(['key-1', 'key-2']);
+    expect(s.sends).toHaveLength(1);
+  });
+
+  it('T-1283: the reason is read from the top level too, and any other reason keeps the key', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'something_else' }));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ confirmKey: 'key-1', error: { key: 'pay.inbox.gone' } });
+    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ confirmKey: undefined, error: { key: 'pay.send.restart' } });
+  });
+
+  it('T-1283: a 201 with state failed is never "sent": RESTART_REQUIRED shows pay.send.restart, any other failure pay.send.failed, the key is dropped and the answers kept', async () => {
+    for (const [failureCode, key] of [['RESTART_REQUIRED', 'pay.send.restart'], [undefined, 'pay.send.failed']] as const) {
+      const a = flow();
+      await answer(a);
+      const s = await sheet(a, { failed: { ...(failureCode ? { failureCode } : {}) } });
+      const real = s.m;
+      await real.send();
+      expect(real.store.get()).toMatchObject({ busy: false, confirmKey: undefined, result: undefined, error: { key } });
+      expect(real.store.get().notice).toBeUndefined();
+      expect(real.store.get().who).toMatchObject({ name: '  Avi Cohen  ', collected: true });
+    }
+  });
+
+  it('pay.send.restart is mirrored in English and Hebrew and never claims nothing was sent', () => {
+    for (const locale of ['en', 'he'] as const) {
+      const v = COPY[locale]['pay.send.restart'];
+      expect(v.length).toBeGreaterThan(10);
+      expect(v).not.toMatch(/nothing was sent|לא נשלח דבר/i);
+    }
   });
 
   it('two concurrent send() calls are one API call under one key', async () => {

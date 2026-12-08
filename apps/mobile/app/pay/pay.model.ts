@@ -673,6 +673,10 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       store.patch({ busy: true, error: undefined, notice: undefined });
       try {
         const t = await deps.pay.send({ toPartyId: s.recipient.trim(), amount: toWire(amount), ...(s.note ? { note: s.note } : {}), ...(wizard ? { recipientContext: { recipientName: w.name.trim(), category: c.category!, israelConnection: text, qualificationBasis: w.basis!, organizationId: w.organizationId! } } : withContext ? { recipientContext: { category: c.category!, ...(text ? { israelConnection: text } : {}) } } : {}) }, key);
+        // T-1283: a 201 can answer a failed transfer (a retry under the kept key after a timeout): never "sent". The key is spent either way.
+        if (t.state === 'failed') {
+          return store.patch({ busy: false, result: undefined, needsStepUp: false, confirmKey: undefined, error: { key: t.failureCode === 'RESTART_REQUIRED' ? 'pay.send.restart' : 'pay.send.failed' } });
+        }
         const received = convertedTo(t);
         const notice: Problem = received ? { key: 'pay.confirm.sentConverted', vars: { amount: formatMoney(t.amount, locale), received: formatMoney(received, locale) } } : { key: 'pay.confirm.sent' };
         handoff.clear();
@@ -691,6 +695,10 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
           const problem: ContextField = field === 'recipientContext.israelConnection' ? 'israelConnection' : 'category';
           return store.set((cur) => ({ ...cur, busy: false, context: { ...cur.context, enabled: true, required: cur.context.required || field === 'recipientContext', problem } }));
         }
+        // T-1283: the one 409 the server marks `start_new_send` can never finish under this key: drop it (the next tap mints one new key, the
+        // typed answers stay). Every other 409 keeps the key, as the same send may still be in flight.
+        const reason = (e as { problem?: { reason?: unknown }; reason?: unknown }).problem?.reason ?? (e as { reason?: unknown }).reason;
+        if (reason === 'start_new_send' && errorIs(e, { status: 409 })) return store.patch({ busy: false, confirmKey: undefined, error: { key: 'pay.send.restart' } });
         fail(e);
       }
     },

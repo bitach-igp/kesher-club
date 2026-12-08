@@ -6218,6 +6218,8 @@ export interface components {
         };
         readonly Transfer: {
             readonly amount: components["schemas"]["Money"];
+            /** @description Why a send failed (T-1283); present only with state `failed`. RESTART_REQUIRED: the send could not finish under its key; start a new one. */
+            readonly failureCode?: string;
             /** Format: date-time */
             readonly holdReleasesAt?: string;
             /** Format: uuid */
@@ -12477,6 +12479,18 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["Transfer"];
+                };
+            };
+            /** @description IDEMPOTENCY_CONFLICT. With `reason: start_new_send` (T-1283) this send can never finish under this Idempotency-Key (a stored send without the Israel connection, T-1183): the transfer under the key was closed (failed) before this answer, so the key can never finish and nothing moves under it; the app starts a new send under a new key. Every other 409 carries no `reason` and the same key may still be retried. */
+            readonly 409: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @enum {string} */
+                        readonly reason?: "start_new_send";
+                    };
                 };
             };
             readonly default: components["responses"]["Problem"];
