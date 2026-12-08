@@ -12,9 +12,11 @@ import { InMemoryIdentityRepository } from '../auth/repository.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { linkRef } from '../ops/external-ref.ts';
 import { getMarker } from '../ops/workflow-marker.ts';
 import type { OwnerDetailsReader, SubAccountOwnerDetails } from './sub-accounts.ts';
 import { decideKyb } from '../test-institution.ts';
+import { PERDIEM_ACCOUNT_REF, PERDIEM_OWNER_REF } from './member-accounts.ts';
 import { openKeySubject, PER_DIEM_OPEN_KEY_KIND } from './member-account-handlers.ts';
 
 const NOW = new Date('2026-12-08T09:00:00Z');
@@ -208,6 +210,33 @@ describe('POST /institutions/{id}/members/{memberId}/per-diem (T-1290, TST-WAL-0
     const r = await open(on, finance, INST, b.id, { key });
     expect([r.status, problem(r).code]).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
     expect(sim.calls).toHaveLength(0);
+  });
+
+  it('a call that failed after the claim, then the same key and member once the details exist, reaches the service and opens the account', async () => {
+    const e = await enrolment(INST, { details: false });
+    const key = `retry-key-${uuidv7()}`;
+    sim.calls = [];
+    expect(problem(await open(on, finance, INST, e.id, { key })).detailsRequired).toBe(true);
+    expect(sim.calls).toHaveLength(0);
+    await on.services.fundingDetails.set(e.party, { firstName: 'Noa', lastName: 'Example', email: `late${++n}@example.test` }, NOW);
+    details.set(e.party, await on.services.fundingDetails.read(e.party));
+    const r = await open(on, finance, INST, e.id, { key });
+    expect([r.status, r.body]).toEqual([200, { enrolmentId: e.id, status: 'open', created: true }]);
+    expect(sim.calls).toHaveLength(1);
+  });
+
+  it('a replay writes the audit entry when none exists for the enrolment (the insert after the commit was lost), and only once', async () => {
+    const e = await enrolment(INST);
+    const opened = await sim.openAccount({ subjectId: e.id, homeRef: 'h:unaudited', owner: details.get(e.party)!.owner! }, 'direct-open-key-1');
+    if (!('accountRef' in opened)) throw new Error('no account');
+    await linkRef(db, { entityType: PERDIEM_OWNER_REF, entityId: e.id, provider: PROVIDER, externalId: opened.ownerRef });
+    await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: e.id, provider: PROVIDER, externalId: opened.accountRef });
+    const audits = () => db.query(`select 1 from audit.entry where action = 'institution.per_diem.open' and payload->>'enrolmentId' = $1`, [e.id]);
+    expect((await audits()).rows).toHaveLength(0);
+    expect((await open(on, finance, INST, e.id)).body).toMatchObject({ status: 'open', created: false });
+    expect((await audits()).rows).toHaveLength(1);
+    await open(on, finance, INST, e.id);
+    expect((await audits()).rows).toHaveLength(1);
   });
 
   it('two concurrent calls with one key for different members: exactly one succeeds, the other is 409, one account is opened', async () => {

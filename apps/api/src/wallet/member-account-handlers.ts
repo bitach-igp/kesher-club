@@ -53,7 +53,8 @@ export function memberAccountHandlers(d: MemberAccountHandlerDeps): Record<'open
       }
 
       const r = await d.service.open({ enrolmentId: memberId }, req.now);
-      if (r.created) {
+      // One entry per account. A replay writes it too when none exists for the enrolment: the insert after the service's commit may have been lost.
+      if (r.created || (await d.db.query(`select 1 from audit.entry where action = 'institution.per_diem.open' and payload->>'enrolmentId' = $1 limit 1`, [memberId])).rowCount === 0) {
         await d.audit.record({ actorId: p.partyId, actorRole: staff.role === 'admin' ? 'org_admin' : 'org_finance', action: 'institution.per_diem.open', subject: `institution:${institutionId}`, reason: "finance opened a student's per-diem account", payload: { enrolmentId: memberId, outcome: r.status } }, req.now);
       }
       return ok({ enrolmentId: memberId, status: r.status, created: r.created });
