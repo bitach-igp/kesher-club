@@ -97,7 +97,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
   async payMember(wf: string, key: string, memberPartyId: string, amount: Money) {
     const now = this.clock();
     let t = await this.transfers.create({ idempotencyKey: key, kind: 'allowance', toPartyId: memberPartyId, amount }, now);
-    if (t.state === 'settled' && t.journalId) return { journalId: t.journalId };
+    if (t.state === 'settled' && t.journalId) return { status: 'paid' as const, journalId: t.journalId };
     if (t.state === 'created') t = await this.transfers.apply(t.id, 'submit', now, { reason: 'allowance run' });
     const institutionId = await this.institutionOf(wf);
     if (!institutionId) throw new DomainError('NOT_FOUND', 'The run names no institution');
@@ -123,10 +123,10 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
       },
     );
     await this.transfers.apply(t.id, 'settle', now, { journalId: j.id });
-    return { journalId: j.id };
+    return { status: 'paid' as const, journalId: j.id };
   }
 
-  async recordPayment(wf: string, memberPartyId: string, key: string, status: 'paid' | 'failed', attempts: number, journalId?: string, error?: string) {
+  async recordPayment(wf: string, memberPartyId: string, key: string, status: 'paid' | 'failed' | 'pending', attempts: number, journalId?: string, error?: string) {
     await this.db.query(
       `insert into org.allowance_payment (workflow_id, member_party_id, transfer_key, status, attempts, error, journal_id, updated_at) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workflow_id, member_party_id) do update set status = excluded.status, attempts = excluded.attempts, error = excluded.error, journal_id = coalesce(excluded.journal_id, org.allowance_payment.journal_id), updated_at = excluded.updated_at`,
