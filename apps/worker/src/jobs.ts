@@ -44,6 +44,7 @@ import { SWEEP_CYCLE_MS as SEND_SWEEP_CYCLE_MS, SendWorkflow } from './p2p/send-
 import { SWEEP_CYCLE_MS as PAYOUT_SWEEP_CYCLE_MS, PayoutWorkflow } from './payouts/payout-workflow.ts';
 import { daily, israelClock, type Job, type RunLog } from './scheduler.ts';
 import { AUTO_RELOAD_CYCLE_MS, AutoReloadJob } from './wallet/auto-reload-job.ts';
+import { PER_DIEM_MOVES_CYCLE_MS, PerDiemMovesJob } from './wallet/per-diem-moves-job.ts';
 import { PER_DIEM_NOTICES_CYCLE_MS, PerDiemNoticesJob } from './wallet/per-diem-notices-job.ts';
 import { SWEEP_CYCLE_MS as LOAD_SWEEP_CYCLE_MS, LoadWorkflow } from './wallet/load-workflow.ts';
 import { RELEASE_CYCLE_MS as ACH_RELEASE_CYCLE_MS, ReleaseHoldsJob } from './wallet/release-holds.ts';
@@ -200,6 +201,17 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     payments: new PostgresAllowanceActivities(db, s.ledger, s.accounts, s.approvals, s.transfers, s.institutionCredit, clock),
     clock,
   });
+  // Per-diem move resume (T-1323): keyed on the `member-account` binding, NOT on a flag (T-1163 RESUME FIRST: a started move is finished with the flags off).
+  // The binding and its provider name are read when the run starts; no binding means zeros and no query.
+  const perDiemMoves = new PerDiemMovesJob({
+    db,
+    flags: s.flags,
+    port: () => (registry.bindingFor('member-account', market) ? registry.resolve<MemberAccountPort>('member-account', market) : undefined),
+    provider: () => registry.bindingFor('member-account', market)?.provider ?? '',
+    transfers: s.transfers,
+    homeOf: (institutionId, client) => perDiemHome({ banking: s.usBanking, kyb: s.kybGate, provider: registry.bindingFor('member-account', market)?.provider ?? 'none' })(institutionId, client),
+    clock,
+  });
   // The only sink today is the outbound-events service (T-0803); it ignores messages that are not institution events and
   // sends the rest through the events port (the simulator in tests), so the drain is harmless where no endpoint exists.
   const outbox = new OutboxPublisher(db, s.outbound);
@@ -266,6 +278,7 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     { name: 'sso-marker-purge', scope: 'club', everyMs: SSO_PURGE_CYCLE_MS, run: () => ssoPurge.run() },
     { name: 'per-diem-notices', scope: 'market', everyMs: PER_DIEM_NOTICES_CYCLE_MS, run: () => perDiemNotices.run() },
     { name: 'allowance-pending', scope: 'market', everyMs: ALLOWANCE_PENDING_CYCLE_MS, run: () => allowancePending.run() },
+    { name: 'per-diem-moves', scope: 'market', everyMs: PER_DIEM_MOVES_CYCLE_MS, run: () => perDiemMoves.run() },
     { name: 'esim-usage', scope: 'market', everyMs: ESIM_USAGE_CYCLE_MS, run: () => esim.poll(clock()) },
     daily({ name: 'balance-proof', scope: 'club', at: NIGHTLY['balance-proof'], run: (now) => proof.run(now) }, runs, clock),
     daily(
