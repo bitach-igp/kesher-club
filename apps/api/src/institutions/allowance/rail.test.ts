@@ -41,15 +41,16 @@ const rails: AllowanceRailOptions = {
     return port;
   },
   provider: 'crowded',
+  kyb: undefined as unknown as AllowanceRailOptions['kyb'],
   homeOf: async () => (hasHome ? 'h:chapter1' : undefined),
 };
 let withRails: PostgresAllowanceActivities;
 let plain: PostgresAllowanceActivities;
 
-async function setup(currency: Currency = 'USD', date = '2026-12-10') {
+async function setup(currency: Currency = 'USD', date = '2026-12-10', kyb = true) {
   const id = uuidv7();
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [id]);
-  await decideKyb(db, id);
+  if (kyb) await decideKyb(db, id);
   const member = uuidv7();
   await accounts.provisionMember(member);
   const scheduleId = uuidv7();
@@ -69,6 +70,7 @@ beforeAll(async () => {
   const approvals = new ApprovalService(db);
   const audit = new AuditService(db);
   credit = new InstitutionCredit(db, approvals, audit, new KybGate(new InstitutionKyb(db, approvals, audit)));
+  (rails as { kyb: AllowanceRailOptions['kyb'] }).kyb = new KybGate(new InstitutionKyb(db, approvals, audit));
   withRails = new PostgresAllowanceActivities(db, ledger, accounts, approvals, transfers, credit, () => now, rails);
   plain = new PostgresAllowanceActivities(db, ledger, accounts, approvals, transfers, credit, () => now);
 }, 60_000);
@@ -153,6 +155,25 @@ describe('the rail is chosen once, in the start transaction (TST-INS-029, TST-IN
     expect(await statusOf(s.p.workflowId)).toBe('preview');
     const pays = await db.query('select 1 from org.allowance_payment where workflow_id = $1', [s.p.workflowId]);
     expect(pays.rowCount).toBe(0);
+  });
+
+  it('the per-diem rail keeps the allowances KYB gate: no approved decision is refused with no marker and nobody paid', async () => {
+    const s = await setup('USD', '2026-12-10', false);
+    expect(await withRails.railFor(s.p)).toBe('per_diem');
+    await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([]);
+    expect(await markers('allowance_started:2026-12-10', s.scheduleId)).toEqual([]);
+    expect(await statusOf(s.p.workflowId)).toBe('preview');
+    expect((await db.query('select 1 from org.allowance_payment where workflow_id = $1', [s.p.workflowId])).rowCount).toBe(0);
+  });
+
+  it('a rerun after KYB is closed is refused although the stored rail is per_diem', async () => {
+    const s = await setup();
+    await withRails.startRun(s.p);
+    await decideKyb(db, s.id, 'rejected');
+    await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
+    expect(await withRails.railOf(s.p.workflowId)).toBe('per_diem');
+    expect(await withRails.latestAttempt(s.p.workflowId)).toBe(0);
   });
 
   it('a startRun that rolls back after the markers leaves no marker and no running row', async () => {

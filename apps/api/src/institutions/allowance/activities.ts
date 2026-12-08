@@ -16,6 +16,7 @@ import { getMarker, putMarker } from '../../ops/workflow-marker.ts';
 import { enqueue } from '../../transfers/outbox.ts';
 import type { TransferService } from '../../transfers/service.ts';
 import { owedByRun, type InstitutionCredit } from '../credit.ts';
+import type { KybGate } from '../kyb-gate.ts';
 import { PaymentRejected, type AllowanceActivities, type Preview, type RunSummary } from './workflow.ts';
 
 export const ALLOWANCE_JOURNAL_KIND = 'allowance';
@@ -33,6 +34,8 @@ export interface AllowanceRailOptions {
   flags: FeatureFlags;
   port: unknown;
   provider: string;
+  /** The allowances KYB gate (T-0621): the per-diem rail skips the headroom check, never this one. */
+  kyb: Pick<KybGate, 'require'>;
   /** `perDiemHome(...)` (T-1220): `h:<chapterId>` or `undefined`. Given the transaction's client. */
   homeOf: (institutionId: string, client?: SqlClient) => Promise<string | undefined>;
 }
@@ -90,7 +93,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
 
   /**
    * Starts the run: one transaction under the institution lock, then the run lock (always in that order). It chooses the rail once
-   * (a stored `allowance_rail` marker is never re-chosen), refuses a non-USD schedule on the per-diem rail, checks the headroom on the
+   * (a stored `allowance_rail` marker is never re-chosen; the marker is written before the checks and rolls back with them), refuses a non-USD schedule on the per-diem rail, checks the headroom on the
    * ledger rail only, writes the next `allowance_started:{runDate}` attempt marker and the `running` row, and answers the attempt's seq.
    */
   startRun(p: Preview): Promise<number>;
@@ -103,15 +106,21 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     return this.credit.withLock(institutionId, async (tx) => {
       await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [p.workflowId]);
       const stored = await getMarker(tx, RAIL_KIND, p.scheduleId, railSeq(p.runDate));
-      const rail: AllowanceRail = stored === 'per_diem' || stored === 'ledger' ? stored : await this.chooseRail(institutionId, tx);
+      let rail: AllowanceRail = stored === 'per_diem' || stored === 'ledger' ? stored : await this.chooseRail(institutionId, tx);
+      if (stored === undefined && !(await putMarker(tx, { kind: RAIL_KIND, subjectId: p.scheduleId, seq: railSeq(p.runDate), value: rail }))) {
+        // Another writer stored a rail first: first write wins, so this run is on that one.
+        const won = await getMarker(tx, RAIL_KIND, p.scheduleId, railSeq(p.runDate));
+        if (won === 'per_diem' || won === 'ledger') rail = won;
+      }
       if (rail === 'per_diem') {
+        // `requireHeadroom` makes this check on the ledger rail; the per-diem rail skips the headroom, not the KYB gate, on every start.
+        await this.rails!.kyb.require(institutionId, 'allowances', tx);
         const c = await tx.query<{ currency: Currency }>('select currency from org.allowance_schedule where id = $1', [p.scheduleId]);
         if (c.rows[0]?.currency !== 'USD') throw new DomainError('VALIDATION_FAILED', 'per-diem allowances are in USD');
       } else {
         // A rerun owes only the members it has not paid yet.
         await this.credit.requireHeadroom(institutionId, await owedByRun(tx, p), p.workflowId, tx);
       }
-      if (stored === undefined) await putMarker(tx, { kind: RAIL_KIND, subjectId: p.scheduleId, seq: railSeq(p.runDate), value: rail });
       const top = await tx.query<{ seq: number | null }>('select max(seq) as seq from ops.workflow_marker where kind = $1 and subject_id = $2', [STARTED_KIND(p.runDate), p.scheduleId]);
       const attempt = (top.rows[0]?.seq ?? -1) + 1;
       if (!(await putMarker(tx, { kind: STARTED_KIND(p.runDate), subjectId: p.scheduleId, seq: attempt, value: String(this.clock().getTime()) }))) throw new DomainError('IDEMPOTENCY_CONFLICT', 'Another start of this run won; try again');
