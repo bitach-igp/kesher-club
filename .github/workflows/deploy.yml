@@ -1,34 +1,39 @@
-# Deploy (T-0050): rolls one release tag (built by release.yml, `sha-<12 characters>`) onto staging or prod. Run by hand from the
-# Actions tab, from main. In order: (1) read the tag's release record (/zuz/release/images/<tag>, T-0087) and verify each of its five
+# Deploy (T-0050, T-0079): rolls one release tag (built by release.yml, `sha-<12 characters>`) onto STAGING. Called by release.yml after
+# every release's images pass their gates (workflow_call), and still run by hand from the Actions tab, from main, to roll staging back
+# (workflow_dispatch). Prod is not deployed from GitHub: after staging is green, release.yml's handoff job proposes the tag to the AWS
+# prod pipeline (docs/setup/prod-pipeline.md), whose deploy build runs tools/release/deploy/deploy.sh, the script this job calls too.
+# In order: (1) read the tag's release record (/zuz/release/images/<tag>, T-0087) and verify each of its five
 # digests exists in club-shared's ECR: every image is deployed by that digest, never by the tag (T-0088); the tag still names the
-# release (IMAGE_TAG, the smoke, the deploy records); (2) the job runs on the GitHub
-# environment `staging` or `prod` (prod has required reviewers and a wait timer, set in GitHub: docs/setup/deploy.md); (3) assume
-# the environment's CI role through OIDC, then work as the environment's deploy role (no static keys). T-0070: prod's CI role
-# (AWS_CI_ROLE_PROD_ARN) trusts only the OIDC subject `environment:prod`, so AWS issues it only to a job that passed the GitHub
-# approval; the verify job (no environment) and every other workflow hold the non-prod role, which has no path to a prod role. T-0090:
-# the staging job runs as zuz-github-staging-deploy (AWS_STAGING_DEPLOY_ROLE_ARN), which trusts only this file on environment:staging
-# from main, and writes staging's deploy record through zuz-deploy-record, which only that role may assume; staging refuses a deploy
-# whose plan would change the guarded set (T-0076 decision (e)) before anything changes; (4) apply ONLY the migrate task definition
-# for the new release (by digest), run the migrate task and wait for exit 0, BEFORE any service rolls; (5) plan the whole root, show the plan in the
-# job summary and apply that saved plan, which rolls the services; (6) wait for every ECS service to be stable and running the record's digests;
-# (7) run the smoke suite; (8) record the tag in SSM. A failure after the plan prints the previously deployed tag: rolling back is
-# this same workflow with that tag (migrations are expand-only, so the old image runs on the newer schema). Prod takes a tag only
-# when staging has run it for an hour, checked once the reviewers approved and before anything changes (it reads prod's own record,
-# which only the prod role may, so it cannot run in `verify`). Each deploy
-# marks itself in progress in SSM from its start and clears the mark when it succeeds. The logic of the steps that matter lives in
-# tools/release/deploy/*.sh, which tools/release/deploy-workflow.test.mjs runs against a stub `aws`. The reasoning for each choice is
-# in docs/setup/deploy.md.
+# release (IMAGE_TAG, the smoke, the deploy records); (2) the job runs on the GitHub environment `staging`; (3) assume the staging-deploy
+# role through OIDC, then work as the environment's deploy role (no static keys). T-0090: the job runs as zuz-github-staging-deploy
+# (AWS_STAGING_DEPLOY_ROLE_ARN), which trusts only this file on environment:staging from main, and writes staging's deploy record
+# through zuz-deploy-record, which only that role may assume; staging refuses a deploy whose plan would change the guarded set (T-0076
+# decision (e)) before anything changes; (4) apply ONLY the migrate task definition for the new release (by digest), run the migrate task
+# and wait for exit 0, BEFORE any service rolls; (5) plan the whole root, show the plan in the job summary and apply that saved plan,
+# which rolls the services; (6) wait for every ECS service to be stable and running the record's digests; (7) run the smoke suite;
+# (8) record the tag in SSM. Steps (4) to (8) and the failure summaries are phases of tools/release/deploy/deploy.sh. A failure after the
+# plan prints the previously deployed tag: rolling back is this same workflow with that tag (migrations are expand-only, so the old image
+# runs on the newer schema). Each deploy marks itself in progress in SSM from its start and clears the mark when it succeeds. The logic of
+# the steps that matter lives in tools/release/deploy/*.sh, which tools/release/deploy-workflow.test.mjs runs against a stub `aws`. The
+# reasoning for each choice is in docs/setup/deploy.md.
 name: deploy
 on:
+  # Called by release.yml (T-0079) with the release tag. The OIDC subject a called job carries names this file (job_workflow_ref) and the
+  # caller's ref, so a caller on another branch does not match zuz-github-staging-deploy's trust (main alone).
+  workflow_call:
+    inputs:
+      image_tag:
+        description: "Release tag from release.yml: sha-<12 lowercase hex characters>."
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       environment:
-        description: Where to deploy. prod waits for the reviewers of the GitHub environment.
+        description: Where to deploy. Staging only; prod is deployed by the AWS pipeline (docs/setup/prod-pipeline.md).
         type: choice
         required: true
         options:
           - staging
-          - prod
       image_tag:
         description: "Release tag from release.yml: sha-<12 lowercase hex characters>."
         type: string
@@ -38,14 +43,14 @@ permissions:
   contents: read
   id-token: write
 
-# One deploy per environment at a time. A second run queues instead of cancelling the first: a cancelled apply would leave the
+# One staging deploy at a time. A second run queues instead of cancelling the first: a cancelled apply would leave the
 # state lock held and the services half-rolled.
 concurrency:
-  group: deploy-${{ inputs.environment }}
+  group: deploy-staging
   cancel-in-progress: false
 
 env:
-  AWS_REGION: us-east-1
+  AWS_REGION: ${{ vars.AWS_REGION }}
   TERRAFORM_VERSION: "1.9.8"
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "0"
@@ -58,12 +63,11 @@ jobs:
     outputs:
       digests: ${{ steps.record.outputs.digests }}
     env:
-      ENVIRONMENT: ${{ inputs.environment }}
+      ENVIRONMENT: staging
       TAG: ${{ inputs.image_tag }}
       REGISTRY_ID: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
       CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
       STAGING_ACCOUNT: ${{ vars.AWS_STAGING_ACCOUNT_ID }}
-      PROD_ACCOUNT: ${{ vars.AWS_PROD_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -80,21 +84,12 @@ jobs:
             echo "::error::image_tag must look like sha-0123456789ab (sha- and 12 lowercase hex characters, as release.yml prints it)."
             exit 1
           fi
-          if [ "$ENVIRONMENT" != "staging" ] && [ "$ENVIRONMENT" != "prod" ]; then
-            echo "::error::environment must be staging or prod."
-            exit 1
-          fi
-          if [ -z "$CI_ROLE" ] || [ -z "$REGISTRY_ID" ] || [ -z "$STAGING_ACCOUNT" ]; then
-            echo "::error::Set the repository variables AWS_CI_ROLE_ARN, AWS_SHARED_ACCOUNT_ID and AWS_STAGING_ACCOUNT_ID first; see docs/setup/release.md."
-            exit 1
-          fi
-          if [ "$ENVIRONMENT" = "prod" ] && [ -z "$PROD_ACCOUNT" ]; then
-            echo "::error::Set the repository variable AWS_PROD_ACCOUNT_ID; see docs/setup/deploy.md."
+          if [ -z "$CI_ROLE" ] || [ -z "$REGISTRY_ID" ] || [ -z "$STAGING_ACCOUNT" ] || [ -z "$AWS_REGION" ]; then
+            echo "::error::Set the repository variables AWS_CI_ROLE_ARN, AWS_SHARED_ACCOUNT_ID, AWS_STAGING_ACCOUNT_ID and AWS_REGION first; see docs/setup/release.md."
             exit 1
           fi
 
-      # The non-prod role, for both environments: this job has no environment, so its subject is the branch and prod's role refuses it.
-      # It only reads ECR; nothing here touches a prod role.
+      # The non-prod role: this job has no environment, so its subject is the branch. It only reads ECR; nothing here touches a prod role.
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -157,33 +152,30 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
-    name: deploy to ${{ inputs.environment }}
+    name: deploy to staging
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    # The approval gate: for prod, GitHub holds this job until the environment's required reviewers approve and its wait timer ends.
-    environment: ${{ inputs.environment }}
+    # The OIDC subject of zuz-github-staging-deploy's trust is environment:staging.
+    environment: staging
     env:
-      ENVIRONMENT: ${{ inputs.environment }}
+      ENVIRONMENT: staging
       TAG: ${{ inputs.image_tag }}
       TF_VAR_pager_endpoint: ${{ secrets.PAGER_ENDPOINT }}
       # T-0088: the release record's digests from verify, keyed by repository; checked again below before any AWS call.
       DIGESTS: ${{ needs.verify.outputs.digests }}
       STAGING_ACCOUNT: ${{ vars.AWS_STAGING_ACCOUNT_ID }}
-      PROD_ACCOUNT: ${{ vars.AWS_PROD_ACCOUNT_ID }}
-      # T-0070: prod's CI role trusts only the subject `environment:prod`. T-0090: staging runs as zuz-github-staging-deploy (T-0076),
+      # T-0090: staging runs as zuz-github-staging-deploy (T-0076),
       # trusted by this file on environment:staging from main alone; the non-prod role zuz-github-ci (pull requests' previews) is never
-      # assumed here, and the check step refuses a staging run whose variable is unset or names another CI role, so the expression
-      # cannot fall back to it. A job whose environment is not prod never receives the prod role's ARN.
-      DEPLOY_CI_ROLE: ${{ inputs.environment == 'prod' && vars.AWS_CI_ROLE_PROD_ARN || vars.AWS_STAGING_DEPLOY_ROLE_ARN }}
+      # assumed here, and the check step refuses a run whose variable is unset or names the non-prod CI role. No GitHub job holds a prod role (T-0078).
+      DEPLOY_CI_ROLE: ${{ vars.AWS_STAGING_DEPLOY_ROLE_ARN }}
       # T-0090: the profile every record write uses (the in-progress mark, the tag, the time, the mark's delete). Staging's record is
-      # writable only by zuz-deploy-record (T-0089: zuz-deploy-guard and the SCP statement ProtectStagingDeployRecord deny everyone
-      # else); prod writes its own through zuz-deploy until T-0079 removes the prod path from GitHub.
-      RECORD_PROFILE: ${{ inputs.environment == 'staging' && 'record' || 'deploy' }}
+      # writable only by zuz-deploy-record (T-0089: zuz-deploy-guard and the SCP statement ProtectStagingDeployRecord deny everyone else).
+      RECORD_PROFILE: record
     defaults:
       run:
         shell: bash
-        working-directory: infra/terraform/envs/${{ inputs.environment }}
+        working-directory: infra/terraform/envs/staging
     steps:
       # First, because the default working directory (the environment's Terraform root) exists only once the repository is checked out.
       - uses: actions/checkout@v4
@@ -193,7 +185,6 @@ jobs:
       - name: Check the inputs, the variables and the secrets
         env:
           CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
-          CI_ROLE_PROD: ${{ vars.AWS_CI_ROLE_PROD_ARN }}
           STAGING_DEPLOY_ROLE: ${{ vars.AWS_STAGING_DEPLOY_ROLE_ARN }}
           SHARED_ACCOUNT: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
           TFVARS: ${{ vars.TERRAFORM_VARS }}
@@ -208,22 +199,14 @@ jobs:
             echo "::error::image_tag must look like sha-0123456789ab."
             exit 1
           fi
-          if [ -z "$CI_ROLE" ] || [ -z "$STAGING_ACCOUNT" ] || [ -z "$SHARED_ACCOUNT" ]; then
-            echo "::error::Set the repository variables AWS_CI_ROLE_ARN, AWS_SHARED_ACCOUNT_ID and AWS_STAGING_ACCOUNT_ID; see docs/setup/release.md."
-            exit 1
-          fi
-          if [ "$ENVIRONMENT" = "prod" ] && [ -z "$PROD_ACCOUNT" ]; then
-            echo "::error::Set the repository variable AWS_PROD_ACCOUNT_ID; see docs/setup/deploy.md."
-            exit 1
-          fi
-          if [ "$ENVIRONMENT" = "prod" ] && { [ -z "$CI_ROLE_PROD" ] || [ "$CI_ROLE_PROD" = "$CI_ROLE" ]; }; then
-            echo "::error::Set the repository variable AWS_CI_ROLE_PROD_ARN to the prod CI role (envs/shared output ci_prod_role_arn), not the non-prod role; see docs/setup/release.md."
+          if [ -z "$CI_ROLE" ] || [ -z "$STAGING_ACCOUNT" ] || [ -z "$SHARED_ACCOUNT" ] || [ -z "$AWS_REGION" ]; then
+            echo "::error::Set the repository variables AWS_CI_ROLE_ARN, AWS_SHARED_ACCOUNT_ID, AWS_STAGING_ACCOUNT_ID and AWS_REGION; see docs/setup/release.md."
             exit 1
           fi
           # T-0090: setting this variable is the last step of the cut-over roll-out (docs/setup/release.md); until then every staging
           # deploy stops here, before any AWS call.
-          if [ "$ENVIRONMENT" = "staging" ] && { [ -z "$STAGING_DEPLOY_ROLE" ] || [ "$STAGING_DEPLOY_ROLE" = "$CI_ROLE" ] || [ "$STAGING_DEPLOY_ROLE" = "$CI_ROLE_PROD" ]; }; then
-            echo "::error::Set the repository variable AWS_STAGING_DEPLOY_ROLE_ARN to the staging-deploy role (envs/shared output staging_deploy_role_arn), not the non-prod or prod CI role, once the roll-out in docs/setup/release.md is done."
+          if [ -z "$STAGING_DEPLOY_ROLE" ] || [ "$STAGING_DEPLOY_ROLE" = "$CI_ROLE" ]; then
+            echo "::error::Set the repository variable AWS_STAGING_DEPLOY_ROLE_ARN to the staging-deploy role (envs/shared output staging_deploy_role_arn), not the non-prod CI role, once the roll-out in docs/setup/release.md is done."
             exit 1
           fi
           if [ -z "$TFVARS" ]; then
@@ -264,23 +247,17 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
-          role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}
+          role-session-name: deploy-staging-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # The AWS CLI steps work as the environment's deploy role (and, for the prod gate, read staging's record as staging's deploy role):
+      # The AWS CLI steps work as the environment's deploy role (and `staging` is the same role for the profile that reads staging's record):
       # one profile each, chained from the CI role's credentials in the environment. Every CLI call below names its profile, because an
       # AWS_PROFILE variable would lose to the environment's access keys. The CI role stays the ambient identity for Terraform.
       # T-0090: staging also gets the `record` profile (zuz-deploy-record), through which every record write below goes.
       - name: Configure the deploy-role profiles
         env:
-          WITH_RECORD_PROFILE: ${{ inputs.environment == 'staging' && '1' || '' }}
+          WITH_RECORD_PROFILE: "1"
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/configure-profiles.sh"
-
-      # The soak gate (T-0070: it reads prod's own record, so it runs here, as the prod role, once the reviewers approved and before
-      # anything changes). tools/release/deploy/prod-gate.sh has the rule and its reasons.
-      - name: Prod gate - the tag must have run on staging for an hour
-        if: ${{ inputs.environment == 'prod' }}
-        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/prod-gate.sh"
 
       # Not secrets: the root's required variables (account ids, hosted zone, registry, Temporal endpoint, OIDC client id...).
       - name: Write the Terraform variables
@@ -296,38 +273,18 @@ jobs:
           SHARED_ACCOUNT: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          if [ "$ENVIRONMENT" = "prod" ]; then
-            expected="$PROD_ACCOUNT"
-          else
-            expected="$STAGING_ACCOUNT"
-          fi
-          EXPECTED_ACCOUNT="$expected" EXPECTED_SHARED="$SHARED_ACCOUNT" bash "$GITHUB_WORKSPACE/tools/release/deploy/check-account.sh" deploy.auto.tfvars
+          EXPECTED_ACCOUNT="$STAGING_ACCOUNT" EXPECTED_SHARED="$SHARED_ACCOUNT" bash "$GITHUB_WORKSPACE/tools/release/deploy/check-account.sh" deploy.auto.tfvars
 
-      # Read before anything changes: this is the tag to roll back to.
+      # T-0079: from here to the record, the steps are phases of tools/release/deploy/deploy.sh, the script the prod pipeline's deploy
+      # build runs too (T-1302). It stays in steps, with the OIDC role re-assumed between them, because an action cannot be called
+      # from a script. Each phase's reasons are in the script.
       - name: Read the previously deployed tag
         id: previous
-        run: |
-          set -euo pipefail
-          . "$GITHUB_WORKSPACE/tools/release/deploy/lib.sh"
-          previous="none"
-          rc=0
-          out="$(ssm_call get-parameter deploy "/zuz/${ENVIRONMENT}/deployed-image-tag")" || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            previous="$(jq -r '.Parameter.Value' <<<"$out")"
-            if ! [[ "$previous" =~ ^sha-[0-9a-f]{12}$ ]]; then
-              echo "::warning::The recorded tag is not a release tag; treating it as unknown."
-              previous="unknown"
-            fi
-          elif [ "$rc" -ne 3 ]; then
-            echo "::error::Could not read the previously deployed tag."
-            exit 1
-          fi
-          echo "value=${previous}" >> "$GITHUB_OUTPUT"
-          echo "Deploying ${TAG} to ${ENVIRONMENT}; the previous tag is ${previous}." | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" previous
 
       # Changes nothing; before the mark so that the guarded-set check below can plan.
       - name: Terraform init
-        run: terraform init -backend-config=backend.hcl
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" init
 
       # THE GUARDED SET (T-0076 decision (e), T-0090). Staging's zuz-deploy-record and its policy, zuz-deploy and its policies and the
       # permissions boundary are changed only by an operator apply: zuz-deploy is denied every change to them (T-0089, T-0039), so a
@@ -337,38 +294,20 @@ jobs:
       # root with the full plan's inputs (deploy.auto.tfvars, digests.auto.tfvars.json, image_tag); nothing applies guard.tfplan. The
       # same check also catches drift a deploy would revert, such as an edited zuz-deploy-record trust.
       - name: Refuse a deploy that would change the guarded set
-        if: ${{ inputs.environment == 'staging' }}
         run: |
           set -euo pipefail
           terraform plan -no-color -lock-timeout=10m -var "image_tag=${TAG}" -out=guard.tfplan > guard-plan.txt
           terraform show -json guard.tfplan > guard-plan.json
           bash "$GITHUB_WORKSPACE/tools/release/deploy/check-plan.sh" --refuse-guarded guard-plan.json
 
-      # From here to the end the environment is unsettled. A deploy that dies leaves the mark, and the prod gate refuses staging's record
-      # while it stands (an earlier success's record says nothing about a later, unfinished deploy). The record step clears it. Staging
-      # writes it through zuz-deploy-record (T-0090), as the record step does, so the run that set it can always clear it.
       - name: Mark the deploy in progress
-        run: aws ssm put-parameter --profile "$RECORD_PROFILE" --name "/zuz/${ENVIRONMENT}/deploy-in-progress" --type String --overwrite --value "$TAG" --description "A deploy of this tag to ${ENVIRONMENT} started and has not finished (T-0050)"
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" mark
 
-      # ORDER, the point of this card. The services must not roll before the database is ready, and one `terraform apply` rolls
-      # them. So the new migrate image goes in first, alone: a plan limited to module.migrate (a new revision of its task definition)
-      # that is applied before anything else. check-plan.sh refuses a targeted plan that would also change anything outside
-      # the module, so this step cannot roll a service.
       - name: Plan the migrate task definition only
-        run: |
-          set -euo pipefail
-          terraform plan -no-color -lock-timeout=10m -target=module.migrate -var "image_tag=${TAG}" -out=migrate.tfplan | tee migrate-plan.txt
-          {
-            echo "### Terraform plan, step 1: the migrate task definition only (${ENVIRONMENT}, ${TAG})"
-            echo '```'
-            head -c 900000 migrate-plan.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          terraform show -json migrate.tfplan > migrate-plan.json
-          bash "$GITHUB_WORKSPACE/tools/release/deploy/check-plan.sh" migrate-plan.json module.migrate.
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" migrate-plan
 
       - name: Apply the migrate task definition
-        run: terraform apply -no-color -lock-timeout=10m migrate.tfplan
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" migrate-apply
 
       # Credentials last an hour (the CI role's session, and a role chained from it cannot outlast it); take a fresh session before each
       # long stretch. The CLI profiles re-assume the deploy role from whatever the environment holds.
@@ -376,139 +315,50 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
-          role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}-b
+          role-session-name: deploy-${{ env.ENVIRONMENT }}-${{ github.run_id }}-b
           aws-region: ${{ env.AWS_REGION }}
 
-      # Waits for exit code 0. Anything else (a failed step, a task that never starts, 30 minutes without finishing, a cancelled run) fails
-      # the deploy here, the task is stopped, and no service has been touched.
       - name: Run the migrate task and wait for exit 0
-        run: |
-          set -euo pipefail
-          terraform output -json migrate_task > migrate-task.json
-          bash "$GITHUB_WORKSPACE/tools/release/deploy/run-migrate.sh" migrate-task.json
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" migrate-run
 
       - name: Assume the CI role again before the whole-root apply (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
-          role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}-c
+          role-session-name: deploy-${{ env.ENVIRONMENT }}-${{ github.run_id }}-c
           aws-region: ${{ env.AWS_REGION }}
 
-      # Planned after the targeted apply, so the saved plan is not stale; the services are the only thing left to change.
       - name: Plan the whole root
-        run: |
-          set -euo pipefail
-          terraform plan -no-color -lock-timeout=10m -var "image_tag=${TAG}" -out=deploy.tfplan | tee deploy-plan.txt
-          {
-            echo "### Terraform plan, step 2: the whole root (${ENVIRONMENT}, ${TAG})"
-            echo '```'
-            head -c 900000 deploy-plan.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" plan
 
       - name: Apply the saved plan (rolls the services)
         id: apply_all
-        run: terraform apply -no-color -lock-timeout=10m deploy.tfplan
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" apply
 
       - name: Assume the CI role again before the service wait (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
-          role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}-d
+          role-session-name: deploy-${{ env.ENVIRONMENT }}-${{ github.run_id }}-d
           aws-region: ${{ env.AWS_REGION }}
 
-      # The circuit breaker rolls a failed task set back, and a rolled-back service is "stable" again, so stable is not enough:
-      # check-services.sh also requires one COMPLETED deployment per service whose task definition runs the record's digests (DIGESTS,
-      # keyed by the repository in each image, T-0088).
       - name: Wait for every ECS service to be stable on the release's digests
-        run: |
-          set -euo pipefail
-          cluster="$(terraform output -raw cluster_name)"
-          terraform output -json ecs_service_names > ecs-service-names.json
-          bash "$GITHUB_WORKSPACE/tools/release/deploy/check-services.sh" "$cluster" ecs-service-names.json
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" services
 
-      # The documented command that can pass today (docs/setup/deploy.md): not --strict, no --console-url, no --openapi-url. The
-      # tag check is given the tag; it skips until the API reports one. Each market's API and JIT; admin, the portal and the public API host (api.<domain>) once.
       - name: Smoke suite
         env:
           PREVIOUS: ${{ steps.previous.outputs.value }}
-        run: |
-          set -euo pipefail
-          hosts="$(terraform output -json hosts)"
-          field() {
-            jq -er "$1" <<<"$hosts" || { echo "::error::terraform output hosts has no ${1}."; return 1; }
-          }
-          admin="$(field '.admin')"
-          web="$(field '.app')"
-          mapfile -t markets < <(jq -r '.markets | keys[]' <<<"$hosts")
-          if [ "${#markets[@]}" -eq 0 ]; then
-            echo "::error::terraform output hosts lists no market."
-            exit 1
-          fi
-          failed=0
-          for market in "${markets[@]}"; do
-            api="$(field ".markets.${market}.api")"
-            jit="$(field ".markets.${market}.jit")"
-            args=(--base-url "https://${api}" --jit-url "https://${jit}" --expected-tag "$TAG")
-            if [ "$market" = "il" ]; then
-              args+=(--admin-url "https://${admin}" --web-url "https://${web}")
-            fi
-            echo "== smoke ${market}"
-            if ! node "$GITHUB_WORKSPACE/tools/smoke/index.mjs" "${args[@]}"; then
-              failed=1
-            fi
-          done
-          # T-1174: the public API host the apps and the token issuer name (an alias of the IL market for phase 1): API only, once.
-          apihost="$(field '.api')"
-          echo "== smoke ${apihost}"
-          if ! node "$GITHUB_WORKSPACE/tools/smoke/index.mjs" --base-url "https://${apihost}" --expected-tag "$TAG"; then
-            failed=1
-          fi
-          if [ "$failed" -ne 0 ]; then
-            case "$PREVIOUS" in
-              sha-*) hint="The previous tag was ${PREVIOUS}: run this workflow with image_tag=${PREVIOUS} to roll back." ;;
-              *) hint="There is no previous tag on record, so there is nothing to roll back to; fix forward with a new tag." ;;
-            esac
-            echo "::error::The smoke suite failed for ${TAG} on ${ENVIRONMENT}. ${hint}"
-            exit 1
-          fi
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" smoke
 
-      # Last, and only after the smoke suite passed: the record the prod gate and the next deploy's rollback hint read. The in-progress mark
-      # is cleared after the record, so a crash between the two leaves the environment looking unsettled, never settled by mistake.
-      # Staging writes through zuz-deploy-record (T-0090); the session was refreshed before the service wait, and the profile chains
-      # from it.
+      # Last, and only after the smoke suite passed. Staging writes through zuz-deploy-record (T-0090); the session was refreshed before
+      # the service wait, and the profile chains from it.
       - name: Record the deployed tag in SSM
-        run: |
-          set -euo pipefail
-          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          aws ssm put-parameter --profile "$RECORD_PROFILE" --name "/zuz/${ENVIRONMENT}/deployed-image-tag" --type String --overwrite --value "$TAG" --description "Image tag last deployed to ${ENVIRONMENT} by the deploy workflow (T-0050)"
-          aws ssm put-parameter --profile "$RECORD_PROFILE" --name "/zuz/${ENVIRONMENT}/deployed-at" --type String --overwrite --value "$now" --description "When ${ENVIRONMENT} last finished a deploy of the tag in deployed-image-tag (UTC)"
-          aws ssm delete-parameter --profile "$RECORD_PROFILE" --name "/zuz/${ENVIRONMENT}/deploy-in-progress"
-          echo "Deployed ${TAG} to ${ENVIRONMENT} at ${now}." | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" record
 
-      # Only when the whole-root apply was reached: before it, nothing rolled and there is nothing to roll back.
-      - name: Say how to roll back
-        if: ${{ failure() && steps.apply_all.outcome != 'skipped' }}
+      # Says how to roll back when the whole-root apply was reached, and that nothing rolled when it was not.
+      - name: Say how the failed deploy stands
+        if: ${{ failure() }}
         env:
           PREVIOUS: ${{ steps.previous.outputs.value }}
-        run: |
-          set -euo pipefail
-          case "$PREVIOUS" in
-            sha-*) hint="To roll back, run this workflow again with environment \`${ENVIRONMENT}\` and image_tag \`${PREVIOUS}\`. Migrations are expand-only, so that image runs on the schema the failed deploy migrated." ;;
-            *) hint="There is no previous tag on record (\`${PREVIOUS}\`), so there is nothing to roll back to: fix forward with a new tag." ;;
-          esac
-          {
-            echo "### Deploy of ${TAG} to ${ENVIRONMENT} failed after the services were applied"
-            echo
-            echo "$hint The failed step says whether the services rolled (the circuit breaker may already have rolled them back). The deploy-in-progress mark stays until a deploy succeeds."
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Say nothing rolled
-        if: ${{ failure() && steps.apply_all.outcome == 'skipped' }}
-        run: |
-          set -euo pipefail
-          {
-            echo "### Deploy of ${TAG} to ${ENVIRONMENT} stopped before the services were applied"
-            echo
-            echo "No service was rolled, so there is nothing to roll back. If the migrate task ran, the schema is ahead, which the running images tolerate (expand-only). If the run got as far as marking itself in progress, the deploy-in-progress mark stays until a deploy succeeds; a run that stopped earlier (the guarded-set check included) set no mark."
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          APPLY_OUTCOME: ${{ steps.apply_all.outcome }}
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" on-failure

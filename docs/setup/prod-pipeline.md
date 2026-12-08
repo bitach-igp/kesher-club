@@ -82,6 +82,28 @@ which the secret's policy denies to everyone else.
    ```
    Terraform never reads them back or overwrites them (`ignore_changes = [value]`), so the values stay out of its state.
 
+## The GitHub side: the handoff (T-0079)
+
+`release.yml` deploys and smokes every release on staging (`deploy-staging`, `docs/setup/deploy.md`, "The release chain"), then its `handoff`
+job proposes that commit to this pipeline. It has no environment and holds only `contents: read` and `id-token: write`: it assumes the
+handoff role, chains to the pipeline's starter role, starts one execution at the release commit and reads its status. The pipeline does the
+rest (verify, soak, approval, deploy). Three repository variables turn it on; with any unset the job ends green with a `::warning::` and
+says no prod release was proposed:
+
+| Variable | Value |
+|---|---|
+| `AWS_PROD_HANDOFF_ROLE_ARN` | `envs/shared` output `prod_handoff_role_arn` (T-0078) |
+| `AWS_PROD_PIPELINE_STARTER_ROLE_ARN` | this root's output `starter_role_arn` (T-0084) |
+| `PROD_PIPELINE_NAME` | the pipeline's name (the module default `zuz-prod-release` until T-1303 adds the root's `pipeline_name` output) |
+
+`AWS_REGION` (already a repository variable) names the region the starter and the pipeline are called in.
+
+**Retirement of the GitHub environment `prod`.** No workflow declares it any more (`deploy.yml` is staging only, `deploy-web.yml` lost its
+`prod` option). After the first `release.yml` run on `main` that includes this change is green, delete the environment `prod` in GitHub
+(Settings, Environments), with its variable `TERRAFORM_VARS` and secret `PAGER_ENDPOINT` (they live in the SSM parameters above), and delete
+the repository variables `AWS_CI_ROLE_PROD_ARN` and `AWS_PROD_ACCOUNT_ID`. Until prod's deploy body lands (T-1302) the pipeline's deploy build
+refuses after the gate, so prod has no deploy path at all; the prod site publish (`deploy-web.yml`) is paused until it moves into the pipeline.
+
 ## The guard on other principals (T-0085)
 
 The prod account also holds unrelated legacy workloads, and CodePipeline has no resource policy. A legacy role, user or group with

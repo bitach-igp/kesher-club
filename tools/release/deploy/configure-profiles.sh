@@ -6,10 +6,37 @@
 # deploy-in-progress; T-0089) and that only zuz-github-staging-deploy may assume (T-0076). It is opt-in (WITH_RECORD_PROFILE=1) and for
 # staging only: deploy.yml's staging job sets it and writes the record and the in-progress mark through it; deploy-web.yml never sets it
 # (its job never writes the record, and runs as zuz-github-ci, which could not assume the role anyway). Prod keeps writing its own record
-# through `deploy` until T-0079 removes the prod path from GitHub.
+# through `deploy` (T-0079: the prod pipeline's deploy build, not GitHub, runs prod).
+# `--codebuild` (T-0079, for the prod pipeline's deploy build): also writes `ci`, the prod CI role (PROD_CI_ROLE_ARN) assumed from the build
+# role's container credentials (credential_source = EcsContainer), and chains `deploy` and `staging` from it with source_profile = ci, so the
+# CLI refreshes every session by itself over a long build. Terraform's backend and aws providers read the same profile through
+# AWS_PROFILE=ci in the build (the coder of T-1302 confirms; otherwise deploy.sh re-assumes between its phases in that mode).
 # Env: ENVIRONMENT (staging|prod), STAGING_ACCOUNT, PROD_ACCOUNT (prod only), AWS_REGION, GITHUB_RUN_ID, WITH_RECORD_PROFILE (1 or unset,
-# staging only). AWS_CONFIG_FILE overrides the target.
+# staging only), PROD_CI_ROLE_ARN (--codebuild only). In --codebuild mode STAGING_ACCOUNT_ID and PROD_ACCOUNT_ID name the accounts when the
+# other names are unset, and CODEBUILD_BUILD_NUMBER stands in for GITHUB_RUN_ID. AWS_CONFIG_FILE overrides the target.
 set -euo pipefail
+codebuild=""
+case "${1:-}" in
+  "") ;;
+  --codebuild) codebuild=1 ;;
+  *)
+    echo "::error::Usage: configure-profiles.sh [--codebuild]"
+    exit 1
+    ;;
+esac
+if [ -n "$codebuild" ]; then
+  STAGING_ACCOUNT="${STAGING_ACCOUNT:-${STAGING_ACCOUNT_ID:-}}"
+  PROD_ACCOUNT="${PROD_ACCOUNT:-${PROD_ACCOUNT_ID:-}}"
+  GITHUB_RUN_ID="${GITHUB_RUN_ID:-${CODEBUILD_BUILD_NUMBER:-0}}"
+  ci_role="${PROD_CI_ROLE_ARN:-}"
+  if ! [[ "$ci_role" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]; then
+    echo "::error::PROD_CI_ROLE_ARN must be an IAM role ARN."
+    exit 1
+  fi
+  source_line="source_profile = ci"
+else
+  source_line="credential_source = Environment"
+fi
 with_record="${WITH_RECORD_PROFILE:-}"
 case "$with_record" in
   "") ;;
@@ -41,22 +68,30 @@ done
 config="${AWS_CONFIG_FILE:-$HOME/.aws/config}"
 mkdir -p "$(dirname "$config")"
 {
+  if [ -n "$codebuild" ]; then
+    echo "[profile ci]"
+    echo "role_arn = ${ci_role}"
+    echo "credential_source = EcsContainer"
+    echo "role_session_name = deploy-ci-${GITHUB_RUN_ID}"
+    echo "region = ${AWS_REGION}"
+    echo
+  fi
   echo "[profile deploy]"
   echo "role_arn = arn:aws:iam::${account}:role/zuz-deploy"
-  echo "credential_source = Environment"
+  echo "$source_line"
   echo "role_session_name = deploy-${ENVIRONMENT}-${GITHUB_RUN_ID}"
   echo "region = ${AWS_REGION}"
   echo
   echo "[profile staging]"
   echo "role_arn = arn:aws:iam::${STAGING_ACCOUNT}:role/zuz-deploy"
-  echo "credential_source = Environment"
+  echo "$source_line"
   echo "role_session_name = deploy-read-staging-${GITHUB_RUN_ID}"
   echo "region = ${AWS_REGION}"
   if [ "$with_record" = "1" ]; then
     echo
     echo "[profile record]"
     echo "role_arn = arn:aws:iam::${STAGING_ACCOUNT}:role/zuz-deploy-record"
-    echo "credential_source = Environment"
+    echo "$source_line"
     echo "role_session_name = deploy-record-staging-${GITHUB_RUN_ID}"
     echo "region = ${AWS_REGION}"
   fi

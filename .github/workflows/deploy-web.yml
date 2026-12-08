@@ -1,7 +1,8 @@
 # Deploy the static web site (T-0048): builds apps/web (`next export`, no server) and publishes `out/` to the web bucket behind
 # CloudFront at app.<domain> (module.web in infra/terraform/envs/<env>/main.tf). Run by hand from the Actions tab, from main, and nothing
-# else starts it. The build fetches the legal documents from the environment's API (T-0061) and FAILS if any kind has no published
-# version, or if a staging or prod build still holds a placeholder (app ids, support address, join link); see apps/web/README.md. The
+# else starts it. Staging only (T-0079): prod's site publish is paused until it moves into the AWS prod pipeline (docs/setup/deploy.md).
+# The build fetches the legal documents from the environment's API (T-0061) and FAILS if any kind has no published
+# version, or if a staging build still holds a placeholder (app ids, support address, join link); see apps/web/README.md. The
 # Stripe Apple Pay file is OPTIONAL (T-1166: Stripe is unbound and billing is off, ADR-019; a static build has no flags to condition on):
 # with the variable unset the file is simply not published. Credentials come from GitHub OIDC (the CI role), then the environment's
 # deploy role, as in deploy.yml: no static keys.
@@ -16,12 +17,11 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: Where to deploy the site. prod waits for the reviewers of the GitHub environment.
+        description: Where to deploy the site. Staging only; the prod publish is paused (docs/setup/deploy.md).
         type: choice
         required: true
         options:
           - staging
-          - prod
 
 permissions:
   contents: read
@@ -40,22 +40,18 @@ jobs:
     name: build and publish the site to ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The approval gate: for prod, GitHub holds this job until the environment's required reviewers approve.
     environment: ${{ inputs.environment }}
     env:
       ENVIRONMENT: ${{ inputs.environment }}
-      WEB_ENV: ${{ inputs.environment == 'prod' && 'production' || 'staging' }}
+      WEB_ENV: staging
       # Environment variables (Settings, Environments), none of them secret: see apps/web/README.md.
       LEGAL_API_URL: ${{ vars.LEGAL_API_URL }}
       WEB_BUCKET: ${{ vars.WEB_BUCKET }}
       WEB_DISTRIBUTION_ID: ${{ vars.WEB_DISTRIBUTION_ID }}
       STRIPE_APPLE_PAY_DOMAIN_FILE_CONTENT: ${{ vars.STRIPE_APPLE_PAY_DOMAIN_FILE_CONTENT }}
       CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
-      CI_ROLE_PROD: ${{ vars.AWS_CI_ROLE_PROD_ARN }}
-      # T-0070: prod's CI role trusts only the subject `environment:prod`; staging uses the non-prod role, which reaches no prod role.
-      DEPLOY_CI_ROLE: ${{ inputs.environment == 'prod' && vars.AWS_CI_ROLE_PROD_ARN || vars.AWS_CI_ROLE_ARN }}
+      DEPLOY_CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
       STAGING_ACCOUNT: ${{ vars.AWS_STAGING_ACCOUNT_ID }}
-      PROD_ACCOUNT: ${{ vars.AWS_PROD_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -67,20 +63,12 @@ jobs:
             echo "::error::Run this workflow from main (Use workflow from: main)."
             exit 1
           fi
-          if [ "$ENVIRONMENT" != "staging" ] && [ "$ENVIRONMENT" != "prod" ]; then
-            echo "::error::environment must be staging or prod."
+          if [ "$ENVIRONMENT" != "staging" ]; then
+            echo "::error::environment must be staging; the prod site publish is paused (docs/setup/deploy.md)."
             exit 1
           fi
           if [ -z "$CI_ROLE" ] || [ -z "$STAGING_ACCOUNT" ]; then
             echo "::error::Set the repository variables AWS_CI_ROLE_ARN and AWS_STAGING_ACCOUNT_ID first; see docs/setup/release.md."
-            exit 1
-          fi
-          if [ "$ENVIRONMENT" = "prod" ] && [ -z "$PROD_ACCOUNT" ]; then
-            echo "::error::Set the repository variable AWS_PROD_ACCOUNT_ID; see docs/setup/deploy.md."
-            exit 1
-          fi
-          if [ "$ENVIRONMENT" = "prod" ] && { [ -z "$CI_ROLE_PROD" ] || [ "$CI_ROLE_PROD" = "$CI_ROLE" ]; }; then
-            echo "::error::Set the repository variable AWS_CI_ROLE_PROD_ARN to the prod CI role (envs/shared output ci_prod_role_arn), not the non-prod role; see docs/setup/release.md."
             exit 1
           fi
           for name in LEGAL_API_URL WEB_BUCKET WEB_DISTRIBUTION_ID; do
@@ -140,7 +128,7 @@ jobs:
             fi
           done
 
-      # The environment's CI role (prod's for prod) through OIDC, then (below) the environment's deploy role: one profile each, as deploy.yml does.
+      # The CI role through OIDC, then (below) the environment's deploy role: one profile each, as deploy.yml does.
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
