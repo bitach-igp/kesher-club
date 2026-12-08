@@ -249,6 +249,13 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["sts:AssumeRole"]
     resources = [local.prod_ci_role_arn]
   }
+
+  # The source artifact is a CODEBUILD_CLONE_REF: the build clones the release commit through the connection (T-1302).
+  statement {
+    sid       = "Connection"
+    actions   = ["codeconnections:UseConnection"]
+    resources = [var.codeconnections_connection_arn]
+  }
 }
 
 data "aws_iam_policy_document" "starter" {

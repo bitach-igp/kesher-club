@@ -826,3 +826,190 @@ maybe('gate: staging\'s record must have been last written by staging\'s zuz-dep
   // the rollback path does not read staging at all
   assert.equal(runGate({ [STAGING_TAG]: param(OTHER, ago(5 * MIN)), [STAGING_HISTORY]: 'DENIED', [PROD_HISTORY]: hist(TAG) }).status, 0);
 });
+
+// ---- record.sh (T-1302) --------------------------------------------------------------------------------------------------------------
+
+const RECORD = path.join(scriptDir, 'record.sh');
+const RTAG = 'sha-0123456789ab';
+const RECORD_PARAM = `/zuz/release/images/${RTAG}`;
+const pairs = (d) => Object.keys(d).sort().map((k) => `${k}=${d[k]}`).join(',');
+const recordValue = (images = DIG, tag = RTAG) => JSON.stringify({ tag, images });
+
+/**
+ * Runs record.sh in a fresh sandbox against the target `<dir>/envs/prod/digests.auto.tfvars.json`. `o`: { param (the stored answer, default a
+ * good String record; undefined with `missing`), env (overrides), prepare(sb, targetDir, target) }.
+ */
+function runRecord(o = {}) {
+  const sb = sandbox();
+  try {
+    const targetDir = path.join(sb.dir, 'envs', 'prod');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const target = path.join(targetDir, 'digests.auto.tfvars.json');
+    if (!o.missing) sb.write(ssmKey('get-parameter', 'ci', RECORD_PARAM), o.param ?? param(recordValue()));
+    sb.write('account_ci', SHARED);
+    const before = o.prepare?.(sb, targetDir, target);
+    const env = sb.env({
+      IMAGE_TAG: RTAG,
+      IMAGE_DIGESTS: pairs(DIG),
+      PROD_CI_ROLE_ARN: CI_ROLE,
+      AWS_REGION: REGION,
+      TMPDIR: sb.dir,
+      ...(o.env ?? {}),
+    });
+    const res = spawnSync('bash', [RECORD, o.target ?? target], { env, encoding: 'utf8' });
+    const left = fs.readdirSync(targetDir).filter((f) => f !== 'digests.auto.tfvars.json');
+    return {
+      status: res.status,
+      out: res.stdout,
+      err: res.stderr,
+      exists: fs.existsSync(target) || (() => { try { fs.lstatSync(target); return true; } catch { return false; } })(),
+      file: fs.existsSync(target) && fs.statSync(target).isFile() ? fs.readFileSync(target, 'utf8') : undefined,
+      left,
+      calls: sb.read('calls'),
+      config: sb.read('config_seen'),
+      before,
+      sb: { dir: sb.dir },
+    };
+  } finally {
+    sb.done();
+  }
+}
+
+maybe('record.sh: a String record of the tag whose images equal Verify\'s digests is written for Terraform and printed', () => {
+  const r = runRecord();
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.deepEqual(JSON.parse(r.file), { image_digests: DIG });
+  assert.deepEqual(r.left, [], 'no temporary file is left');
+  for (const [app, d] of Object.entries(DIG)) assert.ok(r.out.includes(`zuz/${app}@${d}`), app);
+  assert.match(r.calls, new RegExp(`ssm get-parameter --profile ci --name ${RECORD_PARAM.replaceAll('/', '\\/')}`));
+  assert.match(r.config, /\[profile ci\]/);
+  assert.match(r.config, /credential_source = EcsContainer/);
+  assert.match(r.config, new RegExp(`role_arn = ${CI_ROLE}`));
+  assert.match(r.config, new RegExp(`region = ${REGION}`));
+});
+
+maybe('record.sh: key order and whitespace in the record do not matter, only the values', () => {
+  const shuffled = `{ "images": { "worker": "${DIG.worker}", "api": "${DIG.api}",\n "migrate": "${DIG.migrate}", "admin": "${DIG.admin}", "console": "${DIG.console}" },\n "tag": "${RTAG}" }`;
+  const r = runRecord({ param: param(shuffled) });
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.deepEqual(JSON.parse(r.file), { image_digests: DIG });
+});
+
+maybe('record.sh: refuses, and writes nothing, for a missing, unreadable, SecureString, mistagged or malformed record', () => {
+  const noWorker = { ...DIG };
+  delete noWorker.worker;
+  const cases = [
+    ['missing', { missing: true }],
+    ['AccessDenied', { param: 'DENIED' }],
+    ['SecureString', { param: param(recordValue(), undefined, 'SecureString') }],
+    ['wrong tag', { param: param(recordValue(DIG, 'sha-ffffffffffff')) }],
+    ['a missing digest', { param: param(recordValue(noWorker)) }],
+    ['an extra digest', { param: param(recordValue({ ...DIG, jit: hex('f') })) }],
+    ['a short digest', { param: param(recordValue({ ...DIG, api: `sha256:${'a'.repeat(63)}` })) }],
+    ['an uppercase digest', { param: param(recordValue({ ...DIG, api: `sha256:${'A'.repeat(64)}` })) }],
+    ['a non-string digest', { param: param(recordValue({ ...DIG, api: 5 })) }],
+    ['no tag', { param: param(JSON.stringify({ images: DIG })) }],
+    ['images not an object', { param: param(JSON.stringify({ tag: RTAG, images: [] })) }],
+    ['a value that is not JSON', { param: param('nonsense') }],
+    ['IMAGE_DIGESTS empty', { env: { IMAGE_DIGESTS: '' } }],
+    ['IMAGE_DIGESTS as JSON', { env: { IMAGE_DIGESTS: JSON.stringify(DIG) } }],
+    ['IMAGE_DIGESTS unsorted', { env: { IMAGE_DIGESTS: Object.keys(DIG).reverse().map((k) => `${k}=${DIG[k]}`).join(',') } }],
+    ['IMAGE_DIGESTS with a missing app', { env: { IMAGE_DIGESTS: pairs(noWorker) } }],
+    ['IMAGE_DIGESTS with a quote', { env: { IMAGE_DIGESTS: `${pairs(DIG)}",X="1` } }],
+    ...Object.keys(DIG).map((app) => [`${app}'s digest differing in one character`, { env: { IMAGE_DIGESTS: pairs({ ...DIG, [app]: `sha256:${'0'.repeat(64)}` }) } }]),
+    ['IMAGE_TAG malformed', { env: { IMAGE_TAG: 'latest' } }],
+    ['AWS_REGION malformed', { env: { AWS_REGION: 'nowhere' } }],
+    ['PROD_CI_ROLE_ARN malformed', { env: { PROD_CI_ROLE_ARN: 'zuz-github-ci-prod' } }],
+  ];
+  for (const [label, o] of cases) {
+    const r = runRecord(o);
+    assert.equal(r.status, 1, `${label}: ${r.out}${r.err}`);
+    assert.match(r.out, /^DEPLOY REFUSED: /m, label);
+    assert.equal(r.exists, false, `${label}: nothing at the target`);
+    assert.deepEqual(r.left, [], `${label}: no temporary file left`);
+  }
+});
+
+maybe('record.sh: never follows or overwrites something already at the target (file, directory, symlink, dangling symlink)', () => {
+  const cases = {
+    file: (sb, dir, target) => fs.writeFileSync(target, 'committed\n'),
+    directory: (sb, dir, target) => fs.mkdirSync(target),
+    symlink: (sb, dir, target) => {
+      fs.writeFileSync(path.join(sb.dir, 'victim'), 'untouched\n');
+      fs.symlinkSync(path.join(sb.dir, 'victim'), target);
+    },
+    dangling: (sb, dir, target) => fs.symlinkSync(path.join(sb.dir, 'not-there'), target),
+  };
+  for (const [label, prepare] of Object.entries(cases)) {
+    const sb = sandbox();
+    try {
+      const dir = path.join(sb.dir, 'envs', 'prod');
+      fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, 'digests.auto.tfvars.json');
+      sb.write(ssmKey('get-parameter', 'ci', RECORD_PARAM), param(recordValue()));
+      prepare(sb, dir, target);
+      const res = spawnSync('bash', [RECORD, target], {
+        env: sb.env({ IMAGE_TAG: RTAG, IMAGE_DIGESTS: pairs(DIG), PROD_CI_ROLE_ARN: CI_ROLE, AWS_REGION: REGION, TMPDIR: sb.dir }),
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 1, label);
+      assert.match(res.stdout, /^DEPLOY REFUSED: /m, label);
+      assert.equal(fs.readdirSync(dir).length, 1, `${label}: only the planted entry, no temporary file`);
+      if (label === 'file') assert.equal(fs.readFileSync(target, 'utf8'), 'committed\n');
+      if (label === 'symlink') assert.equal(fs.readFileSync(path.join(sb.dir, 'victim'), 'utf8'), 'untouched\n');
+      if (label === 'dangling') assert.equal(fs.existsSync(path.join(sb.dir, 'not-there')), false);
+    } finally {
+      sb.done();
+    }
+  }
+});
+
+maybe('record.sh: a target whose directory is missing, a symlink or relative is refused', () => {
+  assert.equal(runRecord({ target: path.join(os.tmpdir(), 'no-such-dir-zuz', 'x.json') }).status, 1);
+  assert.equal(runRecord({ target: 'relative.json' }).status, 1);
+  const r = runRecord({
+    prepare: (sb, dir) => {
+      fs.renameSync(dir, path.join(sb.dir, 'real'));
+      fs.symlinkSync(path.join(sb.dir, 'real'), dir);
+    },
+  });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /^DEPLOY REFUSED: /m);
+});
+
+maybe('record.sh: reads only its own AWS config (endpoint and profile variables, a planted config and a credential_process are ignored)', () => {
+  const r = runRecord({
+    env: { AWS_PROFILE: 'evil', AWS_ENDPOINT_URL: 'http://evil.invalid', AWS_ENDPOINT_URL_SSM: 'http://evil.invalid' },
+    prepare: (sb) => {
+      sb.write('.aws/config', '[default]\ncredential_process = /bin/false\nendpoint_url = http://evil.invalid\n');
+    },
+  });
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.ok(!r.calls.includes('FORGED'), 'the stub saw no forged configuration');
+});
+
+test('the deploy build pins the same Terraform as deploy.yml, and the module names no account id or region', () => {
+  const vars = fs.readFileSync(path.join(root, 'infra/terraform/modules/prod-pipeline/variables.tf'), 'utf8');
+  const wf = fs.readFileSync(path.join(root, '.github/workflows/deploy.yml'), 'utf8');
+  const pinned = /variable "terraform_version" \{[^}]*?default\s*=\s*"([0-9.]+)"/s.exec(vars)?.[1];
+  const workflow = /TERRAFORM_VERSION:\s*"([0-9.]+)"/.exec(wf)?.[1];
+  assert.ok(pinned && workflow);
+  assert.equal(pinned, workflow, 'the deploy build and deploy.yml run the same Terraform');
+  assert.match(/variable "terraform_zip_sha256" \{[^}]*?default\s*=\s*"([0-9a-f]{64})"/s.exec(vars)?.[1] ?? '', /^[0-9a-f]{64}$/);
+  const dir = path.join(root, 'infra/terraform/modules/prod-pipeline');
+  const files = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(d, e.name));
+      else files.push(path.join(d, e.name));
+    }
+  };
+  walk(dir);
+  for (const f of files) {
+    const text = fs.readFileSync(f, 'utf8');
+    assert.doesNotMatch(text, /(?<![0-9A-Za-z])[0-9]{12}(?![0-9A-Za-z])/, `${f} holds a 12-digit number`);
+    assert.doesNotMatch(text, /\b(us|eu|ap|sa|ca|me|af|il)-(east|west|north|south|central|northeast|southeast|northwest|southwest)-[0-9]\b/, `${f} names a region`);
+    const code = text.split('\n').filter((l) => !l.trim().startsWith('#') || f.endsWith('.tftpl')).join('\n');
+    assert.ok(!code.includes('#{variables.'), `${f} reads a pipeline variable`);
+  }
+});

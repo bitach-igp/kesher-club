@@ -154,35 +154,137 @@ run "verify_buildspec_runs_only_verify_sh_from_a_fixed_path" {
   }
 }
 
-run "deploy_buildspec_runs_the_gate_first_then_refuses" {
+run "deploy_buildspec_runs_the_gate_then_the_record_check_then_deploy_sh" {
   command = apply
 
   module {
     source = "./modules/prod-pipeline"
   }
 
+  # The first command fixes PATH and runs gate.sh verbatim, with nothing before it; record.sh is the second, verbatim, before any file of the
+  # revision runs; the refusal T-0096 left in its place is gone.
   assert {
-    condition = yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands == [
-      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n(\n${chomp(file("./modules/prod-pipeline/scripts/gate.sh"))}\n)\n",
-      "echo \"DEPLOY REFUSED: the deploy body is T-1302; nothing was deployed\"\nexit 1\n",
-    ]
-    error_message = "the first command fixes PATH and runs gate.sh verbatim; the only other command refuses and exits non-zero"
+    condition = (yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[0] ==
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n(\n${chomp(file("./modules/prod-pipeline/scripts/gate.sh"))}\n)\n")
+    error_message = "the first command fixes PATH and runs gate.sh verbatim, with nothing before it"
   }
 
   assert {
-    condition = length(regexall("tools/|infra/|package\\.json|node_modules|CODEBUILD_SRC_DIR", replace(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands),
-    chomp(file("./modules/prod-pipeline/scripts/gate.sh")), ""))) == 0
-    error_message = "the deploy buildspec names no file of the revision"
+    condition = (yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[1] ==
+    "(\nset -- \"$CODEBUILD_SRC_DIR/infra/terraform/envs/prod/digests.auto.tfvars.json\"\n${chomp(file("./modules/prod-pipeline/scripts/record.sh"))}\n)\n")
+    error_message = "the second command runs record.sh verbatim, writing envs/prod's digests file"
   }
 
-  # Both buildspecs: one build phase (CodeBuild runs post_build and finally after a failed build), aborting on failure, shell bash.
   assert {
-    condition = alltrue([for b in [aws_codebuild_project.verify.source[0].buildspec, aws_codebuild_project.deploy.source[0].buildspec] : (
-      keys(yamldecode(b).phases) == ["build"] && keys(yamldecode(b).phases.build) == ["commands", "on-failure"] &&
-      yamldecode(b).phases.build.on-failure == "ABORT" && yamldecode(b).env.shell == "bash" && !strcontains(b, "CONTINUE")
-    )])
-    error_message = "only a build phase, on-failure ABORT, no finally, no post_build, no CONTINUE"
+    condition = (!strcontains(aws_codebuild_project.deploy.source[0].buildspec, "DEPLOY REFUSED: the deploy body is T-1302") &&
+    length(regexall("tools/", join("\n", slice(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands, 0, 2)))) == length(regexall("tools/", "${file("./modules/prod-pipeline/scripts/gate.sh")}${file("./modules/prod-pipeline/scripts/record.sh")}")))
+    error_message = "the T-0096 refusal is gone, and the gate and record commands name no tools/ path of their own"
   }
+
+  # configure-profiles, then deploy.sh's phases in T-0079's order with the guarded-set check between init and mark (the index of the command
+  # that runs each, in the build phase).
+  assert {
+    condition = jsonencode([for m in [
+      "configure-profiles.sh\" --codebuild", "deploy.sh\" previous", "deploy.sh\" init", "check-plan.sh\" --refuse-guarded", "deploy.sh\" mark",
+      "deploy.sh\" migrate-plan", "deploy.sh\" migrate-apply", "deploy.sh\" migrate-run", "deploy.sh\" plan", "deploy.sh\" apply",
+      "deploy.sh\" services", "deploy.sh\" smoke", "deploy.sh\" record",
+    ] : one([for i, c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : i if strcontains(c, m)])]) == jsonencode([8, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25])
+    error_message = "configure-profiles --codebuild, then previous, init, the guarded-set check, mark, migrate-plan, migrate-apply, migrate-run, plan, apply, services, smoke, record, each once, in that order"
+  }
+
+  assert {
+    condition = (strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[3], "ENVIRONMENT=prod") &&
+      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[3], "TAG=\"$IMAGE_TAG\"") &&
+      startswith(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[2], "DIGESTS=\"$(jq -c .image_digests ") &&
+    strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[2], "envs/prod/digests.auto.tfvars.json"))
+    error_message = "ENVIRONMENT=prod, TAG from IMAGE_TAG, and DIGESTS from the digests file record.sh accepted"
+  }
+
+  # No file of the revision is named but the prod root and the deploy scripts (smoke runs through deploy.sh).
+  assert {
+    condition = alltrue([for p in regexall("(?:tools|infra)/[A-Za-z0-9_./-]+", replace(replace(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands),
+      chomp(file("./modules/prod-pipeline/scripts/gate.sh")), ""), chomp(file("./modules/prod-pipeline/scripts/record.sh")), "")) :
+    contains(["infra/terraform/envs/prod", "infra/terraform/envs/prod/digests.auto.tfvars.json", "tools/release/deploy/configure-profiles.sh", "tools/release/deploy/deploy.sh", "tools/release/deploy/check-account.sh", "tools/release/deploy/check-plan.sh"], p)])
+    error_message = "the deploy buildspec names no file of the revision but envs/prod and tools/release/deploy's four scripts"
+  }
+
+  # Terraform: a pinned download, its SHA256 checked (and the build failed on a mismatch, under set -e) before it is unpacked or any
+  # command that runs terraform.
+  assert {
+    condition = (one([for i, c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : i if strcontains(c, "sha256sum -c -")]) == 4 &&
+      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4], "set -euo pipefail") &&
+      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4], "https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip") &&
+      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4], "186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8  $dir/terraform.zip") &&
+      length(split("sha256sum -c -", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) < length(split("unzip", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) &&
+      length(split("sha256sum -c -", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) > length(split("curl", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[4])[0]) &&
+    min([for i, c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : i if(i > 1 && (strcontains(c, "deploy.sh\" ") || strcontains(c, "terraform plan")))]...) > 4)
+    error_message = "the zip is downloaded from releases.hashicorp.com at the pinned version, checked with sha256sum -c under set -e, then unzipped; no terraform command runs before the check"
+  }
+
+  assert {
+    condition = (strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[7], "deploy.auto.tfvars") &&
+      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[7], "$TERRAFORM_VARS") &&
+      !strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "set -x") &&
+      !strcontains(join("\n", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands), "echo \"$TERRAFORM_VARS") &&
+    strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands[11], "check-account.sh\" deploy.auto.tfvars"))
+    error_message = "the root's variables are written from TERRAFORM_VARS without printing them, and check-account.sh runs before init"
+  }
+
+  # Failure handling: nothing continues on failure; every command that changes anything is in the build phase; the only post_build
+  # command is the failure summary, run only after a failure.
+  assert {
+    condition = (!strcontains(aws_codebuild_project.deploy.source[0].buildspec, "CONTINUE") && !strcontains(aws_codebuild_project.deploy.source[0].buildspec, "finally") &&
+      keys(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases) == ["build", "post_build"] &&
+      keys(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build) == ["commands", "on-failure"] &&
+      yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.on-failure == "ABORT" &&
+      keys(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.post_build) == ["commands"] &&
+      length(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.post_build.commands) == 1 &&
+      startswith(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.post_build.commands[0], "if [ \"$CODEBUILD_BUILD_SUCCEEDING\" = 0 ]") &&
+      strcontains(yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.post_build.commands[0], "deploy.sh\" on-failure") &&
+      length(regexall("deploy\\.sh", yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.post_build.commands[0])) == 1 &&
+    yamldecode(aws_codebuild_project.deploy.source[0].buildspec).env.shell == "bash")
+    error_message = "a build phase aborting on failure, a post_build holding only the failure summary behind CODEBUILD_BUILD_SUCCEEDING = 0, no finally, no CONTINUE"
+  }
+
+  # The verify buildspec keeps its own shape.
+  assert {
+    condition = (keys(yamldecode(aws_codebuild_project.verify.source[0].buildspec).phases) == ["build"] && keys(yamldecode(aws_codebuild_project.verify.source[0].buildspec).phases.build) == ["commands", "on-failure"] &&
+    yamldecode(aws_codebuild_project.verify.source[0].buildspec).phases.build.on-failure == "ABORT" && !strcontains(aws_codebuild_project.verify.source[0].buildspec, "CONTINUE"))
+    error_message = "the verify buildspec: only a build phase, on-failure ABORT, no CONTINUE"
+  }
+
+  assert {
+    condition     = !strcontains(aws_codebuild_project.deploy.source[0].buildspec, "#{") && !strcontains(aws_codebuild_project.deploy.source[0].buildspec, "variables.")
+    error_message = "the deploy buildspec reads no pipeline variable"
+  }
+}
+
+run "terraform_pin_must_be_a_64_hex_checksum_and_a_plain_version" {
+  command = plan
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  variables {
+    terraform_zip_sha256 = "186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df"
+  }
+
+  expect_failures = [var.terraform_zip_sha256]
+}
+
+run "terraform_version_must_be_a_plain_version" {
+  command = plan
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  variables {
+    terraform_version = "1.9.8/../../x"
+  }
+
+  expect_failures = [var.terraform_version]
 }
 
 run "projects_run_as_t0084s_roles_with_their_logs_and_variables" {
