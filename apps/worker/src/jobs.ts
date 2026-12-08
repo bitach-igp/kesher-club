@@ -11,8 +11,10 @@ import { OutboxPublisher } from '@zuz/api/transfers/outbox';
 import { AUTH_EVENT_CYCLE_MS } from '@zuz/api/auth/auth-events';
 import { cardIssuingProcessor } from '@zuz/api/cards/settlement';
 import type { Database } from '@zuz/api/db';
+import { PostgresAllowanceActivities } from '@zuz/api/institutions/allowance/activities';
 import { US_BANKING_FLAG } from '@zuz/api/institutions/us-banking';
 import { PostgresPreferenceStore } from '@zuz/api/notify/preferences';
+import { perDiemHome } from '@zuz/api/wallet/per-diem-home';
 import { FundingError, type BankPort, type BillingPort, type EsimPort, type FundingPort, type FundingStatementPort, type FxPort, type InstitutionBankingPort, type InsurancePort, type KybPort, type Market, type MemberAccountPort, type NotifyPort, NotifyService, type OrgIdPPort, type ProviderRegistry } from '@zuz/ports';
 import { guarded, minorToNumber, stdoutMetrics, type Metrics } from '@zuz/domain';
 import { z } from 'zod';
@@ -25,6 +27,7 @@ import { CatalogueSync } from './catalogue/sync.ts';
 import { EsimUsagePoller } from './esim/usage.ts';
 import { REFRESH_CYCLE_MS, RefreshRatesJob } from './fx/refresh-rates.ts';
 import { VOID_STALE_CYCLE_MS, VoidStaleConversionsJob } from './fx/void-stale.ts';
+import { ALLOWANCE_PENDING_CYCLE_MS, AllowancePendingJob } from './institutions/allowance-pending-job.ts';
 import { DepositReconcileJob } from './institutions/deposit-reconcile.ts';
 import { DirectoryDrift, DRIFT_CYCLE_MS } from './institutions/directory-drift.ts';
 import { KybRefresh, KybRescreen } from './institutions/kyb-sweeps.ts';
@@ -185,6 +188,18 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     notify: () => (registry.bindingFor('notify', market) ? new NotifyService(registry.resolve<NotifyPort>('notify', market), new PostgresPreferenceStore(db), clock) : undefined),
     clock,
   });
+  // Allowance clean-up (T-1294): the orphan-leg sweep then the pending-payment resume, hosted together. The binding and its provider name are read when
+  // the run starts, and only with `wallet.perDiem` on. `recordPayment` is rail-independent, so the activities need no rail options here.
+  const allowancePending = new AllowancePendingJob({
+    db,
+    flags: s.flags,
+    port: () => (registry.bindingFor('member-account', market) ? registry.resolve<MemberAccountPort>('member-account', market) : undefined),
+    provider: () => registry.bindingFor('member-account', market)?.provider ?? '',
+    transfers: s.transfers,
+    homeOf: (institutionId, client) => perDiemHome({ banking: s.usBanking, kyb: s.kybGate, provider: registry.bindingFor('member-account', market)?.provider ?? 'none' })(institutionId, client),
+    payments: new PostgresAllowanceActivities(db, s.ledger, s.accounts, s.approvals, s.transfers, s.institutionCredit, clock),
+    clock,
+  });
   // The only sink today is the outbound-events service (T-0803); it ignores messages that are not institution events and
   // sends the rest through the events port (the simulator in tests), so the drain is harmless where no endpoint exists.
   const outbox = new OutboxPublisher(db, s.outbound);
@@ -250,6 +265,7 @@ export function buildJobs({ app, db, registry, market, clock, runs, catalogue, m
     { name: 'directory-drift', scope: 'market', everyMs: DRIFT_CYCLE_MS, run: () => drift.run() },
     { name: 'sso-marker-purge', scope: 'club', everyMs: SSO_PURGE_CYCLE_MS, run: () => ssoPurge.run() },
     { name: 'per-diem-notices', scope: 'market', everyMs: PER_DIEM_NOTICES_CYCLE_MS, run: () => perDiemNotices.run() },
+    { name: 'allowance-pending', scope: 'market', everyMs: ALLOWANCE_PENDING_CYCLE_MS, run: () => allowancePending.run() },
     { name: 'esim-usage', scope: 'market', everyMs: ESIM_USAGE_CYCLE_MS, run: () => esim.poll(clock()) },
     daily({ name: 'balance-proof', scope: 'club', at: NIGHTLY['balance-proof'], run: (now) => proof.run(now) }, runs, clock),
     daily(
