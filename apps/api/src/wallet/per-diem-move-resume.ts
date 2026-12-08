@@ -94,7 +94,9 @@ async function drive(deps: PerDiemMoveDeps, m: UnfinishedMove, workflowId: strin
 /**
  * One pass: drives the page `unfinishedMoves` selects, then surfaces the moves past the horizon. A throw that is not a `DomainError` is counted
  * and the pass goes on (it is NOT rethrown: the caller would lose `next`, and a move that always throws would pin the page); the first one is
- * `fault`. A failure of the selection query itself is thrown: there is no page and no cursor to keep.
+ * `fault`. A failure of the selection query itself is thrown: there is no page and no cursor to keep. The two reads after the page (past the
+ * horizon, held legs) are counted, never thrown (T-1339): a failed read adds one to `errors`, sets `fault` if nothing earlier did, skips that
+ * section only, and the result still carries `next`.
  */
 export async function resumePerDiemMoves(deps: PerDiemMoveDeps, now: Date, opts: { limit?: number; after?: MoveCursor } = {}): Promise<MoveResumeResult> {
   const market = deps.transfers.market;
@@ -120,22 +122,31 @@ export async function resumePerDiemMoves(deps: PerDiemMoveDeps, now: Date, opts:
     }
   }
 
-  for (const m of await pastHorizonMoves(deps.db, market, now, opts.limit)) {
-    try {
-      await block(deps, m, 'past_horizon', now);
-      result.pastHorizon += 1;
-    } catch (e) {
-      fail(e);
+  // The two reads below run after the page was driven: a throw of either is counted (`fail`), never thrown, so the caller still keeps `next`.
+  try {
+    for (const m of await pastHorizonMoves(deps.db, market, now, opts.limit)) {
+      try {
+        await block(deps, m, 'past_horizon', now);
+        result.pastHorizon += 1;
+      } catch (e) {
+        fail(e);
+      }
     }
+  } catch (e) {
+    fail(e);
   }
 
   // T-1325: a held leg no one is looking at. Nothing is driven or changed; a case is opened (or reopened) and counted only when a row was written.
-  for (const m of await heldMovesWithoutCase(deps.db, market, now, opts.limit)) {
-    try {
-      if (await block(deps, m, m.heldLeg === 'in' ? 'held_in' : 'held_undo', now)) result.held += 1;
-    } catch (e) {
-      fail(e);
+  try {
+    for (const m of await heldMovesWithoutCase(deps.db, market, now, opts.limit)) {
+      try {
+        if (await block(deps, m, m.heldLeg === 'in' ? 'held_in' : 'held_undo', now)) result.held += 1;
+      } catch (e) {
+        fail(e);
+      }
     }
+  } catch (e) {
+    fail(e);
   }
   return result;
 }

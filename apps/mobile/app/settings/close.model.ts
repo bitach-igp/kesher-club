@@ -26,6 +26,17 @@ export interface CloseState {
   notice?: Problem | undefined;
 }
 
+/** One copy key per blocked reason the SDK knows: a reason added to the contract without copy fails typecheck. */
+export const BLOCKED_COPY: Record<NonNullable<Closure['blockedReason']>, CopyKey> = {
+  HOLDS_OUTSTANDING: 'close.blocked.HOLDS_OUTSTANDING',
+  OVERDRAWN: 'close.blocked.OVERDRAWN',
+  NO_REFUND_SOURCE: 'close.blocked.NO_REFUND_SOURCE',
+  REFUND_FAILED: 'close.blocked.REFUND_FAILED',
+  PER_DIEM_OPEN: 'close.blocked.PER_DIEM_OPEN',
+};
+
+export const blockedCopy = (reason: NonNullable<Closure['blockedReason']>): CopyKey => BLOCKED_COPY[reason];
+
 export const fmt = (m: Money, locale: Locale): string => format(m, intlLocale(locale));
 
 /** Each purse with money in it, and the amount that goes back to its source. */
