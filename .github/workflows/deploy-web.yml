@@ -32,8 +32,10 @@ concurrency:
   group: deploy-web-${{ inputs.environment }}
   cancel-in-progress: false
 
+# T-1309: staging's site bucket, its records and the roles' calls are in the workload region, the repository variable (no region is
+# written in this file). Nothing here touches club-shared.
 env:
-  AWS_REGION: us-east-1
+  AWS_WORKLOAD_REGION: ${{ vars.AWS_WORKLOAD_REGION }}
 
 jobs:
   deploy:
@@ -69,6 +71,14 @@ jobs:
           fi
           if [ -z "$CI_ROLE" ] || [ -z "$STAGING_ACCOUNT" ]; then
             echo "::error::Set the repository variables AWS_CI_ROLE_ARN and AWS_STAGING_ACCOUNT_ID first; see docs/setup/release.md."
+            exit 1
+          fi
+          if [ -z "$AWS_WORKLOAD_REGION" ]; then
+            echo "::error::Set the repository variable AWS_WORKLOAD_REGION (staging's region) first; see docs/setup/release.md."
+            exit 1
+          fi
+          if ! [[ "$AWS_WORKLOAD_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+            echo "::error::AWS_WORKLOAD_REGION is not an AWS region name."
             exit 1
           fi
           for name in LEGAL_API_URL WEB_BUCKET WEB_DISTRIBUTION_ID; do
@@ -134,7 +144,7 @@ jobs:
         with:
           role-to-assume: ${{ env.DEPLOY_CI_ROLE }}
           role-session-name: deploy-web-${{ inputs.environment }}-${{ github.run_id }}
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: ${{ env.AWS_WORKLOAD_REGION }}
 
       - name: Configure the deploy-role profiles
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/configure-profiles.sh"

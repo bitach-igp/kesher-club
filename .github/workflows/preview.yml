@@ -25,7 +25,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AWS_REGION: us-east-1
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  AWS_WORKLOAD_REGION: ${{ vars.AWS_WORKLOAD_REGION }}
+  TF_VAR_region: ${{ vars.AWS_WORKLOAD_REGION }}
   TERRAFORM_VERSION: "1.9.8"
   PR_NUMBER: ${{ github.event.pull_request.number }}
   IMAGE_TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
@@ -43,6 +45,23 @@ jobs:
       url: ${{ steps.url.outputs.url }}
     steps:
       - uses: actions/checkout@v4
+
+      # T-1309: the two regions are repository variables. AWS_REGION is club-shared's (ECR, the previews' state backend); AWS_WORKLOAD_REGION
+      # is staging's, where the preview stacks run (passed to Terraform as TF_VAR_region). Without them nothing here is deployed or destroyed.
+      - name: Check the region variables
+        run: |
+          set -euo pipefail
+          for name in AWS_REGION AWS_WORKLOAD_REGION; do
+            value="${!name:-}"
+            if [ -z "$value" ]; then
+              echo "::error::Set the repository variable ${name}; see docs/setup/release.md."
+              exit 1
+            fi
+            if ! [[ "$value" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+              echo "::error::${name} is not an AWS region name."
+              exit 1
+            fi
+          done
 
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -64,7 +83,7 @@ jobs:
           REGISTRY_ID: ${{ vars.AWS_SHARED_ACCOUNT_ID }}
         run: |
           for app in api worker admin; do
-            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz-preview/${app}" --image-ids "imageTag=${IMAGE_TAG}" 2>&1)"; then
+            if out="$(aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "zuz-preview/${app}" --image-ids "imageTag=${IMAGE_TAG}" --region "$AWS_REGION" 2>&1)"; then
               echo "${app}=true" >> "$GITHUB_OUTPUT"
               echo "zuz-preview/${app}:${IMAGE_TAG} is already in ECR (a rerun of this commit); skipping its push."
             elif grep -q ImageNotFoundException <<<"$out"; then
@@ -245,6 +264,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # T-1309: the two regions are repository variables. AWS_REGION is club-shared's (ECR, the previews' state backend); AWS_WORKLOAD_REGION
+      # is staging's, where the preview stacks run (passed to Terraform as TF_VAR_region). Without them nothing here is deployed or destroyed.
+      - name: Check the region variables
+        run: |
+          set -euo pipefail
+          for name in AWS_REGION AWS_WORKLOAD_REGION; do
+            value="${!name:-}"
+            if [ -z "$value" ]; then
+              echo "::error::Set the repository variable ${name}; see docs/setup/release.md."
+              exit 1
+            fi
+            if ! [[ "$value" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+              echo "::error::${name} is not an AWS region name."
+              exit 1
+            fi
+          done
+
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -273,7 +309,7 @@ jobs:
       - name: Remove the empty state object
         run: |
           bucket="$(sed -n 's/^bucket *= *"\(.*\)"/\1/p' infra/preview/backend.hcl)"
-          aws s3 rm "s3://${bucket}/preview/pr-${PR_NUMBER}.tfstate"
+          aws s3 rm "s3://${bucket}/preview/pr-${PR_NUMBER}.tfstate" --region "$AWS_REGION"
 
       - name: Note the teardown on the PR
         uses: actions/github-script@v7

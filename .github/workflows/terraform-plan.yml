@@ -52,6 +52,7 @@ jobs:
         env:
           ROLE: ${{ vars.TF_PLAN_ROLE_ARN }}
           REGION: ${{ vars.AWS_REGION }}
+          WORKLOAD_REGION: ${{ vars.AWS_WORKLOAD_REGION }}
           TFVARS: ${{ vars.TERRAFORM_VARS_STAGING }}
           CI_ROLE: ${{ vars.AWS_CI_ROLE_ARN }}
         run: |
@@ -61,6 +62,7 @@ jobs:
           missing=()
           [ -n "$ROLE" ] || missing+=("TF_PLAN_ROLE_ARN")
           [ -n "$REGION" ] || missing+=("AWS_REGION")
+          [ -n "$WORKLOAD_REGION" ] || missing+=("AWS_WORKLOAD_REGION")
           [ -n "$TFVARS" ] || missing+=("TERRAFORM_VARS_STAGING")
           if [ "${#missing[@]}" -gt 0 ]; then
             names="$(printf '`%s`, ' "${missing[@]}")"
@@ -86,6 +88,10 @@ jobs:
           fi
           if ! [[ "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
             echo "::error::AWS_REGION is not an AWS region name."
+            exit 1
+          fi
+          if ! [[ "$WORKLOAD_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+            echo "::error::AWS_WORKLOAD_REGION is not an AWS region name."
             exit 1
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -127,13 +133,15 @@ jobs:
             echo "- The repository secret \`STAGING_PAGER_ENDPOINT\` is not set: the plan used a placeholder pager endpoint, so a change to the pages subscription below may be that placeholder, not this pull request." >> "$dir/notes.md"
           fi
 
-      # The tag staging runs, so the plan shows no image diff. Read as staging's zuz-plan (its deny on ssm:GetParameter* spares this
+      # The tag staging runs, so the plan shows no image diff (T-1309: read in AWS_WORKLOAD_REGION, where staging lives; the plan role's
+      # own credentials and the state backend stay in club-shared's AWS_REGION). Read as staging's zuz-plan (its deny on ssm:GetParameter* spares this
       # one parameter), in the account the tfvars name.
       - name: Read the image tag staging runs
         id: tag
         if: ${{ steps.check.outputs.ready == 'true' }}
         env:
           ROLE: ${{ vars.TF_PLAN_ROLE_ARN }}
+          WORKLOAD_REGION: ${{ vars.AWS_WORKLOAD_REGION }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/tfplan"
@@ -146,6 +154,8 @@ jobs:
           partition="${partition%%:*}"
           aws configure set profile.plan.role_arn "arn:${partition}:iam::${account}:role/zuz-plan"
           aws configure set profile.plan.credential_source Environment
+          # Staging's parameters live in the workload region; the plan role itself is assumed in club-shared's (AWS_REGION).
+          aws configure set profile.plan.region "$WORKLOAD_REGION"
           rc=0
           out="$(aws ssm get-parameter --profile plan --name /zuz/staging/deployed-image-tag --query Parameter.Value --output text 2>&1)" || rc=$?
           if [ "$rc" -eq 0 ] && [[ "$out" =~ ^sha-[0-9a-f]{12}$ ]]; then

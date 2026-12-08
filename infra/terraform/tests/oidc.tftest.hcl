@@ -2772,3 +2772,73 @@ run "the_prod_role_cannot_be_given_the_pipeline_s_state" {
   }
   expect_failures = [var.prod_state_object_keys]
 }
+
+# T-1309: deploy.yml's verify job describes the release replica (T-1319) before staging rolls. The non-prod role may describe images in
+# the replica repositories and do nothing else there; no statement that writes names them.
+run "the_non_prod_role_describes_the_release_replica_and_cannot_write_it" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_replica_repository_arns = [
+      "arn:aws:ecr:eu-west-1:111111111111:repository/zuz/api",
+      "arn:aws:ecr:eu-west-1:111111111111:repository/zuz/worker",
+    ]
+  }
+
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.ci.statement : s.resources if s.sid == "EcrReleaseReplicaDescribe"])) == toset([
+      "arn:aws:ecr:eu-west-1:111111111111:repository/zuz/api",
+      "arn:aws:ecr:eu-west-1:111111111111:repository/zuz/worker",
+    ]) && toset(one([for s in data.aws_iam_policy_document.ci.statement : s.actions if s.sid == "EcrReleaseReplicaDescribe"])) == toset(["ecr:DescribeImages"])
+    error_message = "the replica repositories are in a read statement that allows ecr:DescribeImages alone"
+  }
+
+  # Broken version: any statement but the describe one that names a replica ARN (a push, a pull, a policy change) fails this.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.ci.statement :
+      s.sid == "EcrReleaseReplicaDescribe" || length(setintersection(toset(s.resources), toset(var.release_replica_repository_arns))) == 0
+    ])
+    error_message = "no other statement of the non-prod role names a replica repository"
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for s in data.aws_iam_policy_document.release.statement : [for r in s.resources : contains(var.release_replica_repository_arns, r)]
+      ])) && !anytrue(flatten([
+      for s in data.aws_iam_policy_document.ci.statement : [for a in s.actions : contains(["ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload"], a) && length(setintersection(toset(s.resources), toset(var.release_replica_repository_arns))) > 0]
+    ]))
+    error_message = "nobody pushes to the replica from here: the release role's statements and every push action exclude the replica ARNs"
+  }
+}
+
+run "a_preview_repository_is_not_a_release_replica" {
+  command = plan
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  variables {
+    release_replica_repository_arns = ["arn:aws:ecr:us-east-1:111111111111:repository/zuz-preview/api"]
+  }
+
+  expect_failures = [var.release_replica_repository_arns]
+}
+
+run "without_a_replica_the_non_prod_role_has_no_replica_statement" {
+  command = apply
+
+  module {
+    source = "./modules/oidc"
+  }
+
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.ci.statement : s.sid if s.sid == "EcrReleaseReplicaDescribe"]) == 0
+    error_message = "no replica ARNs, no statement (an empty resource list is not valid IAM)"
+  }
+}

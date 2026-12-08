@@ -119,7 +119,7 @@ test('the role is vars.TF_PLAN_ROLE_ARN and the region vars.AWS_REGION: no liter
   const creds = steps.filter((s) => (s.uses ?? '').startsWith('aws-actions/configure-aws-credentials@'));
   assert.equal(creds.length, 1);
   assert.equal(creds[0].with['role-to-assume'], '${{ vars.TF_PLAN_ROLE_ARN }}');
-  assert.equal(creds[0].with['aws-region'], '${{ vars.AWS_REGION }}');
+  assert.equal(creds[0].with['aws-region'], '${{ vars.AWS_REGION }}', 'the plan role is assumed in club-shared\'s region; staging\'s parameter is read in AWS_WORKLOAD_REGION');
   assert.equal(code.match(/role-to-assume:/g).length, 1);
   assert.doesNotMatch(text, /\b(us|eu|ap|sa|ca|me|af|il|mx|cn)-(gov-)?(north|south|east|west|central|northeast|southeast|northwest|southwest)-\d\b/);
   assert.doesNotMatch(text, /(?<![0-9])[0-9]{12}(?![0-9])/);
@@ -189,7 +189,7 @@ test('the docs say fork safety rests on the repository settings, not on the job 
 });
 
 test('the docs name the variables, the secret and the apply order', () => {
-  for (const v of ['TF_PLAN_ROLE_ARN', 'AWS_REGION', 'TERRAFORM_VARS_STAGING', 'STAGING_PAGER_ENDPOINT', 'plan_role_arn', 'zuz-plan', 'zuz-github-plan']) assert.ok(doc.includes(v), v);
+  for (const v of ['TF_PLAN_ROLE_ARN', 'AWS_REGION', 'AWS_WORKLOAD_REGION', 'TERRAFORM_VARS_STAGING', 'STAGING_PAGER_ENDPOINT', 'plan_role_arn', 'zuz-plan', 'zuz-github-plan']) assert.ok(doc.includes(v), v);
   const shared = doc.indexOf('Apply `envs/shared`', doc.indexOf('Terraform plan on pull requests'));
   const staging = doc.indexOf('Apply `envs/staging`', shared);
   assert.ok(shared !== -1 && staging > shared, 'envs/shared is applied before envs/staging');
@@ -242,10 +242,10 @@ const ghStub = [
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 't0094-'));
 const ROLE = `arn:aws:iam::${'1'.repeat(12)}:role/zuz-github-plan`;
-const ready = { ROLE, REGION: 'il-central-1', TFVARS: `account_id = "${'2'.repeat(12)}"\n`, CI_ROLE: 'arn:aws:iam::x:role/zuz-github-ci' };
+const ready = { ROLE, REGION: 'us-east-1', WORKLOAD_REGION: 'eu-west-1', TFVARS: `account_id = "${'2'.repeat(12)}"\n`, CI_ROLE: 'arn:aws:iam::x:role/zuz-github-ci' };
 
-test('with TF_PLAN_ROLE_ARN or AWS_REGION unset the job ends green with a warning and a comment saying no plan was made', { skip: !haveTools }, () => {
-  for (const missing of ['ROLE', 'REGION', 'TFVARS']) {
+test('with TF_PLAN_ROLE_ARN, AWS_REGION or AWS_WORKLOAD_REGION unset the job ends green with a warning and a comment saying no plan was made', { skip: !haveTools }, () => {
+  for (const missing of ['ROLE', 'REGION', 'WORKLOAD_REGION', 'TFVARS']) {
     const dir = tmp();
     const bin = stubs(dir, { gh: ghStub });
     const check = runStep('Check the repository variables', { ...ready, [missing]: '' }, dir, bin);
@@ -257,7 +257,7 @@ test('with TF_PLAN_ROLE_ARN or AWS_REGION unset the job ends green with a warnin
     const body = JSON.parse(fs.readFileSync(path.join(dir, 'gh-body.json'), 'utf8')).body;
     assert.ok(body.startsWith(MARKER), 'the hidden marker leads the body');
     assert.match(body, /No plan was made/);
-    assert.match(body, new RegExp({ ROLE: 'TF_PLAN_ROLE_ARN', REGION: 'AWS_REGION', TFVARS: 'TERRAFORM_VARS_STAGING' }[missing]));
+    assert.match(body, new RegExp({ ROLE: 'TF_PLAN_ROLE_ARN', REGION: 'AWS_REGION', WORKLOAD_REGION: 'AWS_WORKLOAD_REGION', TFVARS: 'TERRAFORM_VARS_STAGING' }[missing]));
     assert.match(fs.readFileSync(path.join(dir, 'gh.log'), 'utf8'), /-X POST repos\/acme\/club\/issues\/7\/comments/);
   }
 });
@@ -272,6 +272,11 @@ test('the check refuses the read-write CI role and a malformed region, and passe
   bin = stubs(dir, {});
   r = runStep('Check the repository variables', { ...ready, REGION: 'Il Central' }, dir, bin);
   assert.notEqual(r.status, 0);
+  dir = tmp();
+  bin = stubs(dir, {});
+  r = runStep('Check the repository variables', { ...ready, WORKLOAD_REGION: 'Il Central' }, dir, bin);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout, /::error::AWS_WORKLOAD_REGION is not an AWS region name/);
   dir = tmp();
   bin = stubs(dir, {});
   r = runStep('Check the repository variables', ready, dir, bin);
@@ -297,18 +302,21 @@ test('the image tag is the one staging runs, read as zuz-plan; a missing record 
   let bin = stubs(dir, { aws });
   fs.mkdirSync(path.join(dir, 'tfplan'));
   tfvars(dir);
-  let r = runStep('Read the image tag staging runs', { AWS_MODE: 'ok', ROLE }, dir, bin);
+  let r = runStep('Read the image tag staging runs', { AWS_MODE: 'ok', ROLE, WORKLOAD_REGION: 'eu-west-1' }, dir, bin);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.outputs.tag, 'sha-0123456789ab');
   const log = fs.readFileSync(path.join(dir, 'aws.log'), 'utf8');
   assert.match(log, new RegExp(`role_arn arn:aws:iam::${'2'.repeat(12)}:role/zuz-plan`), 'assumes staging\'s zuz-plan in the tfvars account');
   assert.match(log, /ssm get-parameter --profile plan --name \/zuz\/staging\/deployed-image-tag/);
+  // T-1309: staging's parameter is read in the workload region, not club-shared's (AWS_REGION, where the plan role is assumed).
+  assert.match(log, /configure set profile\.plan\.region eu-west-1/);
+  assert.equal(step('Read the image tag staging runs').env.WORKLOAD_REGION, '${{ vars.AWS_WORKLOAD_REGION }}');
 
   dir = tmp();
   bin = stubs(dir, { aws });
   fs.mkdirSync(path.join(dir, 'tfplan'));
   tfvars(dir);
-  r = runStep('Read the image tag staging runs', { AWS_MODE: 'missing', ROLE }, dir, bin);
+  r = runStep('Read the image tag staging runs', { AWS_MODE: 'missing', ROLE, WORKLOAD_REGION: 'eu-west-1' }, dir, bin);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.outputs.tag, 'plan-placeholder');
   assert.match(fs.readFileSync(path.join(dir, 'tfplan', 'notes.md'), 'utf8'), /no deployed image tag/i);
@@ -317,7 +325,7 @@ test('the image tag is the one staging runs, read as zuz-plan; a missing record 
   bin = stubs(dir, { aws });
   fs.mkdirSync(path.join(dir, 'tfplan'));
   tfvars(dir);
-  r = runStep('Read the image tag staging runs', { AWS_MODE: 'denied', ROLE }, dir, bin);
+  r = runStep('Read the image tag staging runs', { AWS_MODE: 'denied', ROLE, WORKLOAD_REGION: 'eu-west-1' }, dir, bin);
   assert.notEqual(r.status, 0, 'any other error fails the job: the plan role is misconfigured');
 
   // The partition comes from the plan role's ARN, never a literal.
@@ -327,7 +335,7 @@ test('the image tag is the one staging runs, read as zuz-plan; a missing record 
   bin = stubs(dir, { aws });
   fs.mkdirSync(path.join(dir, 'tfplan'));
   tfvars(dir);
-  r = runStep('Read the image tag staging runs', { AWS_MODE: 'ok', ROLE: ROLE.replace('arn:aws:', 'arn:aws-us-gov:') }, dir, bin);
+  r = runStep('Read the image tag staging runs', { AWS_MODE: 'ok', ROLE: ROLE.replace('arn:aws:', 'arn:aws-us-gov:'), WORKLOAD_REGION: 'eu-west-1' }, dir, bin);
   assert.equal(r.status, 0, r.stderr);
   assert.match(fs.readFileSync(path.join(dir, 'aws.log'), 'utf8'), new RegExp(`role_arn arn:aws-us-gov:iam::${'2'.repeat(12)}:role/zuz-plan`));
 });

@@ -459,7 +459,7 @@ const REG = '111111111111.dkr.ecr.us-east-1.amazonaws.com';
 
 maybe('the input check refuses a bad tag, a ref that is not main and an unset region', () => {
   const step = verify.steps[stepIndex(verify, /Check the inputs/)];
-  const base = { GITHUB_REF: 'refs/heads/main', TAG, ENVIRONMENT: 'staging', CI_ROLE: 'arn:aws:iam::111111111111:role/x', REGISTRY_ID: '111111111111', STAGING_ACCOUNT: '222222222222', AWS_REGION: 'r-1' };
+  const base = { GITHUB_REF: 'refs/heads/main', TAG, ENVIRONMENT: 'staging', CI_ROLE: 'arn:aws:iam::111111111111:role/x', REGISTRY_ID: '111111111111', STAGING_ACCOUNT: '222222222222', AWS_REGION: 'r-1', AWS_WORKLOAD_REGION: 'eu-west-1' };
   const run = (extra) => spawnSync('bash', ['-e', '-c', step.props['run']], { env: { PATH: process.env['PATH'], ...base, ...extra }, encoding: 'utf8' }).status;
   assert.equal(run({}), 0);
   assert.equal(run({ TAG: 'sha-0123456789a' }), 1);
@@ -469,6 +469,8 @@ maybe('the input check refuses a bad tag, a ref that is not main and an unset re
   assert.equal(run({ GITHUB_REF: 'refs/heads/feature' }), 1);
   assert.equal(run({ REGISTRY_ID: '' }), 1);
   assert.equal(run({ AWS_REGION: '' }), 1, 'no AWS_REGION variable');
+  assert.equal(run({ AWS_WORKLOAD_REGION: '' }), 1, 'no AWS_WORKLOAD_REGION variable');
+  assert.equal(run({ AWS_WORKLOAD_REGION: 'Not A Region' }), 1, 'not a region name');
   assert.equal(run({ STAGING_ACCOUNT: '' }), 1);
 });
 
@@ -518,7 +520,7 @@ maybe('check-account: Terraform, the CLI profile and the repository variables mu
 
 maybe('configure-profiles writes a deploy and a staging profile and refuses a bad account id', () => {
   withSandbox('', (sb) => {
-    const env = { ENVIRONMENT: 'prod', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', AWS_REGION: 'us-east-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: path.join(sb.dir, 'cfg') };
+    const env = { ENVIRONMENT: 'prod', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', AWS_REGION: 'us-east-1', AWS_WORKLOAD_REGION: 'eu-west-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: path.join(sb.dir, 'cfg') };
     assert.equal(sb.run('configure-profiles.sh', [], env).status, 0);
     const cfg = fs.readFileSync(path.join(sb.dir, 'cfg'), 'utf8');
     assert.match(cfg, /\[profile deploy\]\nrole_arn = arn:aws:iam::333333333333:role\/zuz-deploy/);
@@ -534,7 +536,7 @@ maybe('T-0079 configure-profiles --codebuild: a ci profile from the container cr
   withSandbox('', (sb) => {
     const cfgFile = path.join(sb.dir, 'cfg');
     const CIROLE = 'arn:aws:iam::111111111111:role/zuz-github-ci-prod';
-    const env = { ENVIRONMENT: 'prod', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', PROD_CI_ROLE_ARN: CIROLE, AWS_REGION: 'us-east-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
+    const env = { ENVIRONMENT: 'prod', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', PROD_CI_ROLE_ARN: CIROLE, AWS_REGION: 'us-east-1', AWS_WORKLOAD_REGION: 'eu-west-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
     const write = (extra = {}, args = ['--codebuild']) => {
       fs.rmSync(cfgFile, { force: true });
       const r = sb.run('configure-profiles.sh', args, { ...env, ...extra });
@@ -780,7 +782,7 @@ function verifyRecord({ record, ecr = Object.values(DIG), tags = {} } = {}) {
     sb.write('out', '');
     sb.write('summary', '');
     const r = spawnSync('bash', ['-e', '-c', recordStep().props['run']], {
-      env: sb.env({ TAG, REGISTRY_ID: '111111111111', GITHUB_OUTPUT: path.join(sb.dir, 'out'), GITHUB_STEP_SUMMARY: path.join(sb.dir, 'summary') }),
+      env: sb.env({ TAG, REGISTRY_ID: '111111111111', AWS_REGION: 'us-east-1', GITHUB_OUTPUT: path.join(sb.dir, 'out'), GITHUB_STEP_SUMMARY: path.join(sb.dir, 'summary') }),
       encoding: 'utf8',
     });
     const out = Object.fromEntries(fs.readFileSync(path.join(sb.dir, 'out'), 'utf8').split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
@@ -805,7 +807,7 @@ maybe('T-0088 verify: a good record passes; its compact images JSON is the job o
   const r = verifyRecord({ record: RECORD() });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.out.digests, JSON.stringify(Object.fromEntries(APPS.map((a) => [a, DIG[a]]))));
-  assert.match(r.calls, new RegExp(`ssm get-parameter --name /zuz/release/images/${TAG} --query Parameter\\.Value --output text`));
+  assert.match(r.calls, new RegExp(`ssm get-parameter --name /zuz/release/images/${TAG} --query Parameter\\.Value --output text --region us-east-1`));
   for (const app of APPS) assert.match(r.calls, new RegExp(`ecr describe-images --registry-id 111111111111 --repository-name zuz/${app} --image-ids imageDigest=${DIG[app]}`));
   assert.doesNotMatch(r.calls, /imageTag=/, 'no image is looked up by tag');
 });
@@ -969,7 +971,7 @@ maybe('T-0090: the deploy job\'s input check refuses a staging run whose AWS_STA
   const step = deploy.steps[stepIndex(deploy, /Check the inputs, the variables and the secrets/)];
   assert.match(step.text, /^ {10}STAGING_DEPLOY_ROLE: \$\{\{ vars\.AWS_STAGING_DEPLOY_ROLE_ARN \}\}$/m);
   const base = {
-    GITHUB_REF: 'refs/heads/main', TAG, ENVIRONMENT: 'staging', CI_ROLE: CI, STAGING_DEPLOY_ROLE: STAGING_DEPLOY, AWS_REGION: 'r-1',
+    GITHUB_REF: 'refs/heads/main', TAG, ENVIRONMENT: 'staging', CI_ROLE: CI, STAGING_DEPLOY_ROLE: STAGING_DEPLOY, AWS_REGION: 'r-1', AWS_WORKLOAD_REGION: 'eu-west-1',
     STAGING_ACCOUNT: '222222222222', SHARED_ACCOUNT: '111111111111', TFVARS: 'account_id = "222222222222"', PAGER: 'https://pager.example/x',
   };
   const run = (extra) => spawnSync('bash', ['-e', '-c', step.props['run']], { env: { PATH: process.env['PATH'], ...base, ...extra }, encoding: 'utf8' });
@@ -978,10 +980,12 @@ maybe('T-0090: the deploy job\'s input check refuses a staging run whose AWS_STA
     ['unset', { STAGING_DEPLOY_ROLE: '' }],
     ['equal to AWS_CI_ROLE_ARN', { STAGING_DEPLOY_ROLE: CI }],
     ['with no AWS_REGION', { AWS_REGION: '' }],
+    ['with no AWS_WORKLOAD_REGION', { AWS_WORKLOAD_REGION: '' }],
+    ['with a malformed AWS_WORKLOAD_REGION', { AWS_WORKLOAD_REGION: 'us east' }],
   ]) {
     const r = run(extra);
     assert.equal(r.status, 1, why);
-    assert.match(r.stdout, /AWS_STAGING_DEPLOY_ROLE_ARN|AWS_REGION/, why);
+    assert.match(r.stdout, /AWS_STAGING_DEPLOY_ROLE_ARN|AWS_REGION|AWS_WORKLOAD_REGION/, why);
   }
   // The check runs before any role is assumed.
   const firstAws = deploy.steps.findIndex((s) => (s.props['uses'] ?? '').startsWith('aws-actions/configure-aws-credentials'));
@@ -991,7 +995,7 @@ maybe('T-0090: the deploy job\'s input check refuses a staging run whose AWS_STA
 maybe('T-0090 configure-profiles: the record profile is opt-in, staging only, and leaves deploy and staging unchanged', () => {
   withSandbox('', (sb) => {
     const cfgFile = path.join(sb.dir, 'cfg');
-    const env = { ENVIRONMENT: 'staging', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', AWS_REGION: 'us-east-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
+    const env = { ENVIRONMENT: 'staging', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', AWS_REGION: 'us-east-1', AWS_WORKLOAD_REGION: 'eu-west-1', GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
     const write = (extra) => {
       fs.rmSync(cfgFile, { force: true });
       const r = sb.run('configure-profiles.sh', [], { ...env, ...extra });
@@ -1260,4 +1264,209 @@ test('T-0079: deploy.sh never names an account id, a region or a role, and reads
   assert.doesNotMatch(code, /\b\d{12}\b/);
   assert.doesNotMatch(code, /\b[a-z]{2}-(?:north|south|east|west|central|northeast|southeast)-\d\b/);
   assert.doesNotMatch(code, /arn:aws|#\{variables|prod-gate/);
+});
+
+// ---- T-1309: two regions, club-shared's (AWS_REGION) and the workload's (AWS_WORKLOAD_REGION) -----------------------------------
+
+const REGION_NAME = /\b(?:us|eu|ap|sa|ca|me|af|il|mx|cn)-(?:gov-)?(?:north|south|east|west|central|northeast|southeast|northwest|southwest)-\d\b/;
+/** The lines of a workflow's code (comments dropped) that write a literal region, as `key: us-east-1` or anywhere else. */
+const literalRegionLines = (src) => src.split('\n').filter((l) => !l.trimStart().startsWith('#') && REGION_NAME.test(l));
+/** The `run` script of the nth step called `name` in a workflow file (a block scalar). */
+function runOf(file, name, nth = 0) {
+  const ls = wf(file).split('\n');
+  const starts = ls.flatMap((l, i) => (l.trim() === `- name: ${name}` ? [i] : []));
+  assert.ok(starts[nth] !== undefined, `${file} has the step "${name}"`);
+  const at = ls.findIndex((l, i) => i > starts[nth] && l.trim() === 'run: |');
+  const out = [];
+  for (let i = at + 1; i < ls.length && (ls[i].trim() === '' || indentOf(ls[i]) > indentOf(ls[at])); i += 1) out.push(ls[i].trim() === '' ? '' : ls[i].slice(indentOf(ls[at]) + 2));
+  return out.join('\n');
+}
+
+test('T-1309: no workflow writes a literal region; the two regions are repository variables', () => {
+  for (const f of workflowFiles) assert.deepEqual(literalRegionLines(wf(f)), [], `${f} names a region`);
+  // The check bites: the old pin, and a region hidden in another key, are both caught.
+  assert.equal(literalRegionLines('env:\n  AWS_REGION: us-east-1\n').length, 1);
+  assert.equal(literalRegionLines('with:\n  aws-region: eu-west-1\n').length, 1);
+  assert.equal(literalRegionLines('# staging is in eu-west-1\n').length, 0, 'a comment is not code');
+  assert.match(block(lines, 'env:', 0).join('\n'), /^ {2}AWS_WORKLOAD_REGION: \$\{\{ vars\.AWS_WORKLOAD_REGION \}\}$/m);
+  assert.match(wf('deploy-web.yml'), /^ {2}AWS_WORKLOAD_REGION: \$\{\{ vars\.AWS_WORKLOAD_REGION \}\}$/m);
+  assert.match(wf('preview.yml'), /^ {2}AWS_REGION: \$\{\{ vars\.AWS_REGION \}\}$/m);
+  assert.match(wf('preview.yml'), /^ {2}AWS_WORKLOAD_REGION: \$\{\{ vars\.AWS_WORKLOAD_REGION \}\}$/m);
+  assert.match(wf('preview.yml'), /^ {2}TF_VAR_region: \$\{\{ vars\.AWS_WORKLOAD_REGION \}\}$/m, 'the preview stacks run in the workload region');
+});
+
+test('T-1309: club-shared calls run in AWS_REGION, staging calls in AWS_WORKLOAD_REGION', () => {
+  // verify: the release record and ECR (club-shared).
+  const verifyCreds = verify.steps.filter((s) => (s.props['uses'] ?? '').startsWith('aws-actions/configure-aws-credentials'));
+  assert.deepEqual(verifyCreds.map((s) => /aws-region: (.*)$/m.exec(s.text)?.[1]), ['${{ env.AWS_REGION }}']);
+  const record = recordStep().props['run'];
+  assert.match(record, /aws ssm get-parameter --name "\$name" .*--region "\$AWS_REGION"/);
+  assert.match(record, /aws ecr describe-images .*--region "\$AWS_REGION"/);
+  // the deploy job: every role assumption (ECS waits, staging's records, the profiles' source) is in the workload region.
+  const deployCreds = deploy.steps.filter((s) => (s.props['uses'] ?? '').startsWith('aws-actions/configure-aws-credentials'));
+  assert.equal(deployCreds.length, 4);
+  for (const s of deployCreds) assert.match(s.text, /aws-region: \$\{\{ env\.AWS_WORKLOAD_REGION \}\}$/m, s.name);
+  assert.doesNotMatch(deploy.lines.join('\n'), /--region "\$AWS_REGION"/, 'the deploy job names no club-shared call');
+  // deploy-web and preview.
+  const web = wf('deploy-web.yml');
+  assert.deepEqual([...web.matchAll(/aws-region: (.*)$/gm)].map((m) => m[1]), ['${{ env.AWS_WORKLOAD_REGION }}']);
+  const preview = wf('preview.yml');
+  assert.deepEqual([...preview.matchAll(/aws-region: (.*)$/gm)].map((m) => m[1]), ['${{ env.AWS_REGION }}', '${{ env.AWS_REGION }}'], 'ECR and the state are club-shared\'s');
+  assert.match(preview, /describe-images [^\n]*--region "\$AWS_REGION"/);
+  assert.match(preview, /aws s3 rm [^\n]*--region "\$AWS_REGION"/);
+});
+
+maybe('T-1309: every workflow that needs AWS_WORKLOAD_REGION refuses to start without it, naming it, and refuses a non-region value', () => {
+  const runs = [
+    ['deploy verify', verify.steps[stepIndex(verify, /Check the inputs/)].props['run'], { GITHUB_REF: 'refs/heads/main', TAG, CI_ROLE: 'x', REGISTRY_ID: '111111111111', STAGING_ACCOUNT: '222222222222', AWS_REGION: 'us-east-1' }],
+    ['deploy', deploy.steps[stepIndex(deploy, /Check the inputs, the variables and the secrets/)].props['run'], {
+      GITHUB_REF: 'refs/heads/main', TAG, ENVIRONMENT: 'staging', CI_ROLE: 'a', STAGING_DEPLOY_ROLE: 'b', AWS_REGION: 'us-east-1',
+      STAGING_ACCOUNT: '222222222222', SHARED_ACCOUNT: '111111111111', TFVARS: 'account_id = "222222222222"', PAGER: 'https://pager.example/x',
+    }],
+    ['deploy-web', runOf('deploy-web.yml', 'Check the branch and the variables'), {
+      GITHUB_REF: 'refs/heads/main', ENVIRONMENT: 'staging', CI_ROLE: 'a', STAGING_ACCOUNT: '222222222222',
+      LEGAL_API_URL: 'https://api.example/v1', WEB_BUCKET: 'b', WEB_DISTRIBUTION_ID: 'd',
+    }],
+    ['preview', runOf('preview.yml', 'Check the region variables', 0), { AWS_REGION: 'us-east-1' }],
+    ['preview destroy', runOf('preview.yml', 'Check the region variables', 1), { AWS_REGION: 'us-east-1' }],
+  ];
+  for (const [name, script, base] of runs) {
+    const run = (extra) => spawnSync('bash', ['-e', '-c', script], { env: { PATH: process.env['PATH'], ...base, ...extra }, encoding: 'utf8' });
+    assert.equal(run({ AWS_WORKLOAD_REGION: 'eu-west-1' }).status, 0, `${name}: ${run({ AWS_WORKLOAD_REGION: 'eu-west-1' }).stdout}`);
+    for (const bad of ['', 'Not A Region', 'eu-west', 'eu-west-1; id', '$(id)']) {
+      const r = run({ AWS_WORKLOAD_REGION: bad });
+      assert.equal(r.status, 1, `${name}: ${JSON.stringify(bad)}`);
+      assert.match(r.stdout, /AWS_WORKLOAD_REGION/, `${name}: names the variable`);
+    }
+  }
+  const preview = spawnSync('bash', ['-e', '-c', runOf('preview.yml', 'Check the region variables')], { env: { PATH: process.env['PATH'], AWS_WORKLOAD_REGION: 'eu-west-1' }, encoding: 'utf8' });
+  assert.equal(preview.status, 1, 'preview also needs AWS_REGION');
+  assert.match(preview.stdout, /AWS_REGION/);
+});
+
+maybe('T-1309: configure-profiles writes the staging profiles in the workload region and the ci profile in club-shared\'s', () => {
+  const SHARED = 'us-east-1';
+  const WORKLOAD = 'eu-west-1';
+  withSandbox('', (sb) => {
+    const cfgFile = path.join(sb.dir, 'cfg');
+    const base = { ENVIRONMENT: 'staging', STAGING_ACCOUNT: '222222222222', PROD_ACCOUNT: '333333333333', AWS_REGION: SHARED, AWS_SHARED_REGION: SHARED, AWS_WORKLOAD_REGION: WORKLOAD, GITHUB_RUN_ID: '7', AWS_CONFIG_FILE: cfgFile };
+    const write = (extra = {}, args = []) => {
+      fs.rmSync(cfgFile, { force: true });
+      const r = sb.run('configure-profiles.sh', args, { ...base, ...extra });
+      return { ...r, cfg: fs.existsSync(cfgFile) ? fs.readFileSync(cfgFile, 'utf8') : '' };
+    };
+    const regions = (cfg) => Object.fromEntries([...cfg.matchAll(/\[profile (\w+)\]\n(?:[^\n[]*\n)*?region = (\S+)/g)].map((m) => [m[1], m[2]]));
+    /** The rule the card states: staging's profiles in the workload region, the club-shared profile in the shared region. */
+    const rightRegions = (cfg) => {
+      const r = regions(cfg);
+      return ['deploy', 'staging', 'record'].filter((p) => r[p] !== undefined).every((p) => r[p] === WORKLOAD) && (r['ci'] === undefined || r['ci'] === SHARED);
+    };
+    const staging = write({ WITH_RECORD_PROFILE: '1' });
+    assert.equal(staging.status, 0, staging.stdout + staging.stderr);
+    assert.deepEqual(regions(staging.cfg), { deploy: WORKLOAD, staging: WORKLOAD, record: WORKLOAD });
+    assert.ok(rightRegions(staging.cfg));
+    const cb = write({ ENVIRONMENT: 'prod', PROD_CI_ROLE_ARN: 'arn:aws:iam::111111111111:role/zuz-github-ci-prod' }, ['--codebuild']);
+    assert.equal(cb.status, 0, cb.stdout + cb.stderr);
+    assert.deepEqual(regions(cb.cfg), { ci: SHARED, deploy: WORKLOAD, staging: WORKLOAD });
+    assert.ok(rightRegions(cb.cfg));
+    // A pipeline that names one region (AWS_REGION alone) gets it everywhere, in --codebuild only.
+    const one = write({ ENVIRONMENT: 'prod', AWS_WORKLOAD_REGION: '', AWS_SHARED_REGION: '', AWS_REGION: 'eu-central-1', PROD_CI_ROLE_ARN: 'arn:aws:iam::111111111111:role/zuz-github-ci-prod' }, ['--codebuild']);
+    assert.equal(one.status, 0, one.stdout);
+    assert.deepEqual(Object.values(regions(one.cfg)), ['eu-central-1', 'eu-central-1', 'eu-central-1']);
+    // Broken versions: a profile written with the other region fails the rule.
+    assert.ok(!rightRegions(staging.cfg.replaceAll(`region = ${WORKLOAD}`, `region = ${SHARED}`)), 'staging profiles in the shared region');
+    assert.ok(!rightRegions(cb.cfg.replace(`region = ${SHARED}`, `region = ${WORKLOAD}`)), 'the ci profile in the workload region');
+    // No workload region, no profiles (outside --codebuild there is no fallback to AWS_REGION); a malformed one is refused too.
+    for (const bad of ['', 'us east', 'eu-west-1\nrole_arn = x']) {
+      const r = write({ AWS_WORKLOAD_REGION: bad });
+      assert.equal(r.status, 1, JSON.stringify(bad));
+      assert.match(r.stdout, /AWS_WORKLOAD_REGION/);
+      assert.equal(r.cfg, '', 'nothing is written');
+    }
+    assert.equal(write({ ENVIRONMENT: 'prod', AWS_SHARED_REGION: 'nope', PROD_CI_ROLE_ARN: 'arn:aws:iam::111111111111:role/x' }, ['--codebuild']).status, 1);
+  });
+  assert.doesNotMatch(fs.readFileSync(path.join(scriptDir, 'configure-profiles.sh'), 'utf8').split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), REGION_NAME);
+  // The workflows pass the variable through env; deploy-web names no club-shared region at all.
+  assert.match(block(lines, 'env:', 0).join('\n'), /AWS_WORKLOAD_REGION: \$\{\{ vars\.AWS_WORKLOAD_REGION \}\}/);
+});
+
+// ---- T-1309 (T-1319): staging waits, bounded, for every digest in the replica before it rolls ----------------------------------
+
+const waitStep = () => verify.steps[stepIndex(verify, /Wait for every digest to reach the replica/)];
+/**
+ * A stub `aws ecr describe-images` for the replica wait: per digest, ImageNotFound `notYet` times and then the digest ($STUB/n_<digest>);
+ * a digest listed in `never` is never there; `other` answers an AccessDenied for every call.
+ */
+const waitStub = (notYet, other = false) => `
+if [ "$1" = ecr ]; then
+  ids=""; reg=""; region=""
+  while [ $# -gt 0 ]; do case "$1" in --image-ids) ids="$2" ;; --registry-id) reg="$2" ;; --region) region="$2" ;; esac; shift; done
+  d="\${ids#imageDigest=}"
+  echo "region=$region registry=$reg digest=$d" >> "$STUB/lookups"
+  ${other ? 'echo "An error occurred (AccessDeniedException) when calling the DescribeImages operation" >&2; exit 254' : ''}
+  if grep -qxF "$d" "$STUB/never"; then echo "An error occurred (ImageNotFoundException)" >&2; exit 254; fi
+  n=$(( $(cat "$STUB/n_$d" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/n_$d"
+  if [ "$n" -le ${notYet} ]; then echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2; exit 254; fi
+  echo "$d"; exit 0
+fi
+echo "unexpected: $*" >&2; exit 2
+`;
+function waitReplica({ notYet = 0, never = [], other = false, attempts = '5' } = {}) {
+  return withSandbox(waitStub(notYet, other), (sb) => {
+    sb.write('never', `${never.join('\n')}\n`);
+    sb.write('summary', '');
+    const r = spawnSync('bash', ['-e', '-c', waitStep().props['run']], {
+      env: sb.env({ TAG, DIGESTS, REGISTRY_ID: '111111111111', AWS_REGION: 'us-east-1', AWS_WORKLOAD_REGION: 'eu-west-1', REPLICA_WAIT_ATTEMPTS: attempts, REPLICA_WAIT_INTERVAL: '0', GITHUB_STEP_SUMMARY: path.join(sb.dir, 'summary') }),
+      encoding: 'utf8',
+    });
+    const lookups = fs.existsSync(path.join(sb.dir, 'lookups')) ? fs.readFileSync(path.join(sb.dir, 'lookups'), 'utf8').split('\n').filter(Boolean) : [];
+    return { ...r, lookups };
+  });
+}
+
+test('T-1309: the replica wait is a step of verify, after the record and before deploy can start', () => {
+  assert.ok(stepIndex(verify, /Read the release record/) < stepIndex(verify, /Wait for every digest to reach the replica/));
+  assert.match(waitStep().text, /^ {10}DIGESTS: \$\{\{ steps\.record\.outputs\.digests \}\}$/m, 'the digests reach the script through env');
+  assert.match(deploy.lines.join('\n'), /^ {4}needs: verify$/m, 'nothing in deploy runs before the wait');
+  assert.match(waitStep().props['run'], /--region "\$AWS_WORKLOAD_REGION"/);
+  assert.match(waitStep().props['run'], /--registry-id "\$REGISTRY_ID"/, 'the registry is club-shared\'s, in the replica region');
+});
+
+maybe('T-1309: the replica wait passes after "not yet" twice, looking in the workload region for each of the five digests', () => {
+  const r = waitReplica({ notYet: 2 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.lookups.length, 15, 'five digests, three rounds');
+  for (const l of r.lookups) assert.match(l, /^region=eu-west-1 registry=111111111111 digest=sha256:/);
+  assert.match(r.stdout, /zuz\/api@sha256:a{64} is in the replica/);
+  const now = waitReplica({ notYet: 0 });
+  assert.equal(now.status, 0);
+  assert.equal(now.lookups.length, 5, 'a digest already there costs one look');
+});
+
+maybe('T-1309: a digest still missing at the bound fails the job, naming it; the other digests are not blamed', () => {
+  const r = waitReplica({ never: [DIG.worker], attempts: '3' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, new RegExp(`::error::zuz/worker@${DIG.worker} did not reach the replica in eu-west-1 after 3 checks`));
+  assert.doesNotMatch(r.stdout, new RegExp(`::error::zuz/api@`));
+  assert.equal(r.lookups.filter((l) => l.includes(DIG.worker)).length, 3, 'bounded: three looks, not more');
+  assert.equal(r.lookups.filter((l) => l.includes(DIG.api)).length, 1, 'a digest that arrived is not asked for again');
+  // Not yet for longer than the bound is the same failure.
+  assert.equal(waitReplica({ notYet: 4, attempts: '5' }).status, 0);
+  assert.equal(waitReplica({ notYet: 5, attempts: '5' }).status, 1);
+});
+
+maybe('T-1309: the replica wait fails closed on no digests, and verify has time for the wait', () => {
+  for (const digests of ['', '{}', 'null']) {
+    const r = withSandbox(waitStub(0), (sb) => spawnSync('bash', ['-e', '-c', waitStep().props['run']], { env: sb.env({ TAG, DIGESTS: digests, REGISTRY_ID: '111111111111', AWS_WORKLOAD_REGION: 'eu-west-1', REPLICA_WAIT_INTERVAL: '0' }), encoding: 'utf8' }));
+    assert.equal(r.status, 1, JSON.stringify(digests));
+  }
+  assert.match(verify.lines.join('\n'), /^ {4}timeout-minutes: 25$/m);
+  assert.match(deploy.lines.join('\n'), /AWS_REGION in this job is the WORKLOAD region/);
+});
+
+maybe('T-1309: an error other than "not found" (access denied, no replica repository) fails at once instead of waiting', () => {
+  const r = waitReplica({ other: true });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /AccessDeniedException/);
+  assert.equal(r.lookups.length, 1, 'no retry on an error that waiting cannot cure');
 });
