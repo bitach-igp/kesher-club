@@ -183,3 +183,25 @@ describe('a converted run (TST-PAY-006)', () => {
     expect(await transfers.byKey(`${key}-stale`)).toBeUndefined();
   });
 });
+
+describe('a per-diem move leg (T-1320, TST-PAY-012)', () => {
+  it('is never swept: one-party p2p legs stay submitted, none is failed, and no ownerless account appears', async () => {
+    now = new Date(NOW.getTime() + 30 * 60_000);
+    const ownerless = async () => (await db.query<{ n: number }>(`select count(*)::int as n from ledger.account where owner_party_id is null`)).rows[0]!.n;
+    const before = await ownerless();
+    const sender = await member('+972501100090');
+    const recipient = await member('+972501100091');
+    const out = await transfers.create({ idempotencyKey: 't1320-wf:out', kind: 'p2p', fromPartyId: sender, amount: money(2_500n, 'USD'), note: 'pdm1:a:b:h=0000000000000000' }, NOW);
+    const inLeg = await transfers.create({ idempotencyKey: 't1320-wf:in', kind: 'p2p', toPartyId: recipient, amount: money(2_500n, 'USD'), note: 'pdm1:a:b:h=0000000000000000' }, NOW);
+    for (const t of [out, inLeg]) await transfers.apply(t.id, 'submit', NOW);
+    await credit(sender, 10_000n, 'USD');
+    const wf = new SendWorkflow(send, () => now);
+    expect(await wf.sweep()).toMatchObject({ attempted: 0, settled: 0, errors: [] });
+    for (const t of [out, inLeg]) {
+      expect(await transfers.get(t.id)).toMatchObject({ state: 'submitted' });
+      expect((await transfers.history(t.id)).map((e) => e.to)).toEqual(['created', 'submitted']);
+    }
+    expect(await available(sender, 'USD')).toBe(10_000n);
+    expect(await ownerless()).toBe(before);
+  });
+});
