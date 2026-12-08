@@ -306,6 +306,7 @@ describe('a session with nothing stored restores nothing (e)', () => {
       restrictedUntil: () => undefined,
       current: () => undefined,
       stored: () => undefined,
+      generation: () => 0,
     };
     const refresher: SessionRefresher = createSessionRefresher({
       session: memory,
@@ -318,5 +319,56 @@ describe('a session with nothing stored restores nothing (e)', () => {
     await refresher.restore();
     expect(await refresher.accessToken()).toBeUndefined();
     expect(calls).toEqual([]);
+  });
+});
+
+describe('a refresh that never answers does not hang the launch (T-1251)', () => {
+  it('times out after 15 s, keeps the stored pair, and a signed-in session retries on the usual rule', async () => {
+    vi.useFakeTimers();
+    try {
+      const base = fakeStore(storedPair({ accessExpiresAt: iso(START - 1000) }));
+      const session = secureSession(base.store, 'install-1');
+      let calls = 0;
+      const fetch = ((_url: URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          calls += 1;
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        })) as unknown as typeof globalThis.fetch;
+      const refresher = createSessionRefresher({ session, now: () => new Date(START), refresh: sdkRefresh({ baseUrl: API, fetch }) });
+      let settled = false;
+      void refresher.restore().then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(settled).toBe(true);
+      expect(calls).toBe(1);
+      expect(session.accessToken()).toBeUndefined();
+      expect(base.items.get(SESSION_KEY)).toBe(storedPair({ accessExpiresAt: iso(START - 1000) })[SESSION_KEY]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('a late refresh result is dropped when the session moved on (T-1251)', () => {
+  it('a sign-in and then a sign-out during the restore: the late result signs nobody in', async () => {
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((r) => (release = r));
+    const t = launch({
+      items: storedPair({ accessExpiresAt: iso(START - 1000) }),
+      answer: async (n) => {
+        await slow;
+        return { status: 200, body: rotated(n + 1) };
+      },
+    });
+    const restoring = t.refresher.restore();
+    await flush();
+    t.session.signIn(stored({ accessToken: 'ACCESS-SECRET-9', refreshToken: 'REFRESH-SECRET-9' }));
+    t.session.signOut();
+    release();
+    await restoring;
+    await flush();
+    expect(t.session.accessToken()).toBeUndefined();
+    expect(t.items.has(SESSION_KEY)).toBe(false);
   });
 });

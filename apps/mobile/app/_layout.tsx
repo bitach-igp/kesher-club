@@ -501,7 +501,8 @@ export default function RootLayout() {
   const [restoring, setRestoring] = useState(root.restore !== undefined);
   useEffect(() => {
     let live = true;
-    void root.restore?.then(() => live && setRestoring(false));
+    // Whatever the restore does, the cover comes off: a launch must never hang behind it.
+    void root.restore?.catch(() => undefined).finally(() => live && setRestoring(false));
     const off = root.watchSignOut?.(() => setSessionTick((n) => n + 1));
     return () => {
       live = false;

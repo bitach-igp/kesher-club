@@ -278,3 +278,35 @@ describe('the store operations are serialized (T-1251)', () => {
     expect(s.accessToken()).toBe('ACCESS-SECRET-1');
   });
 });
+
+describe('a write that fails does not leave a spent token behind (T-1251)', () => {
+  it('when setItem throws on a rotated pair the stored pair is deleted and the new tokens stay in memory', async () => {
+    const { store, items } = fakeStore({ [SESSION_KEY]: JSON.stringify(pair) });
+    const real = store.setItem.bind(store);
+    store.setItem = () => {
+      throw new Error('write failed');
+    };
+    const s = secureSession(store, 'dev-1', () => undefined);
+    const next: TokenPair = { accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: '2026-12-08T11:00:00.000Z' };
+    s.signIn(next);
+    await flush();
+    expect(s.current()).toEqual(next);
+    expect(items.has(SESSION_KEY)).toBe(false);
+    store.setItem = real;
+  });
+});
+
+describe('the session counts its sign-ins and sign-outs (T-1251)', () => {
+  it('generation() moves on every signIn and signOut, and sign-out forgets the stored pair', () => {
+    const { store } = fakeStore({ [SESSION_KEY]: JSON.stringify(pair) });
+    const s = secureSession(store, 'dev-1');
+    expect(s.stored()).toEqual(pair);
+    const g0 = s.generation();
+    s.signIn(pair);
+    const g1 = s.generation();
+    s.signOut();
+    expect(g1).toBeGreaterThan(g0);
+    expect(s.generation()).toBeGreaterThan(g1);
+    expect(s.stored()).toBeUndefined();
+  });
+});

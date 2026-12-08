@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthSimulator, type PasskeyAuthenticationOptions, type PasskeyRegistrationOptions } from '@zuz/ports';
 import type * as ReactNative from 'react-native';
+import type * as SessionRefresh from '../src/session-refresh.ts';
 import { COPY } from '../src/i18n.ts';
 import { memoryRouter } from '../src/navigation.ts';
 import { memorySession } from '../src/session.ts';
@@ -16,7 +17,16 @@ import type { SecureKeyStore } from '../src/secure-session.ts';
 // The phone's light or dark setting, which react-native-web reads once at load: a test sets it here instead.
 const phone = vi.hoisted(() => ({ scheme: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async (orig) => ({ ...(await orig<typeof ReactNative>()), useColorScheme: () => phone.scheme }));
-vi.mock('expo-router', () => ({ Slot: () => null, useRouter: () => ({}), useSegments: () => [], useGlobalSearchParams: () => ({}), useRootNavigationState: () => ({ key: 'root' }) }));
+const nav = vi.hoisted(() => ({ router: {} as Record<string, unknown>, native: undefined as unknown, rejectRestore: false, useApi: undefined as (() => unknown) | undefined, api: undefined as { preferences: { get(): Promise<unknown> } } | undefined }));
+vi.mock('../src/session-refresh.ts', async (orig) => {
+  const real = await orig<typeof SessionRefresh>();
+  return { ...real, createSessionRefresher: (o: Parameters<typeof real.createSessionRefresher>[0]) => (nav.rejectRestore ? { restore: () => Promise.reject(new Error('boom')), accessToken: async () => undefined } : real.createSessionRefresher(o)) };
+});
+vi.mock('../src/native-bindings', () => ({ nativeBindings: () => nav.native }));
+vi.mock('expo-router', () => ({ Slot: () => {
+    if (nav.useApi) nav.api = nav.useApi() as never;
+    return null;
+  }, useRouter: () => nav.router, useSegments: () => [], useGlobalSearchParams: () => ({}), useRootNavigationState: () => ({ key: 'root' }) }));
 
 /** The slice of the browser's Storage the layout reads and writes, in memory. */
 class MemoryStorage {
@@ -396,6 +406,69 @@ describe('launch restores the stored session (T-1251, TST-AUTH-007)', () => {
     await act(async () => void (await deps.restore));
     rerender(<RootLayoutView deps={deps} router={router} segments={[]} />);
     expect(router.current()).toBe('/(auth)/sign-in');
+  });
+});
+
+describe('the real RootLayout waits for the restore (T-1251)', () => {
+  const START = Date.parse('2026-12-08T09:00:00.000Z');
+  function mount(session: object, fetch: typeof globalThis.fetch) {
+    const items = new Map(Object.entries({ 'zuz.installId': 'install-7', ...session } as Record<string, string>));
+    nav.native = {
+      secureStore: { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), deleteItemAsync: async (k: string) => void items.delete(k) },
+    };
+    nav.router = { replace: vi.fn(), push: vi.fn(), back: vi.fn() };
+    vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://api.staging.zuzime.com/v1');
+    vi.stubGlobal('fetch', fetch);
+    return nav.router as { replace: ReturnType<typeof vi.fn> };
+  }
+  const expired = { 'zuz.session': JSON.stringify({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(START - 1000).toISOString() }) };
+  afterEach(() => {
+    nav.native = undefined;
+    nav.router = {};
+    nav.rejectRestore = false;
+    nav.useApi = undefined;
+  });
+
+  it('starts covered with no redirect, and uncovers and routes once the restore settles', async () => {
+    const { default: RootLayout } = await layoutFor('preview');
+    let answer: (r: Response) => void = () => undefined;
+    const router = mount(expired, (() => new Promise<Response>((r) => (answer = r))) as unknown as typeof globalThis.fetch);
+    render(<RootLayout />);
+    expect(screen.getByTestId('appearance-held')).toBeTruthy();
+    expect(router.replace).not.toHaveBeenCalled();
+    await act(async () => {
+      answer(new Response(JSON.stringify({ accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: new Date(Date.now() + 600_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    });
+    expect(router.replace).toHaveBeenCalledWith('/(tabs)/home');
+  });
+
+  it('a restore that rejects still drops the cover', async () => {
+    const { default: RootLayout } = await layoutFor('preview');
+    const router = mount({}, (async () => new Response('{}')) as typeof globalThis.fetch);
+    nav.rejectRestore = true;
+    render(<RootLayout />);
+    await act(async () => undefined);
+    expect(router.replace).toHaveBeenCalledWith('/(auth)/sign-in');
+  });
+
+  it('a refresh refused mid-session re-renders the layout so the member is sent to sign-in', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { default: RootLayout } = await layoutFor('preview');
+      nav.useApi = (await import('../src/api.ts')).useApi;
+      const valid = { 'zuz.session': JSON.stringify({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(Date.now() + 120_000).toISOString() }) };
+      const refused = new Response(JSON.stringify({ type: 'about:blank', title: 'x', status: 401, code: 'UNAUTHENTICATED' }), { status: 401, headers: { 'content-type': 'application/problem+json' } });
+      const router = mount(valid, (async () => refused.clone()) as typeof globalThis.fetch);
+      render(<RootLayout />);
+      await act(async () => undefined);
+      expect(router.replace).toHaveBeenCalledWith('/(tabs)/home');
+      router.replace.mockClear();
+      vi.setSystemTime(Date.now() + 90_000); // inside the 60 s skew of expiry
+      await act(async () => void (await nav.api!.preferences.get().catch(() => undefined)));
+      expect(router.replace).toHaveBeenCalledWith('/(auth)/sign-in');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

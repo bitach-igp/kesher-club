@@ -73,6 +73,7 @@ export function secureSession(store: SecureKeyStore, deviceId: string, onError: 
   let tokens: TokenPair | undefined;
   let otp: string | undefined;
   let found: TokenPair | undefined;
+  let generation = 0;
   const fail = (step: keyof typeof FAILED) => {
     try {
       onError(new Error(FAILED[step]));
@@ -109,6 +110,9 @@ export function secureSession(store: SecureKeyStore, deviceId: string, onError: 
         store.setItem(SESSION_KEY, raw, writeOptions(store));
       } catch {
         fail('write');
+        // The old pair on disk is spent once this one was issued (rotation): a launch that replayed it would trip reuse detection and
+        // revoke the session. Better stored nothing; the new tokens stay in memory for this launch.
+        remove();
       }
     };
     if (pending === 0) put();
@@ -127,12 +131,16 @@ export function secureSession(store: SecureKeyStore, deviceId: string, onError: 
 
   return {
     signIn: (t) => {
+      generation += 1;
+      found = undefined;
       otp = undefined;
       const kept: TokenPair = { accessToken: t.accessToken, refreshToken: t.refreshToken, accessExpiresAt: t.accessExpiresAt, ...(t.restrictedUntil ? { restrictedUntil: t.restrictedUntil } : {}) };
       write(JSON.stringify(kept));
       tokens = t;
     },
     signOut: () => {
+      generation += 1;
+      found = undefined;
       tokens = undefined;
       otp = undefined;
       remove();
@@ -144,5 +152,6 @@ export function secureSession(store: SecureKeyStore, deviceId: string, onError: 
     restrictedUntil: () => tokens?.restrictedUntil,
     current: () => tokens,
     stored: () => found,
+    generation: () => generation,
   };
 }

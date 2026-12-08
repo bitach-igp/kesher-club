@@ -27,17 +27,22 @@ export interface Session {
   current(): TokenPair | undefined;
   /** The pair a previous launch left in the secure store, read once at start; none on web (T-1251). Restoring it is `createSessionRefresher`. */
   stored(): TokenPair | undefined;
+  /** Counts every `signIn` and `signOut`: a refresh that began at one count and ends at another lost a race and is dropped (T-1251). */
+  generation(): number;
 }
 
 export function memorySession(deviceId: string): Session {
   let tokens: TokenPair | undefined;
   let otp: string | undefined;
+  let generation = 0;
   return {
     signIn: (t) => {
+      generation += 1;
       tokens = t;
       otp = undefined;
     },
     signOut: () => {
+      generation += 1;
       tokens = undefined;
       otp = undefined;
     },
@@ -48,6 +53,7 @@ export function memorySession(deviceId: string): Session {
     restrictedUntil: () => tokens?.restrictedUntil,
     current: () => tokens,
     stored: () => undefined,
+    generation: () => generation,
   };
 }
 

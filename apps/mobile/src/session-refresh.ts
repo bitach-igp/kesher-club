@@ -17,6 +17,8 @@ import type { Session, TokenPair } from './session.ts';
 
 /** A token this close to its expiry (or past it) is refreshed before use. */
 export const REFRESH_SKEW_MS = 60_000;
+/** A refresh that has not answered by now is a failed one (a dead network must not hang the launch). */
+export const REFRESH_TIMEOUT_MS = 15_000;
 /** After a refresh failed for a reason that is not a refusal, a signed-in session waits this long before trying again. */
 export const RETRY_AFTER_MS = 30_000;
 
@@ -42,7 +44,14 @@ export interface RefresherOptions {
 export function sdkRefresh(options: { baseUrl: string; fetch?: typeof fetch | undefined }): RefreshCall {
   return async (refreshToken, deviceId) => {
     const client = createClient({ baseUrl: options.baseUrl, getAccessToken: () => refreshToken, ...(options.fetch ? { fetch: options.fetch } : {}) });
-    const pair = await client.post('/auth/token/refresh', { body: { deviceId } });
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), REFRESH_TIMEOUT_MS);
+    let pair;
+    try {
+      pair = await client.post('/auth/token/refresh', { body: { deviceId }, signal: abort.signal });
+    } finally {
+      clearTimeout(timer);
+    }
     // A 200 that is not a token pair is a failed refresh, not a sign-in.
     if (typeof pair?.accessToken !== 'string' || typeof pair.refreshToken !== 'string' || typeof pair.accessExpiresAt !== 'string') throw new Error('Refresh answered without a token pair');
     return { accessToken: pair.accessToken, refreshToken: pair.refreshToken, accessExpiresAt: pair.accessExpiresAt, ...(pair.restrictedUntil ? { restrictedUntil: pair.restrictedUntil } : {}) };
@@ -66,18 +75,19 @@ export function createSessionRefresher({ session, now, refresh, onSignedOut }: R
     return Number.isNaN(at) || at - now().getTime() <= REFRESH_SKEW_MS;
   };
 
-  /** Whether the session is still the one this refresh began with: not signed out, not signed in again, not rotated by someone else. */
-  const unchanged = (pair: TokenPair, fromStore: boolean): boolean => (fromStore ? session.current() === undefined : session.current()?.refreshToken === pair.refreshToken);
+  /** Whether the session is still as this refresh found it: any sign-in or sign-out since (the generation moved) means the answer is stale. */
+  const unchanged = (began: number): boolean => session.generation() === began;
 
   /** The one refresh in flight; a caller that arrives meanwhile joins it. */
-  const run = (pair: TokenPair, fromStore: boolean): Promise<void> => {
+  const run = (pair: TokenPair): Promise<void> => {
+    const began = session.generation();
     flight ??= (async () => {
       try {
         let next: TokenPair;
         try {
           next = await refresh(pair.refreshToken, session.deviceId());
         } catch (e) {
-          if (!unchanged(pair, fromStore)) return;
+          if (!unchanged(began)) return;
           if (refused(e)) {
             session.signOut();
             try {
@@ -91,7 +101,7 @@ export function createSessionRefresher({ session, now, refresh, onSignedOut }: R
           return;
         }
         // A member who signed in, or out, while this was in flight keeps what they did.
-        if (unchanged(pair, fromStore)) session.signIn(next);
+        if (unchanged(began)) session.signIn(next);
       } finally {
         flight = undefined;
       }
@@ -104,7 +114,7 @@ export function createSessionRefresher({ session, now, refresh, onSignedOut }: R
       restoring ??= (async () => {
         const kept = session.stored();
         if (!kept || session.current()) return;
-        if (expiring(kept)) await run(kept, true);
+        if (expiring(kept)) await run(kept);
         else session.signIn(kept);
       })();
       return restoring;
@@ -114,7 +124,7 @@ export function createSessionRefresher({ session, now, refresh, onSignedOut }: R
       await flight;
       const current = session.current();
       if (!current) return undefined;
-      if (expiring(current) && now().getTime() >= retryAt) await run(current, false);
+      if (expiring(current) && now().getTime() >= retryAt) await run(current);
       return session.accessToken();
     },
   };
