@@ -33,7 +33,6 @@ import type { RateService } from './rates.ts';
 export const FX_FLAG = 'fx.enabled';
 export const FX_JOURNAL_KIND = 'fx';
 export const QUOTE_TTL_MS = 30_000;
-/** A submitted conversion this long after it was submitted has outlived its quote by a wide margin: void it. */
 /** Why a hedged conversion is unresolved: the vendor gave no definite answer; nothing to price a settlement from; or the replay itself threw (a fill may exist). */
 const SUMMARY: Record<UnclearReason, (transferId: string, provider: string) => string> = {
   vendor_unanswered: (id, provider) => `Conversion ${id} asked of ${provider} and unanswered; the reserve is held until a definite vendor answer`,
@@ -41,6 +40,7 @@ const SUMMARY: Record<UnclearReason, (transferId: string, provider: string) => s
   replay_failed: (id, provider) => `Conversion ${id} asked of ${provider}: the sweep's replay failed, so a fill may exist; the reserve is held`,
 };
 export type UnclearReason = 'vendor_unanswered' | 'unpriceable' | 'replay_failed';
+/** A submitted conversion this long after it was submitted has outlived its quote by a wide margin: void it. */
 export const STALE_CONVERSION_MS = QUOTE_TTL_MS + 5 * 60_000;
 /** Most hedged conversions one sweep run replays, so no run makes more vendor calls than this (T-1235). */
 export const HEDGED_REPLAYS_PER_RUN = 20;
