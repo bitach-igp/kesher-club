@@ -11,6 +11,7 @@ import { createApp, type App } from '../app.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
+import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
@@ -98,7 +99,7 @@ const closedRows = async (m: Member) => (await db.query<{ n: number }>(`select c
 const cases = async (m: Member) => (await db.query<{ status: string; severity: string; payload: Record<string, unknown> }>(`select status::text, severity::text, payload from ops.case where kind = $1 and dedupe_key = $2`, [PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey(m.partyId)])).rows;
 
 function build(h: SimulatorHost, flags: Record<string, boolean> = { 'wallet.enabled': true }, extra: object = {}): App {
-  return createApp({ db, registry: h.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, flags), pii, ...extra });
+  return createApp({ db, registry: h.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, flags), pii, identity: new PostgresIdentityRepository(db, pii), ...extra });
 }
 let signing: Awaited<ReturnType<typeof generateSigningKey>>;
 const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
@@ -420,7 +421,7 @@ describe('TST-WAL-011: what does not count, and the order of the checks', () => 
   it('a member with no enrolment: no per-diem money query is made', async () => {
     const seen: string[] = [];
     const spy = { query: (t: string, p?: readonly unknown[]) => (seen.push(t), db.query(t, p)), transaction: db.transaction.bind(db) } as unknown as TestDatabase;
-    const spied = createApp({ db: spy, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii });
+    const spied = createApp({ db: spy, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii, identity: new PostgresIdentityRepository(spy, pii) });
     const m = await member(spied);
     seen.length = 0;
     expect((await close(m, spied)).body).toMatchObject({ state: 'closed' });

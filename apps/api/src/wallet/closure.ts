@@ -159,6 +159,7 @@ interface Deps {
   perDiem?: { port: unknown; provider: string };
 }
 
+const refKey = (r: PerDiemRef): string => `${r.enrolmentId}|${r.provider}|${r.externalId}`;
 export const refundKey = (partyId: string, loadTransferId: string): string => `closure:${partyId}:${loadTransferId}`;
 export const refundSettleKey = settleKey;
 
@@ -289,16 +290,59 @@ export class ClosureService {
     ];
   }
 
-  /** Closes when every purse is empty and nothing is pending; otherwise reports why not. */
+  /**
+   * Closes when every purse is empty and nothing is pending; otherwise reports why not.
+   *
+   * The close is ONE transaction under a row lock (T-1335, REQ-WAL-012). The bank gate (T-1332) and Zuz's own money check (T-1333) run first,
+   * outside any transaction: the gate calls the bank port, and no port call is ever made while a lock is held. Then, in one transaction:
+   *  1. `select status from identity.user_account ... for update`. Already `closed`: another call closed it first; commit, then revoke and erase
+   *     from here (both idempotent) and answer the closed view. Nothing is written twice.
+   *  2. Under the lock, re-read the member's enrolments and per-diem refs on `tx`. A ref the gate did not read as `closed` (opened since the bank
+   *     read) blocks with `account_open`.
+   *  3. Under the lock, `unresolvedPerDiemMoney(tx, ...)`. True blocks with `money_in_flight`.
+   *  4. Otherwise `status = 'closed'` on `tx`.
+   * A block writes NOTHING inside the transaction: it records what it found, commits, and only then, holding no lock, writes the case. If the
+   * process dies in between, the member's next try blocks again and writes it. The audit row, the Apple revoke and the erasure also follow the commit.
+   *
+   * Lock order (every path takes its locks left to right):
+   *  - `decide` (ops queue): the `ops.case` row, then `org.member` `for update`.
+   *  - `MemberAccountService.open`: `org.member` `for update`, then `identity.user_account` `for share`.
+   *  - the per-diem leg claim: the advisory lock on the leg key, then `identity.user_account` `for share`.
+   *  - this closure: `identity.user_account` `for update`, and nothing after it.
+   * So `identity.user_account` is always taken LAST and nothing is awaited while it is held: no path waits for a lock while holding the user row,
+   * and no cycle can form. It is a row lock, not an advisory lock, so the T-1204 P8 table does not change.
+   *
+   * Why the pair is race-free: a start that reaches the bank holds `for share` on the member's row from before its bank call until the call's
+   * outcome is written, and its leg row (or ref) is written before that. If it commits first, step 2 or 3 sees its ref or unended leg and blocks.
+   * If this commit comes first, the start's `for share` read sees `closed` and refuses before any bank call (T-1336).
+   */
   private async settle(partyId: string, now: Date): Promise<ClosureView> {
     const purses = await this.d.accounts.purses(partyId);
     const refunds = await this.refundTransfers(partyId);
     if (refunds.some((t) => t.state === 'submitted')) return this.view(partyId, 'refunding', now);
     if (purses.every((p) => p.available.minor === 0n && p.holds.minor === 0n)) {
-      const gated = await this.perDiemBlocked(partyId, now);
-      if (gated) return gated;
-      await this.d.identity.setUserStatus(partyId, 'closed');
-      await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
+      const read = await this.perDiemRead(partyId);
+      if (read.block) return this.perDiemBlockedView(partyId, read.block, read.enrolmentIds, now);
+      const known = new Set(read.refs.map(refKey));
+      const outcome = await this.d.db.transaction(async (tx): Promise<'closed' | 'already' | { block: PerDiemBlock }> => {
+        const locked = await tx.query<{ status: string }>(`select status::text as status from identity.user_account where party_id = $1 for update`, [partyId]);
+        const row = locked.rows[0];
+        if (!row) throw new DomainError('NOT_FOUND', 'Account not found');
+        if (row.status === 'closed') return 'already';
+        const now2 = await this.perDiemRefs(partyId, tx);
+        const late = now2.refs.filter((r) => !known.has(refKey(r)));
+        if (late.length > 0) return { block: { why: 'account_open', enrolmentIds: [...new Set(late.map((r) => r.enrolmentId))] } };
+        if (await unresolvedPerDiemMoney(tx, partyId, now2.enrolmentIds)) return { block: { why: 'money_in_flight', enrolmentIds: now2.enrolmentIds } };
+        // This is `identity.setUserStatus(partyId, 'closed')` inside the lock: the repository writes through the pool, and PGlite runs one
+        // transaction at a time, so a pool write here would wait on this transaction forever.
+        await tx.query(`update identity.user_account set status = 'closed' where party_id = $1`, [partyId]);
+        return 'closed';
+      });
+      // ---- after the commit: no lock is held from here ----
+      if (typeof outcome === 'object') return this.perDiemBlockedView(partyId, outcome.block, outcome.block.enrolmentIds, now);
+      if (outcome === 'closed') {
+        await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
+      }
       // Only now that the account is closed: a refund that failed above never reaches here, so it never revokes Apple access.
       await this.d.revoker.revokeForClosure(partyId, now);
       await this.eraseIfOn(partyId, now);
@@ -310,20 +354,29 @@ export class ClosureService {
 
   /** T-1332: the gate, then (only when it blocks) the case write and the blocked view. An outage throws PROVIDER_UNAVAILABLE and writes no case. */
   private async perDiemBlocked(partyId: string, now: Date): Promise<ClosureView | undefined> {
-    const { enrolmentIds, refs } = await this.perDiemRefs(partyId);
-    // T-1333: Zuz's own rows first, before any port call, so an outage cannot hide money in flight.
+    const read = await this.perDiemRead(partyId);
+    return read.block ? this.perDiemBlockedView(partyId, read.block, read.enrolmentIds, now) : undefined;
+  }
+
+  /** What the gate found: Zuz's own money first (T-1333, before any port call, so an outage cannot hide it), then the bank. Writes nothing. */
+  private async perDiemRead(partyId: string): Promise<{ block: PerDiemBlock | undefined; enrolmentIds: string[]; refs: PerDiemRef[] }> {
+    const { enrolmentIds, refs } = await this.perDiemRefs(partyId, this.d.db);
     const block: PerDiemBlock | undefined = (await unresolvedPerDiemMoney(this.d.db, partyId, enrolmentIds)) ? { why: 'money_in_flight', enrolmentIds } : await this.perDiemGate(refs);
-    if (!block) return undefined;
+    return { block, enrolmentIds, refs };
+  }
+
+  /** The reopenable case for a block, written on the pool and never inside the closure transaction, then the blocked view. */
+  private async perDiemBlockedView(partyId: string, block: PerDiemBlock, enrolmentIds: readonly string[], now: Date): Promise<ClosureView> {
     await reopenableCase(this.d.db, { kind: PER_DIEM_CLOSURE_CASE, dedupeKey: perDiemClosureCaseKey(partyId), severity: 'medium', payload: { partyId, enrolmentIds: block.enrolmentIds.length > 0 ? block.enrolmentIds : enrolmentIds, why: block.why }, now });
     return this.blocked(partyId, 'PER_DIEM_OPEN', now);
   }
 
   /** The member's enrolments (any status) and the per-diem account refs stored for them under any provider; owner-only refs are not accounts. */
-  private async perDiemRefs(partyId: string): Promise<{ enrolmentIds: string[]; refs: PerDiemRef[] }> {
-    const m = await this.d.db.query<{ id: string }>(`select id from org.member where member_party_id = $1 order by id`, [partyId]);
+  private async perDiemRefs(partyId: string, db: Pick<SqlClient, 'query'>): Promise<{ enrolmentIds: string[]; refs: PerDiemRef[] }> {
+    const m = await db.query<{ id: string }>(`select id from org.member where member_party_id = $1 order by id`, [partyId]);
     const enrolmentIds = m.rows.map((r) => r.id);
     if (enrolmentIds.length === 0) return { enrolmentIds, refs: [] };
-    const r = await this.d.db.query<{ entity_id: string; provider: string; external_id: string }>(`select entity_id, provider, external_id from ops.external_ref where entity_type = $1 and entity_id = any($2::uuid[]) order by entity_id, provider`, [PERDIEM_ACCOUNT_REF, enrolmentIds]);
+    const r = await db.query<{ entity_id: string; provider: string; external_id: string }>(`select entity_id, provider, external_id from ops.external_ref where entity_type = $1 and entity_id = any($2::uuid[]) order by entity_id, provider`, [PERDIEM_ACCOUNT_REF, enrolmentIds]);
     return { enrolmentIds, refs: r.rows.map((x) => ({ enrolmentId: x.entity_id, provider: x.provider, externalId: x.external_id })) };
   }
 

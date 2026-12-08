@@ -1,8 +1,11 @@
 // TST-LED-004: nightly reconciliation matches every partner transaction to a journal by external
 // ref and opens a case for any break before 06:00 IL. Given a 1-cent difference, an ops case with
 // both amounts exists.
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { money, uuidv7 } from '@zuz/domain';
+import { money, Secret, uuidv7 } from '@zuz/domain';
+import { createPiiCipher } from '@zuz/api/crypto/pii';
+import { PostgresIdentityRepository } from '@zuz/api/auth/pg-repository';
 import { AccountService } from '@zuz/api/ledger/accounts';
 import { PostgresLedger } from '@zuz/api/ledger/post';
 import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
@@ -105,6 +108,8 @@ describe('ReconJob over the funding flow (T-0684, REQ-LED-004)', () => {
   const jobAt = (src: { fetch: FundingStatementSource['fetch'] }, iso = '2026-11-03T03:30:00Z') => new ReconJob(fdb, src, () => new Date(iso));
   const nightly = (job: ReconJob, statementDay: string = DAY) => job.run('simulator', '2026-11-03', statementDay);
 
+  const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+
   async function registerMember(phone: string): Promise<string> {
     const s = app.services;
     const started = await s.otp.start({ phone, locale: 'en' });
@@ -119,7 +124,7 @@ describe('ReconJob over the funding flow (T-0684, REQ-LED-004)', () => {
     fdb = await createTestDatabase();
     const { registry, simulators } = createRegistry('sim', fixedClock(NOW.toISOString()) as AdvanceableClock);
     funding = simulators.simulators.funding;
-    app = createApp({ db: fdb, registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+    app = createApp({ db: fdb, registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii, identity: new PostgresIdentityRepository(fdb, pii) });
   }, 60_000);
   afterAll(async () => fdb.close());
 
