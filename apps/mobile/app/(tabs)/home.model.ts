@@ -93,6 +93,8 @@ export interface HomeDeps {
   receiveInHref?: string;
   appearanceHref?: string;
   nameHref?: string;
+  /** T-1260: where Close account goes; the close screen by default. */
+  closeHref?: string;
   profileHref?: string;
   referralHref?: string;
   /** T-1113: a first-time member goes to the 'What do you want to do today?' choice once, after Home has loaded. Absent: never. */
@@ -257,6 +259,8 @@ export interface HomeModel {
   goAppearance(): void;
   /** "Your name": the name others see when they pay the member. */
   goName(): void;
+  /** T-1260: Close account, the last row of the settings card; never gated. */
+  goClose(): void;
   goCard(): void;
   goWallet(accountId: string): void;
   goProposals(): void;
@@ -394,6 +398,9 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
     },
     goName() {
       deps.router.push(deps.nameHref ?? '/settings/name');
+    },
+    goClose() {
+      deps.router.push(deps.closeHref ?? '/settings/close');
     },
     goProfile() {
       deps.router.push(deps.profileHref ?? PROFILE_SETTINGS_HREF);
