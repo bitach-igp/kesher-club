@@ -4319,9 +4319,18 @@ export interface components {
         readonly AllowanceRun: {
             readonly failures?: number;
             readonly memberCount: number;
+            /** @description Payments the bank has not answered finally; present when the run ends running */
+            readonly pending?: number;
+            /**
+             * @description The rail the run pays on (REQ-INS-029): per_diem skips the ledger headroom refusal;
+             * @enum {string}
+             */
+            readonly rail?: "per_diem" | "ledger";
             /** @description On a preview only, one row per member the run would pay. The name is roster text, untrusted. */
             readonly rows?: readonly {
                 readonly amount: components["schemas"]["Money"];
+                /** @description Per-diem rail only: whether the student has a stored per-diem account; false means the payment would fail with no_per_diem_account */
+                readonly hasPerDiem?: boolean;
                 readonly memberName: string;
             }[];
             /** @enum {string} */
@@ -4345,6 +4354,8 @@ export interface components {
             readonly memberCount: number;
             readonly paid: number;
             readonly paidTotal: components["schemas"]["Money"];
+            /** @description Payments the bank has not answered finally; paidTotal does not count them */
+            readonly pending?: number;
             readonly requestedBy?: components["schemas"]["StaffName"];
             /** @description True when the signed-in staff member asked for this run; they cannot be its second approver */
             readonly requestedByMe: boolean;

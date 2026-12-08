@@ -3,8 +3,8 @@
 // run waits until a second finance member asks for the same run (REQ-INS-004); each payment is an allowance
 // transfer keyed by the run and the member; a rerun pays nobody twice.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uuidv7 } from '@zuz/domain';
-import { SIM_OTP_CODE, SimPasskeyDevice } from '@zuz/ports';
+import { money, uuidv7 } from '@zuz/domain';
+import { MemberAccountSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -12,6 +12,8 @@ import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { decideKyb } from '../test-institution.ts';
+import { linkRef } from '../ops/external-ref.ts';
+import { PERDIEM_ACCOUNT_REF } from '../wallet/member-accounts.ts';
 import { workflowId } from './allowance/workflow.ts';
 import { nextRunDate } from './allowance-runs.ts';
 
@@ -268,5 +270,127 @@ describe('POST /institutions/{id}/allowance-schedules (TST-INS-003 schedule rows
     expect((listed.body as { items: unknown[] }).items).toContainEqual({ ...made, cohort: { kind: 'all', memberCount: made.cohort.memberCount }, nextDate: '2026-11-10' });
     const active = (await db.query<{ n: number }>(`select count(*)::int as n from org.member where institution_id = $1 and status = 'active' and member_party_id is not null`, [INST])).rows[0]!.n;
     expect(made.cohort.memberCount).toBe(active);
+  });
+});
+
+// TST-INS-003 on the per-diem rail (T-1288, REQ-INS-029): no ledger headroom refusal, the preview marks who has no per-diem account, a run
+// reports its pending payments. A separate app over the same database, with the member-account simulator bound and `wallet.perDiem` on.
+describe('allowance runs on the per-diem rail (T-1288, TST-INS-003, REQ-INS-029)', () => {
+  const PD_DATE = '2026-12-10';
+  const sim = new MemberAccountSimulator(fixedClock('2026-12-01T00:00:00Z'));
+  let pd: App;
+  let pdHost: SimulatorHost;
+  let pdFinance = '';
+  let pdStepUp = '';
+  let pdN = 0;
+  let pdFinanceParty = '';
+
+  const runPd = (institution: string, body: unknown, stepUp = pdStepUp) =>
+    dispatch(pd, { method: 'POST', url: `/v1/institutions/${institution}/allowance-runs`, headers: { authorization: `Bearer ${pdFinance}`, 'idempotency-key': `run-${uuidv7()}`, 'x-step-up': stepUp }, rawBody: JSON.stringify(body), now: NOW });
+  const listPd = async (institution: string) => ((await read(pd, pdFinance, `/institutions/${institution}/allowance-runs`)).body as { items: (RunItem & { pending: number })[] }).items;
+
+  /** An institution whose finance staff is the PD finance member; `own` banks in its own master (a per-diem home), otherwise the ledger rail. */
+  async function institution(own: boolean): Promise<{ id: string; home: string }> {
+    pdN += 1;
+    const id = uuidv7(NOW);
+    await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Per Diem', 'IL')`, [id]);
+    await decideKyb(db, id);
+    let home = '';
+    if (own) {
+      await pd.services.usBanking.link(id, uuidv7(NOW), { holder: 'institution', usEntity: { legalName: `ent_ok Friends ${pdN}`, ein: '12-3456789' } }, `pd-link-${pdN}-0001`, '198.51.100.4', NOW);
+      const ref = (await pd.services.usBanking.account(id))!.ref!;
+      await pd.services.usBanking.onProviderApplication(ref, pdHost.simulators['institution-banking'].decide(ref), NOW);
+      home = `h:${ref}`;
+      sim.fundHome(home, money(100_000n, 'USD'));
+    }
+    await db.query(`insert into org.staff (party_id, institution_id, role) values ($1, $2, 'finance') on conflict (party_id) do update set institution_id = excluded.institution_id`, [pdFinanceParty, id]);
+    return { id, home };
+  }
+
+  async function pdSchedule(inst: { id: string; home: string }, currency: 'USD' | 'ILS', withAccount: boolean[]): Promise<{ id: string; parties: string[] }> {
+    const id = uuidv7();
+    const parties: string[] = [];
+    for (const [i, has] of withAccount.entries()) {
+      const party = uuidv7(NOW);
+      parties.push(party);
+      const enrolment = uuidv7(NOW);
+      await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, $3, $4, 'active')`, [enrolment, inst.id, `Pupil ${i}`, party]);
+      if (has) {
+        pdN += 1;
+        const opened = await sim.openAccount({ subjectId: enrolment, homeRef: inst.home, owner: { firstName: 'Test', lastName: 'Owner', email: 'owner@example.test', mobile: `+1415558${String(1000 + pdN)}` } }, `open-${enrolment}`);
+        if (!('accountRef' in opened)) throw new Error('no account');
+        await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: enrolment, provider: 'simulator', externalId: opened.accountRef });
+      }
+    }
+    await db.query(`insert into org.allowance_schedule (id, institution_id, name, amount_minor, currency, cadence, member_filter, created_by) values ($1, $2, 'Per diem', 2500, $3, 'weekly', $4, $5)`, [id, inst.id, currency, JSON.stringify(parties), uuidv7()]);
+    return { id, parties };
+  }
+
+  beforeAll(async () => {
+    pdHost = new SimulatorHost();
+    pdHost.registry.register('member-account', 'simulator', () => sim);
+    pdHost.registry.bind({ capability: 'member-account', market: 'IL', provider: 'simulator', mode: 'sandbox' });
+    const signingKey = await generateSigningKey();
+    pd = createApp({ db, registry: pdHost.registry, market: 'IL', signingKey, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'institutions.money': true, 'wallet.perDiem': true, 'institutions.usBanking': true }) });
+    const one = await signUp(pd, '+972501230091');
+    pdFinanceParty = one.partyId;
+    pdFinance = (await pd.services.tokens.issue({ partyId: pdFinanceParty, deviceId: 'web', roles: ['org_finance'] })).accessToken;
+    const principal = await pd.services.tokens.verifyAccess(pdFinance);
+    const su = await pd.services.stepUp.start(principal);
+    pdStepUp = (await pd.services.stepUp.complete(principal, await one.device.authenticate(su.options))).stepUpToken;
+  }, 60_000);
+
+  it('a per-diem institution with no ledger balance or credit: the dry run answers 200 with the rail and who has no per-diem; the run answers 200 with one failure', async () => {
+    const inst = await institution(true);
+    const s = await pdSchedule(inst, 'USD', [true, false]);
+    const dry = await runPd(inst.id, { scheduleId: s.id, date: PD_DATE, dryRun: true });
+    expect(dry).toMatchObject({ status: 200, body: { status: 'preview', rail: 'per_diem', memberCount: 2, total: { minor: '5000', currency: 'USD' } } });
+    const rows = (dry.body as { rows: { memberName: string; hasPerDiem: boolean }[] }).rows;
+    expect(rows.map((x) => [x.memberName, x.hasPerDiem]).sort()).toEqual([['Pupil 0', true], ['Pupil 1', false]]);
+    const done = await runPd(inst.id, { scheduleId: s.id, date: PD_DATE, dryRun: false });
+    expect(done).toMatchObject({ status: 200, body: { rail: 'per_diem', memberCount: 2, failures: 1 } });
+    expect(done.body).not.toHaveProperty('pending');
+    const wf = workflowId(s.id, PD_DATE);
+    const pays = await db.query<{ member_party_id: string; status: string; error: string | null }>('select member_party_id, status, error from org.allowance_payment where workflow_id = $1', [wf]);
+    expect(Object.fromEntries(pays.rows.map((x) => [x.member_party_id, [x.status, x.error]]))).toEqual({ [s.parties[0]!]: ['paid', null], [s.parties[1]!]: ['failed', 'no_per_diem_account'] });
+    // The listing counts paid and failed; nothing pending; paidTotal has no ledger journal behind it on this rail.
+    expect((await listPd(inst.id)).find((x) => x.workflowId === wf)).toMatchObject({ paid: 1, failed: 1, pending: 0 });
+  });
+
+  it('an ILS schedule on the per-diem rail is refused 422 on the dry run and on the run, and no approval is asked for', async () => {
+    const inst = await institution(true);
+    const s = await pdSchedule(inst, 'ILS', [true, true]);
+    for (const dryRun of [true, false]) expect(await runPd(inst.id, { scheduleId: s.id, date: PD_DATE, dryRun })).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED' } });
+    expect((await db.query(`select 1 from ops.approval_request where kind = 'allowance_run' and subject = $1`, [workflowId(s.id, PD_DATE)])).rowCount).toBe(0);
+  });
+
+  it('a run whose bank leg is pending ends running with pending: 1; the listing shows it and paidTotal leaves it out', async () => {
+    const inst = await institution(true);
+    const s = await pdSchedule(inst, 'USD', [true]);
+    const wf = workflowId(s.id, PD_DATE);
+    sim.pendingPayment(`${wf}:${s.parties[0]!}`);
+    const r = await runPd(inst.id, { scheduleId: s.id, date: PD_DATE, dryRun: false });
+    expect(r).toMatchObject({ status: 200, body: { status: 'running', rail: 'per_diem', pending: 1, failures: 0 } });
+    const item = (await listPd(inst.id)).find((x) => x.workflowId === wf)!;
+    expect(item).toMatchObject({ status: 'running', paid: 0, failed: 0, pending: 1 });
+    expect(BigInt(item.paidTotal.minor)).toBe(0n);
+  });
+
+  it('a ledger institution with no headroom still answers 422 INSUFFICIENT_FUNDS on the dry run, with the rail on the ledger answer', async () => {
+    const inst = await institution(false);
+    const s = await pdSchedule(inst, 'ILS', [false]);
+    expect(await runPd(inst.id, { scheduleId: s.id, date: PD_DATE, dryRun: true })).toMatchObject({ status: 422, body: { code: 'INSUFFICIENT_FUNDS' } });
+  });
+
+  it('on the ledger rail a funded institution answers rail: ledger, with no hasPerDiem on its rows and no pending on the run', async () => {
+    const s = await schedule(20_000n, 2);
+    const dry = await runAs(app, tokens.finance1, INST, { scheduleId: s.id, date: '2026-11-25', dryRun: true });
+    expect(dry.body).toMatchObject({ status: 'preview' });
+    expect(dry.body).toMatchObject({ rail: 'ledger' });
+    for (const row of (dry.body as { rows: object[] }).rows) expect(row).not.toHaveProperty('hasPerDiem');
+    const done = await runAs(app, tokens.finance1, INST, { scheduleId: s.id, date: '2026-11-25', dryRun: false });
+    expect(done.body).toMatchObject({ status: 'completed', failures: 0 });
+    expect(done.body).not.toHaveProperty('pending');
+    expect((await read(app, tokens.finance1, `/institutions/${INST}/allowance-runs`)).body).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ workflowId: workflowId(s.id, '2026-11-25'), pending: 0 })]) });
   });
 });
