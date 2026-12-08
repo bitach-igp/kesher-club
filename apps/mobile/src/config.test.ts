@@ -276,3 +276,25 @@ describe('app.config.ts adds the staging passkey domain to a staging build only 
     expect(Object.entries(eas.build).filter(([, p]) => p.env?.EXPO_PUBLIC_APP_ENV === 'staging').map(([name]) => name)).toEqual(['review']);
   });
 });
+
+describe('Android backup never carries a token or the install id (T-1250)', () => {
+  // WHEN_UNLOCKED_THIS_DEVICE_ONLY covers iOS only. On Android the secure store's preferences sit in app storage, so Auto Backup would
+  // restore them to another phone unless the build excludes them: the expo-secure-store plugin's backup rules do that.
+  const expo = json<{ expo: { plugins?: unknown[]; android?: { allowBackup?: boolean } } }>('../app.json').expo;
+  const entry = (expo.plugins ?? []).find((p): p is [string, Record<string, unknown>] => Array.isArray(p) && p[0] === 'expo-secure-store');
+
+  it('app.json has the expo-secure-store plugin with configureAndroidBackup on, or turns allowBackup off', () => {
+    const excluded = entry?.[1]['configureAndroidBackup'] === true || expo.android?.allowBackup === false;
+    expect(excluded).toBe(true);
+  });
+
+  it('the plugin option is one the installed version offers', () => {
+    expect(entry?.[1]).toEqual({ configureAndroidBackup: true });
+    const declared = read('../node_modules/expo-secure-store/plugin/build/withSecureStore.d.ts');
+    expect(declared).toContain('configureAndroidBackup?: boolean');
+  });
+
+  it('expo-secure-store is pinned exactly, with no range', () => {
+    expect(json<{ dependencies: Record<string, string> }>('../package.json').dependencies['expo-secure-store']).toBe('58.0.3');
+  });
+});
