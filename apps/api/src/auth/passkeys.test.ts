@@ -1,12 +1,15 @@
 // TST-AUTH-001 (passkey half) and TST-AUTH-002: enrol a passkey right after OTP; passkeys are the
 // default sign-in with device binding; OTP is offered only for recovery.
-import { createHash, randomBytes } from 'node:crypto';
-import { Secret } from '@zuz/domain';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AuthSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse, type PasskeyRegistrationOptions, type PasskeyRegistrationResponse } from '@zuz/ports';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { DomainError, Secret } from '@zuz/domain';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AuthSimulator, NotifySimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock, type AdvanceableClock, type PasskeyAuthenticationOptions, type PasskeyAuthenticationResponse, type PasskeyRegistrationOptions, type PasskeyRegistrationResponse } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createApp, type App } from '../app.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
+import type { FeatureFlags } from '../billing/capabilities.ts';
+import { toProblem } from '../http.ts';
+import { ReferralService } from '../referral/referral.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresIdentityRepository } from './pg-repository.ts';
@@ -14,6 +17,7 @@ import { InMemoryIdentityRepository } from './repository.ts';
 import { MemoryAuthEvents } from './auth-events.ts';
 import { OtpService } from './otp.ts';
 import { PasskeyService } from './passkeys.ts';
+import { RecoveryService } from './recovery.ts';
 import { TokenService, generateSigningKey } from './tokens.ts';
 
 async function setup() {
@@ -419,5 +423,185 @@ describe('PasskeyService compare-and-set on the signature counter (T-1230, REQ-A
       expect((await s.passkeys.authenticate({ deviceId: 'iphone-1', response: r })).tokens?.accessToken).toBeTruthy();
     }
     expect((await s.repo.findPasskey(s.credentialId))?.counter).toBe(0);
+  });
+});
+
+// T-1238 (P5-F1 of the T-1204 race audit): a brand-new account is all or nothing. Account, attribution, passkey and device commit in
+// one transaction that also takes the OTP session; tokens come after the commit. A lost phone race answers the pre-check's own 409.
+describe('PasskeyService sign-up is all or nothing (T-1238, REQ-AUTH-001)', () => {
+  let db: TestDatabase;
+  const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+  const flagsOn: FeatureFlags = { isOn: () => true, keys: () => [] };
+  beforeAll(async () => {
+    db = await createTestDatabase();
+  });
+  afterAll(async () => {
+    await db.close();
+  });
+
+  type Repo = InMemoryIdentityRepository | PostgresIdentityRepository;
+  const kinds: [string, () => Repo][] = [
+    ['in memory', () => new InMemoryIdentityRepository()],
+    ['Postgres (PGlite)', () => new PostgresIdentityRepository(db, pii)],
+  ];
+  let seq = 0;
+  const newPhone = (): string => `+97250${String(4_000_000 + ++seq)}`;
+
+  async function stackOn(repo: Repo) {
+    const clock = fixedClock() as AdvanceableClock;
+    const port = new AuthSimulator(clock);
+    const otp = new OtpService(port, repo, clock);
+    const tokens = new TokenService(repo, await generateSigningKey(), { issuer: 'https://api.zuz.example', audience: 'https://api.zuz.example', clock });
+    const referral = new ReferralService({ db, identity: repo, flags: flagsOn });
+    const service = (r: Repo, t: TokenService = tokens) => new PasskeyService(port, r, t, clock, otp, repo instanceof PostgresIdentityRepository ? referral : undefined);
+    const session = async (phone: string): Promise<string> => {
+      const { otpId } = await otp.start({ phone, locale: 'en' });
+      return (await otp.verify({ otpId, code: SIM_OTP_CODE, purpose: 'register' })).otpSessionToken!;
+    };
+    const signUp = async (svc: PasskeyService, otpSessionToken: string, referralCode?: string) => {
+      const step1 = await svc.register({ otpSessionToken, deviceId: 'phone-1', deviceName: 'Noa phone' });
+      const response = await new SimPasskeyDevice().register(step1.options!);
+      return svc.register({ otpSessionToken, deviceId: 'phone-1', deviceName: 'Noa phone', response, ...(referralCode ? { referralCode } : {}) });
+    };
+    return { clock, port, otp, tokens, referral, service, session, signUp };
+  }
+  const attributionsOf = async (amb: string): Promise<number> => Number((await db.query<{ n: number }>('select count(*)::int as n from identity.referral_attribution where ambassador_party_id = $1', [amb])).rows[0]?.n);
+
+  for (const [name, make] of kinds) {
+    describe(name, () => {
+      it('an injected addPasskey failure leaves no account, no device and an unspent OTP session; the retry on the SAME session makes one account, one passkey (and one attribution)', async () => {
+        const repo = make();
+        const s = await stackOn(repo);
+        const pg = repo instanceof PostgresIdentityRepository;
+        let amb: string | undefined;
+        let code: string | undefined;
+        if (pg) {
+          amb = randomUUID();
+          await repo.createUser({ partyId: amb, phone: newPhone(), status: 'active', roles: ['member'], createdAt: '2026-12-07T10:00:00.000Z' });
+          code = await s.referral.getOrCreate(amb, new Date('2026-12-07T10:00:00Z'));
+        }
+        const phone = newPhone();
+        const token = await s.session(phone);
+        const issue = vi.spyOn(s.tokens, 'issue');
+        const flaky = Object.assign(Object.create(repo) as Repo, { addPasskey: async () => Promise.reject(new Error('injected')) });
+        await expect(s.signUp(s.service(flaky), token, code)).rejects.toThrow('injected');
+        expect(issue).not.toHaveBeenCalled();
+        expect(await repo.findUserByPhone(phone)).toBeUndefined();
+        if (amb) expect(await attributionsOf(amb)).toBe(0);
+
+        const done = await s.signUp(s.service(repo), token, code);
+        expect(done.tokens?.accessToken).toBeTruthy();
+        const user = await repo.findUserByPhone(phone);
+        expect(user?.status).toBe('active');
+        expect((await repo.listPasskeys(user!.partyId)).map((p) => p.credentialId)).toEqual([done.credentialId]);
+        expect((await repo.listDevices(user!.partyId)).map((d) => d.deviceId)).toEqual(['phone-1']);
+        if (amb) expect(await attributionsOf(amb)).toBe(1);
+        // Now the session is spent: a third attempt is refused at the OTP step.
+        await expect(s.signUp(s.service(repo), token)).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+      });
+
+      it('a failure at the last write (the device) issues no tokens and leaves no account; tokens come only after the commit', async () => {
+        const repo = make();
+        const s = await stackOn(repo);
+        const phone = newPhone();
+        const token = await s.session(phone);
+        const flaky = Object.assign(Object.create(repo) as Repo, { upsertDevice: async () => Promise.reject(new Error('device write lost')) });
+        const issue = vi.spyOn(s.tokens, 'issue');
+        await expect(s.signUp(s.service(flaky), token)).rejects.toThrow('device write lost');
+        expect(issue).not.toHaveBeenCalled();
+        expect(await repo.findUserByPhone(phone)).toBeUndefined();
+        // At the moment tokens are issued, the account, passkey and device are already committed (visible through the plain repository).
+        const seen: unknown[] = [];
+        issue.mockImplementation(async function (this: TokenService, ...args) {
+          const u = await repo.findUserByPhone(phone);
+          seen.push(u?.status, u && (await repo.listPasskeys(u.partyId)).length, u && (await repo.listDevices(u.partyId)).length);
+          issue.mockRestore();
+          return s.tokens.issue(...args);
+        });
+        await s.signUp(s.service(repo), token);
+        expect(seen).toEqual(['active', 1, 1]);
+      });
+
+      it('a sign-up refused by the phone pre-check writes nothing and leaves the session to the member', async () => {
+        const repo = make();
+        const s = await stackOn(repo);
+        const phone = newPhone();
+        await s.signUp(s.service(repo), await s.session(phone));
+        const second = await s.session(phone);
+        await expect(s.signUp(s.service(repo), second)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+        await expect(s.otp.consumeSession(second, 'register')).resolves.toEqual({ phone });
+      });
+    });
+  }
+
+  it('a lost phone race (the unique phone index, not the check) answers exactly the pre-check problem: same status, code, title, detail, no extra field', async () => {
+    const repo = new PostgresIdentityRepository(db, pii);
+    const s = await stackOn(repo);
+    const phone = newPhone();
+    await s.signUp(s.service(repo), await s.session(phone));
+    const precheck = await s.signUp(s.service(repo), await s.session(phone)).catch((e: unknown) => e);
+    // The race: this sign-up's check ran before the winner's commit, so it saw no account; its insert then meets the unique index.
+    const blind = Object.assign(Object.create(repo) as PostgresIdentityRepository, { findUserByPhone: async () => undefined });
+    const race = await s.signUp(s.service(blind), await s.session(phone)).catch((e: unknown) => e);
+    expect(race).toBeInstanceOf(DomainError);
+    const body = (e: unknown) => {
+      const p = toProblem(e, 'trace');
+      const { traceId: _t, ...rest } = p.body!;
+      return { status: p.status, body: rest };
+    };
+    expect(body(race)).toEqual(body(precheck));
+    expect(body(race)).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT' } });
+    expect(Object.keys(body(race).body).sort()).toEqual(Object.keys(body(precheck).body).sort());
+    expect(Number((await db.query<{ n: number }>('select count(*)::int as n from identity.user_account where phone_index = $1', [pii.index(phone, 'identity.user_account.phone')])).rows[0]?.n)).toBe(1);
+  });
+
+  it('the referral write fails inside its savepoint: sign-up still commits, with no attribution (never-throw kept)', async () => {
+    const repo = new PostgresIdentityRepository(db, pii);
+    const s = await stackOn(repo);
+    const failing = new ReferralService({ db, identity: repo, flags: flagsOn });
+    // A code that passes the format and the flag, then a write that errors inside the transaction (a bad cast of the id).
+    const svc = new PasskeyService(s.port, repo, s.tokens, s.clock, s.otp, {
+      attributable: (p, c) => failing.attributable(p, c),
+      attributeOn: (tx, _p, c, now) => failing.attributeOn(tx, 'not-a-uuid', c, now),
+    });
+    const phone = newPhone();
+    const done = await s.signUp(svc, await s.session(phone), 'ABCDEFGH');
+    expect(done.tokens?.accessToken).toBeTruthy();
+    const user = await repo.findUserByPhone(phone);
+    expect((await repo.listPasskeys(user!.partyId)).length).toBe(1);
+  });
+
+  // The two other branches are unchanged: no transaction, no OTP, no attribution, the same writes and the same events.
+  it('add-device and recovery on PostgresIdentityRepository open no transaction: add-device emits passkey_added and issues no tokens, recovery re-keys under the hold', async () => {
+    const repo = new PostgresIdentityRepository(db, pii);
+    const s = await stackOn(repo);
+    const events = new MemoryAuthEvents();
+    const passkeys = new PasskeyService(s.port, repo, s.tokens, s.clock, s.otp, s.referral, events);
+    const phone = newPhone();
+    const first = await s.signUp(passkeys, await s.session(phone));
+    const principal = await s.tokens.verifyAccess(first.tokens!.accessToken);
+    const tx = vi.spyOn(repo, 'withTransaction');
+    const consume = vi.spyOn(s.otp, 'consumeSession');
+    const attribute = vi.spyOn(s.referral, 'attributeOn');
+
+    const add1 = await passkeys.register({ principal, deviceId: 'pixel-1', deviceName: 'Pixel', referralCode: 'ABCDEFGH' });
+    const added = await passkeys.register({ principal, deviceId: 'pixel-1', deviceName: 'Pixel', referralCode: 'ABCDEFGH', response: await new SimPasskeyDevice().register(add1.options!) });
+    expect(added.tokens).toBeUndefined();
+    expect(events.items.filter((e) => e.type === 'passkey_added')).toEqual([expect.objectContaining({ partyId: principal.partyId, deviceId: 'pixel-1', credentialId: added.credentialId })]);
+    expect((await repo.listPasskeys(principal.partyId)).length).toBe(2);
+
+    const recovery = new RecoveryService(repo, s.otp, passkeys, s.tokens, new NotifySimulator(), s.clock);
+    const { otpId } = await s.otp.start({ phone, locale: 'en' });
+    const rtoken = (await s.otp.verify({ otpId, code: SIM_OTP_CODE, purpose: 'recovery' })).otpSessionToken!;
+    const r1 = await recovery.recover({ otpSessionToken: rtoken, deviceId: 'phone-2', deviceName: 'New' });
+    const r2 = await recovery.recover({ otpSessionToken: rtoken, deviceId: 'phone-2', deviceName: 'New', response: await new SimPasskeyDevice().register(r1.options!) });
+    expect(r2.tokens?.restrictedUntil).toBeDefined();
+    expect((await repo.listPasskeys(principal.partyId)).map((p) => p.deviceId)).toEqual(['phone-2']);
+    expect((await repo.findUser(principal.partyId))?.status).toBe('restricted');
+
+    expect(tx).not.toHaveBeenCalled();
+    expect(attribute).not.toHaveBeenCalled();
+    // Recovery takes its OTP session itself, once, on the plain repository (no transaction handle); add-device takes none.
+    expect(consume.mock.calls).toEqual([[rtoken, 'recovery']]);
   });
 });
