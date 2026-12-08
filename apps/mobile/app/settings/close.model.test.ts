@@ -4,7 +4,8 @@
 // holds block the close with the reason; a step-up refusal keeps the attempt key.
 import { describe, expect, it } from 'vitest';
 import type { Closure, ClosureApi } from '../../src/api.ts';
-import { amountsText, createCloseModel, phaseOf, refundPlan } from './close.model.ts';
+import { t } from '../../src/i18n.ts';
+import { amountsText, BLOCKED_COPY, blockedCopy, createCloseModel, phaseOf, refundPlan } from './close.model.ts';
 
 class Problem extends Error {
   readonly code: string;
@@ -107,5 +108,22 @@ describe('M34 close account (T-0526)', () => {
     const both = closure({ balances: [{ currency: 'USD', available: usd('3000'), holds: usd('0') }, { currency: 'ILS', available: ils('12000'), holds: ils('0') }] });
     expect(amountsText(refundPlan(both), 'en')).toBe('$30.00 and ₪120.00');
     expect(amountsText(refundPlan(both), 'he')).toContain(' ו־');
+  });
+});
+
+describe('blocked copy (T-1334, TST-WAL-010, TST-WAL-011)', () => {
+  it('PER_DIEM_OPEN has its own copy, and no raw key reaches the screen for any reason', () => {
+    expect(blockedCopy('PER_DIEM_OPEN')).toBe('close.blocked.PER_DIEM_OPEN');
+    expect(t(blockedCopy('PER_DIEM_OPEN'), 'en')).toBe(
+      'Your per-diem account from your institution is still open, or money is still on its way to or from it. Our team has been told and will help close it. Then you can close here.',
+    );
+    for (const r of Object.keys(BLOCKED_COPY) as (keyof typeof BLOCKED_COPY)[]) {
+      for (const locale of ['en', 'he'] as const) expect(t(blockedCopy(r), locale)).not.toBe(blockedCopy(r));
+    }
+  });
+
+  it('a blocked closure with PER_DIEM_OPEN and empty purses is blocked, not empty: no Close button', () => {
+    const empty = [{ currency: 'USD' as const, available: usd('0'), holds: usd('0') }, { currency: 'ILS' as const, available: ils('0'), holds: ils('0') }];
+    expect(phaseOf(closure({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN', balances: empty }))).toBe('blocked');
   });
 });
