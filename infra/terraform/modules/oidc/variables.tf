@@ -77,6 +77,22 @@ variable "release_repository_arns" {
   }
 }
 
+variable "release_replica_repository_arns" {
+  description = "T-1309: the replica of the release repositories (T-1319, the replica region). The non-prod role may only describe images in them (deploy.yml's replica wait); nobody here pushes to them."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for a in var.release_replica_repository_arns : can(regex("^arn:[a-z-]+:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9][a-z0-9._/-]*$", a))])
+    error_message = "release_replica_repository_arns: each an exact ECR repository ARN (no wildcard)."
+  }
+
+  validation {
+    condition     = length(setintersection(toset(var.release_replica_repository_arns), toset(var.preview_repository_arns))) == 0
+    error_message = "A preview repository may not be listed as a release replica."
+  }
+}
+
 variable "preview_repository_arns" {
   description = "The pull-request preview repositories (zuz-preview/<app>): the only repositories the non-prod role may push to. None of them may be a release repository."
   type        = list(string)
