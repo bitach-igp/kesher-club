@@ -152,4 +152,21 @@ run "prod_deploy_role_cannot_change_pass_or_assume_itself_or_break_glass" {
     condition     = length([for k, a in aws_iam_role_policy_attachment.backup : k if strcontains(a.policy_arn, "policy/AdministratorAccess") || strcontains(a.policy_arn, "policy/IAMFullAccess") || strcontains(a.policy_arn, "policy/PowerUserAccess")]) == 0 && aws_iam_role_policy_attachment.deploy_power_user.policy_arn == "arn:aws:iam::aws:policy/PowerUserAccess" && aws_iam_role_policy_attachment.deploy_power_user.role == "zuz-deploy" && aws_iam_role_policy_attachment.break_glass[0].policy_arn == "arn:aws:iam::aws:policy/AdministratorAccess" && aws_iam_role_policy_attachment.break_glass[0].role == "zuz-break-glass"
     error_message = "the root attaches PowerUserAccess only to zuz-deploy and AdministratorAccess only to zuz-break-glass, both guarded"
   }
+
+  # No Terraform source of envs/prod or any module names an AWS administrator policy, apart from these three code lines (comments
+  # are skipped). Module attachments are not visible from a root plan, so the source is scanned. A module attaching
+  # AdministratorAccess to zuz-api-task adds a line in modules/ and fails this.
+  #   envs/prod/main.tf: deploy_power_user (PowerUserAccess on zuz-deploy, guarded), DenyAdminPolicies' own condition values,
+  #   break_glass (AdministratorAccess on zuz-break-glass, guarded).
+  assert {
+    condition = aws_iam_role.deploy.name == "zuz-deploy" && length([
+      for f in setunion(
+        [for p in fileset("envs/prod", "**/*.tf") : "envs/prod/${p}"],
+        [for p in fileset("modules", "**/*.tf") : "modules/${p}"],
+        ) : f if length([
+          for l in split("\n", file(f)) : l if !startswith(trimspace(l), "#") && can(regex("AdministratorAccess|IAMFullAccess|PowerUserAccess", l))
+      ]) != (f == "envs/prod/main.tf" ? 3 : 0)
+    ]) == 0
+    error_message = "only envs/prod/main.tf names an AWS administrator policy in code, on exactly three lines: deploy_power_user, DenyAdminPolicies' values and break_glass"
+  }
 }

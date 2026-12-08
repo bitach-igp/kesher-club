@@ -1213,8 +1213,11 @@ data "aws_iam_policy_document" "deploy_iam" {
   # T-1326: prod's self-deny, the counterpart of staging's DenySelf and DenyDeployRoles (T-0039). ManageZuzRoles covers every zuz-*
   # role, zuz-deploy and zuz-break-glass included, so without these a deploy could rewrite its own trust or policies (dropping the
   # zuz-prod-pipeline-guard below) or break-glass's trust. guard.sh (T-1302) refuses such a plan, but that is a tripwire in the build;
-  # these are the control on the role. Both roles are in the guarded set, so the operator applies every change to them, and this
-  # policy too. The reads Terraform's refresh needs (GetRole, GetRolePolicy, List*) are not denied.
+  # these are a control on the role. Both roles are in the guarded set, so the operator applies every change to them, and this policy.
+  # THIS IS NOT A FULL SELF-DENY ON ITS OWN: ManageZuzRoles still lets zuz-deploy create or retrust another zuz-* role (a task role),
+  # PutRolePolicy an "Action": "*" on it, and assume it (PowerUserAccess allows sts:AssumeRole); that role could then rewrite zuz-deploy,
+  # zuz-break-glass and the guard. Only T-1314's boundary with DenyUnboundedRoles closes it, so T-1314 must be applied before the first
+  # prod pipeline deploy. The reads Terraform's refresh needs (GetRole, GetRolePolicy, List*) are not denied.
   statement {
     sid    = "DenyGuardedRoles"
     effect = "Deny"

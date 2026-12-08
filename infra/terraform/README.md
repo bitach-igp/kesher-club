@@ -98,8 +98,11 @@ through the same DNS records (T-1307).
    pipeline (T-1302's `guard.sh` refuses a plan that changes them). IAM enforces it too: `zuz-iam-scope` denies `zuz-deploy` every
    IAM write on, `iam:PassRole` of, and `sts:AssumeRole`/`sts:TagSession` on `zuz-deploy` and `zuz-break-glass`
    (`DenyGuardedRoles`, `DenyGuardedRoleSessions`), and attaching `AdministratorAccess`, `IAMFullAccess` or `PowerUserAccess` to any
-   `zuz-*` role (`DenyAdminPolicies`); it still manages the service roles otherwise. An inline `*` policy on a task role is closed by
-   T-1314's boundary; until then the approver's review is the control. Operator applies of this change precede the first prod deploy.
+   `zuz-*` role (`DenyAdminPolicies`); it still manages the service roles otherwise. **This is not a full self-deny on its own.**
+   `ManageZuzRoles` still lets `zuz-deploy` create or retrust another `zuz-*` role (a task role such as `zuz-api-task`), write an
+   inline `"Action": "*"` policy on it and assume it (`PowerUserAccess` allows `sts:AssumeRole`); that role can then rewrite
+   `zuz-deploy`, `zuz-break-glass` and the guard. Only T-1314's `zuz-prod-boundary` with `DenyUnboundedRoles` and `DenyIamWrites`
+   closes it, so **T-1314 must be applied before the first prod pipeline deploy**, as well as this change (both by an operator).
 
    **The guarded set (T-0089, T-0076 decision (e)).** In `envs/staging` the guarded set is `zuz-deploy-record` and its policy (the only
    role that may write staging's deploy record), `zuz-deploy` and its policies (`zuz-iam-scope`, `zuz-deploy-guard`) and the
