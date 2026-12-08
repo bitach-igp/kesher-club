@@ -124,14 +124,22 @@ The owner's order (T-1305):
      -var dmarc_report_address=<mailbox that receives DMARC reports>
      -var 'member_accounts={staging={name="club-staging",email="<staging root e-mail>"}}'
    )
-   terraform import "${VARS[@]}" 'aws_organizations_account.prod[0]' <existing prod id>
-   terraform plan "${VARS[@]}" -out=prod-joined.tfplan
-   # STOP unless the plan shows NO "aws_organizations_account.prod[0] will be created" and no change to that account at all.
-   terraform apply prod-joined.tfplan
+   (
+     terraform import "${VARS[@]}" 'aws_organizations_account.prod[0]' <existing prod id>
+     terraform state show 'aws_organizations_account.prod[0]' >/dev/null || { echo "prod not in state: stop"; exit 1; }
+     terraform plan -out prod-joined.tfplan "${VARS[@]}"
+     terraform show -json prod-joined.tfplan | jq -e '[.resource_changes[] | select(.address=="aws_organizations_account.prod[0]") | .change.actions] == [["no-op"]]' || { echo "plan would create or change the prod account: stop"; exit 1; }
+     terraform apply prod-joined.tfplan
+   )
    ```
 
-   Only apply after reading the plan. If `aws_organizations_account.prod[0]` shows as `will be created`, the import did not
-   happen: do not apply; run the import again. The backstop if it were applied anyway: AWS Organizations refuses to create an
+   The two checks are mechanical, so nothing depends on reading a long plan: the apply runs only if the account is in state after
+   the import and the saved plan's only entry for `aws_organizations_account.prod[0]` is `no-op`. The `jq` expression also fails
+   when the plan has no entry for the account at all, and on any create, update or replace. The parentheses run the block in a
+   subshell, so a failed check's `exit 1` ends the block without closing your shell. Apply only that saved plan, never a fresh
+   `terraform apply`. If a check stops the block, do not apply: re-run the import, or read the plan to see what it would change
+   (any `update` to the account means an ignored attribute is missing from `ignore_changes`: fix that by pull request). The
+   backstop if a create were applied anyway: AWS Organizations refuses to create an
    account with an e-mail that another AWS account already has (`CreateAccount` fails with `EMAIL_ALREADY_EXISTS`), which is why
    `prod_account_email` must be the legacy account's real root e-mail and never a new address. The account is kept with
    `prevent_destroy` and ignores `name`, `email`, `role_name`, `iam_user_access_to_billing` and tags, so a later plan never renames,

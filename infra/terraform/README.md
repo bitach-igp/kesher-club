@@ -55,8 +55,9 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    file). The order: (1) this apply, with `prod_account_joined` and `prod_pipeline_cutover` at their defaults (false);
    (2) invite prod from club-shared (`aws organizations invite-account-to-organization --target Id=<prod id>,Type=ACCOUNT`),
    after T-1306 is applied; (3) once prod accepts, a one-time `terraform import` of `aws_organizations_account.prod[0]`, then a
-   plan that must show no `will be created` for it, then the apply, all with `-var prod_account_joined=true -var
-   prod_account_email=<real prod root e-mail>` (exact commands in `docs/setup/release.md`, step 3); (4) `envs/prod-access`.
+   saved plan, then the apply of that plan, all with `-var prod_account_joined=true -var prod_account_email=<real prod root
+   e-mail>`. Run exactly the command block in `docs/setup/release.md`, step 3: it stops unless the account is in state and the
+   saved plan's only action for it is `no-op` (so a typo'd e-mail can never create a second account); (4) `envs/prod-access`.
    Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn`, `prod_handoff_role_arn` and the account ids into
    the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_PROD_HANDOFF_ROLE_ARN`, `AWS_SHARED_ACCOUNT_ID`,
    `AWS_STAGING_ACCOUNT_ID` (the full list is in `docs/setup/release.md`). `AWS_CI_ROLE_PROD_ARN` is retired (T-0078): delete it once
