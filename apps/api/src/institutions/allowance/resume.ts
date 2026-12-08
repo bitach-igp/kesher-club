@@ -1,0 +1,191 @@
+// `resumePendingAllowances` (T-1289, REQ-INS-029): finishes the per-diem allowance payments a run left `pending` and closes the run once
+// its LATEST attempt has ended with nothing pending. A function only; the worker job that calls it is T-1294.
+//
+// Each pending row is driven through `creditPerDiem` under its stored transfer key with the AMOUNT OF THE STORED TRANSFER (an edited
+// schedule must not turn the retry into IDEMPOTENCY_CONFLICT), which resumes a leg that already left and never makes a second `move`.
+// The row is then written by `recordPayment` (T-1292 rule 4: the row follows the transfer, a `paid` row never changes). A pending row
+// with NO transfer under its key sent nothing to the bank and is recorded `failed` with `not_sent`, in one transaction under the LEG
+// lock the T-1284 driver takes on the key, after checking again that no transfer exists. A leg that may still land is never `failed`.
+//
+// Locks: the leg lock and the run lock are never held together, and `creditPerDiem` never runs while the run lock is held. The run is
+// closed in its own transaction under the run lock `recordRun` takes (`allowance-run:{workflowId}`), only when the latest attempt's
+// `allowance_ended` marker exists, the run is still `running`, there are at least `member_count` rows and none is pending.
+import { DomainError, type Money } from '@zuz/domain';
+import type { SqlClient } from '../../db.ts';
+import { enqueue } from '../../transfers/outbox.ts';
+import { creditPerDiem, type PerDiemCreditDeps } from '../../wallet/per-diem-credit.ts';
+import type { AllowanceActivities } from './workflow.ts';
+
+export interface ResumeDeps extends PerDiemCreditDeps {
+  /** The activities' `recordPayment`: the one writer of a per-diem payment row (T-1292). */
+  payments: Pick<AllowanceActivities, 'recordPayment'>;
+}
+
+export interface ResumeResult {
+  /** Rows that were `pending` and are now `paid`. */
+  paid: number;
+  /** Rows now `failed` with the bank's reason (a final refusal). */
+  failed: number;
+  /** Rows recorded `failed` with `not_sent` (no transfer existed under the key). */
+  notSent: number;
+  /** Rows still `pending` (the leg may still land), or left as they were. */
+  pending: number;
+  /** The workflow ids of the runs this pass closed. */
+  closed: string[];
+}
+
+const PER_DIEM_NOTE = /^pda1:([^:]+):h=[0-9a-f]{16}$/;
+const RAIL_KIND = 'allowance_rail';
+const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
+const ENDED_KIND = (runDate: string): string => `allowance_ended:${runDate}`;
+export const NOT_SENT = 'not_sent';
+
+interface PendingRow {
+  workflow_id: string;
+  member_party_id: string;
+  transfer_key: string;
+  attempts: number;
+}
+
+export async function resumePendingAllowances(deps: ResumeDeps, now: Date, limit = 50): Promise<ResumeResult> {
+  const out: ResumeResult = { paid: 0, failed: 0, notSent: 0, pending: 0, closed: [] };
+  // Per-diem runs only: the rail marker is keyed by the schedule and the run date's day number (T-1287). Oldest `updated_at` first, with the
+  // workflow and member as the explicit tiebreak (never the id alone).
+  const rows = await deps.db.query<PendingRow>(
+    `select ap.workflow_id, ap.member_party_id, ap.transfer_key, ap.attempts
+       from org.allowance_payment ap
+       join org.allowance_run r on r.workflow_id = ap.workflow_id
+       join ops.workflow_marker rail on rail.kind = $1 and rail.subject_id = r.schedule_id and rail.seq = (r.run_date - date '1970-01-01') and rail.value = 'per_diem'
+      where ap.status = 'pending'
+      order by ap.updated_at, ap.workflow_id, ap.member_party_id
+      limit $2`,
+    [RAIL_KIND, limit],
+  );
+  const touched = new Set<string>();
+  let fault: unknown;
+  for (const row of rows.rows) {
+    touched.add(row.workflow_id);
+    try {
+      const r = await resumeRow(deps, row, now);
+      out[r] += 1;
+    } catch (e) {
+      // One bad row never stops the pass or the closing of the others; the first unexpected error is raised once the pass is done.
+      fault ??= e;
+      out.pending += 1;
+    }
+  }
+
+  // Runs that may be ready to close: the ones touched, and the ones whose rows all became final before this pass (a crash after the last
+  // row and before the close). Each is re-checked under the run lock.
+  const ended = await deps.db.query<{ workflow_id: string }>(
+    `select r.workflow_id
+       from org.allowance_run r
+       join ops.workflow_marker rail on rail.kind = $1 and rail.subject_id = r.schedule_id and rail.seq = (r.run_date - date '1970-01-01') and rail.value = 'per_diem'
+      where r.status = 'running'
+        and exists (select 1 from ops.workflow_marker e where e.kind = 'allowance_ended:' || r.run_date::text and e.subject_id = r.schedule_id
+                      and e.seq = (select max(s.seq) from ops.workflow_marker s where s.kind = 'allowance_started:' || r.run_date::text and s.subject_id = r.schedule_id))
+      order by r.workflow_id
+      limit $2`,
+    [RAIL_KIND, limit],
+  );
+  for (const e of ended.rows) touched.add(e.workflow_id);
+  for (const wf of [...touched].sort()) {
+    if (await closeRun(deps, wf, now)) out.closed.push(wf);
+  }
+  if (fault !== undefined) throw fault;
+  return out;
+}
+
+/** One pending row: `paid`, `failed`, `notSent`, or `pending` (left pending, whatever the reason). */
+async function resumeRow(deps: ResumeDeps, row: PendingRow, now: Date): Promise<'paid' | 'failed' | 'notSent' | 'pending'> {
+  const { workflow_id: wf, member_party_id: member, transfer_key: key } = row;
+  const t = await deps.transfers.byKey(key);
+  if (!t) return (await markNotSent(deps, row, now)) ? 'notSent' : 'pending';
+  const stored = t.kind === 'allowance' ? PER_DIEM_NOTE.exec(t.note ?? '') : null;
+  // A transfer the ledger path made is never driven here: creditPerDiem would only open a rail-conflict case.
+  if (!stored) return 'pending';
+  let status: 'paid' | 'failed' | 'pending' = 'pending';
+  let reason: string | undefined;
+  try {
+    const o = await creditPerDiem(deps, { key, enrolmentId: stored[1]!, amount: t.amount as Money }, now);
+    if (o.status === 'settled') status = 'paid';
+    else if (o.status === 'rejected') {
+      status = 'failed';
+      reason = o.reason ?? 'rejected';
+    }
+  } catch (e) {
+    // PROVIDER_UNAVAILABLE is a leg that may still land; any other refusal of a leg already at the bank changes nothing here.
+    if (!(e instanceof DomainError)) throw e;
+    if (e.code !== 'PROVIDER_UNAVAILABLE') return 'pending';
+  }
+  await deps.payments.recordPayment(wf, member, key, status, row.attempts, undefined, reason);
+  const after = await deps.db.query<{ status: string }>('select status from org.allowance_payment where workflow_id = $1 and member_party_id = $2', [wf, member]);
+  const written = after.rows[0]?.status;
+  return written === 'paid' ? 'paid' : written === 'failed' ? 'failed' : 'pending';
+}
+
+/**
+ * A pending row with no transfer sent nothing to the bank. In ONE transaction: the leg lock of the key, a second look for a transfer, and
+ * the update `where status = 'pending'`. A rerun that creates the transfer later takes the same leg lock before its bank call, so its call
+ * and its `recordPayment` follow this commit; a transfer created before the check is seen and the row is left.
+ */
+async function markNotSent(deps: ResumeDeps, row: PendingRow, now: Date): Promise<boolean> {
+  return deps.db.transaction(async (tx) => {
+    // The leg lock `PerDiemLeg.run` takes on the key (T-1284); no run lock is taken here.
+    await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`per-diem-move:${row.transfer_key}`]);
+    const t = await tx.query('select 1 from ops.transfer where idempotency_key = $1', [row.transfer_key]);
+    if (t.rowCount > 0) return false;
+    const u = await tx.query(
+      `update org.allowance_payment set status = 'failed', error = $4, updated_at = $3 where workflow_id = $1 and member_party_id = $2 and status = 'pending'`,
+      [row.workflow_id, row.member_party_id, now, NOT_SENT],
+    );
+    return u.rowCount > 0;
+  });
+}
+
+/** Closes the run when its latest attempt ended with pending rows and they are all final now; true when this call closed it. */
+async function closeRun(deps: ResumeDeps, wf: string, now: Date): Promise<boolean> {
+  return deps.db.transaction(async (tx: SqlClient) => {
+    // The run lock `recordRun` takes (T-1292); the prefix is spelled once more here as a parameter, the form the leg lock uses.
+    await tx.query(`select pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [`allowance-run:${wf}`]);
+    const run = await tx.query<{ status: string; schedule_id: string; run_date: string; member_count: number; currency: string }>(
+      'select status, schedule_id, run_date::text as run_date, member_count, currency from org.allowance_run where workflow_id = $1',
+      [wf],
+    );
+    const r = run.rows[0];
+    if (!r || r.status !== 'running') return false;
+    const runDate = r.run_date.slice(0, 10);
+    const latest = await tx.query<{ seq: number | null }>('select max(seq) as seq from ops.workflow_marker where kind = $1 and subject_id = $2', [STARTED_KIND(runDate), r.schedule_id]);
+    const attempt = latest.rows[0]?.seq;
+    if (attempt === null || attempt === undefined) return false;
+    // Only the latest attempt's own ended marker closes: an earlier attempt's never closes a rerun that is going.
+    const ended = await tx.query('select 1 from ops.workflow_marker where kind = $1 and subject_id = $2 and seq = $3', [ENDED_KIND(runDate), r.schedule_id, attempt]);
+    if (ended.rowCount === 0) return false;
+    const c = await tx.query<{ status: string; n: string }>('select status, count(*)::text as n from org.allowance_payment where workflow_id = $1 group by status', [wf]);
+    const count = (st: string) => Number(c.rows.find((x) => x.status === st)?.n ?? 0);
+    const rows = count('paid') + count('failed') + count('pending');
+    if (count('pending') > 0 || rows < r.member_count) return false;
+    const failures = count('failed');
+    const paid = await tx.query<{ total: string }>(
+      `select coalesce(sum(t.amount_minor), 0)::text as total from org.allowance_payment ap join ops.transfer t on t.idempotency_key = ap.transfer_key where ap.workflow_id = $1 and ap.status = 'paid'`,
+      [wf],
+    );
+    const status = failures === 0 ? 'completed' : 'failed';
+    const u = await tx.query(`update org.allowance_run set status = $2, failures = $3, completed_at = $4 where workflow_id = $1 and status = 'running'`, [wf, status, failures, now]);
+    if (u.rowCount === 0) return false;
+    const sent = await tx.query(`select 1 from ops.outbox where aggregate = 'allowance_run' and type = 'allowance.run.completed' and payload->>'workflowId' = $1 and payload->>'attempt' = $2`, [wf, String(attempt)]);
+    if (sent.rowCount === 0) {
+      const inst = await tx.query<{ institution_id: string }>('select institution_id from org.allowance_schedule where id = $1', [r.schedule_id]);
+      await enqueue(tx, 'allowance_run', r.schedule_id, 'allowance.run.completed', {
+        institutionId: inst.rows[0]?.institution_id,
+        workflowId: wf,
+        attempt,
+        status,
+        paid: String(count('paid')),
+        failures: String(failures),
+        total: { minor: BigInt(paid.rows[0]?.total ?? '0'), currency: r.currency },
+      });
+    }
+    return true;
+  });
+}
