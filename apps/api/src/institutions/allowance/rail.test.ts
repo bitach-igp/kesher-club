@@ -1,0 +1,216 @@
+// T-1287 (TST-INS-029, TST-INS-008): an allowance run chooses its rail once, inside the start transaction, and every start is a numbered
+// attempt. The port is the MemberAccountSimulator and is never called here; `homeOf` is a stub.
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { money, uuidv7, type Currency } from '@zuz/domain';
+import { MemberAccountSimulator } from '@zuz/ports';
+import { ApprovalService } from '../../approvals/service.ts';
+import { AuditService } from '../../audit/service.ts';
+import { AccountService } from '../../ledger/accounts.ts';
+import { PostgresLedger } from '../../ledger/post.ts';
+import type * as marker from '../../ops/workflow-marker.ts';
+import { createTestDatabase, type TestDatabase } from '../../test-db.ts';
+import { decideKyb } from '../../test-institution.ts';
+import { TransferService } from '../../transfers/service.ts';
+import { InstitutionCredit } from '../credit.ts';
+import { InstitutionKyb } from '../kyb.ts';
+import { KybGate } from '../kyb-gate.ts';
+import { PostgresAllowanceActivities, type AllowanceRailOptions } from './activities.ts';
+import { workflowId, type Preview } from './workflow.ts';
+
+// The attempt marker's write can be made to lose its seq once (a start that was beaten to it).
+const hook = vi.hoisted(() => ({ loseNextStarted: false }));
+vi.mock('../../ops/workflow-marker.ts', async (orig) => {
+  const m = await orig<typeof marker>();
+  return { ...m, putMarker: async (db: Parameters<typeof m.putMarker>[0], mk: Parameters<typeof m.putMarker>[1]) => (hook.loseNextStarted && mk.kind.startsWith('allowance_started:') ? ((hook.loseNextStarted = false), false) : m.putMarker(db, mk)) };
+});
+
+let db: TestDatabase;
+let ledger: PostgresLedger;
+let accounts: AccountService;
+let transfers: TransferService;
+let credit: InstitutionCredit;
+const now = new Date('2026-12-08T08:00:00Z');
+const day = (d: string) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86_400_000);
+
+let perDiemOn = true;
+let hasHome = true;
+let port: unknown = new MemberAccountSimulator();
+const rails: AllowanceRailOptions = {
+  flags: { isOn: (k: string) => k === 'wallet.perDiem' && perDiemOn, keys: () => ['wallet.perDiem'] } as unknown as AllowanceRailOptions['flags'],
+  get port() {
+    return port;
+  },
+  provider: 'crowded',
+  homeOf: async () => (hasHome ? 'h:chapter1' : undefined),
+};
+let withRails: PostgresAllowanceActivities;
+let plain: PostgresAllowanceActivities;
+
+async function setup(currency: Currency = 'USD', date = '2026-12-10') {
+  const id = uuidv7();
+  await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [id]);
+  await decideKyb(db, id);
+  const member = uuidv7();
+  await accounts.provisionMember(member);
+  const scheduleId = uuidv7();
+  await db.query(`insert into org.allowance_schedule (id, institution_id, name, amount_minor, currency, cadence, member_filter, created_by) values ($1, $2, 'Weekly', 2500, $3, 'weekly', $4, $5)`, [scheduleId, id, currency, JSON.stringify([member]), uuidv7()]);
+  const p: Preview = { workflowId: workflowId(scheduleId, date), scheduleId, runDate: date, memberCount: 1, total: money(2500n, currency), members: [{ memberPartyId: member }], requiresSecondApproval: false };
+  await withRails.recordRun(p, 'preview');
+  return { id, scheduleId, member, p };
+}
+const markers = async (kind: string, subject: string) => (await db.query<{ seq: number; value: string }>('select seq, value from ops.workflow_marker where kind = $1 and subject_id = $2 order by seq', [kind, subject])).rows;
+const statusOf = async (wf: string) => (await db.query<{ status: string }>('select status from org.allowance_run where workflow_id = $1', [wf])).rows[0]?.status;
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  ledger = new PostgresLedger(db);
+  accounts = new AccountService(db, ledger);
+  transfers = new TransferService(db);
+  const approvals = new ApprovalService(db);
+  const audit = new AuditService(db);
+  credit = new InstitutionCredit(db, approvals, audit, new KybGate(new InstitutionKyb(db, approvals, audit)));
+  withRails = new PostgresAllowanceActivities(db, ledger, accounts, approvals, transfers, credit, () => now, rails);
+  plain = new PostgresAllowanceActivities(db, ledger, accounts, approvals, transfers, credit, () => now);
+}, 60_000);
+afterAll(async () => db.close());
+
+describe('the rail is chosen once, in the start transaction (TST-INS-029, TST-INS-008)', () => {
+  it('flag on, a binding and a home: per_diem, and the run starts with zero ledger balance and credit', async () => {
+    const s = await setup();
+    await expect(withRails.startRun(s.p)).resolves.toBe(0);
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([{ seq: day('2026-12-10'), value: 'per_diem' }]);
+    expect(await statusOf(s.p.workflowId)).toBe('running');
+    expect(await withRails.railOf(s.p.workflowId)).toBe('per_diem');
+  });
+
+  it('flag off, no binding, no home, or no options at all: ledger, and a zero-headroom institution is refused INSUFFICIENT_FUNDS as today', async () => {
+    perDiemOn = false;
+    let s = await setup();
+    await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS' });
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([]);
+    expect(await withRails.railFor(s.p)).toBe('ledger');
+    perDiemOn = true;
+    port = {};
+    s = await setup();
+    expect(await withRails.railFor(s.p)).toBe('ledger');
+    await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS' });
+    port = new MemberAccountSimulator();
+    hasHome = false;
+    s = await setup();
+    expect(await withRails.railFor(s.p)).toBe('ledger');
+    await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS' });
+    hasHome = true;
+    s = await setup();
+    expect(await plain.railFor(s.p)).toBe('ledger');
+    await expect(plain.startRun(s.p)).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS' });
+  });
+
+  it('the ledger rail is unchanged when wallet.perDiem is off: a funded institution starts, the marker says ledger, the headroom check runs', async () => {
+    perDiemOn = false;
+    const s = await setup();
+    const master = await accounts.institutionAccount(s.id, 'USD');
+    const partner = await accounts.systemAccount('partner_settlement', 'USD');
+    await ledger.post({ idempotencyKey: `fund-${s.id}`, kind: 'deposit', postings: [{ accountId: partner, currency: 'USD', amountMinor: 2500n }, { accountId: master, currency: 'USD', amountMinor: -2500n }], metadata: { institutionId: s.id } });
+    await expect(withRails.startRun(s.p)).resolves.toBe(0);
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([{ seq: day('2026-12-10'), value: 'ledger' }]);
+    perDiemOn = true;
+  });
+
+  it('railFor before a start answers the would-be rail and writes nothing; railOf and latestAttempt answer undefined', async () => {
+    const s = await setup();
+    expect(await withRails.railFor(s.p)).toBe('per_diem');
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([]);
+    expect(await withRails.railOf(s.p.workflowId)).toBeUndefined();
+    expect(await withRails.latestAttempt(s.p.workflowId)).toBeUndefined();
+    expect(await withRails.railOf('allowance:nope:2026-01-01')).toBeUndefined();
+  });
+
+  it('a rerun after the flag flips, either way, keeps the stored rail', async () => {
+    const s = await setup();
+    await withRails.startRun(s.p);
+    perDiemOn = false;
+    expect(await withRails.railFor(s.p)).toBe('per_diem');
+    await expect(withRails.startRun(s.p)).resolves.toBe(1); // still no headroom check: the stored rail is per_diem
+    expect(await withRails.railOf(s.p.workflowId)).toBe('per_diem');
+    perDiemOn = true;
+    const l = await setup('USD', '2026-12-11');
+    perDiemOn = false;
+    const master = await accounts.institutionAccount(l.id, 'USD');
+    const partner = await accounts.systemAccount('partner_settlement', 'USD');
+    await ledger.post({ idempotencyKey: `fund-${l.id}`, kind: 'deposit', postings: [{ accountId: partner, currency: 'USD', amountMinor: 5000n }, { accountId: master, currency: 'USD', amountMinor: -5000n }], metadata: { institutionId: l.id } });
+    await withRails.startRun(l.p);
+    perDiemOn = true;
+    expect(await withRails.railFor(l.p)).toBe('ledger');
+    await withRails.startRun(l.p);
+    expect(await withRails.railOf(l.p.workflowId)).toBe('ledger');
+  });
+
+  it('an ILS schedule on the per-diem rail: 422, no marker, run not running, no payment', async () => {
+    const s = await setup('ILS');
+    await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'VALIDATION_FAILED', message: 'per-diem allowances are in USD' });
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([]);
+    expect(await markers('allowance_started:2026-12-10', s.scheduleId)).toEqual([]);
+    expect(await statusOf(s.p.workflowId)).toBe('preview');
+    const pays = await db.query('select 1 from org.allowance_payment where workflow_id = $1', [s.p.workflowId]);
+    expect(pays.rowCount).toBe(0);
+  });
+
+  it('a startRun that rolls back after the markers leaves no marker and no running row', async () => {
+    const s = await setup();
+    const spy = vi.spyOn(withRails as unknown as { writeRun: () => Promise<void> }, 'writeRun').mockRejectedValueOnce(new Error('boom'));
+    await expect(withRails.startRun(s.p)).rejects.toThrow('boom');
+    spy.mockRestore();
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([]);
+    expect(await markers('allowance_started:2026-12-10', s.scheduleId)).toEqual([]);
+    expect(await statusOf(s.p.workflowId)).toBe('preview');
+    await expect(withRails.startRun(s.p)).resolves.toBe(0);
+  });
+});
+
+describe('every start is a numbered attempt (TST-INS-029)', () => {
+  it('two starts write seqs 0 and 1, return them, and latestAttempt answers 1; the value is the start time in ms', async () => {
+    const s = await setup();
+    expect(await withRails.startRun(s.p)).toBe(0);
+    expect(await withRails.startRun(s.p)).toBe(1);
+    expect(await markers('allowance_started:2026-12-10', s.scheduleId)).toEqual([
+      { seq: 0, value: String(now.getTime()) },
+      { seq: 1, value: String(now.getTime()) },
+    ]);
+    expect(await withRails.latestAttempt(s.p.workflowId)).toBe(1);
+  });
+
+  it('two concurrent starts of the same date do not get the same seq', async () => {
+    const s = await setup();
+    const seqs = await Promise.all([withRails.startRun(s.p), withRails.startRun(s.p)]);
+    expect([...seqs].sort()).toEqual([0, 1]);
+    expect((await markers('allowance_started:2026-12-10', s.scheduleId)).map((m) => m.seq)).toEqual([0, 1]);
+  });
+
+  it('a start that loses its seq answers IDEMPOTENCY_CONFLICT and starts nothing', async () => {
+    const s = await setup();
+    hook.loseNextStarted = true;
+    await expect(withRails.startRun(s.p)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await statusOf(s.p.workflowId)).toBe('preview');
+    expect(await markers('allowance_rail', s.scheduleId)).toEqual([]);
+  });
+
+  it('another date of the same schedule counts its own attempts', async () => {
+    const a = await setup('USD', '2026-12-12');
+    await withRails.startRun(a.p);
+    const p2: Preview = { ...a.p, workflowId: workflowId(a.scheduleId, '2026-12-19'), runDate: '2026-12-19' };
+    await withRails.recordRun(p2, 'preview');
+    expect(await withRails.startRun(p2)).toBe(0);
+    expect(await withRails.latestAttempt(a.p.workflowId)).toBe(0);
+  });
+});
+
+describe('the ledger rail meets a payment already started at the bank (TST-INS-029)', () => {
+  it('a transfer under its key with a pda1: note is PaymentRejected(rail_conflict), with no journal', async () => {
+    const s = await setup();
+    const key = `${s.p.workflowId}:${s.member}`;
+    await transfers.create({ idempotencyKey: key, kind: 'allowance', toPartyId: s.member, amount: money(2500n, 'USD'), note: `pda1:${uuidv7()}:h=0123456789abcdef` }, now);
+    await expect(plain.payMember(s.p.workflowId, key, s.member, money(2500n, 'USD'))).rejects.toMatchObject({ name: 'PaymentRejected', reason: 'rail_conflict' });
+    const j = await db.query('select 1 from ledger.journal where idempotency_key = $1', [`${key}:settle`]);
+    expect(j.rowCount).toBe(0);
+  });
+});

@@ -6,16 +6,39 @@
 // same run requested by a different finance member is the second. A run starts only when the institution's
 // balance and credit limit cover what it owes (T-0616, REQ-INS-008), checked under the institution's lock.
 import { DomainError, type Currency, type Money } from '@zuz/domain';
+import { isMemberAccountPort } from '@zuz/ports';
 import type { ApprovalService } from '../../approvals/service.ts';
 import type { Database, SqlClient } from '../../db.ts';
+import type { FeatureFlags } from '../../billing/capabilities.ts';
 import type { AccountService } from '../../ledger/accounts.ts';
 import type { PostgresLedger } from '../../ledger/post.ts';
+import { getMarker, putMarker } from '../../ops/workflow-marker.ts';
 import { enqueue } from '../../transfers/outbox.ts';
 import type { TransferService } from '../../transfers/service.ts';
 import { owedByRun, type InstitutionCredit } from '../credit.ts';
-import type { AllowanceActivities, Preview, RunSummary } from './workflow.ts';
+import { PaymentRejected, type AllowanceActivities, type Preview, type RunSummary } from './workflow.ts';
 
 export const ALLOWANCE_JOURNAL_KIND = 'allowance';
+
+/** The rail a run pays on, chosen once when it starts (T-1287, REQ-INS-029). */
+export type AllowanceRail = 'per_diem' | 'ledger';
+const PER_DIEM_FLAG = 'wallet.perDiem';
+const RAIL_KIND = 'allowance_rail';
+const STARTED_KIND = (runDate: string): string => `allowance_started:${runDate}`;
+/** The note `creditPerDiem` (T-1285) puts on its transfer: a transfer with it was started at the bank. */
+const PER_DIEM_NOTE = 'pda1:';
+
+/** The per-diem dependencies; without them (every ledger-only caller) a run is always on the ledger rail. */
+export interface AllowanceRailOptions {
+  flags: FeatureFlags;
+  port: unknown;
+  provider: string;
+  /** `perDiemHome(...)` (T-1220): `h:<chapterId>` or `undefined`. Given the transaction's client. */
+  homeOf: (institutionId: string, client?: SqlClient) => Promise<string | undefined>;
+}
+
+/** The marker seq of a run date: whole days since 1970-01-01. */
+const railSeq = (runDate: string): number => Math.floor(Date.parse(`${runDate}T00:00:00Z`) / 86_400_000);
 
 export class PostgresAllowanceActivities implements AllowanceActivities {
   private readonly db: Database;
@@ -25,6 +48,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
   private readonly transfers: TransferService;
   private readonly credit: InstitutionCredit;
   private readonly clock: () => Date;
+  private readonly rails: AllowanceRailOptions | undefined;
   constructor(
     db: Database,
     ledger: PostgresLedger,
@@ -33,7 +57,9 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     transfers: TransferService,
     credit: InstitutionCredit,
     clock: () => Date = () => new Date(),
+    rails?: AllowanceRailOptions,
   ) {
+    this.rails = rails;
     this.db = db;
     this.ledger = ledger;
     this.accounts = accounts;
@@ -62,14 +88,71 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     await this.writeRun(this.db, p, status, extra);
   }
 
-  async startRun(p: Preview) {
+  /**
+   * Starts the run: one transaction under the institution lock, then the run lock (always in that order). It chooses the rail once
+   * (a stored `allowance_rail` marker is never re-chosen), refuses a non-USD schedule on the per-diem rail, checks the headroom on the
+   * ledger rail only, writes the next `allowance_started:{runDate}` attempt marker and the `running` row, and answers the attempt's seq.
+   */
+  startRun(p: Preview): Promise<number>;
+  // The `AllowanceActivities` interface still says `Promise<void>` until T-1292 widens it (workflow.ts is not this card's file); this
+  // second signature keeps the class assignable to it. Callers of the class resolve to the first, which answers the attempt.
+  startRun(p: Preview): Promise<void>;
+  async startRun(p: Preview): Promise<number | void> {
     const institutionId = await this.institutionOf(p.workflowId);
     if (!institutionId) throw new DomainError('NOT_FOUND', 'The run names no institution');
-    await this.credit.withLock(institutionId, async (tx) => {
-      // A rerun owes only the members it has not paid yet.
-      await this.credit.requireHeadroom(institutionId, await owedByRun(tx, p), p.workflowId, tx);
+    return this.credit.withLock(institutionId, async (tx) => {
+      await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [p.workflowId]);
+      const stored = await getMarker(tx, RAIL_KIND, p.scheduleId, railSeq(p.runDate));
+      const rail: AllowanceRail = stored === 'per_diem' || stored === 'ledger' ? stored : await this.chooseRail(institutionId, tx);
+      if (rail === 'per_diem') {
+        const c = await tx.query<{ currency: Currency }>('select currency from org.allowance_schedule where id = $1', [p.scheduleId]);
+        if (c.rows[0]?.currency !== 'USD') throw new DomainError('VALIDATION_FAILED', 'per-diem allowances are in USD');
+      } else {
+        // A rerun owes only the members it has not paid yet.
+        await this.credit.requireHeadroom(institutionId, await owedByRun(tx, p), p.workflowId, tx);
+      }
+      if (stored === undefined) await putMarker(tx, { kind: RAIL_KIND, subjectId: p.scheduleId, seq: railSeq(p.runDate), value: rail });
+      const top = await tx.query<{ seq: number | null }>('select max(seq) as seq from ops.workflow_marker where kind = $1 and subject_id = $2', [STARTED_KIND(p.runDate), p.scheduleId]);
+      const attempt = (top.rows[0]?.seq ?? -1) + 1;
+      if (!(await putMarker(tx, { kind: STARTED_KIND(p.runDate), subjectId: p.scheduleId, seq: attempt, value: String(this.clock().getTime()) }))) throw new DomainError('IDEMPOTENCY_CONFLICT', 'Another start of this run won; try again');
       await this.writeRun(tx, p, 'running', {});
+      return attempt;
     });
+  }
+
+  /** The highest attempt seq written for this run, or `undefined` when it never started. */
+  async latestAttempt(wf: string): Promise<number | undefined> {
+    const run = await this.runKeyOf(wf);
+    if (!run) return undefined;
+    const r = await this.db.query<{ seq: number | null }>('select max(seq) as seq from ops.workflow_marker where kind = $1 and subject_id = $2', [STARTED_KIND(run.runDate), run.scheduleId]);
+    return r.rows[0]?.seq ?? undefined;
+  }
+
+  /** The rail stored for the run, or `undefined` before it started. */
+  async railOf(wf: string): Promise<AllowanceRail | undefined> {
+    const run = await this.runKeyOf(wf);
+    if (!run) return undefined;
+    const v = await getMarker(this.db, RAIL_KIND, run.scheduleId, railSeq(run.runDate));
+    return v === 'per_diem' || v === 'ledger' ? v : undefined;
+  }
+
+  /** The stored rail when the run has one, else the rail `startRun` would choose now (nothing is written). */
+  async railFor(p: Preview): Promise<AllowanceRail> {
+    const v = await getMarker(this.db, RAIL_KIND, p.scheduleId, railSeq(p.runDate));
+    if (v === 'per_diem' || v === 'ledger') return v;
+    return this.chooseRail((await this.loadSchedule(p.scheduleId)).institutionId, this.db);
+  }
+
+  private async chooseRail(institutionId: string, client: SqlClient): Promise<AllowanceRail> {
+    const r = this.rails;
+    if (!r || !(await r.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(r.port)) return 'ledger';
+    return (await r.homeOf(institutionId, client)) !== undefined ? 'per_diem' : 'ledger';
+  }
+
+  private async runKeyOf(wf: string): Promise<{ scheduleId: string; runDate: string } | undefined> {
+    const r = await this.db.query<{ schedule_id: string; run_date: string }>('select schedule_id, run_date::text as run_date from org.allowance_run where workflow_id = $1', [wf]);
+    const row = r.rows[0];
+    return row ? { scheduleId: row.schedule_id, runDate: row.run_date.slice(0, 10) } : undefined;
   }
 
   private async writeRun(client: SqlClient, p: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra: { failures?: number }) {
@@ -97,6 +180,8 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
   async payMember(wf: string, key: string, memberPartyId: string, amount: Money) {
     const now = this.clock();
     let t = await this.transfers.create({ idempotencyKey: key, kind: 'allowance', toPartyId: memberPartyId, amount }, now);
+    // A payment started at the bank (`creditPerDiem`'s note) is never finished on the ledger: no journal, final for this key (T-1287).
+    if (t.note?.startsWith(PER_DIEM_NOTE)) throw new PaymentRejected('rail_conflict');
     if (t.state === 'settled' && t.journalId) return { status: 'paid' as const, journalId: t.journalId };
     if (t.state === 'created') t = await this.transfers.apply(t.id, 'submit', now, { reason: 'allowance run' });
     const institutionId = await this.institutionOf(wf);
