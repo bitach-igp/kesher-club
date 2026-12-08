@@ -3,7 +3,7 @@
 // through `runPerDiemMove` so the rows are real, and an injected clock. Each test gets its own database, because the pass reads every
 // unfinished move of the market. Money asserts compare bigint. PGlite runs one transaction at a time, so the advisory lock itself is proven on
 // real Postgres only (the race below is driven by a held port call and shows the claim's re-read, not the lock).
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DomainError, money, uuidv7 } from '@zuz/domain';
 import { MemberAccountError, MemberAccountSimulator, type MoveInput, type MoveResult, type MoveStatusView } from '@zuz/ports';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -11,7 +11,7 @@ import { linkRef } from '../ops/external-ref.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { TransferService } from '../transfers/service.ts';
 import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
-import { RESUME_CASE_PREFIX } from './per-diem-move-select.ts';
+import { HELD_WITHOUT_CASE_SQL, MOVE_PAST_HORIZON_SQL, MOVE_RESUME_SQL, RESUME_CASE_PREFIX } from './per-diem-move-select.ts';
 import { RESUME_BLOCKED_CASE, resumeBlockedKey, resumePerDiemMoves } from './per-diem-move-resume.ts';
 import { legKey, runPerDiemMove, stuckCaseKey, STUCK_CASE, type PerDiemMoveDeps } from './per-diem-move.ts';
 
@@ -635,5 +635,98 @@ describe('resumePerDiemMoves (T-1324)', () => {
     await start(w);
     await pass(w, 6 * MIN);
     expect((await db.query(`select 1 from ops.transfer where hold_releases_at is not null`)).rows).toHaveLength(0);
+  });
+
+  // T-1339: a read after the page that fails is counted, never thrown, so the caller still keeps `next`.
+  /** Rejects `db.query` with `err` for exactly the given statements and passes everything else to the real client. */
+  const failReads = (sqls: string[], err: Error) => {
+    const real = db.query.bind(db);
+    return vi.spyOn(db, 'query').mockImplementation(((sql: string, params?: unknown[]) => (sqls.includes(sql) ? Promise.reject(err) : real(sql, params))) as typeof db.query);
+  };
+  const blockedOut = async (ageMs: number): Promise<string> => {
+    const id = `blocked-${uuidv7(NOW)}`;
+    await rawOut(legKey(id, 'out'), 'pdm1:garbage', at(ageMs));
+    return id;
+  };
+
+  describe('a failing read after the page (T-1339)', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('the past-horizon read fails on every pass: each pass still drives its page, counts the error, raises the injected error and returns next, so page 2 is reached', async () => {
+      const w = await world();
+      const older = await blockedOut(-20 * MIN);
+      const newer = await blockedOut(-10 * MIN);
+      const boom = new Error('past horizon read failed');
+      failReads([MOVE_PAST_HORIZON_SQL], boom);
+      const r1 = await pass(w, 0, { limit: 1 });
+      expect(counts(r1)).toEqual({ ...empty, blocked: 1, errors: 1 });
+      expect(r1.fault).toBe(boom);
+      expect(r1.next).toBeDefined();
+      expect((await cases()).map((c) => c.dedupe_key)).toEqual([resumeBlockedKey(older, '')]);
+      const r2 = await pass(w, 0, { limit: 1, after: r1.next! });
+      expect(counts(r2)).toEqual({ ...empty, blocked: 1, errors: 1 });
+      expect(r2.fault).toBe(boom);
+      expect((await cases()).map((c) => c.dedupe_key).sort()).toEqual([resumeBlockedKey(older, ''), resumeBlockedKey(newer, '')].sort());
+    });
+
+    it('with the past-horizon read failing, a held undo with no case still gets its case and held 1', async () => {
+      const w = await heldUndoNoCase();
+      await db.query(`delete from ops.case`);
+      const boom = new Error('past horizon read failed');
+      failReads([MOVE_PAST_HORIZON_SQL], boom);
+      const r = await pass(w, 6 * MIN);
+      expect(counts(r)).toEqual({ ...empty, held: 1, errors: 1 });
+      expect(r.fault).toBe(boom);
+      expect(await cases()).toMatchObject([{ kind: RESUME_BLOCKED_CASE, dedupe_key: resumeBlockedKey(w.wf, await outIdOf(w.wf)), payload: { workflowId: w.wf, reason: 'held_undo' } }]);
+    });
+
+    it('the held read fails and the past-horizon read works: the move past the horizon is still surfaced, errors 1, fault is the injected error, next is set', async () => {
+      const w = await world();
+      sim.pendingPayment(legKey(w.wf, 'out'));
+      await start(w, at(-31 * DAY));
+      await blockedOut(-10 * MIN);
+      sim.reset();
+      const boom = new Error('held read failed');
+      failReads([HELD_WITHOUT_CASE_SQL], boom);
+      const r = await pass(w, 0, { limit: 1 });
+      expect(counts(r)).toEqual({ ...empty, blocked: 1, pastHorizon: 1, errors: 1 });
+      expect(r.fault).toBe(boom);
+      expect(r.next).toBeDefined();
+    });
+
+    it('both reads fail: errors 2 and fault is the past-horizon error; a page move that also throws a plain Error comes first', async () => {
+      const w = await world();
+      await blockedOut(-10 * MIN);
+      const pastErr = new Error('past horizon read failed');
+      const heldErr = new Error('held read failed');
+      const real = db.query.bind(db);
+      vi.spyOn(db, 'query').mockImplementation(((sql: string, params?: unknown[]) => (sql === MOVE_PAST_HORIZON_SQL ? Promise.reject(pastErr) : sql === HELD_WITHOUT_CASE_SQL ? Promise.reject(heldErr) : real(sql, params))) as typeof db.query);
+      const r = await pass(w, 0, { limit: 1 });
+      expect(counts(r)).toEqual({ ...empty, blocked: 1, errors: 2 });
+      expect(r.fault).toBe(pastErr);
+      expect(r.next).toBeDefined();
+      vi.restoreAllMocks();
+
+      // a page move whose drive throws a plain Error: errors 3, and the page error is the fault
+      const a = await world();
+      sim.pendingPayment(legKey(a.wf, 'out'));
+      await start(a, at(-HOUR));
+      sim.reset();
+      const pageErr = new Error('connection lost');
+      sim.moveStatus = async () => {
+        throw pageErr;
+      };
+      failReads([MOVE_PAST_HORIZON_SQL, HELD_WITHOUT_CASE_SQL], new Error('read failed'));
+      const r2 = await pass(a, 6 * HOUR, { limit: 50 });
+      expect(r2.errors).toBe(3);
+      expect(r2.fault).toBe(pageErr);
+    });
+
+    it('a failing selection still rejects the pass: there is no page and no cursor to keep', async () => {
+      const w = await world();
+      const boom = new Error('selection failed');
+      failReads([MOVE_RESUME_SQL], boom);
+      await expect(pass(w, 0)).rejects.toBe(boom);
+    });
   });
 });

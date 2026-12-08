@@ -54,10 +54,12 @@ const usd = async (partyId: string) => (await app.services.accounts.purses(party
 const bump = (accountId: string, delta: bigint) => db.query(`insert into ops.account_balance (account_id, balance_minor) values ($1, $2) on conflict (account_id) do update set balance_minor = ops.account_balance.balance_minor + excluded.balance_minor`, [accountId, delta.toString()]);
 const journals = async (key: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [key])).rows[0]!.n;
 
+const mainPii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+
 beforeAll(async () => {
   db = await createTestDatabase();
   host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
-  app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii: createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) }) });
+  app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii: mainPii, identity: new PostgresIdentityRepository(db, mainPii) });
 }, 60_000);
 afterAll(async () => db.close());
 
