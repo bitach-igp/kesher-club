@@ -7,6 +7,7 @@
 // `staging` or `preview` build takes a host under the launch domain. `eas.json` sets one pair of keys per profile; a missing or wrong
 // value is refused here, at the bundle's start, rather than shipped.
 import { APP_ENVS, ConfigError } from '@zuz/domain';
+import type { SupportContacts } from './support.ts';
 
 export type AppEnv = (typeof APP_ENVS)[number];
 
@@ -14,11 +15,19 @@ export interface MobileConfig {
   /** The API's base URL, `/v1` included or not. */
   apiUrl: string;
   appEnv: AppEnv;
+  /** The support contacts (T-1267). Absent only in a development build that set none. */
+  support?: SupportContacts;
 }
 
 export interface MobileEnv {
   EXPO_PUBLIC_API_URL?: string | undefined;
   EXPO_PUBLIC_APP_ENV?: string | undefined;
+  /** Required of every build but development. */
+  EXPO_PUBLIC_SUPPORT_EMAIL?: string | undefined;
+  EXPO_PUBLIC_SUPPORT_PHONE?: string | undefined;
+  EXPO_PUBLIC_SUPPORT_WHATSAPP?: string | undefined;
+  EXPO_PUBLIC_EMERGENCY_PHONE?: string | undefined;
+  EXPO_PUBLIC_FAQ_URL?: string | undefined;
 }
 
 /** The launch domain (owner decision D1, 2026-12-03) and the API hosts under it. */
@@ -36,6 +45,19 @@ const V1_PATHS = new Set(['/', '/v1', '/v1/']);
 
 /** Plain http only to this machine: a development build against the local stack (T-0031). */
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+const E164 = /^\+[1-9]\d{6,14}$/;
+const EMAIL = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+
+/** The FAQ page: https, on the launch domain or a host under it, no user or port. */
+function faqOk(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && u.username === '' && u.password === '' && u.port === '' && (u.hostname === LAUNCH_DOMAIN || u.hostname.endsWith(`.${LAUNCH_DOMAIN}`));
+  } catch {
+    return false;
+  }
+}
 
 export function parseMobileConfig(env: MobileEnv): MobileConfig {
   const missing: string[] = [];
@@ -75,9 +97,39 @@ export function parseMobileConfig(env: MobileEnv): MobileConfig {
   const appEnv = APP_ENVS.find((e) => e === rawEnv);
   if (rawEnv && !appEnv) invalid.push(`EXPO_PUBLIC_APP_ENV: must be one of ${APP_ENVS.join(', ')}`);
 
+  // The support contacts (T-1267). An empty value is an absent one. Only the e-mail is required, and not of a development build.
+  const text = (v: string | undefined) => (v === undefined || v === '' ? undefined : v);
+  const email = text(env.EXPO_PUBLIC_SUPPORT_EMAIL);
+  if (!email && rawEnv !== 'development') missing.push('EXPO_PUBLIC_SUPPORT_EMAIL');
+  else if (email && !EMAIL.test(email)) invalid.push('EXPO_PUBLIC_SUPPORT_EMAIL: not an e-mail address');
+  const phones: [keyof MobileEnv, 'helpLine' | 'whatsapp' | 'emergency'][] = [
+    ['EXPO_PUBLIC_SUPPORT_PHONE', 'helpLine'],
+    ['EXPO_PUBLIC_SUPPORT_WHATSAPP', 'whatsapp'],
+    ['EXPO_PUBLIC_EMERGENCY_PHONE', 'emergency'],
+  ];
+  const contacts: Partial<Record<'helpLine' | 'whatsapp' | 'emergency', string>> = {};
+  for (const [key, field] of phones) {
+    const v = text(env[key]);
+    if (v === undefined) continue;
+    if (E164.test(v)) contacts[field] = v;
+    else invalid.push(`${key}: must be a phone number in E.164 form`);
+  }
+  const faq = text(env.EXPO_PUBLIC_FAQ_URL);
+  if (faq !== undefined && !faqOk(faq)) invalid.push(`EXPO_PUBLIC_FAQ_URL: must be an https address on ${LAUNCH_DOMAIN}`);
+
   if (missing.length || invalid.length || !appEnv) throw new ConfigError(missing, invalid);
-  return { apiUrl, appEnv };
+  const support: SupportContacts = { email: email ?? '', ...(contacts.helpLine ? { helpLine: contacts.helpLine } : {}), ...(contacts.whatsapp ? { whatsapp: contacts.whatsapp } : {}), ...(contacts.emergency ? { emergency: contacts.emergency } : {}), ...(faq ? { faqUrl: faq } : {}) };
+  const anySupport = email !== undefined || Object.keys(support).length > 1;
+  return { apiUrl, appEnv, ...(anySupport ? { support } : {}) };
 }
 
-/** The two keys as the bundler inlined them. */
-export const buildEnv = (): MobileEnv => ({ EXPO_PUBLIC_API_URL: process.env.EXPO_PUBLIC_API_URL, EXPO_PUBLIC_APP_ENV: process.env.EXPO_PUBLIC_APP_ENV });
+/** The keys as the bundler inlined them: each is spelled out in full, so Expo replaces it. */
+export const buildEnv = (): MobileEnv => ({
+  EXPO_PUBLIC_API_URL: process.env.EXPO_PUBLIC_API_URL,
+  EXPO_PUBLIC_APP_ENV: process.env.EXPO_PUBLIC_APP_ENV,
+  EXPO_PUBLIC_SUPPORT_EMAIL: process.env.EXPO_PUBLIC_SUPPORT_EMAIL,
+  EXPO_PUBLIC_SUPPORT_PHONE: process.env.EXPO_PUBLIC_SUPPORT_PHONE,
+  EXPO_PUBLIC_SUPPORT_WHATSAPP: process.env.EXPO_PUBLIC_SUPPORT_WHATSAPP,
+  EXPO_PUBLIC_EMERGENCY_PHONE: process.env.EXPO_PUBLIC_EMERGENCY_PHONE,
+  EXPO_PUBLIC_FAQ_URL: process.env.EXPO_PUBLIC_FAQ_URL,
+});
