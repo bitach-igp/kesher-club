@@ -350,7 +350,7 @@ test('T-0076, T-0079: deploy.yml is started by workflow_call and workflow_dispat
   const triggers = [...on[1].matchAll(/^ {2}([A-Za-z_]+):/gm)].map((m) => m[1]);
   assert.deepEqual(triggers, ['workflow_call', 'workflow_dispatch']);
   // The only caller is release.yml's deploy-staging job, with the release tag and nothing else.
-  const callers = workflowFiles.filter((f) => /^\s*uses:\s*\S*workflows\/deploy\.yml(@\S+)?\s*$/m.test(codeOf(wf(f))));
+  const callers = workflowFiles.filter((f) => /^\s*-?\s*uses:\s*['"]?[^\s'"]*workflows\/deploy\.yml(@[^\s'"]+)?['"]?\s*$/m.test(codeOf(wf(f))));
   assert.deepEqual(callers, ['release.yml']);
   // The OIDC subject does not name the caller, so this test is what keeps release.yml the only one: no workflow may start from another
   // workflow's run or from a pull request's base context.
