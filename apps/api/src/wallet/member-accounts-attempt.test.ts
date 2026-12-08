@@ -279,6 +279,19 @@ describe('TST-WAL-010: an open whose bank answer was lost blocks the closure', (
     expect((await close(m)).body).toMatchObject({ state: 'closed' });
   });
 
+  it('a first call answered IDEMPOTENCY_CONFLICT after an earlier attempt staff resolved absent stays ambiguous: the key is bound', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    await lose(e);
+    await putMarker(db, { kind: PERDIEM_OPEN_OUTCOME, subjectId: e, seq: 1, value: 'absent' });
+    bank.script.push({ before: err('IDEMPOTENCY_CONFLICT') });
+    await codeOf(open(e));
+    expect(await attempts(e)).toEqual([1, 2]);
+    expect(await outcomes(e)).toEqual(['1:absent']);
+    expect(await unresolvedOpenAttempt(db, e)).toBe(2);
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+  });
+
   it.each(['IDEMPOTENCY_CONFLICT', 'DUPLICATE_MOBILE', 'VALIDATION_FAILED'] as const)('a replay refused with %s stays ambiguous: no outcome, no attempt 2, one case, still blocked', async (code) => {
     const m = await member();
     const e = await enrol(m);

@@ -222,12 +222,15 @@ async function lastAttempt(db: Pick<SqlClient, 'query'>, enrolmentId: string): P
   return r.rows[0]?.seq ?? 0;
 }
 
-/** Every attempt before `seq` has an outcome, so nothing ever bound the key to an account. */
+/**
+ * Every attempt before `seq` was refused by the bank, so nothing ever bound the key to an account. A staff `absent` does not count: the bank
+ * answering a conflict on the key means an earlier call did bind it, whatever staff were told.
+ */
 async function earlierAttemptsResolved(db: Pick<SqlClient, 'query'>, enrolmentId: string, seq: number): Promise<boolean> {
   const r = await db.query<{ n: number }>(
     `select count(*)::int as n from ops.workflow_marker a where a.kind = $1 and a.subject_id = $2 and a.seq < $3
-       and not exists (select 1 from ops.workflow_marker o where o.kind = $4 and o.subject_id = a.subject_id and o.seq = a.seq)`,
-    [PERDIEM_OPEN_ATTEMPT, enrolmentId, seq, PERDIEM_OPEN_OUTCOME],
+       and not exists (select 1 from ops.workflow_marker o where o.kind = $4 and o.subject_id = a.subject_id and o.seq = a.seq and o.value = $5)`,
+    [PERDIEM_OPEN_ATTEMPT, enrolmentId, seq, PERDIEM_OPEN_OUTCOME, 'refused'],
   );
   return (r.rows[0]?.n ?? 0) === 0;
 }
