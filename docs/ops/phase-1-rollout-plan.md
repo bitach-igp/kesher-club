@@ -182,8 +182,10 @@ ILS and FX; physical card artwork; the T-0771 slice 5 decision; further Hebrew p
 ## 10. Operating rules for the pipeline
 
 - One card per commit and per PR; the card names its files. Cards for this plan are cut with `club-task-slicer`; the
-  ones still to cut are: store listing assets and review notes (3.7, 3.8), the privacy-label source table (3.3) and a
-  review-account path (D4).
+  privacy-label source table (3.3) and the reviewer path (D4) are in `docs/setup/mobile-release.md` sections 7 and 8
+  (T-0058, T-1175). Store readiness was cut on 2026-12-08 as T-1260 to T-1269: account deletion (3.2: T-1260 entry,
+  T-1261 erasure), listing text and screenshots (3.7: T-1262, T-1263, T-1264 waiting on staging), review notes (3.8:
+  T-1265), the dead-end sweep (3.9: T-1266 to T-1268) and the store review log (4.3: T-1269).
 - A card is merged only on green CI at the exact head and an independent review. A person confirms anything that
   touches a store, AWS, Crowded or a flag.
 - An agent session does not contact Crowded, Apple, Google or counsel and does not put a secret in the repository.
