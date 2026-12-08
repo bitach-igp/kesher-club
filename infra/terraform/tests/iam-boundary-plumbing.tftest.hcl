@@ -64,6 +64,12 @@ mock_provider "aws" {
   }
 }
 
+# T-1307: the roots' aws.edge provider (CloudFront, us-east-1), mocked so it never looks for real credentials.
+mock_provider "aws" {
+  alias = "edge"
+  mock_data "aws_region" { defaults = { name = "us-east-1" } }
+}
+
 mock_provider "aws" {
   alias = "dns"
   mock_data "aws_iam_policy_document" {

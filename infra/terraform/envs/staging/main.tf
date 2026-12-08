@@ -254,6 +254,22 @@ provider "aws" {
   }
 }
 
+# CloudFront's edge (T-1307): AWS takes a CloudFront viewer certificate from ACM only in us-east-1 and creates a CLOUDFRONT-scope WAF
+# web ACL only there, whatever region the stack runs in. That is a fixed AWS requirement, so var.edge_region defaults to us-east-1
+# and refuses anything else. Same account, role and tags as the default provider.
+provider "aws" {
+  alias               = "edge"
+  region              = var.edge_region
+  allowed_account_ids = [var.account_id]
+  assume_role {
+    role_arn     = "arn:aws:iam::${var.account_id}:role/${var.assume_role_name}"
+    session_name = "terraform-${local.env}-edge"
+  }
+  default_tags {
+    tags = local.tags
+  }
+}
+
 # Route 53 lives in club-shared; the caller's own credentials (CI role or an operator's
 # Identity Center session) write records there.
 provider "aws" {
@@ -377,6 +393,35 @@ resource "aws_route53_record" "acm_validation" {
 
 resource "aws_acm_certificate_validation" "this" {
   certificate_arn         = aws_acm_certificate.this.arn
+  validation_record_fqdns = [for r in aws_route53_record.acm_validation : r.fqdn]
+}
+
+# The same names again in us-east-1, for CloudFront alone (T-1307); the ALBs and the Client VPN keep the regional certificate above.
+# ACM's DNS validation token is per domain and account and "works for any AWS Region" (ACM user guide, DNS validation), so this
+# certificate validates through the records above and plans no second set.
+data "aws_region" "edge" {
+  provider = aws.edge
+}
+
+resource "aws_acm_certificate" "edge" {
+  provider                  = aws.edge
+  domain_name               = var.domain
+  subject_alternative_names = ["*.${var.domain}"]
+  validation_method         = "DNS"
+
+  lifecycle {
+    create_before_destroy = true
+
+    precondition {
+      condition     = data.aws_region.edge.name == "us-east-1"
+      error_message = "CloudFront takes certificates and CLOUDFRONT-scope WAF only in us-east-1: the edge certificate must be made by the aws.edge provider there."
+    }
+  }
+}
+
+resource "aws_acm_certificate_validation" "edge" {
+  provider                = aws.edge
+  certificate_arn         = aws_acm_certificate.edge.arn
   validation_record_fqdns = [for r in aws_route53_record.acm_validation : r.fqdn]
 }
 
@@ -863,11 +908,15 @@ moved {
 # ---- web apps ----------------------------------------------------------------------------------
 
 module "web" {
-  source                            = "../../modules/cloudfront-waf"
+  source = "../../modules/cloudfront-waf"
+  providers = {
+    aws      = aws
+    aws.edge = aws.edge
+  }
   name                              = "${local.name}-web"
   bucket_name                       = "${local.name}-web-${var.account_id}"
   domain_names                      = [local.hosts.app, local.hosts.apex]
-  certificate_arn                   = aws_acm_certificate_validation.this.certificate_arn
+  certificate_arn                   = aws_acm_certificate_validation.edge.certificate_arn
   kms_key_arn                       = module.kms_s3.key_arn
   s3_access_log_bucket              = module.logs_bucket.bucket_name
   cloudfront_log_bucket_domain_name = module.logs_bucket.bucket_domain_name
@@ -961,7 +1010,7 @@ resource "aws_route53_record" "web_hosts" {
 
 # T-1178: the apex serves the same static site, for the .well-known association files that Apple and Google fetch from it without
 # following a redirect. A and AAAA (the distribution is dual-stack). The ACM certificate's domain_name is var.domain itself and its
-# *.<domain> SAN covers the subdomains, so one certificate (us-east-1, DNS-validated above) covers both aliases. There is deliberately
+# *.<domain> SAN covers the subdomains, so the edge certificate (us-east-1, T-1307) covers both aliases. There is deliberately
 # no redirect from the apex to app.<domain>, and the distribution has no function on /.well-known/*.
 resource "aws_route53_record" "web_apex" {
   provider = aws.dns

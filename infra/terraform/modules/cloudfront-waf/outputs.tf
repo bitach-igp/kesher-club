@@ -22,3 +22,17 @@ output "distribution_arn" {
 output "aliases" {
   value = aws_cloudfront_distribution.this.aliases
 }
+
+# T-1307: where the parts landed, so a root test can tell the edge provider's work from the workload provider's.
+output "web_acl_arn" {
+  value = aws_wafv2_web_acl.this.arn
+}
+
+output "bucket_region" {
+  value = aws_s3_bucket.site.region
+}
+
+# The certificate the distribution's viewer_certificate is given.
+output "viewer_certificate_arn" {
+  value = var.certificate_arn
+}
