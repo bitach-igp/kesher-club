@@ -56,3 +56,14 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "permissions_boundary_arn" {
+  description = "T-0076 (T-0019): ARN of the IAM policy set as the permissions boundary of every role this module creates; null for none. T-0039 creates staging's zuz-deploy-boundary and passes it."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.permissions_boundary_arn == null || can(regex("^arn:[a-z-]+:iam::[0-9]{12}:policy/.+$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be null or an IAM policy ARN (arn:<partition>:iam::<12-digit account>:policy/<name>)."
+  }
+}

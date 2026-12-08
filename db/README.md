@@ -49,8 +49,10 @@ passed nothing or skipped anything.
 
 - `grants.test.mjs`: connected as `club_app`, `club_jit` and `club_readonly`, `UPDATE`, `DELETE` and `TRUNCATE` on every
   `ledger.*` table answer 42501; `role_table_grants` and the column grants list none of them for any role but the table
-  owner; no table, sequence, schema, type or database privilege is granted to `PUBLIC`. Functions `PUBLIC` can EXECUTE must be on an
-  allowlist in the test (`org.balance_band` only; trigger functions cannot be called), and a SECURITY DEFINER one always fails.
+  owner; no table, sequence, schema, type or database privilege is granted to `PUBLIC`. No function, trigger functions included, is
+  executable by `PUBLIC` (T-1205: `pg_default_acl` revokes it for `club_migrator` and for the migrating role, and a probe function created
+  in a rolled-back transaction proves it); the only function grant is `org.balance_band(bigint)` to `club_app`, a role with USAGE on `org`
+  but no grant is refused by the function itself, and the ledger balance trigger and the workflow-marker guard still fire as `club_app`.
 - `constraints.test.mjs`: every constraint a migration added `NOT VALID` (read from `db/migrations/**/*.sql`, so a new one
   is covered without editing the test) exists and refuses a violating row (23514 or 23503, naming it). One a later
   migration dropped is reported by name as a diagnostic.
