@@ -13,10 +13,20 @@ import { ok, route, type Handler } from '../http.ts';
 import { iso } from '../dates.ts';
 import { clearMarker } from '../ops/workflow-marker.ts';
 import { OWNER_FAILED_CASE, ownerKind } from '../wallet/sub-accounts.ts';
+import { STUCK_CASE as MOVE_STUCK_CASE } from '../wallet/per-diem-move.ts';
+import { RESUME_BLOCKED_CASE as MOVE_RESUME_BLOCKED_CASE } from '../wallet/per-diem-move-resume.ts';
+import { STUCK_CASE as CREDIT_STUCK_CASE, RAIL_CASE } from '../wallet/per-diem-credit.ts';
+import { RESUME_BLOCKED_CASE as ALLOWANCE_RESUME_BLOCKED_CASE } from '../institutions/allowance/resume.ts';
+import { PAYMENT_CONFLICT_CASE, LATE_LEG_CASE } from '../institutions/allowance/activities.ts';
+import { OWNER_REJECTED_CASE } from '../wallet/member-accounts.ts';
 
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 
-export const OPS_CASE_KINDS = ['suspense', 'deposit_not_on_statement', 'payout_account_mismatch', 'balance_break', 'system_total_break', 'unbalanced_journal', 'kyb_application', 'subaccount_owner_failed', 'card_dispute', 'fx_conversion_unclear'] as const;
+export const OPS_CASE_KINDS = [
+  'suspense', 'deposit_not_on_statement', 'payout_account_mismatch', 'balance_break', 'system_total_break', 'unbalanced_journal', 'kyb_application', 'subaccount_owner_failed', 'card_dispute', 'fx_conversion_unclear',
+  // T-1340: the per-diem and allowance money paths' cases, each constant imported from the module that writes it.
+  MOVE_STUCK_CASE, MOVE_RESUME_BLOCKED_CASE, CREDIT_STUCK_CASE, RAIL_CASE, ALLOWANCE_RESUME_BLOCKED_CASE, PAYMENT_CONFLICT_CASE, LATE_LEG_CASE, OWNER_REJECTED_CASE,
+] as const;
 export type OpsCaseKind = (typeof OPS_CASE_KINDS)[number];
 export type CaseStatus = 'open' | 'investigating' | 'resolved' | 'dismissed';
 const STATUSES: readonly CaseStatus[] = ['open', 'investigating', 'resolved', 'dismissed'];
@@ -66,6 +76,7 @@ interface Row {
 
 const COLUMNS = 'id, kind, severity, status, payload, opened_at, assigned_to, assigned_at, decided_by, decided_at, decision_note';
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const spaced = (v: unknown): string => str(v).replace(/_/g, ' ');
 const money = (v: unknown): string => {
   const m = v as { minor?: unknown; currency?: unknown } | undefined;
   return typeof m?.minor === 'string' && typeof m.currency === 'string' ? `${m.currency} ${m.minor}` : '';
@@ -81,6 +92,20 @@ function summaryOf(r: Row): string {
         return [money(p['amount']), str(p['rail']), str(p['bankReference']), `value date ${str(p['valueDate'])}`];
       case 'fx_conversion_unclear':
         return [money(p['from']), str(p['provider']), str(p['reason']).replace(/_/g, ' '), 'reserve held'];
+      case MOVE_STUCK_CASE:
+        return [money(p['amount']), `${str(p['leg'])} leg`, spaced(p['why'])];
+      case MOVE_RESUME_BLOCKED_CASE:
+        return [spaced(p['reason']), str(p['workflowId']) || str(p['outId'])];
+      case CREDIT_STUCK_CASE:
+        return [money(p['amount']), spaced(p['why']), str(p['transferId'])];
+      case RAIL_CASE:
+        return [money(p['amount']), 'ledger payment under this key', str(p['transferId'])];
+      case ALLOWANCE_RESUME_BLOCKED_CASE:
+      case PAYMENT_CONFLICT_CASE:
+      case LATE_LEG_CASE:
+        return [spaced(p['reason']) || str(p['status']), str(p['transferKey'])];
+      case OWNER_REJECTED_CASE:
+        return ['owner details refused', str(p['enrolmentId'])];
       default:
         return [str(p['summary']) || str(p['reason']).replace(/_/g, ' ')];
     }
