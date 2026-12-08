@@ -19,7 +19,7 @@ import { openCase } from '../../ops/cases.ts';
 import { creditPerDiem } from '../../wallet/per-diem-credit.ts';
 import { owedByRun, type InstitutionCredit } from '../credit.ts';
 import type { KybGate } from '../kyb-gate.ts';
-import { AttemptSuperseded, PaymentRejected, type AllowanceActivities, type Preview, type RunSummary } from './workflow.ts';
+import { AttemptSuperseded, PaymentRejected, type AttemptEnd, type AllowanceActivities, type Preview, type RunSummary } from './workflow.ts';
 
 export const ALLOWANCE_JOURNAL_KIND = 'allowance';
 /** The case a per-diem payment opens when its key was used with different input (T-1291). */
@@ -99,10 +99,9 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     return r.rows.map((x) => ({ memberPartyId: x.member_party_id }));
   }
 
-  async recordRun(p: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra: { failures?: number; attempt?: number } = {}) {
+  async recordRun(p: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra: { failures?: number; attempt?: number } = {}): Promise<AttemptEnd | void> {
     if (extra.attempt !== undefined && (status === 'running' || status === 'completed' || status === 'failed') && (await this.railOf(p.workflowId)) === 'per_diem') {
-      await this.endAttempt(p, extra.attempt);
-      return;
+      return this.endAttempt(p, extra.attempt);
     }
     await this.writeRun(this.db, p, status, extra.failures === undefined ? {} : { failures: extra.failures });
   }
@@ -112,36 +111,46 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
    * ROWS, not its own counts: a pending row (one a superseded attempt raised that this one never saw) keeps the run `running` with an
    * `allowance_ended` marker; otherwise the run closes and ONE event (per workflow id and attempt) is enqueued in the same transaction.
    */
-  private async endAttempt(p: Preview, attempt: number): Promise<void> {
-    await this.db.transaction(async (tx) => {
+  private async endAttempt(p: Preview, attempt: number): Promise<AttemptEnd> {
+    return this.db.transaction(async (tx) => {
       await tx.query(`select pg_advisory_xact_lock(hashtextextended('allowance-run:' || $1, 0))`, [p.workflowId]);
-      if ((await this.latestAttemptIn(tx, p.scheduleId, p.runDate)) !== attempt) return; // a superseded attempt's end writes nothing
-      const cur = await tx.query<{ status: string }>('select status from org.allowance_run where workflow_id = $1', [p.workflowId]);
-      if (cur.rows[0]?.status === 'completed' || cur.rows[0]?.status === 'failed') return; // never written back to running
       const c = await tx.query<{ status: string; n: string }>('select status, count(*)::text as n from org.allowance_payment where workflow_id = $1 group by status', [p.workflowId]);
       const count = (st: string) => Number(c.rows.find((r) => r.status === st)?.n ?? 0);
-      const failures = count('failed');
-      if (count('pending') > 0) {
-        await putMarker(tx, { kind: ENDED_KIND(p.runDate), subjectId: p.scheduleId, seq: attempt, value: 'pending' });
-        await this.writeRun(tx, p, 'running', { failures });
-        return;
-      }
-      await this.writeRun(tx, p, failures === 0 ? 'completed' : 'failed', { failures });
-      const sent = await tx.query(`select 1 from ops.outbox where aggregate = 'allowance_run' and type = 'allowance.run.completed' and payload->>'workflowId' = $1 and payload->>'attempt' = $2`, [p.workflowId, String(attempt)]);
-      if (sent.rowCount > 0) return;
-      const t = await tx.query<{ total: string }>(
+      const paid = await tx.query<{ total: string }>(
         `select coalesce(sum(t.amount_minor), 0)::text as total from org.allowance_payment ap join ops.transfer t on t.idempotency_key = ap.transfer_key where ap.workflow_id = $1 and ap.status = 'paid'`,
         [p.workflowId],
       );
-      await enqueue(tx, 'allowance_run', p.scheduleId, 'allowance.run.completed', {
-        institutionId: await this.institutionOf(p.workflowId, tx),
-        workflowId: p.workflowId,
-        attempt,
-        status: failures === 0 ? 'completed' : 'failed',
-        paid: String(count('paid')),
-        failures: String(failures),
-        total: { minor: BigInt(t.rows[0]?.total ?? '0'), currency: p.total.currency },
-      });
+      const failures = count('failed');
+      const pending = count('pending');
+      const total = { minor: BigInt(paid.rows[0]?.total ?? '0'), currency: p.total.currency };
+      const cur = await tx.query<{ status: string }>('select status from org.allowance_run where workflow_id = $1', [p.workflowId]);
+      let status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed' = (cur.rows[0]?.status ?? 'running') as 'running' | 'completed' | 'failed';
+      const latest = await this.latestAttemptIn(tx, p.scheduleId, p.runDate);
+      // A superseded attempt's end writes nothing, and a closed run is never written back to running; both answer what the run is now.
+      if (latest === attempt && status !== 'completed' && status !== 'failed') {
+        if (pending > 0) {
+          await putMarker(tx, { kind: ENDED_KIND(p.runDate), subjectId: p.scheduleId, seq: attempt, value: 'pending' });
+          await this.writeRun(tx, p, 'running', { failures });
+          status = 'running';
+        } else {
+          status = failures === 0 ? 'completed' : 'failed';
+          await this.writeRun(tx, p, status, { failures });
+          const sent = await tx.query(`select 1 from ops.outbox where aggregate = 'allowance_run' and type = 'allowance.run.completed' and payload->>'workflowId' = $1 and payload->>'attempt' = $2`, [p.workflowId, String(attempt)]);
+          if (sent.rowCount === 0) {
+            await enqueue(tx, 'allowance_run', p.scheduleId, 'allowance.run.completed', {
+              institutionId: await this.institutionOf(p.workflowId, tx),
+              workflowId: p.workflowId,
+              attempt,
+              status,
+              paid: String(count('paid')),
+              failures: String(failures),
+              total,
+            });
+          }
+        }
+      }
+      const now: AttemptEnd['status'] = status === 'completed' || status === 'failed' ? status : 'running';
+      return { status: now, paid: count('paid'), pending, failures, total };
     });
   }
 
@@ -244,8 +253,10 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
   async payMember(wf: string, key: string, memberPartyId: string, amount: Money, attempt?: number) {
     if ((await this.railOf(wf)) === 'per_diem') {
       // A superseded attempt calls nothing: read the latest attempt BEFORE the leg lock and the bank call (T-1292).
-      const latest = attempt === undefined ? undefined : await this.latestAttempt(wf);
-      if (attempt !== undefined && latest !== undefined && attempt !== latest) throw new AttemptSuperseded(attempt);
+      // No caller may bypass supersession: the per-diem rail needs the attempt.
+      if (attempt === undefined) throw new Error('A per-diem payment needs its attempt');
+      const latest = await this.latestAttempt(wf);
+      if (latest !== undefined && attempt !== latest) throw new AttemptSuperseded(attempt);
       return this.payPerDiem(wf, key, memberPartyId, amount);
     }
     const now = this.clock();

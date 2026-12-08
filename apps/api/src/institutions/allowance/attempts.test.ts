@@ -208,6 +208,60 @@ describe('the attempt travels and a superseded attempt stops paying (TST-INS-029
     expect((await events(s)).length).toBe(0);
   });
 
+  it('run() returns the end read from the rows: a leg pending at the bank is running with pending 1; a row another attempt raised before the end wins over its counts', async () => {
+    const s = await school();
+    const a = await student(s);
+    sim.pendingPayment(keyOf(s, a));
+    const r = await run(acts, s.scheduleId, DATE, uuidv7());
+    expect(r).toMatchObject({ status: 'running', paid: 0, pending: 1, failures: 0, attempt: 0 });
+    expect(r.total.minor).toBe(0n);
+    expect(await runRow(s)).toMatchObject({ status: 'running' });
+    // A second school: run() counts one paid, but a late leg for C is raised pending (by a superseded attempt) just before the end.
+    const t = await school();
+    const b = await student(t);
+    const wrapped: AllowanceActivities = {
+      loadSchedule: (id) => acts.loadSchedule(id),
+      listMembers: (i, f) => acts.listMembers(i, f),
+      isApproved: (w, tt, rq) => acts.isApproved(w, tt, rq),
+      startRun: (p) => acts.startRun(p),
+      payMember: (w, k, m, am, at) => acts.payMember(w, k, m, am, at),
+      recordPayment: (w, m, k, st, at, j, e, attempt) => acts.recordPayment(w, m, k, st, at, j, e, attempt),
+      emitSummary: (x) => acts.emitSummary(x),
+      recordRun: async (p, st, extra) => {
+        if (extra?.attempt !== undefined) {
+          const c = await student(t); // enrolled after the preview, so this invocation never listed it
+          sim.pendingPayment(keyOf(t, c));
+          await sendLate(t, c);
+          await acts.recordPayment(t.wf, c.party, keyOf(t, c), 'pending', 1, undefined, undefined, extra.attempt);
+        }
+        return acts.recordRun(p, st, extra);
+      },
+    };
+    const late = await run(wrapped, t.scheduleId, DATE, uuidv7());
+    expect(late).toMatchObject({ status: 'running', paid: 1, pending: 1, failures: 0 });
+    expect(late.total.minor).toBe(2_500n);
+    expect((await runRow(t)).status).toBe(late.status);
+    expect((await events(t)).length).toBe(0);
+    await row(t, b);
+    // A clean close returns what the row says.
+    const u = await school();
+    await student(u);
+    const ok = await run(acts, u.scheduleId, DATE, uuidv7());
+    expect(ok).toMatchObject({ status: 'completed', paid: 1, pending: 0, failures: 0 });
+    expect(ok.total.minor).toBe(2_500n);
+    expect((await runRow(u)).status).toBe(ok.status);
+  });
+
+  it('a per-diem payMember without an attempt is a plain error and calls nothing', async () => {
+    const s = await school();
+    const a = await student(s);
+    await begin(s);
+    const err = await acts.payMember(s.wf, keyOf(s, a), a.party, usd(2_500n)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).name).toBe('Error');
+    expect(await bankMoves(s)).toBe(0);
+  });
+
   it('a superseded payMember calls nothing and the workflow rethrows it at once (fake activities)', async () => {
     let calls = 0;
     const recorded: string[] = [];

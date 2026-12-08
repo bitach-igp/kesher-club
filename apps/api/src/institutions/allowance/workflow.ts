@@ -34,6 +34,15 @@ export interface RunSummary {
   superseded?: boolean;
 }
 
+/** What the per-diem end of an attempt read from the payment rows (T-1292): the run's real status and counts. */
+export interface AttemptEnd {
+  status: 'completed' | 'failed' | 'running';
+  paid: number;
+  pending: number;
+  failures: number;
+  total: Money;
+}
+
 /** The side effects, each idempotent by the ids it receives. */
 export interface AllowanceActivities {
   loadSchedule(scheduleId: string): Promise<{ institutionId: string; amount: Money; memberFilter: readonly string[]; active: boolean }>;
@@ -42,7 +51,7 @@ export interface AllowanceActivities {
    * Records the run's status. With `extra.attempt` on the per-diem rail the END is decided from the payment rows, only for the latest attempt (T-1292):
    * pending rows keep the run `running`, whatever `status` says.
    */
-  recordRun(preview: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra?: { failures?: number; attempt?: number }): Promise<void>;
+  recordRun(preview: Preview, status: 'preview' | 'awaiting_second_approval' | 'running' | 'completed' | 'failed', extra?: { failures?: number; attempt?: number }): Promise<AttemptEnd | void>;
   isApproved(workflowId: string, total: Money, requestedBy: string): Promise<boolean>;
   /**
    * Records the run as running only if the institution can cover what it still owes (T-0616, REQ-INS-008):
@@ -155,7 +164,9 @@ export async function run(a: AllowanceActivities, scheduleId: string, runDate: s
   if (superseded) return { workflowId: p.workflowId, status: 'running', superseded: true, attempt, paid, pending, failures, total: money(s.amount.minor * BigInt(paid), s.amount.currency) };
   const status = pending > 0 ? 'running' : failures === 0 ? 'completed' : 'failed';
   const summary: RunSummary = { workflowId: p.workflowId, status, paid, pending, failures, attempt, total: money(s.amount.minor * BigInt(paid), s.amount.currency) };
-  await a.recordRun(p, status, { failures, attempt });
+  const end = await a.recordRun(p, status, { failures, attempt });
+  // On the per-diem rail the end read the rows: they, not this invocation's counts, say how the run stands (and the event is already enqueued).
+  if (end) return { ...summary, status: end.status, paid: end.paid, pending: end.pending, failures: end.failures, total: end.total };
   // The run's one completion event goes out only when nothing is pending (and the activity sends it at most once).
   if (status !== 'running') await a.emitSummary(summary);
   return summary;
