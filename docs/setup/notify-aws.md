@@ -32,8 +32,9 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
 
 ## Order of operations (a person, not an agent)
 
-1. **Region.** The environments run in eu-west-1 (T-1308), and SES and End User Messaging SMS belong in the stack region unless
-   `ses_region` / `eum_region` say otherwise (pass the region you mean; unset fails the plan). The Organization's guardrail allows only `allowed_regions` (`envs/shared`, default `eu-west-1`, `eu-central-1` and
+1. **Region.** The environments run in eu-west-1 (T-1308). `SES_REGION` and `EUM_REGION` come only from `ses_region` and
+   `eum_region`; nothing falls back to the stack region, so pass the region you mean (`ses_enabled = true` without `ses_region` fails the
+   plan; nothing checks `eum_region`). The Organization's guardrail allows only `allowed_regions` (`envs/shared`, default `eu-west-1`, `eu-central-1` and
    `us-east-1`; it binds staging, and prod once `attach_region_scp_to_prod` is set, T-1306). If
    `ses_region` is elsewhere, add it there and apply `envs/shared` first, or SES calls are denied.
 2. **Apply the environment** with `-var ses_enabled=true -var ses_region=<region>` (and `-var 'eum_send_resource_arns=["arn:..."]'`
@@ -53,8 +54,10 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
 
 ## Prod's shared identity and number
 
-In prod the SES identity and the toll-free SMS number that the legacy system and ZuZ share are not managed by `envs/prod`: they are
-passed in by ARN (`eum_send_resource_arns`) and reached only through T-1318's send-only carve-out.
+In prod the SES identity and the toll-free SMS number that the legacy system and ZuZ share must not be managed by `envs/prod`. Today
+`eum_send_resource_arns` covers the SMS number only, and `envs/prod` has no variable for an existing SES identity (T-1318 adds
+`shared_ses_identity_arn` and the send-only carve-out). Until T-1318 lands, do not set `ses_enabled` in prod: `module.ses` would create
+an identity that collides with the shared one.
 
 ## Not here
 

@@ -4,6 +4,8 @@
 locals {
   # T-1308: the CloudWatch Logs principal of the stack region (kms_logs).
   logs_service_principal = "logs.${var.region}.amazonaws.com"
+  # T-1308: the network module defaults to us-east-1a/b/c, so the zones follow the stack region (three, as the module requires).
+  availability_zones = [for s in ["a", "b", "c"] : "${var.region}${s}"]
   # T-0070: only the prod CI role (zuz-github-ci-prod, assumable from the prod GitHub environment alone) may assume zuz-deploy here.
   env              = "prod"
   name             = "zuz-${local.env}"
@@ -335,6 +337,7 @@ resource "aws_iam_saml_provider" "identity_center" {
 
 module "network" {
   source             = "../../modules/network"
+  availability_zones = local.availability_zones
   name               = local.name
   cidr               = "10.20.0.0/16"
   single_nat_gateway = var.single_nat_gateway

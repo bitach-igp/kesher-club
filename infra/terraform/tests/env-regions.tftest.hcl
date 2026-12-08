@@ -145,6 +145,10 @@ run "staging_defaults_to_eu_west_1_with_dr_in_eu_central_1" {
     condition     = var.edge_region == "us-east-1"
     error_message = "T-1307: the edge region is unaffected"
   }
+  assert {
+    condition     = length(local.availability_zones) == 3 && alltrue([for z in local.availability_zones : startswith(z, var.region)])
+    error_message = "the network module gets three zones of the stack region, not its us-east-1 default"
+  }
 }
 
 # The daily plan's copy actions are known only after apply, so it is applied alone against the mocks (variables are not read in a
@@ -227,6 +231,10 @@ run "prod_defaults_to_eu_west_1_with_dr_in_eu_central_1" {
   assert {
     condition     = var.edge_region == "us-east-1"
     error_message = "T-1307: the edge region is unaffected"
+  }
+  assert {
+    condition     = length(local.availability_zones) == 3 && alltrue([for z in local.availability_zones : startswith(z, var.region)])
+    error_message = "the network module gets three zones of the stack region, not its us-east-1 default"
   }
 }
 
