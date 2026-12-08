@@ -38,8 +38,8 @@ const NOW = new Date('2026-12-07T10:00:00Z');
 const later = (ms: number): Date => new Date(NOW.getTime() + ms);
 const flags: FeatureFlags = { isOn: (k) => k !== EVIDENCE_FLAG, keys: () => [] };
 const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
-const VERIFY = { status: 'verified', basis: 'idf_id', evidenceRef: 'ref:t1204-ab' };
-const NEEDS_MORE = { status: 'needs_more', reasonCode: 'evidence_unclear', note: 'please send a clearer copy' };
+const VERIFY = { revision: 1, status: 'verified', basis: 'idf_id', evidenceRef: 'ref:t1204-ab' };
+const NEEDS_MORE = { revision: 1, status: 'needs_more', reasonCode: 'evidence_unclear', note: 'please send a clearer copy' };
 const phone = (): string => `+97250${String(1_000_000 + Math.floor(Math.random() * 8_999_999))}`;
 
 const deferred = () => {
@@ -160,22 +160,21 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     expect(await count(`audit.entry where action = 'qualification.decide' and subject = $1`, [party])).toBe(1);
   }, 15_000);
 
-  let p3f1: PromiseSettledResult<unknown> | undefined;
-  it('P3-F1 measured: a decision read from the queue at revision 1, racing the member re-requesting after needs_more, lands on the re-request (pinned)', async () => {
+  // T-1237 fixed P3-F1: the decision names the revision it decides, so B (who read revision 1) is refused when the member's re-request is revision 3.
+  it('P3-F1 (fixed, T-1237) a decision read at revision 1, racing the member re-requesting after needs_more, answers 409 IDEMPOTENCY_CONFLICT and never lands on the re-request', async () => {
     const party = await pendingMember();
     const reviewerB = qualification(wrap(app));
-    expect((await reviewerB.queue(undefined, 100)).items.map((i) => i.partyId)).toContain(party); // B reads the queue: revision 1
+    expect((await reviewerB.queue(undefined, 100)).items.find((i) => i.partyId === party)).toMatchObject({ revision: 1 }); // B reads the queue: revision 1
     await qualification(wrap(app)).decide(party, NEEDS_MORE, { partyId: uuidv7(), role: 'compliance' }, later(1)); // reviewer A: revision 2
     const h = holdAfter("'qualification:'");
-    // The member asks again (revision 3, pending) holding the lock; B's decision waits on it.
+    // The member asks again (revision 3, pending) holding the lock; B's decision, still naming revision 1, waits on it.
     const [member, decision] = await race(h, () => qualification(wrap(app, h.hook)).request(party, later(2)), () => reviewerB.decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(3)), 'qualification:', 'advisory');
     expect(member).toMatchObject({ status: 'fulfilled', value: { status: 'pending' } });
-    p3f1 = decision;
-    expect(decision).toMatchObject({ status: 'fulfilled', value: { status: 'verified', revision: 4 } }); // pinned: today's wrong result
+    expect(decision).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
+    expect(await count('identity.qualification_history where party_id = $1', [party])).toBe(3); // pending, needs_more, pending: nothing written for B
+    expect(await count(`audit.entry where action = 'qualification.decide' and subject = $1`, [party])).toBe(1); // A's only
+    expect((await reviewerB.queue(undefined, 100)).items.find((i) => i.partyId === party)).toMatchObject({ revision: 3 }); // still waiting, for a reviewer who reads it
   }, 15_000);
-  it.fails('P3-F1 (FINDING, T-1237) that decision must answer 409 IDEMPOTENCY_CONFLICT, not land on revision 3', () => {
-    expect(p3f1).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
-  });
 
   it('P4 (ACCEPTED) an attribution that starts while a rotation holds the lock and has written its revocation credits the old code once, to the same ambassador; one after the commit credits nothing', async () => {
     const amb = uuidv7();
@@ -365,7 +364,7 @@ describe('T-1204 static probes (source, everywhere)', () => {
   it('P8 each advisory lock prefix in apps/api/src belongs to one feature (a new or reused prefix must be added here with its lock order)', () => {
     const byPrefix: Record<string, string[]> = {};
     for (const f of sources(join(ROOT, 'apps/api/src')))
-      for (const m of readFileSync(f, 'utf8').matchAll(/hashtextextended\('([a-z-]+):'/g)) (byPrefix[m[1]!] ??= []).push(relative(join(ROOT, 'apps/api/src'), f));
+      for (const m of readFileSync(f, 'utf8').matchAll(/hashtextextended\('([a-z-]+):'/g)) (byPrefix[m[1]!] ??= []).push(relative(join(ROOT, 'apps/api/src'), f).replaceAll('\\', '/'));
     for (const k of Object.keys(byPrefix)) byPrefix[k]!.sort();
     expect(byPrefix).toEqual({
       'fx-claim': ['fx/service.ts'],
