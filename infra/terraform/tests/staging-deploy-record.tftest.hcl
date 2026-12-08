@@ -4,8 +4,8 @@
 # explicit deny on the record and on the record role. The organization SCP zuz-guardrails denies the same writes to every principal
 # in a member account other than staging's zuz-deploy-record. Providers are mocked, so nothing reaches AWS; the asserts read the
 # policy documents' `statement` blocks, which a mocked plan knows (the rendered `json` is a mock).
-# The guard and the SCP statement exist only when staging_deploy_cutover is true in both roots (default false; T-0090 flips it), because
-# until then deploy.yml writes the record as zuz-deploy. Both values are tested.
+# The guard and the SCP statement exist only when staging_deploy_cutover is true in both roots (default true since T-0090, which moved
+# deploy.yml's record writes to zuz-deploy-record; false is the roll-out's back-out). Both values are tested.
 # Not covered here: T-0039's self-edit and boundary denies (staging-iam-boundary.tftest.hcl), and the SCP binds nothing
 # until the organization is applied.
 
@@ -149,6 +149,7 @@ variables {
   hosted_zone_id          = "Z0000000000000000000"
   ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
   image_tag               = "abc1234"
+  image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
   locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
   temporal_namespace      = "zuz"
@@ -366,8 +367,8 @@ run "staging_deploy_record_is_written_only_by_zuz_deploy_record" {
   }
 }
 
-# Before T-0090's cut-over (the default): deploy.yml still writes the record as zuz-deploy, so nothing may refuse those writes. The
-# record role and its Allow exist (they refuse nothing); the guard does not.
+# With the cut-over off (the default before T-0090; since T-0090 only the roll-out's back-out, -var staging_deploy_cutover=false), nothing
+# may refuse zuz-deploy's record writes. The record role and its Allow exist (they refuse nothing); the guard does not.
 run "staging_nothing_refuses_zuz_deploy_before_the_cutover" {
   command = plan
 
@@ -375,9 +376,13 @@ run "staging_nothing_refuses_zuz_deploy_before_the_cutover" {
     source = "./envs/staging"
   }
 
+  variables {
+    staging_deploy_cutover = false
+  }
+
   assert {
     condition     = var.staging_deploy_cutover == false && length(aws_iam_role_policy.deploy_guard) == 0
-    error_message = "by default (before T-0090) zuz-deploy carries no zuz-deploy-guard"
+    error_message = "with the cut-over off zuz-deploy carries no zuz-deploy-guard"
   }
 
   # T-0039's denies in zuz-iam-scope are not gated: they name only IAM actions on zuz-* IAM roles and policies, so none refuses a record
@@ -533,8 +538,8 @@ run "the_scp_protects_staging_deploy_record" {
   }
 }
 
-# Before T-0090's cut-over (the default): the SCP carries no ProtectStagingDeployRecord, so an early envs/shared apply refuses none of
-# deploy.yml's record writes as zuz-deploy; the existing statements are unchanged.
+# With the cut-over off (the default before T-0090; since T-0090 the back-out): the SCP carries no ProtectStagingDeployRecord, so it
+# refuses none of zuz-deploy's record writes; the existing statements are unchanged.
 run "the_scp_refuses_no_record_write_before_the_cutover" {
   command = plan
 
@@ -550,11 +555,12 @@ run "the_scp_refuses_no_record_write_before_the_cutover" {
       staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
       prod    = { name = "club-prod", email = "aws+club-prod@zuz.test" }
     }
+    staging_deploy_cutover = false
   }
 
   assert {
     condition     = var.staging_deploy_cutover == false && toset([for s in data.aws_iam_policy_document.scp.statement : s.sid]) == toset(["DenyLeavingOrganization", "ProtectAuditTrailAndGuardrails", "DenyRegionsOutsideAllowList"])
-    error_message = "by default (before T-0090) the SCP is its three existing statements, without ProtectStagingDeployRecord"
+    error_message = "with the cut-over off the SCP is its three existing statements, without ProtectStagingDeployRecord"
   }
 
   assert {
