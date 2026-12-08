@@ -89,7 +89,7 @@ through the same DNS records (T-1307).
    ```
    `ecr_registry` is the `ecr_replica_registry` output of `envs/shared` (T-1319): the release repositories replicate to `ecr_replica_region`
    (default eu-west-1) and the stack fails its plan if the registry's region is not its own `region`. The source registry (`ecr_registry`
-   output) stays where `release.yml` pushes and scans.
+   output) stays where `release.yml` pushes and scans. Staging also takes `preview_ecr_registry` (that source registry host, required): previews pull `zuz-preview/*`, which is not replicated.
    Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
    assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
 

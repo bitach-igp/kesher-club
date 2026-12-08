@@ -905,3 +905,18 @@ run "replication_principal_that_is_a_pusher_refused" {
 
   expect_failures = [var.replication_principal_arns]
 }
+
+# Only the replication service-linked role may be a replication principal, not any other role (nor a zuz-* one).
+run "replication_principal_that_is_not_the_replication_role_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ecr-repositories"
+  }
+
+  variables {
+    replication_principal_arns = ["arn:aws:iam::111111111111:role/aws-service-role/other.amazonaws.com/AWSServiceRoleForOther"]
+  }
+
+  expect_failures = [var.replication_principal_arns]
+}

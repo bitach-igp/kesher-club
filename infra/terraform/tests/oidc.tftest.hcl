@@ -2283,6 +2283,7 @@ run "staging_zuz_plan_denies_every_data_read" {
     shared_account_id       = "111111111111"
     hosted_zone_id          = "Z0000000000000000000"
     ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    preview_ecr_registry    = "111111111111.dkr.ecr.us-east-1.amazonaws.com"
     image_tag               = "abc1234"
     image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
     locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
@@ -2413,6 +2414,7 @@ run "staging_certificate_for_the_environment_check" {
     shared_account_id       = "111111111111"
     hosted_zone_id          = "Z0000000000000000000"
     ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    preview_ecr_registry    = "111111111111.dkr.ecr.us-east-1.amazonaws.com"
     image_tag               = "abc1234"
     image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
     locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
@@ -2442,6 +2444,7 @@ run "staging_container_environment_holds_no_sensitive_value" {
     shared_account_id       = "111111111111"
     hosted_zone_id          = "Z0000000000000000000"
     ecr_registry            = "111111111111.dkr.ecr.il-central-1.amazonaws.com"
+    preview_ecr_registry    = "111111111111.dkr.ecr.us-east-1.amazonaws.com"
     image_tag               = "abc1234"
     image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
     locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"

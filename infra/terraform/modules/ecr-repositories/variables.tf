@@ -155,8 +155,8 @@ variable "replication_principal_arns" {
   default     = []
 
   validation {
-    condition     = alltrue([for arn in var.replication_principal_arns : can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/.+$", arn))])
-    error_message = "Every replication principal must be an IAM role ARN (arn:<partition>:iam::<account>:role/<path and name>)."
+    condition     = alltrue([for arn in var.replication_principal_arns : can(regex("^arn:[a-z-]+:iam::[0-9]{12}:role/aws-service-role/replication\\.ecr\\.amazonaws\\.com/AWSServiceRoleForECRReplication$", arn))])
+    error_message = "Every replication principal must be the registry's replication service-linked role (arn:<partition>:iam::<account>:role/aws-service-role/replication.ecr.amazonaws.com/AWSServiceRoleForECRReplication)."
   }
 
   validation {

@@ -149,9 +149,10 @@ locals {
     temporal_namespace         = var.temporal_namespace
     db_tool_task_definition    = aws_ecs_task_definition.db_tool.family
     db_tool_security_group_id  = aws_security_group.db_tool.id
-    ecr_registry               = var.ecr_registry
-    hosted_zone_id             = var.hosted_zone_id
-    domain                     = var.domain
+    # T-1319: the previews' own source registry, not the release replica in staging's region (which has no zuz-preview/* repositories).
+    ecr_registry   = var.preview_ecr_registry
+    hosted_zone_id = var.hosted_zone_id
+    domain         = var.domain
   }
 }
 
