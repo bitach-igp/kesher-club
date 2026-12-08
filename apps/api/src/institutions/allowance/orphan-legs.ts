@@ -13,6 +13,7 @@
 // it brings the leg back), so such legs never hold the front of the oldest-first queue. An unexpected error opens a case too but never skips. The payload is the transfer key and a reason code only.
 import type { Database } from '../../db.ts';
 import { openCase } from '../../ops/cases.ts';
+import { reopenableCase } from '../../wallet/load-cases.ts';
 import { ALLOWANCE_ATTEMPT_STALE_MS, LATE_LEG_CASE, lateLegKey, lockRun, PER_DIEM_NOTE, RAIL_KIND, STARTED_KIND } from './activities.ts';
 
 export interface OrphanLegDeps {
@@ -78,14 +79,16 @@ const ERROR_REASON = 'error';
 
 async function block(db: Pick<Database, 'query'>, key: string, reason: string, now: Date): Promise<void> {
   const dedupeKey = orphanBlockedKey(key);
-  await openCase(db, { kind: LATE_LEG_CASE, dedupeKey, severity: 'high', payload: { transferKey: key, reason }, now });
-  // A structural reason puts a closed (or merely `error`) case back to open, so the leg is skipped again until a person closes it once more.
-  if (reason !== ERROR_REASON) {
-    await db.query(
-      `update ops.case set status = 'open', payload = $2 where dedupe_key = $1 and (status in ('resolved', 'dismissed') or payload->>'reason' = $3)`,
-      [dedupeKey, JSON.stringify({ transferKey: key, reason }), ERROR_REASON],
-    );
+  const payload = { transferKey: key, reason };
+  if (reason === ERROR_REASON) {
+    await openCase(db, { kind: LATE_LEG_CASE, dedupeKey, severity: 'high', payload, now });
+    return;
   }
+  // A structural reason opens the case, or reopens a resolved or dismissed one the house way (the earlier decision is kept under
+  // `payload.reopened`); an open or investigating case is left alone, so a person's work is never touched.
+  await reopenableCase(db, { kind: LATE_LEG_CASE, dedupeKey, severity: 'high', payload, now });
+  // An OPEN case a transient error made (reason `error`) now names the structural reason, so the read skips the leg; nothing else on the row changes.
+  await db.query(`update ops.case set payload = payload || jsonb_build_object('reason', $2::text) where dedupe_key = $1 and status = 'open' and payload->>'reason' = $3`, [dedupeKey, reason, ERROR_REASON]);
 }
 
 /** `recorded`, `blocked`, or `skipped` (a row appeared first, or the leg is gone: nothing to do). */

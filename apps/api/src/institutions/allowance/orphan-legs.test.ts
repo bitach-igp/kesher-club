@@ -350,15 +350,26 @@ describe('sweepOrphanLegs (TST-INS-029)', () => {
     expect(await blockedCases(keyOf(s, a))).toHaveLength(1);
   });
 
-  it('a structurally blocked leg is skipped while its case is open and looked at again once a person closes it (and blocked again if still unhandleable)', async () => {
+  it('a structurally blocked leg is skipped while its case is open and looked at again once a person closes it; the reopen clears the decision and keeps it under payload.reopened', async () => {
     const bad = `allowance:not-a-run:${uuidv7(NOW)}`;
     await rawLeg(bad, AGO(2 * HOUR));
     expect(await sweep()).toEqual({ recorded: 0, blocked: 1 });
     expect(await sweep()).toEqual({ recorded: 0, blocked: 0 });
-    await db.query(`update ops.case set status = 'resolved' where dedupe_key = $1`, [orphanBlockedKey(bad)]);
+    await db.query(`update ops.case set status = 'resolved', resolved_at = $2, resolved_by = $3, resolution = 'checked by hand', assigned_to = 'staff-1', assigned_at = $2 where dedupe_key = $1`, [orphanBlockedKey(bad), AGO(HOUR), uuidv7(NOW)]);
     expect(await sweep()).toEqual({ recorded: 0, blocked: 1 });
-    expect((await db.query<{ status: string }>('select status from ops.case where dedupe_key = $1', [orphanBlockedKey(bad)])).rows).toEqual([{ status: 'open' }]);
+    const c = (await db.query<{ status: string; resolved_at: string | null; resolved_by: string | null; resolution: string | null; assigned_to: string | null; assigned_at: string | null; payload: { reason: string; reopened: { was: string; resolution: string } } }>('select status, resolved_at, resolved_by, resolution, assigned_to, assigned_at, payload from ops.case where dedupe_key = $1', [orphanBlockedKey(bad)])).rows[0]!;
+    expect(c).toMatchObject({ status: 'open', resolved_at: null, resolved_by: null, resolution: null, assigned_to: null, assigned_at: null, payload: { reason: 'unparseable_key', reopened: { was: 'resolved', resolution: 'checked by hand' } } });
     expect(await sweep()).toEqual({ recorded: 0, blocked: 0 });
+  });
+
+  it('an investigating case keeps its leg skipped and the row is not touched', async () => {
+    const bad = `allowance:not-a-run:${uuidv7(NOW)}`;
+    await rawLeg(bad, AGO(2 * HOUR));
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 1 });
+    await db.query(`update ops.case set status = 'investigating', assigned_to = 'staff-1', assigned_at = $2 where dedupe_key = $1`, [orphanBlockedKey(bad), NOW]);
+    const before = (await db.query('select * from ops.case where dedupe_key = $1', [orphanBlockedKey(bad)])).rows;
+    expect(await sweep()).toEqual({ recorded: 0, blocked: 0 });
+    expect((await db.query('select * from ops.case where dedupe_key = $1', [orphanBlockedKey(bad)])).rows).toEqual(before);
   });
 
   it('a leg under a run on the ledger rail gets no row: blocked with rail_conflict', async () => {
