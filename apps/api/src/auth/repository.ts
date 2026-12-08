@@ -132,6 +132,12 @@ export interface IdentityRepository {
 
   upsertDevice(d: Device): Promise<{ isNew: boolean }>;
   listDevices(partyId: string): Promise<readonly Device[]>;
+  /**
+   * Sets (or, with null, clears) the push token of one existing device row (T-1257); false when the party has no such row, and
+   * nothing is written. In the same transaction it clears the push token of every OTHER party's row on the same device id: the install
+   * id survives a sign-out, so a token left behind by the previous user of a shared phone must not reach the next one.
+   */
+  setPushToken(partyId: string, deviceId: string, token: string | null): Promise<boolean>;
 
   createSession(s: SessionFamily): Promise<void>;
   findSession(sessionId: string): Promise<SessionFamily | undefined>;
@@ -307,6 +313,14 @@ export class InMemoryIdentityRepository implements IdentityRepository {
   }
   async listDevices(partyId: string) {
     return [...this.devices.values()].filter((d) => d.partyId === partyId);
+  }
+  async setPushToken(partyId: string, deviceId: string, token: string | null) {
+    const own = this.devices.get(`${partyId}|${deviceId}`);
+    if (!own) return false;
+    const without = (d: Device): Device => ({ partyId: d.partyId, deviceId: d.deviceId, firstSeenAt: d.firstSeenAt, lastSeenAt: d.lastSeenAt });
+    this.put(this.devices, `${partyId}|${deviceId}`, token === null ? without(own) : { ...without(own), pushToken: token });
+    for (const [key, d] of [...this.devices]) if (d.deviceId === deviceId && d.partyId !== partyId && d.pushToken) this.put(this.devices, key, without(d));
+    return true;
   }
 
   async createSession(s: SessionFamily) {

@@ -3056,6 +3056,30 @@ export interface paths {
         readonly patch: operations["updatePreferences"];
         readonly trace?: never;
     };
+    readonly "/me/push-token": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Register the push token of the signed-in device
+         * @description T-1257. Access token only (an OTP-session or refresh token is refused); it moves no money, so there is no step-up and no Idempotency-Key: a repeat replaces the token. The device is the one the access token names, never one from the body, and no device is created here (404 when the token's device has no row). The token is stored sealed. It also clears the push token of every other member's row on the same install id, so a phone shared after a failed sign-out does not keep notifying the previous user.
+         */
+        readonly post: operations["registerPushToken"];
+        /**
+         * Remove the push token of the signed-in device
+         * @description T-1257. Access token only; no step-up, no Idempotency-Key. Clears the token of the device the access token names and no other; answers 204 also when none was set, and 404 when the device has no row.
+         */
+        readonly delete: operations["removePushToken"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/me/qualification": {
         readonly parameters: {
             readonly query?: never;
@@ -11100,6 +11124,51 @@ export interface operations {
                 content: {
                     readonly "application/json": components["schemas"]["Preferences"];
                 };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly registerPushToken: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** @description An ExponentPushToken[…] or ExpoPushToken[…] */
+                    readonly pushToken: string;
+                };
+            };
+        };
+        readonly responses: {
+            /** @description Registered */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly removePushToken: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Removed */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
             readonly default: components["responses"]["Problem"];
         };

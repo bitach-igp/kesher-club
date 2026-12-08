@@ -706,6 +706,43 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AgentConsentRedirect" }
         default: { $ref: "#/components/responses/Problem" }
+  /me/push-token:
+    post:
+      operationId: registerPushToken
+      summary: Register the push token of the signed-in device
+      description: >-
+        T-1257. Access token only (an OTP-session or refresh token is refused); it moves no money, so there is no
+        step-up and no Idempotency-Key: a repeat replaces the token. The device is the one the access token names,
+        never one from the body, and no device is created here (404 when the token's device has no row). The token is
+        stored sealed. It also clears the push token of every other member's row on the same install id, so a phone
+        shared after a failed sign-out does not keep notifying the previous user.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pushToken]
+              properties:
+                pushToken:
+                  type: string
+                  maxLength: 200
+                  pattern: '^Expo(nent)?PushToken\[[^\]\s]+\]$'
+                  description: An ExponentPushToken[…] or ExpoPushToken[…]
+      responses:
+        "204": { description: Registered }
+        default: { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: removePushToken
+      summary: Remove the push token of the signed-in device
+      description: >-
+        T-1257. Access token only; no step-up, no Idempotency-Key. Clears the token of the device the access token
+        names and no other; answers 204 also when none was set, and 404 when the device has no row.
+      security: [{ bearer: [] }]
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Problem" }
   /me/display-name:
     get:
       operationId: getDisplayName
