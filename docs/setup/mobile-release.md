@@ -195,7 +195,7 @@ closing erases the member's contact data, T-1261, behind `phase1.accountErasure`
 (sealed value and blind index), the display name, the funding details, the recipient profile, the passkeys and the devices (push tokens), and the sessions
 are revoked. What it keeps, and why: every ledger row, transfer and audit entry (money records under legal retention, keyed by a party id that no longer
 leads to contact data); identity checks and qualification evidence (retention, T-1219); the recipient-profile history (insert-only, left out until the
-owner answers); the OTP rows (no party id, they expire within minutes). Required-reason API entries in `app.json` (user defaults, file timestamp,
+owner answers); the OTP rows (no party id; `otp_session` rows expire within minutes, `otp_start` is a retained rate counter). Required-reason API entries in `app.json` (user defaults, file timestamp,
 boot time, disk space) are the set the React Native and Expo runtime need (**verify** against the build's own generated report, and
 against each module T-0059 adds).
 
@@ -270,5 +270,5 @@ Rejections are logged one line each in `docs/ops/store-review-log.md` (rollout p
 - That both GitHub environments exist WITH their protections (section 6, step 2) and the tag ruleset is on, before the first run;
   that `EXPO_TOKEN` is on each and `mobile-prod` has required reviewers and administrator bypass off.
 - That `api.zuzime.com` resolves and serves the API (T-1174: created by the owner's apply of `envs/prod`) before any `production` build.
-- Account deletion truly deletes or anonymises (rollout plan 3.2): what closing erases and what it keeps is in section 7 (T-1261); the flag `phase1.accountErasure` must be on for the first submission.
+- Account deletion truly deletes or anonymises (rollout plan 3.2): what closing erases and what it keeps is in section 7 (T-1261); the flag `phase1.accountErasure` stays off until counsel confirms retention. Whether it is on for the first submission, and whether accounts closed while it was off get erased later (there is no backfill), are owner questions.
 - One `eas build` per platform for the `review` profile, installed on a real device, before the cohort sees anything.
