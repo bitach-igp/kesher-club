@@ -702,6 +702,7 @@ const en = {
   'close.blocked.OVERDRAWN': 'A purse is below zero. Add money to bring it back to zero, then close.',
   'close.blocked.NO_REFUND_SOURCE': 'We could not find where this money came from to refund it. Contact support to close.',
   'close.blocked.REFUND_FAILED': 'A refund did not go through. Contact support to finish closing.',
+  'close.blocked.PER_DIEM_OPEN': 'Your per-diem account from your institution is still open, or money is still on its way to or from it. Our team has been told and will help close it. Then you can close here.',
   'close.stepUp': 'Confirm with your passkey to close your account.',
   'close.inProgress': 'Your account is already closing. Here is where it stands.',
   'home.proposals': '{count} proposal waiting',
@@ -1621,6 +1622,8 @@ const he: Record<CopyKey, string> = {
   'close.blocked.OVERDRAWN': 'ארנק נמצא מתחת לאפס. הוסיפו כסף כדי להחזיר אותו לאפס, ואז סגרו.',
   'close.blocked.NO_REFUND_SOURCE': 'לא מצאנו מאין הגיע הכסף כדי להחזיר אותו. פנו לתמיכה כדי לסגור.',
   'close.blocked.REFUND_FAILED': 'החזר לא עבר. פנו לתמיכה כדי לסיים את הסגירה.',
+  // DRAFT, unreviewed (T-1334): joins the open Hebrew copy review.
+  'close.blocked.PER_DIEM_OPEN': 'חשבון הפר-דיאם שלכם מהמוסד עדיין פתוח, או שכסף עדיין בדרך אליו או ממנו. הצוות שלנו קיבל הודעה ויעזור לסגור אותו. אחר כך תוכלו לסגור כאן.',
   'close.stepUp': 'אשרו עם מפתח הגישה כדי לסגור את החשבון.',
   'close.inProgress': 'החשבון שלכם כבר בסגירה. הנה המצב.',
   'home.proposals': 'הצעה {count} ממתינה',
