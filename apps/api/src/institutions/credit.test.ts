@@ -175,7 +175,7 @@ describe('institution credit limits (T-0616, TST-INS-008)', () => {
     await activities.recordRun({ workflowId: wf, scheduleId: s, runDate: '2026-11-10', memberCount: 3, total: money(30_000n, 'ILS'), members: [], requiresSecondApproval: false }, 'running');
     for (const m of members.slice(0, 2)) {
       const key = `${wf}:${m}`;
-      const { journalId } = await activities.payMember(wf, key, m, money(10_000n, 'ILS'));
+      const { journalId } = (await activities.payMember(wf, key, m, money(10_000n, 'ILS'))) as { journalId?: string };
       await activities.recordPayment(wf, m, key, 'paid', 1, journalId);
     }
     expect(await balance(inst)).toBe(10_000n);

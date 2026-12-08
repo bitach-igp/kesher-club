@@ -37,7 +37,10 @@ export function legMemo(key: string): string {
   const i = key.lastIndexOf(':');
   const head = i < 0 ? key : key.slice(0, i);
   const tail = i < 0 ? '' : key.slice(i);
-  return `pd-${createHash('sha256').update(head).digest('hex').slice(0, 48)}${tail}`;
+  // A tail too long to leave 16 hex digits (a real allowance key ends in a 37-character party id: 40 digits fit) is folded into the digest.
+  const room = MAX_MEMO - 3 - tail.length;
+  if (room < 16) return `pd-${createHash('sha256').update(key).digest('hex').slice(0, MAX_MEMO - 3)}`;
+  return `pd-${createHash('sha256').update(head).digest('hex').slice(0, Math.min(48, room))}${tail}`;
 }
 
 export type LegResult =

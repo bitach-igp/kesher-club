@@ -15,11 +15,16 @@ import type { PostgresLedger } from '../../ledger/post.ts';
 import { getMarker, putMarker } from '../../ops/workflow-marker.ts';
 import { enqueue } from '../../transfers/outbox.ts';
 import type { TransferService } from '../../transfers/service.ts';
+import { openCase } from '../../ops/cases.ts';
+import { creditPerDiem } from '../../wallet/per-diem-credit.ts';
 import { owedByRun, type InstitutionCredit } from '../credit.ts';
 import type { KybGate } from '../kyb-gate.ts';
 import { PaymentRejected, type AllowanceActivities, type Preview, type RunSummary } from './workflow.ts';
 
 export const ALLOWANCE_JOURNAL_KIND = 'allowance';
+/** The case a per-diem payment opens when its key was used with different input (T-1291). */
+export const PAYMENT_CONFLICT_CASE = 'allowance_payment_conflict';
+export const paymentConflictKey = (key: string): string => `allowance-payment:${key}`;
 
 /** The rail a run pays on, chosen once when it starts (T-1287, REQ-INS-029). */
 export type AllowanceRail = 'per_diem' | 'ledger';
@@ -187,6 +192,7 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
   }
 
   async payMember(wf: string, key: string, memberPartyId: string, amount: Money) {
+    if ((await this.railOf(wf)) === 'per_diem') return this.payPerDiem(wf, key, memberPartyId, amount);
     const now = this.clock();
     let t = await this.transfers.create({ idempotencyKey: key, kind: 'allowance', toPartyId: memberPartyId, amount }, now);
     // A payment started at the bank (`creditPerDiem`'s note) is never finished on the ledger: no journal, final for this key (T-1287).
@@ -218,6 +224,43 @@ export class PostgresAllowanceActivities implements AllowanceActivities {
     );
     await this.transfers.apply(t.id, 'settle', now, { journalId: j.id });
     return { status: 'paid' as const, journalId: j.id };
+  }
+
+  /**
+   * One payment on the per-diem rail (T-1291): `creditPerDiem` owns the bank leg, this maps its answer. A leg that may still land is
+   * `pending`, never `failed`; a bank refusal is final for the key; nothing here ever posts a journal or falls back to the ledger.
+   */
+  private async payPerDiem(wf: string, key: string, memberPartyId: string, amount: Money): Promise<{ status: 'paid' } | { status: 'pending' }> {
+    const r = this.rails;
+    const institutionId = await this.institutionOf(wf);
+    if (!r || !institutionId) throw new PaymentRejected('per_diem_off');
+    const enrol = await this.db.query<{ id: string }>(
+      `select id from org.member where institution_id = $1 and member_party_id = $2 order by (status in ('verified', 'active')) desc, id limit 1`,
+      [institutionId, memberPartyId],
+    );
+    const enrolmentId = enrol.rows[0]?.id;
+    if (!enrolmentId) throw new PaymentRejected('not_enrolled');
+    const now = this.clock();
+    try {
+      const o = await creditPerDiem(
+        { db: this.db, flags: r.flags, transfers: this.transfers, port: isMemberAccountPort(r.port) ? r.port : undefined, provider: r.provider, homeOf: r.homeOf },
+        { key, enrolmentId, amount },
+        now,
+      );
+      if (o.status === 'settled') return { status: 'paid' };
+      if (o.status === 'rejected') throw new PaymentRejected(o.reason ?? 'rejected');
+      return { status: 'pending' }; // pending, or stuck (a case is open and a person owns the leg)
+    } catch (e) {
+      if (!(e instanceof DomainError)) throw e;
+      if (e.code === 'PROVIDER_UNAVAILABLE') return { status: 'pending' };
+      if (e.code === 'FEATURE_OFF') throw new PaymentRejected(e.extra?.['reason'] === 'no_per_diem_account' ? 'no_per_diem_account' : 'per_diem_off');
+      if (e.code === 'IDEMPOTENCY_CONFLICT') {
+        if (e.extra?.['reason'] === 'rail_conflict') throw new PaymentRejected('rail_conflict'); // creditPerDiem opened its own case
+        await openCase(this.db, { kind: PAYMENT_CONFLICT_CASE, dedupeKey: paymentConflictKey(key), severity: 'high', payload: { transferKey: key }, now });
+        throw new PaymentRejected('idempotency_conflict');
+      }
+      throw e;
+    }
   }
 
   async recordPayment(wf: string, memberPartyId: string, key: string, status: 'paid' | 'failed' | 'pending', attempts: number, journalId?: string, error?: string) {
