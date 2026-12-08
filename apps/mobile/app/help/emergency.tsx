@@ -24,6 +24,13 @@ export function EmergencyView({ model }: { model: EmergencyModel }) {
   const s = useStore(model.store);
   const locale = useLocale();
   const support = useSupport();
+  if (!model.available) {
+    return (
+      <Screen title={t('emergency.title', locale)} testID="screen-emergency">
+        <Banner tone="info" body={t('emergency.unavailable', locale)} testID="emergency-unavailable" />
+      </Screen>
+    );
+  }
   return (
     <Screen
       title={t('emergency.title', locale)}
@@ -45,7 +52,7 @@ export function EmergencyView({ model }: { model: EmergencyModel }) {
       </Card>
       <TextField label={t('emergency.note.label', locale)} value={s.note} onChangeText={model.setNote} multiline testID="emergency-note" />
       <Txt variant="caption" tone="secondary">
-        {t('emergency.notReady', locale, { phone: support.emergency })}
+        {t('emergency.notReady', locale, { phone: support.emergency ?? '' })}
       </Txt>
     </Screen>
   );
