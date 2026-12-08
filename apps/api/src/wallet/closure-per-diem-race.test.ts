@@ -274,7 +274,7 @@ describe('TST-WAL-012: the closure orders itself against a per-diem start', () =
     expect(from).toBeGreaterThan(-1);
     expect(to).toBeGreaterThan(from);
     const inside = src.slice(from, to).split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
-    expect(inside).not.toMatch(/\bport\.|this\.d\.port|perDiemGate\(|setUserStatus|this\.d\.db\.query|reopenableCase|this\.d\.audit/);
+    expect(inside).not.toMatch(/\bport\.|this\.d\.port|perDiemGate\(|perDiemRead\(|perDiemBlockedView\(|setUserStatus|this\.d\.db\.|reopenableCase|this\.d\.audit|this\.d\.revoker|this\.d\.erasure|eraseIfOn\(/);
   });
 });
 
@@ -284,7 +284,7 @@ describe('TST-WAL-012: the case is written after the commit, holding no lock', (
     const id = rec.closureTx();
     expect(id).toBeDefined();
     const commitAt = rec.events.findIndex((e) => e.tx === id && e.sql === 'COMMIT');
-    const caseAt = rec.events.findIndex((e) => /insert into ops\.case/.test(e.sql) && e.sql !== '' && rec.events.indexOf(e) >= 0 && e.tx !== id);
+    const caseAt = rec.events.findIndex((e) => /insert into ops\.case/.test(e.sql) && e.tx !== id);
     return { id, commitAt, caseAt, inside: rec.events.filter((e) => e.tx === id) };
   }
 
