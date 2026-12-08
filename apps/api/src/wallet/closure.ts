@@ -65,25 +65,38 @@ export async function unresolvedPerDiemMoney(db: Pick<SqlClient, 'query'>, party
   if (enrolmentIds.length === 0) return false;
   const mine = new Set(enrolmentIds);
   const out = legKey('', 'out');
-  // The note filters are literals from the owning modules (a literal lets the planner use T-1322's partial index on the move note).
-  // The enrolment ids are read from the note by `parseMoveNote` / `STORED_NOTE` below; the SQL only narrows to rows naming one of them.
+  // The note filters are literals from the owning modules. T-1322's partial index (0047) is limited to `state in ('submitted', 'settled')`, so
+  // this query cannot use it: the recipient arm of the moves is a filtered scan of `ops.transfer` (a recipient has no leg to bound by until
+  // `in` exists, and the `out` leg names only the sender's party). The sender arm is bounded by `from_party_id` (index
+  // `(from_party_id, created_at)`), and the credit arms by `to_party_id` (index `(to_party_id, created_at)`). The enrolment ids are read
+  // from the note by `parseMoveNote` / `STORED_NOTE` below; the SQL only narrows to rows naming one of them.
   const lateral = (leg: string, alias: string): string =>
     `left join lateral (select t.state, t.kind = 'p2p' and t.from_party_id is null and t.to_party_id is not null and t.note = o.note as ok from ops.transfer t where t.idempotency_key = left(o.idempotency_key, -length($2::text)) || ${leg}::text and right(o.idempotency_key, length($2::text)) = $2::text) ${alias} on true`;
   const columns = `o.id, o.idempotency_key as key, o.kind::text as kind, o.state::text as state, o.note`;
   const rows = await db.query<TransferRow>(
     `select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
        from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
-      where o.kind = 'p2p' and o.from_party_id is not null and o.to_party_id is null and o.note like '${NOTE_PREFIX}%'
-        and (split_part(o.note, ':', 2) = any($1::text[]) or split_part(o.note, ':', 3) = any($1::text[]))
+      where o.kind = 'p2p' and o.from_party_id = $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 2) = any($1::text[])
+     union all
+     select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where o.kind = 'p2p' and o.from_party_id is not null and o.from_party_id <> $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 3) = any($1::text[])
      union all
      select ${columns}, null, false, null, false
        from ops.transfer o
-      where o.kind = 'allowance' and o.to_party_id = $5 and o.note like '${PER_DIEM_NOTE}%' and split_part(o.note, ':', 2) = any($1::text[])`,
+      where o.kind = 'allowance' and o.to_party_id = $5`,
     [[...mine], out, legKey('', 'in'), legKey('', 'undo'), partyId],
   );
   const caseKeys: string[] = [];
   for (const r of rows.rows) {
     if (r.kind === 'allowance') {
+      // A ledger-path allowance under a key a per-diem credit then used (no per-diem note) is the one an `allowance_rail_conflict` case names:
+      // `railConflict` writes that case for the row under the key, found here by `to_party_id` = the member (a conflicting row addressed to
+      // anyone else is not found: the case can only be matched through the member's own rows).
+      if (!(r.note ?? '').startsWith(PER_DIEM_NOTE)) {
+        caseKeys.push(creditRailCaseKey(r.key));
+        continue;
+      }
       const named = STORED_NOTE.exec(r.note ?? '')?.[1];
       if (named === undefined || !mine.has(named)) continue;
       if (r.state !== 'settled' && r.state !== 'failed') return true;
@@ -92,7 +105,10 @@ export async function unresolvedPerDiemMoney(db: Pick<SqlClient, 'query'>, party
     }
     const m = parseMoveNote(r.note);
     if (!m || (!mine.has(m.senderEnrolmentId) && !mine.has(m.recipientEnrolmentId))) continue;
-    const ended = r.state === 'failed' || (r.in_ok && r.in_state === 'settled') || (r.undo_ok && r.undo_state === 'settled');
+    // Ended only when no leg was reversed (`settled` to `reversed` is allowed) and `out` is final: failed (the sender's money never left), or
+    // settled with `in` or `undo` settled. A foreign row under a sibling key (`ok` false) is not a leg.
+    const reversed = r.state === 'reversed' || (r.in_ok && r.in_state === 'reversed') || (r.undo_ok && r.undo_state === 'reversed');
+    const ended = !reversed && (r.state === 'failed' || (r.state === 'settled' && ((r.in_ok && r.in_state === 'settled') || (r.undo_ok && r.undo_state === 'settled'))));
     if (!ended) return true;
     const workflowId = r.key.endsWith(out) ? r.key.slice(0, -out.length) : undefined;
     caseKeys.push(resumeBlockedKey(workflowId, r.id));

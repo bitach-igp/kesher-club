@@ -18,7 +18,7 @@ import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey, unresolvedPerDiemMoney } 
 import { openCase } from '../ops/cases.ts';
 import { TransferService } from '../transfers/service.ts';
 import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
-import { creditNote, creditPerDiem, RAIL_CASE, railCaseKey as creditRailCaseKey, STUCK_CASE as CREDIT_STUCK_CASE, stuckCaseKey as creditStuckCaseKey, type PerDiemCreditDeps } from './per-diem-credit.ts';
+import { creditNote, creditPerDiem, railCaseKey as creditRailCaseKey, STUCK_CASE as CREDIT_STUCK_CASE, stuckCaseKey as creditStuckCaseKey, type PerDiemCreditDeps } from './per-diem-credit.ts';
 import { reopenableCase } from './load-cases.ts';
 import { legKey, NOTE_PREFIX, runPerDiemMove, STUCK_CASE as MOVE_STUCK_CASE, stuckCaseKey as moveStuckCaseKey, type PerDiemMoveDeps } from './per-diem-move.ts';
 import { RESUME_BLOCKED_CASE, resumeBlockedKey } from './per-diem-move-resume.ts';
@@ -340,12 +340,30 @@ describe('TST-WAL-011: allowance credits', () => {
     expect(await unresolvedPerDiemMoney(db, p.s.partyId, [p.se])).toBe(true);
   });
 
-  it('a settled credit with an open allowance_rail_conflict case blocks', async () => {
+  it('a ledger allowance under the key a per-diem credit then used: the real rail-conflict case blocks while open, and not once resolved', async () => {
     const c = await credited();
-    await creditPerDiem(creditDeps(), c.input, NOW);
+    const t = transfers();
+    const ledger = await t.create({ idempotencyKey: c.key, kind: 'allowance', toPartyId: c.m.partyId, amount: usd(2_500n), note: 'allowance run' }, NOW);
+    await t.apply(ledger.id, 'submit', NOW);
+    await expect(creditPerDiem(creditDeps(), c.input, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await caseStatus(creditRailCaseKey(c.key))).toBe('open');
     closeAt(c.e.ref);
-    await openCase(db, { kind: RAIL_CASE, dedupeKey: creditRailCaseKey(c.key), severity: 'high', payload: {}, now: NOW });
     expect(await isBlocked(c.m)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    await setCase(creditRailCaseKey(c.key), 'resolved');
+    expect(await isBlocked(c.m)).toMatchObject({ state: 'closed' });
+  });
+
+  it('a move whose out leg was reversed by staff after in settled blocks', async () => {
+    const p = await pair();
+    const wf = wfId();
+    expect((await move(p, wf)).status).toBe('settled');
+    expect(await unresolvedPerDiemMoney(db, p.s.partyId, [p.se])).toBe(false);
+    const outId = (await db.query<{ id: string }>(`select id from ops.transfer where idempotency_key = $1`, [legKey(wf, 'out')])).rows[0]!.id;
+    await transfers().apply(outId, 'reverse', NOW);
+    expect(await stateOf(legKey(wf, 'out'))).toBe('reversed');
+    closeAt(p.sref, p.rref);
+    expect(await isBlocked(p.s)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await isBlocked(p.r)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
   });
 });
 
