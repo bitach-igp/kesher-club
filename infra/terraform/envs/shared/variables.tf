@@ -123,9 +123,16 @@ variable "lock_table_name" {
 }
 
 variable "allowed_regions" {
-  description = "Regions the SCP permits for regional services."
+  description = "Regions the SCP zuz-guardrails permits for regional services: the two European workload regions, and club-shared's region (var.region, which must be listed), also home to CloudFront's certificate and WAF and to prod's legacy systems."
   type        = list(string)
-  default     = ["us-east-1", "us-west-2"]
+  default     = ["eu-west-1", "eu-central-1", "us-east-1"]
+}
+
+variable "attach_region_scp_to_prod" {
+  description = "false (default): zuz-guardrails binds staging alone. true attaches it to prod too (needs prod_account_joined), and only after T-1316's audit of prod's legacy systems and a before-and-after prod plan show it breaks nothing. Once true, re-apply envs/prod-access only as OrganizationAccountAccessRole itself (docs/setup/release.md)."
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 variable "staging_deploy_cutover" {

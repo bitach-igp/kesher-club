@@ -106,8 +106,8 @@ The owner's order (T-1305):
    ```
 
 2. **Invite prod**, from club-shared: `aws organizations invite-account-to-organization --target Id=<existing prod id>,Type=ACCOUNT`.
-   T-1306 must be merged and applied first: until then the guardrail SCP sits on the Organization root and would bind the legacy
-   account the moment it joins.
+   T-1306 must be merged and its `envs/shared` apply (step 1, which T-1305 and T-1306 share) done first: since T-1306 the guardrail
+   SCP is attached to the staging account, not the Organization root, so joining binds nothing in the legacy account.
 3. **Accept the handshake in prod, then adopt the account with a one-time import** (not an `import` block: Terraform 1.9.8 allows
    those only in a root module, and the `envs/shared` tests load this root as a module). Use the same `-var` flags for all three
    commands, `prod_account_email` being the legacy account's **real** root e-mail:
@@ -144,7 +144,18 @@ The owner's order (T-1305):
    `prod_account_email` must be the legacy account's real root e-mail and never a new address. The account is kept with
    `prevent_destroy` and ignores `name`, `email`, `role_name`, `iam_user_access_to_billing` and tags, so a later plan never renames,
    retags, replaces or removes it. To stop managing it, use a `removed` block with `destroy = false`, never a plain deletion.
-4. `envs/prod-access` (T-1311).
+4. `envs/prod-access` (T-1311). Its **first** apply, with the owner's local administrator credentials in prod, creates
+   `OrganizationAccountAccessRole` there, and must run while `attach_region_scp_to_prod` is still false.
+5. Only after T-1316's audit and a before-and-after prod plan: `-var attach_region_scp_to_prod=true` (with `prod_account_joined=true`)
+   attaches `zuz-guardrails` to prod.
+
+**Who may change the account public-access block and `OrganizationAccountAccessRole` (T-1306).** In every account the SCP binds,
+`s3:PutAccountPublicAccessBlock` is denied to every principal but `OrganizationAccountAccessRole` (`ProtectAccountPublicAccessBlock`),
+the operator role that applies `envs/staging` and `envs/prod`; `zuz-deploy`'s CI applies only read the block. And only that role may
+create, re-trust, re-policy, tag or delete itself (`ProtectOrganizationAccessRole`), so no other administrator (a legacy IAM admin in
+prod, an Identity Center admin in staging) can rewrite its trust, assume it and pass the first deny. Once the SCP binds prod, every
+re-apply of `envs/prod-access` runs **as `OrganizationAccountAccessRole` itself** (assumed from club-shared); with any other identity
+it fails. Changing either rule is a reviewed pull request applied from club-shared, which no SCP binds.
 
 The repository was renamed from `bitach-igp/kesher-club` to `bitach-igp/zuzime` (T-1181). `github_repository` has no
 default, and the CI role trusts `repo:<github_repository>:...` subjects, so an environment applied under the old name
@@ -201,7 +212,8 @@ T-0019, T-0039, T-0090) is "Roll-out of the staging deploy record" below.
 `zuz-github-staging-deploy` may assume it (trust: `sts:AssumeRole` alone, so the job assumes it without session tags). Staging's
 `zuz-deploy` carries `zuz-deploy-guard`, an explicit deny of every SSM write on the record and of everything but `iam:Get*`/`iam:List*`
 on `zuz-deploy-record`; the organization SCP `zuz-guardrails` denies the same writes to every principal in a member account except
-staging's `zuz-deploy-record` (`ProtectStagingDeployRecord`; service-linked roles and the management account are not bound by an SCP).
+staging's `zuz-deploy-record` (`ProtectStagingDeployRecord`; service-linked roles and the management account are not bound by an SCP;
+since T-1306 the policy is attached to the staging account itself, so the statement still binds staging).
 Reading is unchanged: `zuz-deploy` reads the record (the prod gate as `zuz-github-ci-prod`, T-0096), and `zuz-plan` reads
 `deployed-image-tag` alone. The record stays a `String` parameter written by `deploy.yml`, not a Terraform resource.
 **Cut-over:** the guard and the SCP statement exist only when `staging_deploy_cutover` is true in `envs/staging` and `envs/shared`

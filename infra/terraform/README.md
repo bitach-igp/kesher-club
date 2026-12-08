@@ -58,6 +58,14 @@ replica, web apps on CloudFront. Staging is the same shape on db.t4g.large, one 
    saved plan, then the apply of that plan, all with `-var prod_account_joined=true -var prod_account_email=<real prod root
    e-mail>`. Run exactly the command block in `docs/setup/release.md`, step 3: it stops unless the account is in state and the
    saved plan's only action for it is `no-op` (so a typo'd e-mail can never create a second account); (4) `envs/prod-access`.
+   **The SCP `zuz-guardrails` (T-1306)** is attached to the staging account, never to the Organization root: joining changes nothing
+   in prod, and an account created or invited later is not bound until it gets its own attachment. It binds prod only once the owner
+   sets `attach_region_scp_to_prod` (default false; it needs `prod_account_joined`), after T-1316's audit of prod's legacy systems and
+   a before-and-after prod plan. T-1311's first `envs/prod-access` apply runs before that; once the SCP binds prod, only
+   `OrganizationAccountAccessRole` may set the account public-access block or change itself, so every later `envs/prod-access` apply
+   runs as that role (`docs/setup/release.md`, step 3). `allowed_regions` defaults to `eu-west-1`, `eu-central-1` and `us-east-1`, and
+   must include `region`. **Security Hub:** the organization configuration keeps `auto_enable = true` (owner decision, 2026-12-08), so
+   Security Hub is enabled in prod when it joins, with its Security Hub, AWS Config and standards costs there accepted.
    Delegate the domain to `hosted_zone_name_servers`. Put `ci_role_arn`, `prod_handoff_role_arn` and the account ids into
    the GitHub repository variables `AWS_CI_ROLE_ARN`, `AWS_PROD_HANDOFF_ROLE_ARN`, `AWS_SHARED_ACCOUNT_ID`,
    `AWS_STAGING_ACCOUNT_ID` (the full list is in `docs/setup/release.md`). `AWS_CI_ROLE_PROD_ARN` is retired (T-0078): delete it once
