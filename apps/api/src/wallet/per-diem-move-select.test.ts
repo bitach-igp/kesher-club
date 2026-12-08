@@ -13,7 +13,9 @@ import {
   MOVE_RESUME_LIMIT,
   MOVE_RESUME_MIN_AGE_MS,
   MOVE_RESUME_SQL,
+  HELD_WITHOUT_CASE_SQL,
   RESUME_CASE_PREFIX,
+  heldMovesWithoutCase,
   pastHorizonMoves,
   unfinishedMoves,
   type MoveCursor,
@@ -86,7 +88,7 @@ async function move(m: Move): Promise<{ wf: string; outId: string; note: string;
 
 const everything = { limit: 500 };
 const only = (rows: readonly UnfinishedMove[], ...wfs: (string | undefined)[]) => rows.filter((r) => wfs.includes(r.workflowId));
-const ids = (rows: readonly UnfinishedMove[]) => rows.map((r) => r.workflowId);
+const ids = (rows: readonly { workflowId: string | undefined }[]) => rows.map((r) => r.workflowId);
 const pick = async (...wfs: string[]) => only((await unfinishedMoves(db, 'IL', NOW, everything)).moves, ...wfs);
 
 describe('the unfinished per-diem moves (T-1321)', () => {
@@ -413,6 +415,137 @@ describe('the unfinished per-diem moves (T-1321)', () => {
     it('reads the two enrolment ids and the home tag of a move note, and nothing else', () => {
       expect(parseMoveNote('pdm1:ab-1:cd-2:h=0123456789abcdef')).toEqual({ senderEnrolmentId: 'ab-1', recipientEnrolmentId: 'cd-2', homeTag: '0123456789abcdef' });
       for (const bad of [undefined, null, '', 'pdm1:a:b', 'pdm1:a:b:h=xyz', 'pdm1:a:b:h=0123456789ABCDEF', 'pdm1:a:b:c:h=0123456789abcdef', 'pda1:a:b:h=0123456789abcdef', 'x pdm1:a:b:h=0123456789abcdef']) expect(parseMoveNote(bad)).toBeUndefined();
+    });
+  });
+});
+
+// T-1325: the held legs nobody is looking at. Own clocks (2032 and later), so the moves the tests above wrote are far outside the window.
+describe('held per-diem legs with no case (T-1325)', () => {
+  const t = new Date('2032-05-01T12:00:00Z');
+  const putCase = (key: string, status: string) =>
+    db.query(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at) values ($1, 'x', $2, 'high', $3, '{}', $4)`, [uuidv7(t), key, status, t]);
+  const held = async (...wfs: string[]) => (await heldMovesWithoutCase(db, 'IL', t, 500)).filter((r) => wfs.includes(r.workflowId));
+  const heldUndo: Move = { out: 'settled', in: 'failed', undo: 'pending_hold', now: t };
+  const heldIn: Move = { out: 'settled', in: 'pending_hold', now: t };
+
+  describe('selected', () => {
+    it('a held undo with no case: heldLeg undo, with the out leg id, the workflow id and the created_at', async () => {
+      const m = await move(heldUndo);
+      expect(await held(m.wf)).toEqual([{ outId: m.outId, workflowId: m.wf, createdAt: m.at, heldLeg: 'undo' }]);
+    });
+
+    it('a held in with no case: heldLeg in', async () => {
+      const m = await move(heldIn);
+      expect((await held(m.wf)).map((r) => r.heldLeg)).toEqual(['in']);
+    });
+
+    it('both held: one row, heldLeg in', async () => {
+      const m = await move({ out: 'settled', in: 'pending_hold', undo: 'pending_hold', now: t });
+      expect((await held(m.wf)).map((r) => r.heldLeg)).toEqual(['in']);
+    });
+
+    it.each(['resolved', 'dismissed'])('the stuck case %s: still selected (resolving a case does not release the hold)', async (status) => {
+      const m = await move(heldUndo);
+      await putCase(stuckCaseKey(m.wf), status);
+      expect(ids(await held(m.wf))).toEqual([m.wf]);
+    });
+
+    it.each(['resolved', 'dismissed'])('the resume-blocked case %s: still selected', async (status) => {
+      const m = await move(heldUndo);
+      await putCase(`${RESUME_CASE_PREFIX}${m.wf}`, status);
+      expect(ids(await held(m.wf))).toEqual([m.wf]);
+    });
+  });
+
+  describe('not selected', () => {
+    it.each(['open', 'investigating'])('the stuck case %s', async (status) => {
+      const m = await move(heldUndo);
+      await putCase(stuckCaseKey(m.wf), status);
+      expect(await held(m.wf)).toEqual([]);
+    });
+
+    it.each(['open', 'investigating'])('the resume-blocked case %s', async (status) => {
+      const m = await move(heldIn);
+      await putCase(`${RESUME_CASE_PREFIX}${m.wf}`, status);
+      expect(await held(m.wf)).toEqual([]);
+    });
+
+    it('a finished move, an unfinished one (in submitted), and one of another market', async () => {
+      const done = await move({ out: 'settled', in: 'settled', now: t });
+      const unfinished = await move({ out: 'settled', in: 'submitted', now: t });
+      const other = await move({ ...heldUndo, svc: us });
+      expect(await held(done.wf, unfinished.wf, other.wf)).toEqual([]);
+      expect(ids((await heldMovesWithoutCase(db, 'US', t, 500)).filter((r) => r.workflowId === other.wf))).toEqual([other.wf]);
+    });
+
+    it('a FOREIGN two-party row pending_hold under {id}:undo is never read as a leg', async () => {
+      const wf = wfId();
+      await row(il, legKey(wf, 'undo'), 'pending_hold', { from: uuidv7(t), to: uuidv7(t), note: 'lunch', at: ago(t, 3 * HOUR) });
+      await move({ wf, out: 'settled', in: 'failed', now: t });
+      expect(await held(wf)).toEqual([]);
+    });
+
+    it('an out leg pending_hold', async () => {
+      const m = await move({ out: 'pending_hold', now: t });
+      expect(await held(m.wf)).toEqual([]);
+    });
+  });
+
+  describe('the window', () => {
+    const at = async (age: number) => (await move({ ...heldUndo, age })).wf;
+    it('is selected at exactly 5 minutes old, and not at 5 minutes less 1 ms', async () => {
+      const edge = await at(MOVE_RESUME_MIN_AGE_MS);
+      const young = await at(MOVE_RESUME_MIN_AGE_MS - 1);
+      expect(ids(await held(edge, young))).toEqual([edge]);
+    });
+
+    it('is selected at 30 days plus 1 ms and at 36 days', async () => {
+      const a = await at(MOVE_RESUME_HORIZON_MS + 1);
+      const b = await at(36 * DAY);
+      expect(ids(await held(a, b)).sort()).toEqual([a, b].sort());
+    });
+
+    it('is selected at exactly 37 days less 1 ms, and NOT at exactly 37 days', async () => {
+      const total = MOVE_RESUME_HORIZON_MS + MOVE_PAST_HORIZON_WINDOW_MS;
+      const inside = await at(total - 1);
+      const edge = await at(total);
+      expect(ids(await held(inside, edge))).toEqual([inside]);
+    });
+  });
+
+  describe('order and limit', () => {
+    it('limit 2 over three held moves returns the oldest two, by created_at then id', async () => {
+      const t2 = new Date('2034-05-01T12:00:00Z');
+      const a = await move({ ...heldUndo, now: t2, age: 3 * HOUR });
+      const b = await move({ ...heldUndo, now: t2, age: 5 * HOUR });
+      await move({ ...heldUndo, now: t2, age: 1 * HOUR });
+      const c = await move({ ...heldUndo, now: t2, age: 4 * HOUR });
+      expect(ids(await heldMovesWithoutCase(db, 'IL', t2, 2))).toEqual([b.wf, c.wf]);
+      expect(ids(await heldMovesWithoutCase(db, 'IL', t2, 3))).toEqual([b.wf, c.wf, a.wf]);
+    });
+
+    it('two moves created in the same millisecond come back in id order', async () => {
+      const t3 = new Date('2036-05-01T12:00:00Z');
+      const made = await Promise.all([move({ ...heldUndo, now: t3 }), move({ ...heldUndo, now: t3 })]);
+      expect((await heldMovesWithoutCase(db, 'IL', t3, 10)).map((r) => r.outId)).toEqual(made.map((m) => m.outId).sort());
+    });
+  });
+
+  describe('the SQL', () => {
+    it('names transfer_per_diem_move_idx when sequential scans are off', async () => {
+      await db.query('set enable_seqscan = off');
+      try {
+        const r = await db.query<Record<string, string>>(`explain ${HELD_WITHOUT_CASE_SQL}`, ['IL', new Date(t.getTime() - MOVE_RESUME_MIN_AGE_MS), new Date(t.getTime() - MOVE_RESUME_HORIZON_MS - MOVE_PAST_HORIZON_WINDOW_MS), 20]);
+        expect(r.rows.map((x) => Object.values(x).join(' ')).join('\n')).toContain('transfer_per_diem_move_idx');
+      } finally {
+        await db.query('reset enable_seqscan');
+      }
+    });
+
+    it('spells each case prefix once: from stuckCaseKey and RESUME_CASE_PREFIX', () => {
+      expect(HELD_WITHOUT_CASE_SQL).toContain(`'${stuckCaseKey('')}' ||`);
+      expect(HELD_WITHOUT_CASE_SQL).toContain(`'${RESUME_CASE_PREFIX}' ||`);
+      expect(HELD_WITHOUT_CASE_SQL).not.toMatch(/advisory|hashtextextended|workflow_marker/);
     });
   });
 });
