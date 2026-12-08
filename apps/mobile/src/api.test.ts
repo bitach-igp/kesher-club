@@ -142,3 +142,44 @@ describe('request links and recipient invites binding (T-1136)', () => {
     expect(await surfaceOn(() => Promise.reject(new TypeError('offline')))).toBe(false);
   });
 });
+
+// T-1258: the PushRegistrar bound to POST / DELETE /me/push-token. The delete carries the access token captured before sign-out, never
+// the client's current one (the session is already cleared by then); no token reaches an error message.
+describe('push registration binding (T-1258)', () => {
+  const PUSH = 'ExponentPushToken[PUSH-SECRET-1]';
+  function pushWire(answer: { status: number; body?: unknown } = { status: 204 }) {
+    const seen: { method: string; path: string; authorization: string | null; body: unknown }[] = [];
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      seen.push({ method: init?.method ?? 'GET', path: new URL(url).pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return answer.status === 204
+        ? new Response(null, { status: 204 })
+        : new Response(JSON.stringify(answer.body ?? {}), { status: answer.status, headers: { 'content-type': 'application/problem+json' } });
+    }) as typeof globalThis.fetch;
+    const baseUrl = 'http://localhost:3000/v1';
+    const client = createClient({ baseUrl, fetch, getAccessToken: () => 'CURRENT-ACCESS' });
+    const clientFor = (accessToken: string) => createClient({ baseUrl, fetch, getAccessToken: () => accessToken });
+    const api = sdkApi(client, memorySession('install-7f3a'), { esim: { usage: unused }, concierge: { start: unused }, clientFor } as unknown as Parameters<typeof sdkApi>[2]);
+    return { api, seen };
+  }
+
+  it('register sends POST /me/push-token { pushToken } with the client current access token', async () => {
+    const { api, seen } = pushWire();
+    await api.push.register(PUSH);
+    expect(seen).toEqual([{ method: 'POST', path: '/v1/me/push-token', authorization: 'Bearer CURRENT-ACCESS', body: { pushToken: PUSH } }]);
+  });
+
+  it('remove sends DELETE /me/push-token with the access token it is given, not the current one, and no body', async () => {
+    const { api, seen } = pushWire();
+    await api.push.remove('OLD-ACCESS');
+    expect(seen).toEqual([{ method: 'DELETE', path: '/v1/me/push-token', authorization: 'Bearer OLD-ACCESS', body: undefined }]);
+  });
+
+  it('a failed call rejects without the push token or an access token in the error', async () => {
+    const { api } = pushWire({ status: 401, body: { type: 'about:blank', title: 'x', status: 401, code: 'UNAUTHENTICATED' } });
+    const errors = [await api.push.register(PUSH).catch((e: unknown) => e), await api.push.remove('OLD-ACCESS').catch((e: unknown) => e)];
+    for (const e of errors) {
+      expect(e).toBeInstanceOf(Error);
+      expect(JSON.stringify({ message: (e as Error).message, problem: (e as { problem: unknown }).problem })).not.toMatch(/PUSH-SECRET|OLD-ACCESS|CURRENT-ACCESS/);
+    }
+  });
+});

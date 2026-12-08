@@ -1443,19 +1443,60 @@ describe('the push token follows the session on a phone (T-1255)', () => {
     expect(r.calls).toEqual([]);
   });
 
-  it('with no registrar bound (before T-1258) the unbound entry rejects and the sign-in and sign-out still work', async () => {
-    const { createRootDeps } = await layoutFor('preview');
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    const deps = createRootDeps(config, { native: phone(fakePush().push).native });
-    deps.session.signIn(pair(1));
-    expect(deps.session.accessToken()).toBe('ACCESS-SECRET-1');
-    await settle();
-    deps.session.signOut();
-    expect(deps.session.accessToken()).toBeUndefined();
-    await settle();
-    process.off('unhandledRejection', unhandled);
-    expect(unhandled).not.toHaveBeenCalled();
+  // T-1258: with no registrar passed, the app's own is bound to the push-token operations through the SDK, over a recording fetch.
+  describe('bound to the API (T-1258)', () => {
+    function wire(answer: () => Response | Promise<Response> = () => new Response(null, { status: 204 })) {
+      const seen: { method: string; path: string; authorization: string | null; body: unknown }[] = [];
+      const fetch = (async (url: URL, init?: RequestInit) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith('/me/push-token')) seen.push({ method: init?.method ?? 'GET', path: u.pathname, authorization: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        return answer();
+      }) as typeof globalThis.fetch;
+      return { seen, fetch };
+    }
+
+    it('sign in: one POST with the access token; sign out: the member is out at once, then one DELETE with the token held before', async () => {
+      const { createRootDeps } = await layoutFor('preview');
+      const w = wire();
+      const deps = createRootDeps(config, { native: phone(fakePush().push).native, now: () => new Date(START), fetch: w.fetch });
+      deps.session.signIn(pair(1));
+      await settle();
+      expect(w.seen).toEqual([{ method: 'POST', path: '/me/push-token', authorization: 'Bearer ACCESS-SECRET-1', body: { pushToken: PUSH } }]);
+      deps.session.signOut();
+      expect(deps.session.accessToken()).toBeUndefined();
+      await settle();
+      expect(w.seen).toHaveLength(2);
+      expect(w.seen[1]).toEqual({ method: 'DELETE', path: '/me/push-token', authorization: 'Bearer ACCESS-SECRET-1', body: undefined });
+    });
+
+    it('a 401 or a network error on the delete does not sign the member back in or surface an error', async () => {
+      const { createRootDeps } = await layoutFor('preview');
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      for (const fail of [() => new Response(JSON.stringify({ type: 'about:blank', title: 'x', status: 401, code: 'UNAUTHENTICATED' }), { status: 401, headers: { 'content-type': 'application/problem+json' } }), () => Promise.reject(new TypeError('offline'))]) {
+        let failing = false;
+        const w = wire(() => (failing ? fail() : new Response(null, { status: 204 })));
+        const deps = createRootDeps(config, { native: phone(fakePush().push).native, now: () => new Date(START), fetch: w.fetch });
+        deps.session.signIn(pair(1));
+        await settle();
+        failing = true;
+        deps.session.signOut();
+        await settle();
+        expect(w.seen.map((c) => c.method)).toEqual(['POST', 'DELETE']);
+        expect(deps.session.accessToken()).toBeUndefined();
+      }
+      process.off('unhandledRejection', unhandled);
+      expect(unhandled).not.toHaveBeenCalled();
+    });
+
+    it('the T-1255 unbound entry is gone: nothing in the push path rejects with "Not available in this build yet"', async () => {
+      const { createRootDeps } = await layoutFor('preview');
+      const w = wire();
+      const deps = createRootDeps(config, { native: phone(fakePush().push).native, now: () => new Date(START), fetch: w.fetch });
+      deps.session.signIn(pair(1));
+      await settle();
+      await expect(deps.api.push.register(PUSH)).resolves.toBeUndefined();
+    });
   });
 
   it('sign-in reaches Home even when push never answers or the registrar fails (push is not on the critical path)', async () => {

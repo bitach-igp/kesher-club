@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react';
 import type { Client, Schemas } from '@zuz/sdk';
 import type { EsimUsage } from '@zuz/ports';
 import type { Locale } from './i18n.ts';
+import type { PushRegistrar } from './push.ts';
 import type { Session } from './session.ts';
 
 export type OtpStart = Schemas['OtpStart'];
@@ -338,6 +339,8 @@ export interface Api {
   referral: ReferralApi;
   requestLinks: RequestLinkApi;
   recipientInvites: RecipientInvitesApi;
+  /** The push token's server side (T-1258): register with the current access token, remove with the one held before sign-out. */
+  push: PushRegistrar;
 }
 
 export const ApiContext = createContext<Api | undefined>(undefined);
@@ -360,8 +363,11 @@ export function subjectOf(accessToken: string | undefined): string | undefined {
   }
 }
 
-/** Binds the generated SDK client. `extras` cover operations the contract does not expose yet. */
-export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsageApi; concierge: ConciergeApi; paymentMethods?: () => Promise<readonly SavedPaymentMethod[]> }): Api {
+/**
+ * Binds the generated SDK client. `extras` cover operations the contract does not expose yet, and `clientFor`, a client that sends the
+ * given access token and no other (the push removal runs after sign-out, when the session has none to give).
+ */
+export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsageApi; concierge: ConciergeApi; clientFor: (accessToken: string) => Client; paymentMethods?: () => Promise<readonly SavedPaymentMethod[]> }): Api {
   return {
     auth: {
       startOtp: ({ phone, locale }) => client.post('/auth/otp', { body: { phone, locale } }),
@@ -446,6 +452,10 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
     closure: {
       get: () => client.get('/me/closure'),
       close: (idempotencyKey) => client.post('/me/closure', { idempotencyKey }),
+    },
+    push: {
+      register: (pushToken) => client.post('/me/push-token', { body: { pushToken } }),
+      remove: (accessToken) => extras.clientFor(accessToken).delete('/me/push-token'),
     },
     esim: extras.esim,
     agent: {
