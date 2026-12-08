@@ -130,7 +130,7 @@ const cases = async () => (await db.query<{ kind: string; dedupe_key: string; se
 const kinds = async () => (await cases()).map((c) => c.kind);
 const journals = async () => Number((await db.query<{ n: string }>(`select count(*) as n from ledger.journal`)).rows[0]!.n);
 const transferCount = async () => Number((await db.query<{ n: string }>(`select count(*) as n from ops.transfer`)).rows[0]!.n);
-const empty = { settled: 0, failed: 0, pending: 0, stuck: 0, blocked: 0, pastHorizon: 0, errors: 0 };
+const empty = { held: 0, settled: 0, failed: 0, pending: 0, stuck: 0, blocked: 0, pastHorizon: 0, errors: 0 };
 const counts = (r: Awaited<ReturnType<typeof resumePerDiemMoves>>) => {
   const { next: _n, fault: _f, ...rest } = r;
   return rest;
@@ -481,18 +481,111 @@ describe('resumePerDiemMoves (T-1324)', () => {
     expect(await bal(w.senderAccount)).toBe(7_500n);
   });
 
-  it('a held undo leg that has no case is NOT selected (open question on the card): the pass leaves it and opens nothing', async () => {
+  /** The workflow holds the undo leg (recipient frozen, sender closed); the stuck case is then deleted, as a crash between the two writes leaves it. */
+  async function heldUndoNoCase(): Promise<World> {
     const w = await world();
     sim.before = (key) => {
       if (key === legKey(w.wf, 'in')) sim.setStatus(w.recipientAccount, 'frozen');
       if (key === legKey(w.wf, 'undo')) sim.setStatus(w.senderAccount, 'closed');
     };
     expect((await start(w)).status).toBe('stuck');
+    return w;
+  }
+  const outIdOf = async (wf: string) => (await db.query<{ id: string }>(`select id from ops.transfer where idempotency_key = $1`, [legKey(wf, 'out')])).rows[0]!.id;
+  const holds = async () => (await db.query(`select 1 from ops.transfer where hold_releases_at is not null`)).rows.length;
+
+  it('THE ACCEPTANCE CASE (T-1325): a held undo with no case gets ONE resume-blocked case, held_undo, with no port call and no state change; a second pass opens nothing', async () => {
+    const w = await heldUndoNoCase();
     await db.query(`delete from ops.case`);
     expect(await states(w.wf)).toEqual([['in', 'failed'], ['out', 'settled'], ['undo', 'pending_hold']]);
+    const holdsBefore = await holds();
+    const journalsBefore = await journals();
     sim.reset();
-    expect(counts(await pass(w, 6 * MIN))).toEqual(empty);
-    expect(await cases()).toEqual([]);
+    const r = await pass(w, 6 * MIN);
+    expect(counts(r)).toEqual({ ...empty, held: 1 });
+    expect(await cases()).toEqual([{ kind: RESUME_BLOCKED_CASE, dedupe_key: resumeBlockedKey(w.wf, await outIdOf(w.wf)), severity: 'high', status: 'open', payload: { workflowId: w.wf, reason: 'held_undo' } }]);
+    expect(sim.calls()).toBe(0);
+    expect(await states(w.wf)).toEqual([['in', 'failed'], ['out', 'settled'], ['undo', 'pending_hold']]);
+    expect(await holds()).toBe(holdsBefore);
+    expect(await journals()).toBe(journalsBefore);
+    expect(counts(await pass(w, 7 * MIN))).toEqual(empty);
+    expect(await cases()).toHaveLength(1);
+    expect(sim.calls()).toBe(0);
+  });
+
+  it('a held in with no case is surfaced with reason held_in, and the leg is left as it is', async () => {
+    const w = await world();
+    sim.pendingPayment(legKey(w.wf, 'out'));
+    await start(w);
+    // the out leg settles and a person holds the in leg through TransferService before the workflow saw it
+    const svc = new TransferService(db);
+    const out = (await db.query<{ id: string; note: string }>(`select id, note from ops.transfer where idempotency_key = $1`, [legKey(w.wf, 'out')])).rows[0]!;
+    await svc.apply(out.id, 'settle', NOW);
+    const inLeg = await svc.create({ idempotencyKey: legKey(w.wf, 'in'), kind: 'p2p', toPartyId: uuidv7(NOW), amount: usd(2_500n), note: out.note }, NOW);
+    await svc.apply(inLeg.id, 'submit', NOW);
+    await svc.apply(inLeg.id, 'hold', NOW, { holdReleasesAt: at(HOUR) });
+    sim.reset();
+    expect(counts(await pass(w, 6 * MIN))).toEqual({ ...empty, held: 1 });
+    expect((await cases()).map((c) => [c.kind, c.severity, c.payload])).toEqual([[RESUME_BLOCKED_CASE, 'high', { workflowId: w.wf, reason: 'held_in' }]]);
+    expect(await states(w.wf)).toEqual([['in', 'pending_hold'], ['out', 'settled']]);
+    expect(sim.calls()).toBe(0);
+  });
+
+  it('the stuck case is never touched: resolved, a pass opens the resume case and leaves the stuck row byte-equal; investigating, a pass opens nothing', async () => {
+    const w = await heldUndoNoCase();
+    await db.query(`update ops.case set status = 'resolved', resolution = 'looked', resolved_at = $2 where dedupe_key = $1`, [stuckCaseKey(w.wf), NOW]);
+    const stuckRow = async () => (await db.query(`select * from ops.case where dedupe_key = $1`, [stuckCaseKey(w.wf)])).rows[0];
+    const before = await stuckRow();
+    expect(before?.payload).toHaveProperty('why');
+    expect(counts(await pass(w, 6 * MIN))).toEqual({ ...empty, held: 1 });
+    expect(await stuckRow()).toEqual(before);
+    expect((await cases()).map((c) => [c.kind, c.status])).toEqual([[RESUME_BLOCKED_CASE, 'open'], [STUCK_CASE, 'resolved']].sort());
+
+    const x = await heldUndoNoCase();
+    await db.query(`update ops.case set status = 'investigating' where dedupe_key = $1`, [stuckCaseKey(x.wf)]);
+    const open = (await cases()).length;
+    expect(counts(await pass(x, 6 * MIN))).toEqual({ ...empty, held: 0 });
+    expect(await cases()).toHaveLength(open);
+  });
+
+  it('a resolved resume-blocked case is reopened and counted; one still open counts 0', async () => {
+    const w = await heldUndoNoCase();
+    await db.query(`update ops.case set status = 'resolved', resolution = 'seen', resolved_at = $2 where dedupe_key = $1`, [stuckCaseKey(w.wf), NOW]);
+    expect(counts(await pass(w, 6 * MIN))).toEqual({ ...empty, held: 1 });
+    await db.query(`update ops.case set status = 'resolved', resolution = 'seen again', resolved_at = $2 where kind = $1`, [RESUME_BLOCKED_CASE, NOW]);
+    expect(counts(await pass(w, 7 * MIN))).toEqual({ ...empty, held: 1 });
+    const c = (await cases()).find((x) => x.kind === RESUME_BLOCKED_CASE)!;
+    expect(c.status).toBe('open');
+    expect(c.payload).toMatchObject({ workflowId: w.wf, reason: 'held_undo', reopened: { was: 'resolved', resolution: 'seen again' } });
+    expect(counts(await pass(w, 8 * MIN))).toEqual({ ...empty, held: 0 });
+  });
+
+  it('past the horizon: a held undo 33 days old is surfaced once; one 38 days old is not', async () => {
+    const w = await heldUndoNoCase();
+    await db.query(`delete from ops.case`);
+    await db.query(`update ops.transfer set created_at = $2 where idempotency_key like $1`, [`${w.wf}:%`, at(-33 * DAY)]);
+    expect(counts(await pass(w, 0))).toEqual({ ...empty, held: 1 });
+    expect(counts(await pass(w, MIN))).toEqual(empty);
+    const x = await heldUndoNoCase();
+    await db.query(`delete from ops.case where dedupe_key = $1`, [stuckCaseKey(x.wf)]);
+    await db.query(`update ops.transfer set created_at = $2 where idempotency_key like $1`, [`${x.wf}:%`, at(-38 * DAY)]);
+    expect(counts(await pass(x, 0))).toEqual(empty);
+  });
+
+  it('a throw from the case insert for one held move: the other still gets its case, errors 1, fault set', async () => {
+    const a = await heldUndoNoCase();
+    const b = await heldUndoNoCase();
+    await db.query(`delete from ops.case`);
+    const realQuery = db.query.bind(db);
+    const flaky = Object.create(db) as TestDatabase;
+    flaky.query = ((sql: string, params?: unknown[]) => {
+      if (/insert into ops\.case/.test(sql) && params?.[2] === resumeBlockedKey(a.wf, '')) return Promise.reject(new Error('db down'));
+      return realQuery(sql, params);
+    }) as TestDatabase['query'];
+    const r = await resumePerDiemMoves({ ...a.deps, db: flaky }, at(6 * MIN));
+    expect(counts(r)).toEqual({ ...empty, held: 1, errors: 1 });
+    expect(r.fault).toBeInstanceOf(Error);
+    expect((await cases()).map((c) => c.dedupe_key)).toEqual([resumeBlockedKey(b.wf, '')]);
   });
 
   it('writes no hold release time and no leg state of its own', async () => {
