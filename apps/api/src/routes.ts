@@ -45,6 +45,8 @@ export const ROUTES: readonly Route[] = [
   { method: 'GET', path: '/oauth/requests/{id}', operationId: 'getAgentConsent' },
   { method: 'POST', path: '/oauth/requests/{id}/approve', operationId: 'approveAgentConsent' },
   { method: 'POST', path: '/oauth/requests/{id}/deny', operationId: 'denyAgentConsent' },
+  { method: 'POST', path: '/me/push-token', operationId: 'registerPushToken' },
+  { method: 'DELETE', path: '/me/push-token', operationId: 'removePushToken' },
   { method: 'GET', path: '/me/display-name', operationId: 'getDisplayName' },
   { method: 'PATCH', path: '/me/display-name', operationId: 'updateDisplayName' },
   { method: 'GET', path: '/me/funding-details', operationId: 'getFundingDetails' },
