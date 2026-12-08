@@ -6,16 +6,21 @@
 #   - a tag in the history of prod's own deployed-image-tag parameter (String entries) is a rollback and needs no soak;
 #   - otherwise staging has no deploy-in-progress marker, staging's deployed-image-tag record names this tag, and that record was last
 #     written at least MIN_AGE seconds ago. Staging's record and marker must be of type String (T-0089): a SecureString value would come
-#     back encrypted, so any other type fails closed instead of being misread;
+#     back encrypted, so any other type fails closed instead of being misread. The newest version in the record's history must be that
+#     record, last written by a session of staging's zuz-deploy-record role (the only role that may write it, T-0089 and T-0090);
 #   - with WAIT_FOR_SOAK=1 and age the only failing condition, it sleeps for the remainder (never more than MIN_AGE), then reads staging
 #     again and requires the same record (value and LastModifiedDate) and still no marker. Staging on another tag, or unsettled, fails at
 #     once: an approved but stale proposal never ships an old tag;
 #   - before passing, it reads prod's record again and fails unless it still names PROD_COMMIT's tag (PROD_COMMIT=none, a first deploy:
 #     unless prod still has no record). Prod moved since the diff was reviewed means the approval is stale.
 # Any failure to read a parameter other than ParameterNotFound fails the gate.
-# Env: IMAGE_TAG, PROD_COMMIT (40 hex or none, Verify's export), STAGING_ACCOUNT_ID, PROD_ACCOUNT_ID; optional MIN_AGE (seconds, default
-# 3600) and WAIT_FOR_SOAK (1 or unset). Profiles: `staging` (reads staging) and `deploy` (reads prod), which must be written by the
-# pipeline's own buildspec; each must answer as its account, or the gate fails.
+# Env: IMAGE_TAG, PROD_COMMIT (40 hex or none, Verify's export), SHARED_ACCOUNT_ID, STAGING_ACCOUNT_ID, PROD_ACCOUNT_ID, PROD_CI_ROLE_ARN
+# (in the shared account), AWS_REGION; optional MIN_AGE (seconds, default 3600) and WAIT_FOR_SOAK (1 or unset).
+# The gate builds its own AWS CLI config, in a mktemp directory that is also HOME, and reads nothing else: `ci` is PROD_CI_ROLE_ARN from
+# the build's container credentials (the deploy build role), `deploy` and `staging` are zuz-deploy in the prod and staging accounts,
+# chained from `ci`. Every AWS_ENDPOINT_URL* and AWS_PROFILE is unset and the shared credentials file is an empty path, so a config or
+# environment written earlier by anything from the revision (configure-profiles.sh, an endpoint_url, a credential_process) is never used.
+# Each profile must then answer as its account, or the gate fails.
 set -euo pipefail
 
 fail() {
@@ -33,6 +38,46 @@ wait_for_soak="${WAIT_FOR_SOAK:-}"
 case "$wait_for_soak" in "" | 0 | 1) ;; *) fail "WAIT_FOR_SOAK must be 1, 0 or unset." ;; esac
 [[ "${STAGING_ACCOUNT_ID:-}" =~ ^[0-9]{12}$ ]] || fail "STAGING_ACCOUNT_ID must be a 12-digit account id."
 [[ "${PROD_ACCOUNT_ID:-}" =~ ^[0-9]{12}$ ]] || fail "PROD_ACCOUNT_ID must be a 12-digit account id."
+[[ "${SHARED_ACCOUNT_ID:-}" =~ ^[0-9]{12}$ ]] || fail "SHARED_ACCOUNT_ID must be a 12-digit account id."
+region="${AWS_REGION:-}"
+[[ "$region" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || fail "AWS_REGION must be a region name."
+ci_role="${PROD_CI_ROLE_ARN:-}"
+ci_role_re='^arn:(aws|aws-cn|aws-us-gov):iam::([0-9]{12}):role/[A-Za-z0-9+=,.@_-]+$'
+[[ "$ci_role" =~ $ci_role_re ]] || fail "PROD_CI_ROLE_ARN must be an IAM role ARN."
+partition="${BASH_REMATCH[1]}"
+[ "${BASH_REMATCH[2]}" = "$SHARED_ACCOUNT_ID" ] || fail "PROD_CI_ROLE_ARN is not in the shared account."
+
+# --- an AWS CLI that reads only what this script writes -------------------------------------------------------------------------
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export HOME="$work/home"
+mkdir "$HOME"
+while IFS= read -r v; do
+  case "$v" in AWS_ENDPOINT_URL*) unset "$v" ;; esac
+done < <(compgen -e)
+unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_CA_BUNDLE AWS_DATA_PATH
+export AWS_SHARED_CREDENTIALS_FILE="$work/credentials"
+export AWS_CONFIG_FILE="$work/config"
+{
+  echo "[profile ci]"
+  echo "role_arn = ${ci_role}"
+  echo "credential_source = EcsContainer"
+  echo "role_session_name = zuz-prod-gate"
+  echo "region = ${region}"
+  echo
+  echo "[profile deploy]"
+  echo "role_arn = arn:${partition}:iam::${PROD_ACCOUNT_ID}:role/zuz-deploy"
+  echo "source_profile = ci"
+  echo "role_session_name = zuz-prod-gate-prod"
+  echo "region = ${region}"
+  echo
+  echo "[profile staging]"
+  echo "role_arn = arn:${partition}:iam::${STAGING_ACCOUNT_ID}:role/zuz-deploy"
+  echo "source_profile = ci"
+  echo "role_session_name = zuz-prod-gate-staging"
+  echo "region = ${region}"
+} >"$AWS_CONFIG_FILE"
 
 # ssm_call <get-parameter|get-parameter-history> <profile> <name>: the JSON answer on stdout and 0; 3 for ParameterNotFound (and nothing
 # else); 1 for every other failure, after copying the CLI's message to stderr.
@@ -120,6 +165,18 @@ read_staging() {
   [ "$type" = "String" ] || fail "staging's deployed-image-tag record is of type '${type}', not String."
   staging_tag="$(jq -r '.Parameter.Value // ""' <<<"$record")"
   [ "$staging_tag" = "$tag" ] || fail "Staging runs ${staging_tag}, not ${tag}. A proposal of an older tag never ships."
+  # Who wrote it: the newest version in the parameter's history must be this record (same version and value), written by a session of
+  # staging's zuz-deploy-record role, the only role that may write it (T-0089, T-0090).
+  local version writer hist
+  version="$(jq -r '.Parameter.Version // ""' <<<"$record")"
+  [[ "$version" =~ ^[0-9]+$ ]] || fail "staging's deployed-image-tag record has no version."
+  rc=0
+  hist="$(ssm_call get-parameter-history staging "$staging_record_param")" || rc=$?
+  [ "$rc" -eq 0 ] || fail "could not read staging's deployed-image-tag history."
+  writer="$(jq -r --arg v "$staging_tag" --argjson n "$version" \
+    '[.Parameters[]?] | max_by(.Version) // {} | if .Version == $n and .Value == $v then (.LastModifiedUser // "") else "" end' <<<"$hist")" ||
+    fail "staging's deployed-image-tag history is unreadable."
+  [[ "$writer" =~ $writer_re ]] || fail "staging's record (version ${version}) was not last written by ${STAGING_ACCOUNT_ID}'s zuz-deploy-record role (writer: '${writer}')."
   record_modified="$(jq -r '.Parameter.LastModifiedDate // ""' <<<"$record")"
   local epoch
   if [[ "$record_modified" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
@@ -130,6 +187,7 @@ read_staging() {
   age=$(($(date -u +%s) - epoch))
 }
 
+writer_re="^arn:${partition}:sts::${STAGING_ACCOUNT_ID}:assumed-role/zuz-deploy-record/[A-Za-z0-9+=,.@_-]+\$"
 record_modified=""
 age=0
 read_staging

@@ -20,6 +20,8 @@ const haveTools = ['bash', 'jq', 'git'].every((c) => spawnSync(c, ['--version'],
 const maybe = haveTools ? test : test.skip;
 
 const SHARED = '111111111111';
+const REGION = 'xx-test-1';
+const CI_ROLE = `arn:aws:iam::${SHARED}:role/zuz-github-ci-prod`;
 const STAGING = '222222222222';
 const PROD = '333333333333';
 const REPO = 'acme/zuzime';
@@ -39,8 +41,20 @@ const PROD_PARAM = '/zuz/prod/deployed-image-tag';
 //   ecr describe-images --registry-id R --repository-name zuz/A --image-ids imageTag=T
 //                                                -> $STUB/ecr_A holds the digest; R must be $STUB/registry; $STUB/ecr_denied answers
 //                                                   AccessDenied (the cross-account grant before T-1282); missing: ImageNotFound.
+// Like the real CLI, the stub honours what an attacker could plant: when the config it would read (AWS_CONFIG_FILE, else ~/.aws/config) or
+// the credentials file holds an endpoint_url or a credential_process, or any AWS_ENDPOINT_URL* or AWS_PROFILE is set, it answers from
+// $STUB/forged instead (a forged AWS) and logs FORGED. A --profile missing from the config fails. The config it read is kept in
+// $STUB/config_seen.
 const AWS_STUB = `
 echo "$*" >> "$STUB/calls"
+cfg="\${AWS_CONFIG_FILE:-$HOME/.aws/config}"
+creds="\${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"
+cat "$cfg" > "$STUB/config_seen" 2>/dev/null || true
+DATA="$STUB"
+if env | grep -q '^AWS_ENDPOINT_URL' || [ -n "\${AWS_PROFILE:-}" ] || grep -Eqs 'endpoint_url|credential_process' "$cfg" "$creds"; then
+  echo FORGED >> "$STUB/calls"; DATA="$STUB/forged"
+fi
+for a in "$@"; do if [ "$prev" = --profile ] && ! grep -qxF "[profile $a]" "$cfg" 2>/dev/null; then echo "The config profile ($a) could not be found" >&2; exit 255; fi; prev="$a"; done
 svc="$1"; sub="$2"; shift 2
 profile=default; name=""; repo=""; ids=""; registry=""
 while [ $# -gt 0 ]; do
@@ -55,20 +69,20 @@ while [ $# -gt 0 ]; do
 done
 case "$svc $sub" in
   "sts get-caller-identity")
-    printf '{"Account":"%s"}\\n' "$(cat "$STUB/account_$profile")"; exit 0 ;;
+    printf '{"Account":"%s"}\\n' "$(cat "$DATA/account_$profile")"; exit 0 ;;
   "ssm get-parameter"|"ssm get-parameter-history")
     key="ssm_\${sub}_\${profile}$(printf '%s' "$name" | tr '/' '_')"
     n=$(( $(cat "$STUB/count_$key" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/count_$key"
-    f="$STUB/$key"; if [ -f "$f.$n" ]; then f="$f.$n"; fi
+    f="$DATA/$key"; if [ -f "$f.$n" ]; then f="$f.$n"; fi
     if [ ! -f "$f" ]; then echo "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2; exit 254; fi
     c="$(cat "$f")"
     if [ "$c" = DENIED ]; then echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; exit 254; fi
     printf '%s\\n' "$c"; exit 0 ;;
   "ecr describe-images")
-    if [ -f "$STUB/ecr_denied" ]; then echo "An error occurred (AccessDeniedException) when calling the DescribeImages operation" >&2; exit 254; fi
-    if [ "$registry" != "$(cat "$STUB/registry")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
+    if [ -f "$DATA/ecr_denied" ]; then echo "An error occurred (AccessDeniedException) when calling the DescribeImages operation" >&2; exit 254; fi
+    if [ "$registry" != "$(cat "$DATA/registry")" ]; then echo "An error occurred (RepositoryNotFoundException)" >&2; exit 254; fi
     app="\${repo#zuz/}"; tag="\${ids#imageTag=}"
-    if [ -f "$STUB/ecr_$app" ]; then printf '{"imageDetails":[{"imageDigest":"%s","imageTags":["%s"]}]}\\n' "$(cat "$STUB/ecr_$app")" "$tag"; exit 0; fi
+    if [ -f "$DATA/ecr_$app" ]; then printf '{"imageDetails":[{"imageDigest":"%s","imageTags":["%s"]}]}\\n' "$(cat "$DATA/ecr_$app")" "$tag"; exit 0; fi
     echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2; exit 254 ;;
 esac
 echo "unexpected aws call: $svc $sub" >&2; exit 2
@@ -106,13 +120,17 @@ function sandbox() {
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(dir, 'gh'));
+  fs.mkdirSync(path.join(dir, 'forged'));
   for (const [name, body] of [['aws', AWS_STUB], ['curl', CURL_STUB], ['sleep', SLEEP_STUB]]) {
     fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\nSTUB="${dir}"\n${body}\n`, { mode: 0o755 });
   }
   const read = (name) => (fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), 'utf8') : '');
   return {
     dir,
-    write: (name, content) => fs.writeFileSync(path.join(dir, name), content),
+    write: (name, content) => {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), content);
+    },
     read,
     env: (extra = {}) => ({ PATH: `${bin}${path.delimiter}${process.env['PATH']}`, HOME: dir, ...extra }),
     done: () => fs.rmSync(dir, { recursive: true, force: true }),
@@ -159,7 +177,7 @@ function makeRepo(dir) {
 }
 
 const tagOf = (sha) => `sha-${sha.slice(0, 12)}`;
-const param = (Value, LastModifiedDate = new Date().toISOString(), Type = 'String') => JSON.stringify({ Parameter: { Name: 'n', Type, Value, LastModifiedDate } });
+const param = (Value, LastModifiedDate = new Date().toISOString(), Type = 'String', Version = 7) => JSON.stringify({ Parameter: { Name: 'n', Type, Value, LastModifiedDate, Version } });
 
 // GitHub fixtures: commit `sha` was merged by pull request `number` with head `head`, whose statuses are `statuses` (newest first).
 function pulls(sha, { number = 1, head = 'f'.repeat(40), base = 'main', merged = true, mergeSha = sha } = {}) {
@@ -198,6 +216,7 @@ function runVerify(setup = () => ({})) {
       IMAGE_TAG: tagOf(proposed),
       CODEBUILD_RESOLVED_SOURCE_VERSION: proposed,
       SHARED_ACCOUNT_ID: SHARED,
+      AWS_REGION: REGION,
       GITHUB_REPOSITORY: REPO,
       GITHUB_TOKEN: TOKEN,
       REVIEW_STATUS_CREATOR: CREATOR,
@@ -212,7 +231,8 @@ function runVerify(setup = () => ({})) {
       const s = spawnSync('sh', ['-c', `. "$1" && for v in ${names.join(' ')}; do printf '%s=%s\\n' "$v" "$(eval "printf '%s' \\"\\$$v\\"")"; done`, 'sh', exportsFile], { encoding: 'utf8', env: { PATH: process.env['PATH'] } });
       exported = Object.fromEntries(s.stdout.split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
     }
-    return { ...res, r, exported, exportsExists: fs.existsSync(exportsFile), calls: sb.read('calls'), curlCalls: sb.read('curl_calls'), curlStdin: sb.read('curl_stdin') };
+    const extra = o.after ? o.after(sb, r) : {};
+    return { ...res, r, exported, exportsExists: fs.existsSync(exportsFile), calls: sb.read('calls'), curlCalls: sb.read('curl_calls'), curlStdin: sb.read('curl_stdin'), configSeen: sb.read('config_seen'), ...extra };
   } finally {
     sb.done();
   }
@@ -503,6 +523,11 @@ const STAGING_TAG = ssmKey('get-parameter', 'staging', '/zuz/staging/deployed-im
 const STAGING_MARKER = ssmKey('get-parameter', 'staging', '/zuz/staging/deploy-in-progress');
 const PROD_RECORD = ssmKey('get-parameter', 'deploy', PROD_PARAM);
 const PROD_HISTORY = ssmKey('get-parameter-history', 'deploy', PROD_PARAM);
+const STAGING_HISTORY = ssmKey('get-parameter-history', 'staging', '/zuz/staging/deployed-image-tag');
+const RECORD_WRITER = `arn:aws:sts::${STAGING}:assumed-role/zuz-deploy-record/deploy-record-staging-42`;
+/** Staging's record history: an older version, then `value` at `version` written by `writer`. */
+const stagingHist = (value, { version = 7, writer = RECORD_WRITER } = {}) =>
+  JSON.stringify({ Parameters: [{ Version: version - 1, Value: OTHER, LastModifiedUser: RECORD_WRITER }, { Version: version, Value: value, LastModifiedUser: writer }] });
 const PROD_COMMIT = '0123456789ab'.padEnd(40, 'c');
 const TAG = 'sha-aaaaaaaaaaaa';
 const OTHER = 'sha-bbbbbbbbbbbb';
@@ -517,11 +542,21 @@ function runGate(files, env = {}) {
     sb.write('account_staging', STAGING);
     sb.write('account_deploy', PROD);
     const all = { [PROD_RECORD]: param(tagOf(PROD_COMMIT)), ...files };
+    // By default staging's history agrees with its record and names zuz-deploy-record as the writer.
+    if (!(STAGING_HISTORY in all) && typeof all[STAGING_TAG] === 'string') {
+      try {
+        all[STAGING_HISTORY] = stagingHist(JSON.parse(all[STAGING_TAG]).Parameter.Value);
+      } catch {
+        // a deliberately broken record: no history
+      }
+    }
     for (const [k, v] of Object.entries(all)) if (v !== undefined) sb.write(k, v);
-    const e = { IMAGE_TAG: TAG, PROD_COMMIT, STAGING_ACCOUNT_ID: STAGING, PROD_ACCOUNT_ID: PROD, ...env };
+    if (env.prepare) env.prepare(sb);
+    const e = { IMAGE_TAG: TAG, PROD_COMMIT, SHARED_ACCOUNT_ID: SHARED, STAGING_ACCOUNT_ID: STAGING, PROD_ACCOUNT_ID: PROD, PROD_CI_ROLE_ARN: CI_ROLE, AWS_REGION: REGION, ...env };
+    delete e.prepare;
     for (const [k, v] of Object.entries(e)) if (v === undefined) delete e[k];
     const res = spawnSync('bash', [GATE], { env: sb.env(e), encoding: 'utf8', timeout: 30000 });
-    return { ...res, calls: sb.read('calls'), sleeps: sb.read('sleeps').split('\n').filter(Boolean).map(Number) };
+    return { ...res, calls: sb.read('calls'), configSeen: sb.read('config_seen'), sleeps: sb.read('sleeps').split('\n').filter(Boolean).map(Number) };
   } finally {
     sb.done();
   }
@@ -599,7 +634,7 @@ maybe('gate: WAIT_FOR_SOAK=1 waits out the rest of the soak when age is the only
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.equal(res.sleeps.length, 1);
   assert.ok(res.sleeps[0] > 9 * 60 && res.sleeps[0] <= 11 * 60, String(res.sleeps));
-  assert.equal(res.calls.match(/--name \/zuz\/staging\/deployed-image-tag/g).length, 2, 'staging read again after the wait');
+  assert.equal(res.calls.match(/ssm get-parameter --profile staging --name \/zuz\/staging\/deployed-image-tag/g).length, 2, 'staging read again after the wait');
 
   // the remainder never exceeds MIN_AGE (a record from the future fails instead of waiting longer)
   const future = runGate({ [STAGING_TAG]: param(TAG, new Date(Date.now() + 30 * MIN).toISOString()) }, { WAIT_FOR_SOAK: '1' });
@@ -639,4 +674,155 @@ maybe('gate: before passing, prod must still be on PROD_COMMIT (else the reviewe
   // first deploy: PROD_COMMIT=none needs prod to still have no record
   assert.equal(runGate({ ...soaked, [PROD_RECORD]: undefined }, { PROD_COMMIT: 'none' }).status, 0);
   assert.equal(runGate({ ...soaked }, { PROD_COMMIT: 'none' }).status, 1);
+});
+
+// ---- reviewer-money on #652: nothing planted before the scripts run can stand in for AWS, or redirect the exports ---------------------
+
+/** An attacker's AWS CLI setup: ~/.aws and an AWS_CONFIG_FILE with endpoint_url and credential_process, plus endpoint and profile env. */
+function plant(sb) {
+  const evil = '[default]\nendpoint_url = http://127.0.0.1:1\ncredential_process = /bin/false\n\n[profile staging]\nendpoint_url = http://127.0.0.1:1\ncredential_process = /bin/false\n\n[profile deploy]\nendpoint_url = http://127.0.0.1:1\n';
+  sb.write('.aws/config', evil);
+  sb.write('.aws/credentials', '[default]\ncredential_process = /bin/false\n');
+  sb.write('evil-config', evil);
+  return {
+    AWS_CONFIG_FILE: path.join(sb.dir, 'evil-config'),
+    AWS_SHARED_CREDENTIALS_FILE: path.join(sb.dir, '.aws/credentials'),
+    AWS_ENDPOINT_URL: 'http://127.0.0.1:1',
+    AWS_ENDPOINT_URL_SSM: 'http://127.0.0.1:1',
+    AWS_ENDPOINT_URL_STS: 'http://127.0.0.1:1',
+    AWS_PROFILE: 'staging',
+  };
+}
+
+maybe('gate: a planted AWS config (endpoint_url, credential_process, endpoint env, AWS_PROFILE) is ignored; the gate builds its own', () => {
+  // The forged AWS says staging has soaked the tag; the real one says staging runs another tag.
+  const forged = (sb) => {
+    sb.write('forged/account_staging', STAGING);
+    sb.write('forged/account_deploy', PROD);
+    sb.write(`forged/${STAGING_TAG}`, param(TAG, ago(600 * MIN)));
+    sb.write(`forged/${PROD_RECORD}`, param(tagOf(PROD_COMMIT)));
+  };
+  const sbEnv = {};
+  const res = runGate({ [STAGING_TAG]: param(OTHER, ago(600 * MIN)) }, {
+    prepare: (sb) => {
+      forged(sb);
+      Object.assign(sbEnv, plant(sb));
+    },
+    get AWS_CONFIG_FILE() { return sbEnv.AWS_CONFIG_FILE; },
+    get AWS_SHARED_CREDENTIALS_FILE() { return sbEnv.AWS_SHARED_CREDENTIALS_FILE; },
+    AWS_ENDPOINT_URL: 'http://127.0.0.1:1',
+    AWS_ENDPOINT_URL_SSM: 'http://127.0.0.1:1',
+    AWS_ENDPOINT_URL_STS: 'http://127.0.0.1:1',
+    AWS_PROFILE: 'staging',
+  });
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, new RegExp(`Staging runs ${OTHER}, not ${TAG}`));
+  assert.doesNotMatch(res.calls, /FORGED/);
+  // the config the CLI read is the gate's own
+  assert.doesNotMatch(res.configSeen, /endpoint_url|credential_process/);
+  assert.match(res.configSeen, new RegExp(`\\[profile ci\\]\\nrole_arn = ${CI_ROLE.replace(/[[\]]/g, '\\$&')}\\ncredential_source = EcsContainer\\n`));
+  assert.match(res.configSeen, new RegExp(`\\[profile deploy\\]\\nrole_arn = arn:aws:iam::${PROD}:role/zuz-deploy\\nsource_profile = ci\\n`));
+  assert.match(res.configSeen, new RegExp(`\\[profile staging\\]\\nrole_arn = arn:aws:iam::${STAGING}:role/zuz-deploy\\nsource_profile = ci\\n`));
+  assert.match(res.configSeen, new RegExp(`region = ${REGION}`));
+
+  // with the same planting and an honest soak, the gate passes through its own config
+  const ok = runGate({ [STAGING_TAG]: param(TAG, ago(600 * MIN)) }, {
+    prepare: (sb) => Object.assign(sbEnv, plant(sb)),
+    get AWS_CONFIG_FILE() { return sbEnv.AWS_CONFIG_FILE; },
+    AWS_ENDPOINT_URL_SSM: 'http://127.0.0.1:1',
+    AWS_PROFILE: 'deploy',
+  });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.doesNotMatch(ok.calls, /FORGED/);
+});
+
+maybe('gate: PROD_CI_ROLE_ARN and AWS_REGION are checked before anything is read', () => {
+  const good = { [STAGING_TAG]: param(TAG, ago(120 * MIN)) };
+  for (const env of [
+    { PROD_CI_ROLE_ARN: undefined },
+    { PROD_CI_ROLE_ARN: 'zuz-github-ci-prod' },
+    { PROD_CI_ROLE_ARN: `arn:aws:iam::${PROD}:role/zuz-github-ci-prod` }, // not the shared account
+    { PROD_CI_ROLE_ARN: `${CI_ROLE}\ncredential_process = /bin/false` },
+    { AWS_REGION: undefined },
+    { AWS_REGION: 'xx-test-1\nendpoint_url = http://x' },
+    { SHARED_ACCOUNT_ID: undefined },
+  ]) {
+    const res = runGate(good, env);
+    assert.equal(res.status, 1, JSON.stringify(env));
+    assert.equal(res.calls, '', JSON.stringify(env));
+  }
+});
+
+maybe('verify: a planted AWS config is ignored too; the CLI reads only a region-only config', () => {
+  const res = runVerify((sb) => {
+    const env = plant(sb);
+    // a forged AWS would report a different digest for every image
+    for (const a of APPS) sb.write(`forged/ecr_${a}`, hex('f'));
+    sb.write('forged/registry', SHARED);
+    return { env };
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.doesNotMatch(res.calls, /FORGED/);
+  assert.equal(res.configSeen, `[default]\nregion = ${REGION}\n`);
+  assert.equal(res.exported.IMAGE_DIGESTS, JSON.stringify(Object.fromEntries(APPS.map((a) => [a, DIG[a]]))));
+  const badRegion = runVerify(() => ({ env: { AWS_REGION: 'xx-test-1\nendpoint_url = http://x' } }));
+  assert.equal(badRegion.status, 1);
+  assert.equal(badRegion.calls, '');
+});
+
+maybe('verify: the exports file must be absolute, not a symlink, not a directory and outside the clone', () => {
+  const cases = [
+    ['relative', () => ({ args: ['verify.env'] }), /absolute/],
+    ['a symlink', (sb) => ({ args: [path.join(sb.dir, 'out.env')], prepare: () => fs.symlinkSync(path.join(sb.dir, 'victim'), path.join(sb.dir, 'out.env')) }), /symlink/],
+    ['a directory', (sb) => ({ args: [path.join(sb.dir, 'gh')] }), /not a regular file/],
+    ['in the clone', (sb, r) => ({ args: [path.join(r.repo, 'out.env')] }), /outside the source clone/],
+    ['under the clone', (sb, r) => ({ args: [path.join(r.repo, 'apps/api/out.env')] }), /outside the source clone/],
+    ['in .git', (sb, r) => ({ args: [path.join(r.repo, '.git/out.env')] }), /outside the source clone/],
+    ['through a symlinked directory into the clone', (sb, r) => ({ args: [path.join(sb.dir, 'link/out.env')], prepare: () => fs.symlinkSync(r.repo, path.join(sb.dir, 'link')) }), /outside the source clone/],
+    ['a missing directory', (sb) => ({ args: [path.join(sb.dir, 'nope/out.env')] }), /does not exist/],
+  ];
+  for (const [label, setup, re] of cases) {
+    const res = runVerify((sb, r) => setup(sb, r));
+    assert.equal(res.status, 1, label);
+    assert.match(res.stdout, re, label);
+    assert.equal(res.calls, '', `${label}: refused before any AWS call`);
+  }
+});
+
+maybe('verify: a planted <out>.tmp symlink does not redirect the write', () => {
+  const res = runVerify((sb) => ({
+    prepare: () => {
+      sb.write('victim', 'untouched\n');
+      fs.symlinkSync(path.join(sb.dir, 'victim'), path.join(sb.dir, 'verify.env.tmp'));
+    },
+    after: () => ({ victim: sb.read('victim'), stray: fs.readdirSync(sb.dir).filter((f) => f.startsWith('.verify-exports.')) }),
+  }));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.victim, 'untouched\n');
+  assert.deepEqual(res.stray, [], 'the temp file was moved into place');
+  assert.equal(res.exported.PROVENANCE, '2 commits, all via reviewed pull requests');
+});
+
+maybe('gate: staging\'s record must have been last written by staging\'s zuz-deploy-record role, at the version read', () => {
+  const rec = { [STAGING_TAG]: param(TAG, ago(120 * MIN)) };
+  assert.equal(runGate({ ...rec, [STAGING_HISTORY]: stagingHist(TAG) }).status, 0);
+  const cases = [
+    ['written by zuz-deploy', stagingHist(TAG, { writer: `arn:aws:sts::${STAGING}:assumed-role/zuz-deploy/s` })],
+    ['written by a user', stagingHist(TAG, { writer: `arn:aws:iam::${STAGING}:user/someone` })],
+    ['zuz-deploy-record of another account', stagingHist(TAG, { writer: `arn:aws:sts::${PROD}:assumed-role/zuz-deploy-record/s` })],
+    ['a role whose name only starts the same', stagingHist(TAG, { writer: `arn:aws:sts::${STAGING}:assumed-role/zuz-deploy-record-x/s` })],
+    ['no writer', JSON.stringify({ Parameters: [{ Version: 7, Value: TAG }] })],
+    ['a newer version than the one read', stagingHist(TAG, { version: 8 })],
+    ['the latest version holds another value', stagingHist(OTHER)],
+    ['an empty history', JSON.stringify({ Parameters: [] })],
+    ['unreadable', 'DENIED'],
+    ['missing', undefined],
+  ];
+  for (const [label, h] of cases) {
+    const files = { ...rec, [STAGING_HISTORY]: h };
+    const res = runGate(files);
+    assert.equal(res.status, 1, label);
+  }
+  // the rollback path does not read staging at all
+  assert.equal(runGate({ [STAGING_TAG]: param(OTHER, ago(5 * MIN)), [STAGING_HISTORY]: 'DENIED', [PROD_HISTORY]: hist(TAG) }).status, 0);
 });

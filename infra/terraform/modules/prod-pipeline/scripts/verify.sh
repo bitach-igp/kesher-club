@@ -21,9 +21,17 @@
 #
 # Env: IMAGE_TAG, CODEBUILD_RESOLVED_SOURCE_VERSION, SHARED_ACCOUNT_ID, GITHUB_REPOSITORY (owner/repo), GITHUB_TOKEN,
 # REVIEW_STATUS_CREATOR, optional PROVENANCE_SINCE_COMMIT (40 hex) and PROVENANCE_ACCEPTED_COMMITS (40-hex shas, comma or space separated).
-# AWS credentials are the build role's own (no profile).
+# AWS_REGION. AWS credentials are the build role's own: the AWS CLI reads only a config this script writes (region only), with HOME a
+# fresh directory, every AWS_ENDPOINT_URL* and AWS_PROFILE unset, so nothing the revision might have written (~/.aws, an endpoint_url or
+# credential_process) can answer in AWS's place.
+# The exports file must be an absolute path outside the clone, and not a symlink; it is written through mktemp in its own directory and
+# moved into place, so nothing committed to the revision can redirect the write.
 set -euo pipefail
 umask 077
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export HOME="$work/home"
+mkdir "$HOME"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0
 
@@ -40,9 +48,22 @@ if ! [[ "$creator" =~ $login_re ]]; then
   fail "REVIEW_STATUS_CREATOR must be exactly one GitHub login (the zuz-autopilot App's bot login); it is unset, empty, a wildcard or a list."
 fi
 
+g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+
 out="${1:-}"
 [ -n "$out" ] || fail "usage: verify.sh <exports-file>"
-rm -f "$out"
+[[ "$out" == /* ]] || fail "the exports file must be an absolute path."
+[ ! -L "$out" ] || fail "the exports file ${out} is a symlink."
+[ ! -e "$out" ] || [ -f "$out" ] || fail "the exports file ${out} exists and is not a regular file."
+out_dir="$(realpath -e -- "$(dirname -- "$out")")" || fail "the exports file's directory does not exist."
+top="$(g rev-parse --show-toplevel)" || fail "not inside the source clone."
+top="$(realpath -e -- "$top")"
+git_dir="$(realpath -e -- "$(g rev-parse --absolute-git-dir)")" || fail "the source clone has no git directory."
+for inside in "$top" "$git_dir"; do
+  case "${out_dir}/" in "${inside}/"*) fail "the exports file must be outside the source clone (${inside})." ;; esac
+done
+out="${out_dir}/$(basename -- "$out")"
+rm -f -- "$out"
 
 tag="${IMAGE_TAG:-}"
 resolved="${CODEBUILD_RESOLVED_SOURCE_VERSION:-}"
@@ -52,6 +73,8 @@ since="${PROVENANCE_SINCE_COMMIT:-}"
 [[ "$tag" =~ ^sha-[0-9a-f]{12}$ ]] || fail "IMAGE_TAG must be sha- and 12 lowercase hex characters."
 [[ "$resolved" =~ ^[0-9a-f]{40}$ ]] || fail "CODEBUILD_RESOLVED_SOURCE_VERSION must be a full commit sha."
 [[ "$shared" =~ ^[0-9]{12}$ ]] || fail "SHARED_ACCOUNT_ID must be a 12-digit account id."
+region="${AWS_REGION:-}"
+[[ "$region" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || fail "AWS_REGION must be a region name."
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "GITHUB_REPOSITORY must be owner/repo."
 [[ "${GITHUB_TOKEN:-}" =~ ^[A-Za-z0-9_]+$ ]] || fail "GITHUB_TOKEN is missing or malformed."
 [ -z "$since" ] || [[ "$since" =~ ^[0-9a-f]{40}$ ]] || fail "PROVENANCE_SINCE_COMMIT must be a full commit sha."
@@ -63,8 +86,6 @@ for c in "${accepted[@]}"; do
 done
 
 # --- the clone, through read-only git only ---------------------------------------------------------------------------------------
-
-g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 
 # 0 when $1 is an ancestor of (or equal to) $2, 1 when not; any other git failure stops the build.
 is_ancestor() {
@@ -87,6 +108,16 @@ if [ -n "$since" ]; then
   g cat-file -e "${since}^{commit}" 2>/dev/null || fail "PROVENANCE_SINCE_COMMIT $since is not a commit in the clone."
 fi
 proposed="$resolved"
+
+# --- an AWS CLI that reads only what this script writes -------------------------------------------------------------------------
+
+while IFS= read -r v; do
+  case "$v" in AWS_ENDPOINT_URL*) unset "$v" ;; esac
+done < <(compgen -e)
+unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_CA_BUNDLE AWS_DATA_PATH
+export AWS_SHARED_CREDENTIALS_FILE="$work/credentials"
+export AWS_CONFIG_FILE="$work/config"
+printf '[default]\nregion = %s\n' "$region" >"$AWS_CONFIG_FILE"
 
 # --- the five images, by tag, in the shared registry -------------------------------------------------------------------------------
 
@@ -254,6 +285,7 @@ rm -f "$changed"
 sensitive="${sensitive:-none}"
 compare="https://github.com/${repo}/compare/${base}...${proposed}"
 
+tmp="$(mktemp -- "${out_dir}/.verify-exports.XXXXXX")"
 q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 {
   echo "export PROD_COMMIT=$(q "$prod_commit")"
@@ -262,8 +294,8 @@ q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
   echo "export SENSITIVE_PATHS=$(q "$sensitive")"
   echo "export PROVENANCE=$(q "$provenance")"
   echo "export IMAGE_DIGESTS=$(q "$image_digests")"
-} >"${out}.tmp"
-mv "${out}.tmp" "$out"
+} >"$tmp"
+mv -fT -- "$tmp" "$out"
 echo "PROD_COMMIT=${prod_commit} PROPOSED_COMMIT=${proposed}"
 echo "COMPARE_URL=${compare}"
 echo "SENSITIVE_PATHS=${sensitive}"
