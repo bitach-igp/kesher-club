@@ -248,6 +248,27 @@ describe('per-diem binding (T-1355)', () => {
     expect(stepUps()).toBe(1);
   });
 
+  // T-1363 (TST-WAL-014, TST-WAL-015): the funder choice. The POST takes a key and one step-up; the GET and the DELETE take neither.
+  it('funder calls use GET, POST and DELETE on /per-diem/e1/funder; only the POST has a key and a step-up', async () => {
+    const view = { candidates: [], current: undefined };
+    const { api, seen, stepUps } = wire({ status: 200, body: view });
+    await api.perDiem.funder('e1');
+    expect(stepUps()).toBe(0);
+    await api.perDiem.setFunder('e1', 'f1', 'k-12345678');
+    expect(stepUps()).toBe(1);
+    await api.perDiem.removeFunder('e1');
+    expect(stepUps()).toBe(1);
+    expect(seen.map((x) => [x.method, x.url, x.body])).toEqual([
+      ['GET', '/v1/per-diem/e1/funder', undefined],
+      ['POST', '/v1/per-diem/e1/funder', { funderId: 'f1' }],
+      ['DELETE', '/v1/per-diem/e1/funder', undefined],
+    ]);
+    expect(noHeaders(seen[0]!)).toEqual([]);
+    expect(seen[1]!.headers['idempotency-key']).toBe('k-12345678');
+    expect(seen[1]!.headers['x-step-up']).toBe('STEP-UP');
+    expect(noHeaders(seen[2]!)).toEqual([]);
+  });
+
   it('FEATURE_OFF and PROVIDER_UNAVAILABLE stay readable by code', async () => {
     const off = wire(problem(404, 'FEATURE_OFF'));
     const e = await off.api.perDiem.list().catch((x: unknown) => x);
@@ -260,7 +281,7 @@ describe('per-diem binding (T-1355)', () => {
 
   it('every per-diem copy key exists in both locales and none renders as its own key', () => {
     const keys = Object.keys(COPY.en).filter((k) => k.startsWith('perDiem.')) as CopyKey[];
-    expect(keys).toHaveLength(31);
+    expect(keys).toHaveLength(44);
     for (const locale of ['en', 'he'] as const) {
       for (const k of keys) {
         const out = copy(k, locale, { institution: 'Inst', name: 'Dan K.' });

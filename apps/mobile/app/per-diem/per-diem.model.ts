@@ -2,8 +2,11 @@
 // confirmed status, freeze at once and unfreeze through the step-up. Shows money, moves none. Amounts stay bigint `Money`,
 // rows keep the API's order, and the bank's memo is untrusted text kept as it came (never parsed, never in a key or link).
 // While the bank is unreadable the state holds no amount at all. The card changes only from a server answer.
+// T-1363 (REQ-WAL-014, REQ-WAL-015): member mode also holds "who can see this account": the funder set, or the candidates the member
+// may confirm (each with its source and verified status). A confirm takes the passkey; neither it nor a removal changes what is
+// shown until the server answers. A failed funder read hides that section and leaves the account shown.
 import { fromWire, type Money } from '@zuz/domain';
-import { errorIs, type FundedPerDiem, type MyPerDiem, type PerDiemApi, type PerDiemCard, type PerDiemReport } from '../../src/api.ts';
+import { errorIs, type FundedPerDiem, type MyPerDiem, type PerDiemApi, type PerDiemCard, type PerDiemFunderView, type PerDiemReport } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import type { Router } from '../../src/navigation.ts';
@@ -29,6 +32,13 @@ export interface PerDiemRow {
   memo?: string | undefined;
 }
 
+export type FunderCandidate = PerDiemFunderView['candidates'][number];
+export interface FunderState {
+  /** The funder who can see this account now. */
+  current?: NonNullable<PerDiemFunderView['current']> | undefined;
+  candidates: FunderCandidate[];
+}
+
 export interface PerDiemState {
   mode: PerDiemMode;
   /** YYYY-MM, UTC. */
@@ -46,6 +56,13 @@ export interface PerDiemState {
   cardError?: CopyKey | undefined;
   busy: boolean;
   needsStepUp: boolean;
+  /** Member mode: undefined hides the "who can see this account" section. */
+  funder?: FunderState | undefined;
+  /** The candidate whose confirm step is open (verified ones only). */
+  confirming?: FunderCandidate | undefined;
+  funderBusy: boolean;
+  funderNeedsStepUp: boolean;
+  funderError?: CopyKey | undefined;
   notice?: CopyKey | undefined;
   error?: CopyKey | undefined;
 }
@@ -70,6 +87,12 @@ export interface PerDiemModel {
   /** Needs the passkey; after the sheet, `stepUpDone` and tap again, with the same key. */
   unfreeze(): Promise<void>;
   stepUpDone(): void;
+  /** Opens the confirm step for a verified candidate; an unverified or unknown one does nothing and asks nothing. */
+  offerFunder(funderId: string): void;
+  cancelFunder(): void;
+  /** Needs the passkey; after the sheet, `stepUpDone` and tap again, with the same key. */
+  confirmFunder(funderId: string): Promise<void>;
+  removeFunder(): Promise<void>;
   retry(): Promise<void>;
   goHome(): void;
 }
@@ -99,7 +122,7 @@ function refusal(e: unknown): CopyKey {
 
 export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
   const current = () => monthOf(deps.now());
-  const store = createStore<PerDiemState>({ mode: 'loading', month: current(), canNext: false, truncated: false, card: 'none', busy: false, needsStepUp: false });
+  const store = createStore<PerDiemState>({ mode: 'loading', month: current(), canNext: false, truncated: false, card: 'none', busy: false, needsStepUp: false, funderBusy: false, funderNeedsStepUp: false });
   const enrolmentId = deps.enrolmentId;
   const funder = deps.viewer === 'funder';
   let seq = 0;
@@ -117,6 +140,31 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     let k = pending.get(intent);
     if (!k) pending.set(intent, (k = deps.newKey()));
     return k;
+  };
+
+  // Funder keys: one per intent (`{id}:funder:{funderId}`), reused across retries, all dropped on any funder success.
+  const funderPending = new Map<string, string>();
+  let funderLast: string | undefined;
+  let funderSeq = 0;
+  const funderKey = (intent: string) => {
+    let k = funderPending.get(intent);
+    if (!k) funderPending.set(intent, (k = deps.newKey()));
+    return k;
+  };
+  const toFunderState = (v: PerDiemFunderView): FunderState => ({ ...(v.current ? { current: v.current } : {}), candidates: [...v.candidates] });
+  const refusalReason = (e: unknown): unknown => (e as { problem?: { reason?: unknown }; reason?: unknown } | null)?.problem?.reason ?? (e as { reason?: unknown } | null)?.reason;
+
+  /** Reads the section; a failure hides it (`quiet`: keeps what is shown, for a refresh after a write). */
+  const readFunder = async (id: string, quiet = false): Promise<void> => {
+    const mine = ++funderSeq;
+    try {
+      const v = await deps.perDiem.funder(id);
+      if (mine !== funderSeq) return;
+      store.patch({ funder: toFunderState(v) });
+    } catch {
+      if (mine !== funderSeq) return;
+      if (!quiet) store.patch({ funder: undefined, confirming: undefined });
+    }
   };
 
   const withMonth = (month: string): Pick<PerDiemState, 'month' | 'canNext'> => ({ month, canNext: month < current() });
@@ -180,7 +228,8 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     const month = current();
     confirmed = undefined;
     // A freeze or unfreeze still in flight stays in flight: `busy` survives a reload so a second press cannot overlap it.
-    store.set({ mode: 'loading', ...withMonth(month), truncated: false, card: 'none', busy: store.get().busy, needsStepUp: false });
+    funderSeq++;
+    store.set({ mode: 'loading', ...withMonth(month), truncated: false, card: 'none', busy: store.get().busy, needsStepUp: false, funderBusy: store.get().funderBusy, funderNeedsStepUp: false });
     let item: Pick<MyPerDiem, 'enrolmentId'> & { institutionName: string; hasCard: boolean; memberName?: string | undefined } | undefined;
     try {
       if (funder) {
@@ -200,7 +249,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     if (!item) return store.patch({ mode: 'missing' });
     confirmed = item;
     store.patch({ institutionName: item.institutionName, ...(funder ? { memberName: item.memberName } : {}) });
-    const [, cardOff] = await Promise.all([readReport(item.enrolmentId, month), item.hasCard ? readCard(item.enrolmentId) : undefined]);
+    const [, cardOff] = await Promise.all([readReport(item.enrolmentId, month), item.hasCard ? readCard(item.enrolmentId) : undefined, funder ? undefined : readFunder(item.enrolmentId)]);
     if (cardOff === 'off') store.patch({ mode: 'off', ...noAmounts });
   };
 
@@ -237,6 +286,63 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     }
   };
 
+  const settled = () => {
+    const { mode, funderBusy } = store.get();
+    return !funder && !!confirmed && !funderBusy && (mode === 'ready' || mode === 'unavailable' || mode === 'error');
+  };
+
+  const confirmFunder = async (funderId: string) => {
+    const candidate = store.get().funder?.candidates.find((c) => c.funderId === funderId);
+    // Never for an unverified or unknown funder (the server refuses it too), nor for an id the list did not confirm.
+    if (!settled() || !candidate || !candidate.verified || !confirmed) return;
+    const id = confirmed.enrolmentId;
+    const intent = `${id}:funder:${funderId}`;
+    if (funderLast !== intent) funderPending.clear();
+    funderLast = intent;
+    store.patch({ funderBusy: true, funderError: undefined });
+    try {
+      const v = await deps.perDiem.setFunder(id, funderId, funderKey(intent));
+      funderSeq++;
+      funderPending.clear();
+      store.patch({ funder: toFunderState(v), confirming: undefined, funderBusy: false, funderNeedsStepUp: false });
+    } catch (e) {
+      if (errorIs(e, { code: 'STEP_UP_REQUIRED' }) || isCeremonyRefused(e)) return store.patch({ funderBusy: false, funderNeedsStepUp: true });
+      if (isOff(e)) {
+        funderPending.delete(intent);
+        return store.patch({ funder: undefined, confirming: undefined, funderBusy: false });
+      }
+      // A definite refusal is final for that intent: its key is spent and the section is read again.
+      if (errorIs(e, { code: 'IDEMPOTENCY_CONFLICT' }) && refusalReason(e) === 'funder_set') {
+        funderPending.delete(intent);
+        store.patch({ confirming: undefined, funderBusy: false });
+        return readFunder(id);
+      }
+      if (errorIs(e, { code: 'NOT_FOUND' }) || errorIs(e, { code: 'VALIDATION_FAILED' })) {
+        funderPending.delete(intent);
+        store.patch({ confirming: undefined, funderBusy: false, funderError: 'common.error.generic' });
+        return readFunder(id, true);
+      }
+      store.patch({ funderBusy: false, funderError: refusal(e) });
+    }
+  };
+
+  const removeFunder = async () => {
+    if (!settled() || !confirmed || !store.get().funder?.current) return;
+    const id = confirmed.enrolmentId;
+    store.patch({ funderBusy: true, funderError: undefined });
+    try {
+      await deps.perDiem.removeFunder(id);
+      funderSeq++;
+      funderPending.clear();
+      const f = store.get().funder;
+      store.patch({ funder: { candidates: f?.candidates ?? [] }, confirming: undefined, funderBusy: false });
+      await readFunder(id, true);
+    } catch (e) {
+      if (isOff(e)) return store.patch({ funder: undefined, confirming: undefined, funderBusy: false });
+      store.patch({ funderBusy: false, funderError: refusal(e) });
+    }
+  };
+
   return {
     store,
     load,
@@ -246,8 +352,19 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     unfreeze: () => run('active', 'perDiem.card.activeDone'),
     stepUpDone() {
       if (funder) return;
-      store.patch({ needsStepUp: false });
+      store.patch({ needsStepUp: false, funderNeedsStepUp: false });
     },
+    offerFunder(funderId) {
+      const c = store.get().funder?.candidates.find((x) => x.funderId === funderId);
+      if (!settled() || !c || !c.verified || store.get().funder?.current) return;
+      store.patch({ confirming: c, funderError: undefined, funderNeedsStepUp: false });
+    },
+    cancelFunder() {
+      if (store.get().funderBusy) return;
+      store.patch({ confirming: undefined, funderNeedsStepUp: false });
+    },
+    confirmFunder,
+    removeFunder,
     retry: load,
     goHome() {
       deps.router.replace(deps.homeHref ?? '/(tabs)/home');
