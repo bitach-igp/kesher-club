@@ -89,3 +89,14 @@ output "locked_backup_vault_arn" {
 output "organization_id" {
   value = aws_organizations_organization.this.id
 }
+
+# T-1383: read this before the first envs/prod apply (docs/setup/release.md): it must print false once the interim page is turned off.
+output "interim_site_enabled" {
+  description = "Whether the interim Coming soon page owns the apex and www records. Must be false before envs/prod creates web_apex."
+  value       = var.interim_site_enabled
+}
+
+output "interim_site_distribution_domain_name" {
+  description = "The interim page's CloudFront domain name, or null while it is off."
+  value       = var.interim_site_enabled ? aws_cloudfront_distribution.interim[0].domain_name : null
+}

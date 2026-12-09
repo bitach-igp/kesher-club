@@ -23,7 +23,7 @@ is written by the environment roots; the mail and certificate records below are 
 `zuzime.com` already sends and receives mail through Google Workspace, with its DNS at GoDaddy. Changing the registrar's name servers to
 the Route 53 zone makes the zone the only source of answers, so the zone must carry everything the domain uses **before** the switch.
 The old GoDaddy website (apex and `www` A records) and `_domainconnect` (GoDaddy-only) are intentionally **not** copied; no apex or `www`
-record is written until a card adds them. The values below are the owner's configuration: put them in your own tfvars file, never in the repo.
+record is written until a card adds them (the interim Coming soon page, below, writes them while it is on). The values below are the owner's configuration: put them in your own tfvars file, never in the repo.
 
 What to copy from GoDaddy's DNS page (or `dig` against the live name servers):
 
@@ -66,6 +66,47 @@ Verify, then switch:
 4. Check DNSSEC is off at GoDaddy and no DS record exists for the domain: `dig zuzime.com DS +short` must print nothing. A DS record left at the registry makes every resolver reject the new zone, which breaks the whole domain, mail included.
 5. Only when they match and both checks pass, change the name servers at GoDaddy to the four from step 1. Keep the old DNS zone at GoDaddy until the TTLs have passed.
 6. Send a test mail to and from a Workspace mailbox and check the Workspace admin console's DNS status.
+
+## Interim Coming Soon page (T-1383)
+
+Until the real site is live (`envs/prod`'s `module.web`, see below), `https://zuzime.com` and `https://www.zuzime.com` can show a static
+"ZuZ, coming soon" page from AWS. It lives in `envs/shared` (`interim-site.tf`, the page in `interim-site/index.html`) and is **off by default**:
+with `interim_site_enabled` false the plan is unchanged. It is one self-contained HTML page (no external assets, no scripts, light and dark,
+English with a Hebrew line).
+
+What turning it on creates, all in `club-shared`: a private S3 bucket `zuz-interim-site-<shared_account_id>` (every public access block on,
+SSE-S3, versioning, access logs to the shared log bucket); a CloudFront distribution (Origin Access Control, `http` redirects to `https`,
+TLS 1.2 minimum, `index.html` at `/`, security headers, standard logs); an ACM certificate for the apex and `www` in us-east-1 with its DNS
+validation records in the zone (the zone's CAA already allows Amazon); alias `A` and `AAAA` records for the apex and `www`; and `index.html`
+as `text/html; charset=utf-8` with a 5-minute cache. It needs `region = "us-east-1"` (the default), the only region CloudFront takes certificates from.
+
+Turn it on (after the name servers have moved to the Route 53 zone and `dig NS zuzime.com` shows them; the certificate validates through the zone, so
+it would wait for the delegation):
+
+```hcl
+# owner.auto.tfvars (not committed)
+interim_site_enabled = true
+```
+
+Apply `envs/shared`. The certificate validates in a few minutes and the distribution deploys in a few more. Check:
+
+```
+curl -sSI http://zuzime.com          # 301 to https://zuzime.com/
+curl -sSI https://zuzime.com         # 200, content-type: text/html; charset=utf-8, strict-transport-security
+curl -sSI https://www.zuzime.com     # 200
+```
+
+**Turn it off before the first `envs/prod` apply that creates `web_apex` (rule, not a nicety).** `envs/prod` writes `aws_route53_record.web_apex` at the
+same name in the same zone and gives its web distribution the apex alias. While the interim page is on, CloudFront refuses that alias (an alias
+may belong to one distribution, in any account) and Route 53 refuses the record, so the prod apply fails half way. Terraform cannot read another
+root's variable, so the guard is this rule and a check you run first:
+
+1. In `envs/shared`: `terraform output interim_site_enabled` must print `false`.
+2. To turn it off, remove `interim_site_enabled = true` from the tfvars and apply `envs/shared`: the records, distribution, certificate, validation records,
+   object and bucket are destroyed (the bucket is `force_destroy`, so old versions do not stop it).
+3. Check it is really gone, not only that the variable is false: `aws cloudfront list-distributions --query "DistributionList.Items[?Comment=='zuz-interim-site (T-1383)'].Id"` must print `[]` (or nothing), and `terraform output interim_site_enabled` must print `false`. Deletion takes a few minutes; wait for it before applying `envs/prod`.
+
+After that `www.zuzime.com` has no record until a card adds one (prod writes only the apex and `app.`).
 
 ## What each record does
 

@@ -1808,6 +1808,30 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/funding-link-invites": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The caller's free funding invites, newest first
+         * @description REQ-WAL-015 (T-1368). The caller's own invites, at most 100. An open invite past its 7 days reads expired. The contact is masked and the token is never returned. Behind wallet.funderLink (404 FEATURE_OFF). The link an invite starts grants no load, card control or money view.
+         */
+        readonly get: operations["listFundingLinkInvites"];
+        readonly put?: never;
+        /**
+         * Invite a member, by phone or email, to be linked to the caller as a funder, free
+         * @description REQ-WAL-015 (T-1368). Needs no plan, no payment method and no billing.stripe, only wallet.funderLink (404 FEATURE_OFF), and the caller's approved T1 (403 FORBIDDEN). Sends the link by SMS or email; open for 7 days; one open invite per contact (409). The Idempotency-Key is scoped to the caller: the same key with another body is 409. Caps: 5 new invites a minute per caller, and in a rolling 24 hours 20 per caller and 3 per caller and contact, cancelled and expired ones included; past a cap 429 RATE_LIMITED with `retryAfterSeconds`. The link grants no load, card control or money view: it only lets the member choose to share their per-diem view with the funder.
+         */
+        readonly post: operations["createFundingLinkInvite"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/fx/conversions": {
         readonly parameters: {
             readonly query?: never;
@@ -4829,6 +4853,21 @@ export interface components {
             readonly lastName?: string;
             /** Format: date-time */
             readonly updatedAt: string;
+        };
+        readonly FundingLinkInvite: {
+            /** @description Masked: "•••• 0101" or "d•••@example.com" */
+            readonly contact: string;
+            /** @enum {string} */
+            readonly contactKind: "phone" | "email";
+            /** Format: date-time */
+            readonly createdAt: string;
+            /** Format: date-time */
+            readonly expiresAt: string;
+            /** Format: uuid */
+            readonly id: string;
+            readonly memberName: string;
+            /** @enum {string} */
+            readonly status: "open" | "accepted" | "expired" | "cancelled";
         };
         readonly FxConversion: {
             readonly conversionId: string;
@@ -9227,6 +9266,65 @@ export interface operations {
                     };
                 };
             };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listFundingLinkInvites: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Invites */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly components["schemas"]["FundingLinkInvite"][];
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly createFundingLinkInvite: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** Format: email */
+                    readonly email?: string;
+                    readonly memberName: string;
+                    /** @description International form; give a phone or an email */
+                    readonly phone?: string;
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The invite, sent */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["FundingLinkInvite"];
+                };
+            };
+            readonly 403: components["responses"]["Problem"];
+            readonly 429: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };

@@ -1108,6 +1108,58 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/FunderInvite" }
         default: { $ref: "#/components/responses/Problem" }
+  /funding-link-invites:
+    get:
+      operationId: listFundingLinkInvites
+      summary: The caller's free funding invites, newest first
+      description: >-
+        REQ-WAL-015 (T-1368). The caller's own invites, at most 100. An open invite past its 7 days reads expired. The contact is
+        masked and the token is never returned. Behind wallet.funderLink (404 FEATURE_OFF). The link an invite starts grants no load,
+        card control or money view.
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: Invites
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/FundingLinkInvite" } }
+        default: { $ref: "#/components/responses/Problem" }
+    post:
+      operationId: createFundingLinkInvite
+      summary: Invite a member, by phone or email, to be linked to the caller as a funder, free
+      description: >-
+        REQ-WAL-015 (T-1368). Needs no plan, no payment method and no billing.stripe, only wallet.funderLink (404 FEATURE_OFF), and the
+        caller's approved T1 (403 FORBIDDEN). Sends the link by SMS or email; open for 7 days; one open invite per contact (409). The
+        Idempotency-Key is scoped to the caller: the same key with another body is 409. Caps: 5 new invites a minute per caller, and in
+        a rolling 24 hours 20 per caller and 3 per caller and contact, cancelled and expired ones included; past a cap 429 RATE_LIMITED
+        with `retryAfterSeconds`. The link grants no load, card control or money view: it only lets the member choose to share their
+        per-diem view with the funder.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberName]
+              properties:
+                memberName: { type: string, minLength: 1, maxLength: 80 }
+                phone: { type: string, description: International form; give a phone or an email, not both }
+                email: { type: string, format: email }
+      responses:
+        "201":
+          description: The invite, sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundingLinkInvite" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
   /funder-invites/{id}/resend:
     post:
       operationId: resendFunderInvite
@@ -5211,6 +5263,17 @@ components:
         sentCount: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         membershipId: { type: string, format: uuid }
+    FundingLinkInvite:
+      type: object
+      required: [id, memberName, contactKind, contact, status, expiresAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        memberName: { type: string }
+        contactKind: { type: string, enum: [phone, email] }
+        contact: { type: string, description: 'Masked: "•••• 0101" or "d•••@example.com"' }
+        status: { type: string, enum: [open, accepted, expired, cancelled] }
+        expiresAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
     FunderInvitePreview:
       type: object
       required: [funderName, memberName, planCode, planName, price, termMonths, status]

@@ -354,7 +354,7 @@ describe('The My referral code row on Home (T-1137)', () => {
 describe('The per-diem rows on Home (T-1358, TST-WAL-013)', () => {
   const item = (enrolmentId: string, institutionName: string) => ({ enrolmentId, institutionId: `i-${enrolmentId}`, institutionName, hasCard: true });
   it('gives one row per enrolment in the API order', async () => {
-    const m = createHomeModel({ ...fakes(), perDiem: { list: async () => ({ items: [item('e 1', 'Yeshiva A'), item('e2', 'Yeshiva B')] }) }, router: memoryRouter(), now: () => NOW });
+    const m = createHomeModel({ ...fakes(), perDiem: { list: async () => ({ items: [item('e 1', 'Yeshiva A'), item('e2', 'Yeshiva B')] }), funded: async () => ({ items: [] }) }, router: memoryRouter(), now: () => NOW });
     await m.load();
     expect(m.store.get().perDiems).toEqual([{ enrolmentId: 'e 1', institutionName: 'Yeshiva A' }, { enrolmentId: 'e2', institutionName: 'Yeshiva B' }]);
   });
@@ -365,7 +365,7 @@ describe('The per-diem rows on Home (T-1358, TST-WAL-013)', () => {
   });
   it('FEATURE_OFF, a 500 and a network error each leave no rows and keep Home ready with its purses', async () => {
     for (const err of [Object.assign(new Error('off'), { status: 404, code: 'FEATURE_OFF' }), Object.assign(new Error('boom'), { status: 500 }), new TypeError('offline')]) {
-      const m = createHomeModel({ ...fakes(), perDiem: { list: () => Promise.reject(err) }, router: memoryRouter(), now: () => NOW });
+      const m = createHomeModel({ ...fakes(), perDiem: { list: () => Promise.reject(err), funded: async () => ({ items: [] }) }, router: memoryRouter(), now: () => NOW });
       await m.load();
       expect(m.store.get()).toMatchObject({ mode: 'ready', perDiems: [] });
       expect(m.store.get().accounts).toHaveLength(2);
@@ -635,5 +635,35 @@ describe('close account link (T-1260, TST-WAL-005)', () => {
     const other = memoryRouter();
     createHomeModel({ ...f, router: other, now: () => NOW, closeHref: '/elsewhere' }).goClose();
     expect(other.current()).toBe('/elsewhere');
+  });
+});
+
+describe('The funded per-diem rows on Home (T-1361, TST-WAL-014)', () => {
+  const mine = async () => ({ items: [] });
+  const f = (enrolmentId: string, institutionName: string, memberName?: string) => ({ enrolmentId, institutionName, ...(memberName ? { memberName } : {}) });
+  it('gives one row per funded item in the API order and leaves the member rows alone', async () => {
+    const m = createHomeModel({ ...fakes(), perDiem: { list: async () => ({ items: [{ enrolmentId: 'm1', institutionId: 'i', institutionName: 'Mine', hasCard: true }] }), funded: async () => ({ items: [f('f1', 'Yeshiva A', 'Dan'), f('f2', 'Yeshiva B')] }) }, router: memoryRouter(), now: () => NOW });
+    await m.load();
+    expect(m.store.get().fundedPerDiems).toEqual([{ enrolmentId: 'f1', institutionName: 'Yeshiva A', memberName: 'Dan' }, { enrolmentId: 'f2', institutionName: 'Yeshiva B' }]);
+    expect(m.store.get().perDiems).toEqual([{ enrolmentId: 'm1', institutionName: 'Mine' }]);
+  });
+  it('shows the first 50 of a longer page', async () => {
+    const items = Array.from({ length: 60 }, (_, i) => f(`f${i}`, 'Y'));
+    const m = createHomeModel({ ...fakes(), perDiem: { list: mine, funded: async () => ({ items, nextCursor: 'c' }) }, router: memoryRouter(), now: () => NOW });
+    await m.load();
+    expect(m.store.get().fundedPerDiems).toHaveLength(50);
+  });
+  it('goFundedPerDiem pushes the encoded funder link', () => {
+    const router = memoryRouter('/(tabs)/home');
+    createHomeModel({ ...fakes(), router, now: () => NOW }).goFundedPerDiem('e 1');
+    expect(router.current()).toBe('/per-diem?enrolment=e%201&as=funder');
+  });
+  it('FEATURE_OFF, a 500 and a network error each give none with Home ready', async () => {
+    for (const err of [Object.assign(new Error('off'), { status: 404, code: 'FEATURE_OFF' }), Object.assign(new Error('boom'), { status: 500 }), new TypeError('offline')]) {
+      const m = createHomeModel({ ...fakes(), perDiem: { list: mine, funded: () => Promise.reject(err) }, router: memoryRouter(), now: () => NOW });
+      await m.load();
+      expect(m.store.get()).toMatchObject({ mode: 'ready', fundedPerDiems: [] });
+      expect(m.store.get().accounts).toHaveLength(2);
+    }
   });
 });

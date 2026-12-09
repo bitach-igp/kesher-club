@@ -47,7 +47,7 @@ const off = () =>
     }),
   );
 
-async function mount(locale: Locale, opts: { statusFails?: boolean; capsOff?: boolean; perDiems?: string[] } = {}) {
+async function mount(locale: Locale, opts: { statusFails?: boolean; capsOff?: boolean; perDiems?: string[]; funded?: { institutionName: string; memberName?: string }[] } = {}) {
   const router = memoryRouter();
   const status = opts.statusFails ? ({ get: () => Promise.reject(new Error('down')) } as unknown as StatusApi) : undefined;
   const model = createHomeModel({
@@ -55,7 +55,9 @@ async function mount(locale: Locale, opts: { statusFails?: boolean; capsOff?: bo
     kyc,
     cards,
     ...(status ? { status } : {}),
-    ...(opts.perDiems ? { perDiem: { list: async () => ({ items: opts.perDiems!.map((n, i) => ({ enrolmentId: `e${i}`, institutionId: `i${i}`, institutionName: n, hasCard: false })) }) } } : {}),
+    ...(opts.perDiems || opts.funded
+      ? { perDiem: { list: async () => ({ items: (opts.perDiems ?? []).map((n, i) => ({ enrolmentId: `e${i}`, institutionId: `i${i}`, institutionName: n, hasCard: false })) }), funded: async () => ({ items: (opts.funded ?? []).map((f, i) => ({ enrolmentId: `f${i}`, ...f })) }) } }
+      : {}),
     ...(opts.capsOff ? { capabilities: off as never } : {}),
     router,
     now: () => new Date('2026-11-10T09:00:00Z'),
@@ -124,6 +126,30 @@ describe('Home per-diem rows (T-1358, TST-WAL-013)', () => {
   it('an empty list shows no per-diem card and Close account stays last in settings', async () => {
     await mount('en', { perDiems: [] });
     expect(screen.queryByTestId('home-per-diem')).toBeNull();
+    const ids = rows();
+    expect(ids[ids.length - 1]).toBe('home-close');
+  });
+});
+
+describe('Home funded per-diem rows (T-1361, TST-WAL-014)', () => {
+  for (const locale of ['en', 'he'] as const) {
+    it(`${locale}: a row with the display name and institution, the no-name copy without one, and the row opens the funder screen`, async () => {
+      const router = await mount(locale, { funded: [{ institutionName: 'Beit Midrash Alef', memberName: 'Dan Cohen' }, { institutionName: 'Beit Midrash Bet' }] });
+      const card = screen.getByTestId('home-funded-per-diem');
+      expect(screen.getByTestId('home-funded-per-diem-0').textContent).toContain('Dan Cohen');
+      expect(screen.getByTestId('home-funded-per-diem-0').textContent).toContain('Beit Midrash Alef');
+      expect(screen.getByTestId('home-funded-per-diem-1').textContent).toContain('Beit Midrash Bet');
+      expect(screen.getByTestId('home-funded-per-diem-1').textContent).not.toContain('undefined');
+      expect(card.textContent).not.toContain('perDiem.');
+      expect(card.textContent).not.toContain('{');
+      fireEvent.click(screen.getByTestId('home-funded-per-diem-0'));
+      expect(router.current()).toBe('/per-diem?enrolment=f0&as=funder');
+      cleanup();
+    });
+  }
+  it('an empty list shows no funded card and Close account stays last in settings', async () => {
+    await mount('en', { funded: [] });
+    expect(screen.queryByTestId('home-funded-per-diem')).toBeNull();
     const ids = rows();
     expect(ids[ids.length - 1]).toBe('home-close');
   });

@@ -12,27 +12,34 @@ import { useParams, useRouter } from '../../src/navigation.ts';
 import { fmt } from '../(tabs)/home.model.ts';
 import { createPerDiemModel, type PerDiemModel } from './per-diem.model.ts';
 
+/** `?as=funder` is the read-only funder mode (T-1361); anything else reads as the member. */
+export function useViewer(): 'member' | 'funder' {
+  return useParams()['as'] === 'funder' ? 'funder' : 'member';
+}
+
 export function usePerDiemModel(): PerDiemModel {
   const api = useApi();
   const router = useRouter();
   const now = useNow();
+  const viewer = useViewer();
   const enrolment = useParams()['enrolment'];
-  return useMemo(() => createPerDiemModel({ perDiem: api.perDiem, router, now, newKey: uuidv7, enrolmentId: enrolment }), [api, router, now, enrolment]);
+  return useMemo(() => createPerDiemModel({ perDiem: api.perDiem, viewer, router, now, newKey: uuidv7, enrolmentId: enrolment }), [api, viewer, router, now, enrolment]);
 }
 
 export default function PerDiemScreen() {
-  return <PerDiemView model={usePerDiemModel()} />;
+  return <PerDiemView model={usePerDiemModel()} viewer={useViewer()} />;
 }
 
 const signed = (kind: 'credit' | 'debit', amount: Money, locale: Locale): string => `${kind === 'credit' ? '+' : '-'}${fmt(amount, locale)}`;
 const when = (iso: string, locale: Locale): string => new Date(iso).toLocaleString(intlLocale(locale), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const monthText = (month: string, locale: Locale): string => new Date(`${month}-01T00:00:00Z`).toLocaleDateString(intlLocale(locale), { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
-export function PerDiemView({ model }: { model: PerDiemModel }) {
+export function PerDiemView({ model, viewer = 'member' }: { model: PerDiemModel; viewer?: 'member' | 'funder' }) {
   const s = useStore(model.store);
   const locale = useLocale();
   useEffect(() => void model.load(), [model]);
-  const title = t('perDiem.title', locale);
+  const funder = viewer === 'funder';
+  const title = funder ? (s.memberName ? t('perDiem.funded.title', locale, { name: s.memberName }) : t('perDiem.funded.titleNoName', locale)) : t('perDiem.title', locale);
   const subtitle = s.institutionName ? t('perDiem.at', locale, { institution: s.institutionName }) : undefined;
   const head = { title, ...(subtitle ? { subtitle } : {}) };
 
@@ -60,7 +67,7 @@ export function PerDiemView({ model }: { model: PerDiemModel }) {
 
   const rows = s.rows ?? [];
   const footer =
-    s.card === 'active' ? (
+    funder ? undefined : s.card === 'active' ? (
       <Button label={t('card.freeze', locale)} variant="secondary" onPress={() => void model.freeze()} loading={s.busy} testID="per-diem-freeze" />
     ) : s.card === 'frozen' ? (
       <Button label={t('card.unfreeze', locale)} onPress={() => void model.unfreeze()} loading={s.busy} testID="per-diem-unfreeze" />
@@ -69,6 +76,7 @@ export function PerDiemView({ model }: { model: PerDiemModel }) {
   return (
     <Screen {...head} testID="screen-per-diem" {...(footer ? { footer } : {})}>
       {s.account ? <BalanceHero label={t('perDiem.balance', locale)} ils={s.account.balance} testID="per-diem-balance" /> : null}
+      {funder ? <Txt tone="secondary" testID="per-diem-funder-note">{t('perDiem.funded.note', locale)}</Txt> : null}
       {s.account ? (
         <Txt tabular testID="per-diem-available">
           {`${t('perDiem.available', locale)} ${fmt(s.account.available, locale)}`}
@@ -94,18 +102,22 @@ export function PerDiemView({ model }: { model: PerDiemModel }) {
         </Card>
       ) : null}
       {s.truncated ? <Txt tone="secondary">{t('perDiem.truncated', locale)}</Txt> : null}
-      <Txt variant="headline">{t('perDiem.card.title', locale)}</Txt>
-      {s.needsStepUp ? <Banner tone="info" body={t('perDiem.stepUp', locale)} testID="per-diem-stepup" /> : null}
       {s.error ? <Banner tone="danger" body={t(s.error, locale)} /> : null}
-      {s.cardError ? <Banner tone="danger" body={t(s.cardError, locale)} /> : null}
-      {s.notice ? <Banner tone="success" body={t(s.notice, locale)} testID="per-diem-notice" /> : null}
-      {s.card === 'frozen' ? <Banner tone="warning" body={t('perDiem.card.frozen', locale)} testID="per-diem-frozen" /> : null}
-      {s.card === 'none' ? (
-        <Txt tone="secondary">{t('perDiem.card.none', locale)}</Txt>
-      ) : (
-        <Card>
-          <ListRow title={t(`perDiem.card.status.${s.card}`, locale)} last />
-        </Card>
+      {funder ? null : (
+        <>
+          <Txt variant="headline">{t('perDiem.card.title', locale)}</Txt>
+          {s.needsStepUp ? <Banner tone="info" body={t('perDiem.stepUp', locale)} testID="per-diem-stepup" /> : null}
+          {s.cardError ? <Banner tone="danger" body={t(s.cardError, locale)} /> : null}
+          {s.notice ? <Banner tone="success" body={t(s.notice, locale)} testID="per-diem-notice" /> : null}
+          {s.card === 'frozen' ? <Banner tone="warning" body={t('perDiem.card.frozen', locale)} testID="per-diem-frozen" /> : null}
+          {s.card === 'none' ? (
+            <Txt tone="secondary">{t('perDiem.card.none', locale)}</Txt>
+          ) : (
+            <Card>
+              <ListRow title={t(`perDiem.card.status.${s.card}`, locale)} last />
+            </Card>
+          )}
+        </>
       )}
     </Screen>
   );
