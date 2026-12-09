@@ -34,6 +34,12 @@ the rest:
 
 ## Apply
 
+Before the first apply, the owner creates the GitHub connection whose ARN goes in `codeconnections_connection_arn` (prod has none
+yet; a new one carries the `codeconnections` ARN prefix): in the prod account, eu-west-1, CodePipeline → Settings → Connections →
+Create connection (GitHub). It stays PENDING until "Update pending connection" installs the AWS Connector for GitHub app; install it
+on the organisation with "Only select repositories" set to this repository, a second layer under T-1328's `FullRepositoryId`
+condition. The repository id is compared case-sensitively, so `github_repository` must match GitHub's `owner/repo` exactly.
+
 This root is applied by the owner by hand, with administrator credentials in the prod account; never by the pipeline (its roles cannot
 write `envs/prod-pipeline.tfstate`, so a deploy cannot change its own gate).
 
@@ -47,6 +53,7 @@ terraform apply \
   -var 'secret_admin_principal_arns=["<your administrator role ARN or pattern>"]' \
   -var approver_iam_group_name=zuz-prod-approvers      # or: -var approver_permission_set_name=<permission set>
 ```
+
 
 `region` is the pipeline's own region (prod's records and the image replica live there); `shared_region` (T-1310) is club-shared's, where
 its source registry and release record are (`envs/shared`'s region). It is required and has no default, because the two differ and the
