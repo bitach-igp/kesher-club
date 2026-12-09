@@ -1,7 +1,7 @@
 // T-1384: .github/workflows/preview.yml runs only for pull requests that carry the `preview` label (CI minutes and AWS cost), tears a
-// preview down when the label is removed or the pull request closes with the label, never tears down a pull request that never had a
-// preview, cancels a superseded deploy but never a teardown, and sandbox-contract.yml runs weekly. The repo has no YAML dependency, so
-// the workflow is read as text. Run with `node --test tools/release/*.test.mjs` (the root `pnpm test` does).
+// preview down on close or when the label is removed (when a state object exists), never cancels a running apply or destroy, and
+// serialises deploy and teardown of one PR in one concurrency group; sandbox-contract.yml runs weekly. The repo has no YAML dependency,
+// so the workflow is read as text (comments stripped). Run with `node --test tools/release/*.test.mjs` (the root `pnpm test` does).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -79,26 +79,57 @@ test('teardown keeps its guarantees: per-PR state key, the same role, a bounded 
   const d = job('destroy');
   assert.match(d, /key=preview\/pr-\$\{PR_NUMBER\}\.tfstate/);
   assert.match(d, /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
-  assert.match(d, /terraform destroy -auto-approve -lock-timeout=10m/);
-  assert.match(preview, /terraform apply -auto-approve -lock-timeout=10m/);
+  assert.match(d, /terraform destroy -auto-approve -lock-timeout=30m/);
+  assert.match(read('.github/workflows/preview.yml'), /why 30m|a full preview apply can run past 10 minutes/);
+  assert.match(preview, /terraform apply -auto-approve -lock-timeout=30m/);
   assert.doesNotMatch(d, /continue-on-error|\|\| true/);
 });
 
-test('concurrency: one group per PR and kind; nothing in flight is ever cancelled', () => {
-  const m = /^concurrency:\n {2}group: (.*)\n {2}cancel-in-progress: (.*)$/m.exec(preview);
+/** Evaluate a workflow `if:`/group expression fragment (the subset used here) for one event. */
+function evaluate(expr, { action, label, hasLabel }) {
+  const js = expr
+    .replace(/github\.event\.pull_request\.head\.repo\.full_name == github\.repository/g, 'true')
+    .replace(/vars\.AWS_CI_ROLE_ARN != ''/g, 'true')
+    .replace(/contains\(github\.event\.pull_request\.labels\.\*\.name, 'preview'\)/g, 'hasLabel')
+    .replace(/github\.event\.action/g, 'action')
+    .replace(/github\.event\.label\.name/g, 'label')
+    .replace(/!=/g, '!==')
+    .replace(/(?<![!=])==(?!=)/g, '===');
+  assert.doesNotMatch(js, /github\.|vars\./, `unhandled context in: ${expr}`);
+  return new Function('action', 'label', 'hasLabel', `return Boolean(${js});`)(action, label, hasLabel);
+}
+
+test('concurrency: deploy and teardown of one PR share ONE group, nothing in flight is cancelled, other events cannot replace them', () => {
+  const m = /^concurrency:\n {2}group: \$\{\{ (.*) \}\}\n {2}cancel-in-progress: (.*)$/m.exec(preview);
   assert.ok(m, 'workflow-level concurrency');
-  const [, group, cancel] = m;
-  assert.match(group, /^preview-\$\{\{ github\.event\.pull_request\.number \}\}-/);
-  assert.match(group, /'teardown'/);
-  assert.match(group, /'deploy'/);
-  // events that do nothing (another label) get a group of their own, so they cannot replace a pending deploy
-  assert.match(group, /format\('ignore-\{0\}', github\.run_id\)/);
+  const [, expr, cancel] = m;
   // a running apply or destroy is never cancelled (a stuck state lock, a half-applied stack); at most one run waits per group
   assert.equal(cancel, 'false');
+  const split = /^\((.*)\) && format\('preview-\{0\}', github\.event\.pull_request\.number\) \|\| format\('preview-\{0\}-ignore-\{1\}', github\.event\.pull_request\.number, github\.run_id\)$/.exec(expr);
+  assert.ok(split, 'group is: (<shared condition>) && preview-<pr> || preview-<pr>-ignore-<run id>');
+  const shared = split[1];
+  assert.doesNotMatch(expr, /deploy|teardown/, 'no separate groups per kind');
+  const deployIf = ifOf('deploy');
+  const destroyIf = ifOf('destroy');
+  let sharedCount = 0;
+  let ignored = 0;
+  for (const action of ['opened', 'synchronize', 'reopened', 'closed', 'labeled', 'unlabeled']) {
+    for (const label of ['preview', 'bug']) {
+      for (const hasLabel of [true, false]) {
+        const ev = { action, label, hasLabel };
+        const runsDeploy = evaluate(deployIf, ev);
+        const runsDestroy = evaluate(destroyIf, ev);
+        const inShared = evaluate(shared, ev);
+        if (runsDeploy || runsDestroy) { assert.ok(inShared, `${JSON.stringify(ev)} runs a job, so it must be in the shared group`); sharedCount += 1; }
+        else { assert.ok(!inShared, `${JSON.stringify(ev)} runs nothing, so it must not queue behind or replace a deploy or teardown`); ignored += 1; }
+      }
+    }
+  }
+  assert.ok(sharedCount > 0 && ignored > 0);
 });
 
 test('the preview comment tells how to get a preview', () => {
-  assert.match(read('.github/workflows/preview.yml'), /add the `preview` label|`preview` label/);
+  assert.match(code(read('.github/workflows/preview.yml')), /`preview` label/);
 });
 
 test('sandbox-contract.yml runs weekly (Monday 03:17 UTC) and by hand, no longer nightly', () => {

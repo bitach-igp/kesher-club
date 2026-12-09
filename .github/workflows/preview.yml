@@ -19,13 +19,16 @@ permissions:
   id-token: write
   pull-requests: write
 
-# T-1384: one group per PR and kind, and nothing in flight is ever cancelled: a cancelled apply or destroy could leave the state lock held
-# and the preview half-built. GitHub keeps at most one pending run per group (a newer pending run replaces the older pending one), so a
-# burst of pushes still collapses to the running build plus the latest. A teardown (closed, or the preview label removed) has its own
-# group. A label event for another label gets a group of its own (the run id), so it cannot replace a pending deploy. A teardown that
-# meets a deploy still holding the state lock waits for it (-lock-timeout) instead of failing.
+# T-1384: ONE group per PR for every run that deploys or tears down, and nothing in flight is ever cancelled: a cancelled apply or destroy
+# could leave the state lock held and the preview half-built. Sharing the group serialises a teardown after a deploy that is still
+# building (and the other way round), so a deploy cannot apply after a teardown, nor land between its destroy and the state delete.
+# GitHub keeps at most one pending run per group (a newer pending run replaces the older pending one), so a burst of pushes collapses
+# to the running build plus the latest; a pending teardown can only be replaced by another teardown or deploy event, which are the
+# only events that join the group. Every other event (a push to a PR without the label, another label) runs nothing and gets a group
+# of its own (the run id), so it can neither replace nor queue behind a deploy or teardown. The condition before `&&` is exactly the
+# union of the deploy and destroy `if:` event conditions below; tools/release/preview-workflow.test.mjs checks it event by event.
 concurrency:
-  group: preview-${{ github.event.pull_request.number }}-${{ (github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) && 'teardown' || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'preview') && format('ignore-{0}', github.run_id) || 'deploy' }}
+  group: ${{ ((github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) || (github.event.action != 'closed' && github.event.action != 'unlabeled' && (github.event.action != 'labeled' || github.event.label.name == 'preview') && contains(github.event.pull_request.labels.*.name, 'preview'))) && format('preview-{0}', github.event.pull_request.number) || format('preview-{0}-ignore-{1}', github.event.pull_request.number, github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -150,7 +153,8 @@ jobs:
       - name: Terraform apply
         working-directory: infra/preview
         run: |
-          terraform apply -auto-approve -lock-timeout=10m \
+          # why 30m: a full preview apply can run past 10 minutes, and a teardown or deploy that queues behind it must wait, not fail
+          terraform apply -auto-approve -lock-timeout=30m \
             -var "pr_number=${PR_NUMBER}" \
             -var "image_tag=${IMAGE_TAG}" \
             -var "staging_account_id=${{ vars.AWS_STAGING_ACCOUNT_ID }}" \
@@ -326,7 +330,7 @@ jobs:
         if: steps.state.outputs.exists == 'true'
         working-directory: infra/preview
         run: |
-          terraform destroy -auto-approve -lock-timeout=10m \
+          terraform destroy -auto-approve -lock-timeout=30m \
             -var "pr_number=${PR_NUMBER}" \
             -var "image_tag=${IMAGE_TAG}" \
             -var "staging_account_id=${{ vars.AWS_STAGING_ACCOUNT_ID }}" \
