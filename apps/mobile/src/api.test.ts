@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { createClient } from '@zuz/sdk';
 import { errorIs, sdkApi, surfaceOn } from './api.ts';
+import { COPY, t as copy, type CopyKey } from './i18n.ts';
 import { memorySession } from './session.ts';
 
 const unused = () => Promise.reject(new Error('not used'));
@@ -180,6 +181,81 @@ describe('push registration binding (T-1258)', () => {
     for (const e of errors) {
       expect(e).toBeInstanceOf(Error);
       expect(JSON.stringify({ message: (e as Error).message, problem: (e as { problem: unknown }).problem })).not.toMatch(/PUSH-SECRET|OLD-ACCESS|CURRENT-ACCESS/);
+    }
+  });
+});
+
+// T-1355: the four per-diem operations over the SDK. Only the unfreeze takes the passkey step-up.
+describe('per-diem binding (T-1355)', () => {
+  type Seen = { method: string; url: string; search: string; body: unknown; headers: Record<string, string> };
+  function wire(answer: { status: number; body: unknown } = { status: 200, body: {} }) {
+    const seen: Seen[] = [];
+    let stepUps = 0;
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      const u = new URL(url);
+      seen.push({ method: init?.method ?? 'GET', url: u.pathname, search: u.search, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+      return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': answer.status >= 400 ? 'application/problem+json' : 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch, getStepUpToken: () => { stepUps += 1; return 'STEP-UP'; } });
+    return { api: sdkApi(client, memorySession('install-7f3a'), { esim: { usage: unused }, concierge: { start: unused } } as unknown as Parameters<typeof sdkApi>[2]), seen, stepUps: () => stepUps };
+  }
+  const problem = (status: number, code: string) => ({ status, body: { type: 'about:blank', title: code, status, code } });
+  const noHeaders = (s: Seen) => Object.keys(s.headers).filter((h) => /idempotency|step-up/i.test(h));
+
+  it('reads call GET with no body, no idempotency key and no step-up', async () => {
+    const { api, seen, stepUps } = wire();
+    await api.perDiem.list();
+    await api.perDiem.card('e1');
+    await api.perDiem.report('e1', '2026-12');
+    expect(seen.map((s) => [s.method, s.url, s.search, s.body])).toEqual([
+      ['GET', '/v1/per-diem', '', undefined],
+      ['GET', '/v1/per-diem/e1/card', '', undefined],
+      ['GET', '/v1/per-diem/e1/report', '?month=2026-12', undefined],
+    ]);
+    for (const s of seen) expect(noHeaders(s)).toEqual([]);
+    expect(stepUps()).toBe(0);
+  });
+
+  it('freezing sends the key and no step-up', async () => {
+    const { api, seen, stepUps } = wire();
+    await api.perDiem.setCardStatus('e1', 'frozen', 'k-12345678');
+    expect(seen).toHaveLength(1);
+    expect([seen[0]!.method, seen[0]!.url, seen[0]!.body]).toEqual(['POST', '/v1/per-diem/e1/card/status', { status: 'frozen' }]);
+    expect(seen[0]!.headers['idempotency-key']).toBe('k-12345678');
+    expect(seen[0]!.headers['x-step-up']).toBeUndefined();
+    expect(stepUps()).toBe(0);
+  });
+
+  it('unfreezing takes one step-up and sends it', async () => {
+    const { api, seen, stepUps } = wire();
+    await api.perDiem.setCardStatus('e1', 'active', 'k-87654321');
+    expect(seen).toHaveLength(1);
+    expect([seen[0]!.method, seen[0]!.url, seen[0]!.body]).toEqual(['POST', '/v1/per-diem/e1/card/status', { status: 'active' }]);
+    expect(seen[0]!.headers['idempotency-key']).toBe('k-87654321');
+    expect(seen[0]!.headers['x-step-up']).toBe('STEP-UP');
+    expect(stepUps()).toBe(1);
+  });
+
+  it('FEATURE_OFF and PROVIDER_UNAVAILABLE stay readable by code', async () => {
+    const off = wire(problem(404, 'FEATURE_OFF'));
+    const e = await off.api.perDiem.list().catch((x: unknown) => x);
+    expect(errorIs(e, { code: 'FEATURE_OFF' })).toBe(true);
+    expect(await surfaceOn(off.api.perDiem.list)).toBe(false);
+    const down = wire(problem(503, 'PROVIDER_UNAVAILABLE'));
+    const e2 = await down.api.perDiem.report('e1', '2026-12').catch((x: unknown) => x);
+    expect(errorIs(e2, { code: 'PROVIDER_UNAVAILABLE' })).toBe(true);
+  });
+
+  it('every per-diem copy key exists in both locales and none renders as its own key', () => {
+    const keys = Object.keys(COPY.en).filter((k) => k.startsWith('perDiem.')) as CopyKey[];
+    expect(keys).toHaveLength(25);
+    for (const locale of ['en', 'he'] as const) {
+      for (const k of keys) {
+        const out = copy(k, locale, { institution: 'Inst' });
+        expect(out).not.toBe(k);
+        expect(out.trim()).not.toBe('');
+        expect(COPY[locale][k]).toBeDefined();
+      }
     }
   });
 });
