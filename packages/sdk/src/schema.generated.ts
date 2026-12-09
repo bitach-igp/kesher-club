@@ -1684,6 +1684,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/funded-per-diems": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Per-diem accounts I fund
+         * @description REQ-WAL-014, REQ-WAL-009. The per-diem accounts of the enrolments the caller is the recorded funder of (verified or active, with an account), by enrolment id, 50 a page; open one with getPerDiemReport. The same rule getPerDiemReport applies to a funder, so it is never wider. memberName is the member's display name (first name and last initial), absent when they set none. No balance, card, party id, phone, email or vendor id. A malformed cursor is VALIDATION_FAILED. Read only. Behind wallet.perDiem (FEATURE_OFF while it is off or no per-diem provider is bound).
+         */
+        readonly get: operations["listFundedPerDiems"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/funder-invites": {
         readonly parameters: {
             readonly query?: never;
@@ -8990,6 +9010,37 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["Receipt"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listFundedPerDiems: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Funded per-diems */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly items: readonly {
+                            /** Format: uuid */
+                            readonly enrolmentId: string;
+                            readonly institutionName: string;
+                            readonly memberName?: string;
+                        }[];
+                        readonly nextCursor?: string;
+                    };
                 };
             };
             readonly default: components["responses"]["Problem"];
