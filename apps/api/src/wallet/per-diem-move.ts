@@ -35,6 +35,11 @@
 // (`perdiem_rejection` workflow marker, not an external ref), so a waiter or a replay after a crash before `fail` never asks the bank again. `out` still `created` means nothing was
 // sent: it is a new move and every guard applies. The note also carries a digest of the home (`:h=`, no vendor id); a resume that would pay from
 // another home, or whose member row is gone or has no party, opens the stuck case (`home_changed`, `cannot_resume`) and pays nothing.
+// T-1336 (REQ-WAL-012): a CLOSED member is never paid or debited by a NEW move. The strict admission (a new move only) reads `anyClosed` on both parties
+// (plain, no lock, an early exit: 404 `NOT_FOUND`, no transfer row, so fresh workflow ids leave nothing behind). The `{id}:out` leg alone also passes
+// `admit` to the leg driver (`noneClosed`, `for share`, under the claim before its first bank call): a refusal fails `out` `MEMBER_CLOSED` with no
+// bank call, and `firstLegError` answers it 404 and opens NO case (the default branch would open a `rejection_unexplained` case that blocks the OTHER
+// party's closure). `in` and `undo` never get one: they finish a move that already started. A resume never runs the plain read.
 // No name, mobile, email, vendor ref or account id is in a memo, error, case payload or log line.
 // T-1284: THE CLAIM and everything else that drives ONE leg at the bank (create and conflict check, claim, advance, the stuck test) live in
 // per-diem-leg.ts (`PerDiemLeg`); this file keeps the guards, the note, the three-leg composition, the resume rules and the case.
@@ -46,6 +51,7 @@ import type { Database, SqlClient } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import type { TransferService } from '../transfers/service.ts';
 import { PER_DIEM_FLAG, perDiemAccountOf } from './member-accounts.ts';
+import { anyClosed, MEMBER_CLOSED, noneClosed } from './member-closed.ts';
 import { legMemo as keyMemo, PAYMENT_REF, PerDiemLeg, REJECTION_MARKER, UNVERIFIED, type LegResult } from './per-diem-leg.ts';
 
 // The one-leg driver lives in per-diem-leg.ts (T-1284); these names stay importable from here.
@@ -135,6 +141,7 @@ export async function runPerDiemMove(deps: PerDiemMoveDeps, input: PerDiemMoveIn
     recipient = await resolve(deps, input.recipientEnrolmentId, true);
     if (sender.homeRef !== recipient.homeRef) throw new DomainError('VALIDATION_FAILED', 'Both per-diems must be in the same home');
     if (sender.accountRef === recipient.accountRef) throw new DomainError('VALIDATION_FAILED', 'A per-diem cannot send to itself');
+    if (await anyClosed(deps.db, [sender.partyId, recipient.partyId])) throw new DomainError('NOT_FOUND', 'Enrolment not found');
     run = new Runner(deps, port, workflowId, amount, `${base}${HOME_TAG}${homeTag(sender.homeRef)}`, now);
   } else {
     // A running workflow resumes from what is stored: no flag, status, account or home guard (a missing ref is found only if a call needs it).
@@ -162,7 +169,8 @@ export async function runPerDiemMove(deps: PerDiemMoveDeps, input: PerDiemMoveIn
   };
 
   // Leg 1: the sender's per-diem to the home account. Bank first: nothing else starts until it is sent.
-  const out = await run.leg('out', { fromPartyId: sender.partyId, refs: refs('out', () => [sender.accountRef, home]) }, (reason) => run.explainFirstRejection(reason, sender.accountRef));
+  const admit = (tx: SqlClient): Promise<boolean> => noneClosed(tx, [sender.partyId, recipient.partyId]);
+  const out = await run.leg('out', { fromPartyId: sender.partyId, refs: refs('out', () => [sender.accountRef, home]), admit }, (reason) => run.explainFirstRejection(reason, sender.accountRef));
   if (out.state === 'rejected') throw await run.firstLegError(out.reason);
   if (out.state === 'pending') return run.outcome('pending', out.transfer.id, 'out');
   if (out.state === 'held') return run.stuck('out', out.transfer.id);
@@ -196,6 +204,8 @@ interface LegSpec {
   toPartyId?: string;
   /** Resolved only when a port call is needed. */
   refs: () => Promise<{ fromRef: string; toRef: string }>;
+  /** The `out` leg only (T-1336): see `PerDiemLegSpec.admit`. */
+  admit?: (tx: SqlClient) => Promise<boolean>;
 }
 
 class Runner {
@@ -247,6 +257,7 @@ class Runner {
       ...(spec.fromPartyId ? { fromPartyId: spec.fromPartyId } : {}),
       ...(spec.toPartyId ? { toPartyId: spec.toPartyId } : {}),
       refs: spec.refs,
+      ...(spec.admit ? { admit: spec.admit } : {}),
       ...(refine ? { refine } : {}),
       holdOnRejection,
       stuck: (why, transferIds) => this.openStuckCase(why, leg, transferIds),
@@ -273,6 +284,8 @@ class Runner {
   }
 
   async firstLegError(code: string): Promise<DomainError> {
+    // T-1336: first, and with no case: no bank call was made and nothing is stuck (the default branch below would block the other party's closure).
+    if (code === MEMBER_CLOSED) return new DomainError('NOT_FOUND', 'Enrolment not found');
     if (code === 'INSUFFICIENT_FUNDS') return new DomainError('INSUFFICIENT_FUNDS', 'There is not enough money in the per-diem account');
     if (code === 'ACCOUNT_FROZEN') return new DomainError('FEATURE_OFF', 'Your per-diem account is frozen');
     if (code === 'ACCOUNT_CLOSED') return new DomainError('FEATURE_OFF', 'Your per-diem account is closed');

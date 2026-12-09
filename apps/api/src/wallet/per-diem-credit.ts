@@ -23,6 +23,11 @@
 // `stuck`, with ONE `per_diem_credit_stuck` case (high, dedupe `per-diem-credit:{key}`, payload the transfer id, amount and why), after
 // `stuckAfterMs` (default 24 hours) of `pending` or PROVIDER_UNAVAILABLE, on a port refusal a retry cannot cure, on a credit staff hold, or on a
 // resume that cannot continue. PROVIDER_UNAVAILABLE before the window is thrown as 503 and leaves the leg for the replay.
+// T-1336 (REQ-WAL-012): a CLOSED member is never credited by a NEW credit. After the resume-first check finds no stored transfer, the admission reads
+// `anyClosed` (plain, no lock, an early exit: `rejected` `MEMBER_CLOSED`, NO transfer row, so a caller retrying under fresh keys leaves nothing behind),
+// and the leg passes `admit` (`noneClosed`, `for share`, under the claim before its first bank call): a refusal fails the leg `MEMBER_CLOSED` with no
+// bank call (no `refine`, so no `account` read), the answer is `rejected` `MEMBER_CLOSED`, final under the key (T-1291: the payment fails, nothing is
+// sent), and no `per_diem_credit_stuck` case is opened. A resume never runs the plain read, and a leg with a payment ref is never asked.
 // No name, mobile, email, vendor ref or account ref is in an error message, case payload or note.
 import { createHash } from 'node:crypto';
 import { DomainError, type Money } from '@zuz/domain';
@@ -32,6 +37,7 @@ import type { Database, SqlClient } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import type { TransferService } from '../transfers/service.ts';
 import { PER_DIEM_FLAG, perDiemAccountOf } from './member-accounts.ts';
+import { anyClosed, MEMBER_CLOSED, noneClosed } from './member-closed.ts';
 import { classify, legMemo, PerDiemLeg, UNVERIFIED } from './per-diem-leg.ts';
 
 export const STUCK_CASE = 'per_diem_credit_stuck';
@@ -73,6 +79,7 @@ export interface PerDiemCreditInput {
 
 export interface PerDiemCreditOutcome {
   status: 'settled' | 'pending' | 'rejected' | 'stuck';
+  /** Empty only for a NEW credit refused at admission for a closed member (T-1336): no transfer row was made. */
   transferId: string;
   /** With `rejected`: `INSUFFICIENT_FUNDS`, `ACCOUNT_FROZEN`, `ACCOUNT_CLOSED` or `REJECTED_UNVERIFIED`. */
   reason?: string;
@@ -137,6 +144,7 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
   if (!running) {
     if (!(await deps.flags.isOn(PER_DIEM_FLAG)) || !port) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
     enrolment = (await enrolmentOf(deps, enrolmentId, true))!;
+    if (await anyClosed(deps.db, [enrolment.partyId])) return { status: 'rejected', transferId: '', reason: MEMBER_CLOSED };
     accountRef = await perDiemAccountOf(deps.db, enrolmentId, deps.provider);
     if (!accountRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this member yet', { reason: 'no_per_diem_account' });
     home = await deps.homeOf(enrolment.institutionId);
@@ -165,6 +173,7 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
     note,
     amount,
     toPartyId: enrolment.partyId,
+    admit: (tx) => noneClosed(tx, [enrolment.partyId]),
     refs: async () => {
       // Never pay from a home other than the one the credit was made against.
       const h = home ?? (await deps.homeOf(enrolment.institutionId));
