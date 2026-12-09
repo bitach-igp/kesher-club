@@ -176,6 +176,16 @@ run "on_plans_the_page" {
   }
 
   assert {
+    condition     = one(aws_cloudfront_distribution.interim[0].logging_config).prefix == "cloudfront/zuz-interim-site/" && aws_cloudfront_response_headers_policy.interim[0].name == "zuz-interim-site-security-headers"
+    error_message = "CloudFront logs under its own prefix and the security headers policy exists"
+  }
+
+  assert {
+    condition     = aws_s3_bucket.interim[0].force_destroy
+    error_message = "the bucket can be destroyed with its versions when the page is turned off"
+  }
+
+  assert {
     condition     = aws_cloudfront_origin_access_control.interim[0].origin_access_control_origin_type == "s3" && aws_cloudfront_origin_access_control.interim[0].signing_behavior == "always" && aws_cloudfront_origin_access_control.interim[0].signing_protocol == "sigv4"
     error_message = "the origin is reached through Origin Access Control, always signed"
   }

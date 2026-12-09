@@ -17,6 +17,9 @@ resource "aws_s3_bucket" "interim" {
   count  = var.interim_site_enabled ? 1 : 0
   bucket = local.interim_bucket
   tags   = { Name = local.interim_bucket }
+
+  # Only the one public page lives here; turning the page off must not stop on old versions.
+  force_destroy = true
 }
 
 resource "aws_s3_bucket_public_access_block" "interim" {

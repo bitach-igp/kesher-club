@@ -103,8 +103,8 @@ root's variable, so the guard is this rule and a check you run first:
 
 1. In `envs/shared`: `terraform output interim_site_enabled` must print `false`.
 2. To turn it off, remove `interim_site_enabled = true` from the tfvars and apply `envs/shared`: the records, distribution, certificate, validation records,
-   object and bucket are destroyed (the bucket is not force-destroyed: empty it and its old versions first if the apply says it is not empty).
-3. Wait until the distribution is gone (a few minutes) before applying `envs/prod`.
+   object and bucket are destroyed (the bucket is `force_destroy`, so old versions do not stop it).
+3. Check it is really gone, not only that the variable is false: `aws cloudfront list-distributions --query "DistributionList.Items[?Comment=='zuz-interim-site (T-1383)'].Id"` must print `[]` (or nothing), and `terraform output interim_site_enabled` must print `false`. Deletion takes a few minutes; wait for it before applying `envs/prod`.
 
 After that `www.zuzime.com` has no record until a card adds one (prod writes only the apex and `app.`).
 
