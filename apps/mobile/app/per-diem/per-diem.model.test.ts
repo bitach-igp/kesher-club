@@ -354,6 +354,21 @@ describe('TST-WAL-013 per-diem view model (T-1356)', () => {
     expect(model.store.get().card).toBe('frozen');
   });
 
+  it('a card read started before a freeze that fails still shows the card', async () => {
+    const t = setup();
+    const { model } = t.make();
+    await model.load();
+    t.armCard();
+    const reload = model.retry();
+    await new Promise((r) => setTimeout(r, 0));
+    t.f.set = { applies: false, err: new Error('network') };
+    await model.freeze();
+    expect(model.store.get().card).toBe('none');
+    t.releaseCard();
+    await reload;
+    expect(model.store.get().card).toBe('active');
+  });
+
   it('a report answered after a newer load is ignored', async () => {
     const t = setup();
     const { model } = t.make();

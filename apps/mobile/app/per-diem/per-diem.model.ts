@@ -194,7 +194,6 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     if (last !== intent) pending.clear();
     last = intent;
     store.patch({ busy: true, error: undefined, notice: undefined });
-    cardSeq++;
     try {
       const card = await deps.perDiem.setCardStatus(id, status, keyFor(intent));
       cardSeq++;
