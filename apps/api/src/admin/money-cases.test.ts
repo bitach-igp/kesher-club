@@ -195,7 +195,7 @@ describe('T-1340: the per-diem and allowance cases in the ops queue', () => {
   });
 
   it('an unknown kind still answers 422', async () => {
-    expect((await call(OPS, 'GET', '/admin/cases?kind=per_diem_closure_blocked')).status).toBe(422);
+    expect((await call(OPS, 'GET', '/admin/cases?kind=per_diem_not_a_kind')).status).toBe(422);
     expect((await call(OPS, 'GET', '/admin/cases?kind=structuring')).status).toBe(422);
   });
 

@@ -11,14 +11,15 @@ import type { Database, SqlClient } from '../db.ts';
 import { requireStaff } from './staff-token.ts';
 import { ok, route, type Handler } from '../http.ts';
 import { iso } from '../dates.ts';
-import { clearMarker } from '../ops/workflow-marker.ts';
+import { clearMarker, getMarker, putMarker } from '../ops/workflow-marker.ts';
 import { OWNER_FAILED_CASE, ownerKind } from '../wallet/sub-accounts.ts';
 import { STUCK_CASE as MOVE_STUCK_CASE } from '../wallet/per-diem-move.ts';
 import { RESUME_BLOCKED_CASE as MOVE_RESUME_BLOCKED_CASE } from '../wallet/per-diem-move-resume.ts';
 import { STUCK_CASE as CREDIT_STUCK_CASE, RAIL_CASE } from '../wallet/per-diem-credit.ts';
 import { RESUME_BLOCKED_CASE as ALLOWANCE_RESUME_BLOCKED_CASE } from '../institutions/allowance/resume.ts';
 import { PAYMENT_CONFLICT_CASE, LATE_LEG_CASE } from '../institutions/allowance/activities.ts';
-import { OWNER_REJECTED_CASE } from '../wallet/member-accounts.ts';
+import { OWNER_REJECTED_CASE, OPEN_SETTLE_MS, openAttemptCreatedAt, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE } from '../wallet/member-accounts.ts';
+import { PER_DIEM_CLOSURE_CASE } from '../wallet/closure.ts';
 
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 
@@ -26,6 +27,8 @@ export const OPS_CASE_KINDS = [
   'suspense', 'deposit_not_on_statement', 'payout_account_mismatch', 'balance_break', 'system_total_break', 'unbalanced_journal', 'kyb_application', 'subaccount_owner_failed', 'card_dispute', 'fx_conversion_unclear',
   // T-1340: the per-diem and allowance money paths' cases, each constant imported from the module that writes it.
   MOVE_STUCK_CASE, MOVE_RESUME_BLOCKED_CASE, CREDIT_STUCK_CASE, RAIL_CASE, ALLOWANCE_RESUME_BLOCKED_CASE, PAYMENT_CONFLICT_CASE, LATE_LEG_CASE, OWNER_REJECTED_CASE,
+  // T-1338: the per-diem closure cases.
+  PERDIEM_OPEN_UNCONFIRMED_CASE, PER_DIEM_CLOSURE_CASE,
 ] as const;
 export type OpsCaseKind = (typeof OPS_CASE_KINDS)[number];
 export type CaseStatus = 'open' | 'investigating' | 'resolved' | 'dismissed';
@@ -34,6 +37,8 @@ export const DECISIONS = ['resolved', 'dismissed'] as const;
 export type CaseDecision = (typeof DECISIONS)[number];
 /** Who may assign and decide; support reads. */
 export const CASE_WORKERS = ['ops', 'finance'] as const;
+/** Postgres SQLSTATE lock_not_available, raised by `for update nowait`. */
+const LOCK_NOT_AVAILABLE = '55P03';
 const MAX_NOTE = 500;
 const PAGE = 50;
 
@@ -106,6 +111,10 @@ function summaryOf(r: Row): string {
         return [spaced(p['reason']) || str(p['status']), str(p['transferKey'])];
       case OWNER_REJECTED_CASE:
         return ['owner details refused', str(p['enrolmentId'])];
+      case PERDIEM_OPEN_UNCONFIRMED_CASE:
+        return ['open unconfirmed', typeof p['seq'] === 'number' ? `attempt ${p['seq']}` : '', str(p['enrolmentId'])];
+      case PER_DIEM_CLOSURE_CASE:
+        return [spaced(p['why']), Array.isArray(p['enrolmentIds']) ? p['enrolmentIds'].filter((x): x is string => typeof x === 'string').join(', ') : ''];
       default:
         return [str(p['summary']) || str(p['reason']).replace(/_/g, ' ')];
     }
@@ -197,6 +206,44 @@ export class OpsCases {
     return clearMarker(tx, { kind: ownerKind(this.ownerProvider), subjectId: party });
   }
 
+  /**
+   * T-1338: staff say the bank confirmed no account exists for an unconfirmed open attempt. Runs in the decision's transaction, after the case row
+   * is locked (lock order: case, then `org.member`, T-1335). The ids come from the case's own payload, never from the request. Refused 409 (and
+   * the decision rolls back) when the account is now known (a ref exists) or when `open` replayed that seq or the bank answered a frozen or closed
+   * account: in those cases "absent" cannot be true, and the case payload's `bankAnswered` is advisory only, so the markers are what is read.
+   * Returns whether this call wrote the outcome (first write wins).
+   */
+  private async recordAbsentOpen(tx: SqlClient, payload: Record<string, unknown>, now: Date): Promise<{ enrolmentId: string; seq: number; written: boolean }> {
+    const enrolmentId = payload['enrolmentId'];
+    const seq = payload['seq'];
+    if (typeof enrolmentId !== 'string' || !isUuidShape(enrolmentId) || typeof seq !== 'number' || !Number.isInteger(seq) || seq < 1) {
+      throw new DomainError('VALIDATION_FAILED', 'This case does not name an enrolment and an attempt', { reason: 'case_payload_invalid' });
+    }
+    // NOWAIT: `open`'s bank call holds this lock. Waiting behind it and then finding no marker (the call lost its answer and rolled back) would let
+    // `absent` be written while an account may exist at the bank, so a held lock refuses the decision instead.
+    let member: { rows: unknown[] };
+    try {
+      member = await tx.query('select 1 from org.member where id = $1 for update nowait', [enrolmentId]);
+    } catch (e) {
+      if ((e as { code?: unknown } | null)?.code === LOCK_NOT_AVAILABLE) throw new DomainError('IDEMPOTENCY_CONFLICT', 'A bank call for this per-diem is in flight; try again shortly', { reason: 'open_in_progress' });
+      throw e;
+    }
+    if (member.rows.length === 0) throw new DomainError('NOT_FOUND', 'Enrolment not found');
+    const ref = await tx.query('select 1 from ops.external_ref where entity_type = $1 and entity_id = $2 limit 1', [PERDIEM_ACCOUNT_REF, enrolmentId]);
+    if (ref.rows.length > 0) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This open was confirmed by the bank; dismiss the case', { reason: 'account_exists' });
+    if ((await getMarker(tx, PERDIEM_OPEN_REPLAY, enrolmentId, seq)) !== undefined || (await getMarker(tx, PERDIEM_OPEN_BANK_ANSWERED, enrolmentId, seq)) !== undefined) {
+      throw new DomainError('IDEMPOTENCY_CONFLICT', 'The bank may already hold an account for this student: the open was retried or answered. Ask finance to retry the open, or dismiss the case', { reason: 'open_not_absent' });
+    }
+    // The last bank call for this attempt must have had time to settle: `open` starts no call after its call window, and the client gives up after its own timeout.
+    const startedAt = await openAttemptCreatedAt(tx, enrolmentId, seq);
+    if (startedAt === undefined) throw new DomainError('VALIDATION_FAILED', 'This case does not name an enrolment and an attempt', { reason: 'case_payload_invalid' });
+    if (now.getTime() - startedAt.getTime() < OPEN_SETTLE_MS) {
+      throw new DomainError('IDEMPOTENCY_CONFLICT', 'A bank call for this attempt may still be settling; ask the bank and decide again after a few minutes', { reason: 'open_settling' });
+    }
+    const written = await putMarker(tx, { kind: PERDIEM_OPEN_OUTCOME, subjectId: enrolmentId, seq, value: 'absent' });
+    return { enrolmentId, seq, written };
+  }
+
   /** Resolved or dismissed, with a note; final. A suspense credit is resolved only through its deposit (T-0631). */
   async decide(id: string, decision: CaseDecision, note: string, by: CaseActor, now: Date): Promise<OpsCase> {
     if (!DECISIONS.includes(decision)) throw new DomainError('VALIDATION_FAILED', `decision must be one of ${DECISIONS.join(', ')}`);
@@ -217,7 +264,10 @@ export class OpsCases {
       // T-0788: staff resolving a failed-owner case say the owner is fixed, so its marker goes in the SAME transaction as the decision (both
       // stand or neither does; a replay finds the case decided and never reaches here). Dismissing leaves the marker: credits stay blocked.
       const cleared = decision === 'resolved' && current.kind === OWNER_FAILED_CASE ? await this.clearOwnerMarker(tx, current.payload) : undefined;
-      await this.audit.record({ actorId: by.partyId, actorRole: by.role, action: `case.${decision}`, subject: id, reason: trimmed, before: { status: current.status }, after: { status: decision }, payload: { kind: current.kind, ...(cleared === undefined ? {} : { markerCleared: cleared }) } }, now, inTx(tx));
+      // T-1338: staff resolving an unconfirmed open say the bank confirmed no account, so the outcome `absent` goes in the SAME transaction as the
+      // decision and its audit row. Dismissing writes no outcome: the attempt keeps blocking the closure.
+      const absent = decision === 'resolved' && current.kind === PERDIEM_OPEN_UNCONFIRMED_CASE ? await this.recordAbsentOpen(tx, r.rows[0].payload, now) : undefined;
+      await this.audit.record({ actorId: by.partyId, actorRole: by.role, action: `case.${decision}`, subject: id, reason: trimmed, before: { status: current.status }, after: { status: decision }, payload: { kind: current.kind, ...(cleared === undefined ? {} : { markerCleared: cleared }), ...(absent ? { enrolmentId: absent.enrolmentId, seq: absent.seq, outcome: 'absent', written: absent.written } : {}) } }, now, inTx(tx));
       return toCase(r.rows[0]);
     });
   }
