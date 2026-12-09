@@ -72,6 +72,8 @@ export const ROUTES: readonly Route[] = [
   { method: 'POST', path: '/funder-invites/{id}/cancel', operationId: 'cancelFunderInvite' },
   { method: 'GET', path: '/funder-invites/{token}', operationId: 'getFunderInvitePreview' },
   { method: 'POST', path: '/funder-invites/{token}/accept', operationId: 'acceptFunderInvite' },
+  { method: 'GET', path: '/funding-link-invites', operationId: 'listFundingLinkInvites' },
+  { method: 'POST', path: '/funding-link-invites', operationId: 'createFundingLinkInvite' },
   { method: 'GET', path: '/accounts', operationId: 'listAccounts' },
   { method: 'GET', path: '/accounts/{id}/transactions', operationId: 'listTransactions' },
   { method: 'GET', path: '/me/closure', operationId: 'getClosure' },
