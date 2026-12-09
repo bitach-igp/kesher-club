@@ -71,8 +71,8 @@ export function closedGuard(transfer: Transfer): ((tx: SqlClient) => Promise<voi
 
 /** Thrown inside a lock-holding transaction when the other side (the refund, or the return's reversal of `:closed`) got there first. */
 export class ClosedRaceLost extends Error {
-  readonly reason: 'refund_started' | 'load_moved';
-  constructor(reason: 'refund_started' | 'load_moved') {
+  readonly reason: 'refund_started' | 'load_moved' | 'reversed';
+  constructor(reason: 'refund_started' | 'load_moved' | 'reversed') {
     super(`closed-load race lost: ${reason}`);
     this.name = 'ClosedRaceLost';
     this.reason = reason;
@@ -85,11 +85,14 @@ export class ClosedRaceLost extends Error {
  * `:closed` is reversed): no refund transfer exists. Whoever locks second sees the first's work, so the money goes back once.
  */
 const lockLoad = (tx: SqlClient, loadId: string) => tx.query<{ state: string }>('select state from ops.transfer where id = $1 for update', [loadId]);
-export const refundGuard = (load: Transfer) => async (tx: SqlClient): Promise<void> => {
+const LIVE = new Set(['submitted', 'pending_hold', 'pending']);
+/** The guard of the `:closed` journal and, with the reversal check, of the refund transfer: the load row is locked and must still be live. */
+export const liveGuard = (load: Transfer, checkReversal: boolean) => async (tx: SqlClient): Promise<void> => {
   const row = (await lockLoad(tx, load.id)).rows[0];
-  if (row?.state !== 'submitted') throw new ClosedRaceLost('load_moved');
-  if ((await tx.query('select 1 from ledger.journal where idempotency_key = $1', [`${closedKey(load.idempotencyKey)}:reversal`])).rows[0]) throw new ClosedRaceLost('load_moved');
+  if (!row || !LIVE.has(row.state)) throw new ClosedRaceLost('load_moved');
+  if (checkReversal && (await tx.query('select 1 from ledger.journal where idempotency_key = $1', [`${closedKey(load.idempotencyKey)}:reversal`])).rows[0]) throw new ClosedRaceLost('reversed');
 };
+export const refundGuard = (load: Transfer) => liveGuard(load, true);
 export const returnGuard = (load: Transfer) => async (tx: SqlClient): Promise<void> => {
   await lockLoad(tx, load.id);
   if ((await tx.query('select 1 from ops.transfer where idempotency_key = $1', [closedRefundKey(load.id)])).rows[0]) throw new ClosedRaceLost('refund_started');
@@ -129,6 +132,30 @@ export interface ClosedVendor {
  *     `submitted` and the sweep reruns the step with the same keys.
  */
 export async function refuseClosed(d: ClosedDeps, steps: ClosedSteps, transfer: Transfer, vendor: ClosedVendor, now: Date): Promise<Transfer> {
+  try {
+    return await refuse(d, steps, transfer, vendor, now);
+  } catch (e) {
+    if (e instanceof ClosedRaceLost) return raceLost(d, transfer, e, now);
+    throw e;
+  }
+}
+
+/**
+ * A vendor return got to the load first (a reversal of `:closed` is under way or done, or the load is already failed): it owns the money and
+ * nothing is booked or refunded. A load that is neither live nor failed (settled, cancelled) has a booking nobody will undo: a case, never silence.
+ */
+async function raceLost(d: ClosedDeps, transfer: Transfer, e: ClosedRaceLost, now: Date): Promise<Transfer> {
+  const current = (await d.transfers.get(transfer.id)) ?? transfer;
+  if (e.reason === 'load_moved' && current.state !== 'failed') {
+    await reopenableCase(d.db, {
+      kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(transfer.id), severity: 'high', now,
+      payload: { loadTransferId: transfer.id, reason: 'load_moved', loadState: current.state },
+    });
+  }
+  return current;
+}
+
+async function refuse(d: ClosedDeps, steps: ClosedSteps, transfer: Transfer, vendor: ClosedVendor, now: Date): Promise<Transfer> {
   const partyId = transfer.toPartyId!;
   const loadId = vendor.loadId ?? (await steps.vendorLoadOf(transfer.id));
   const moved = await steps.creditMayHaveMoved(transfer);
@@ -146,14 +173,7 @@ export async function refuseClosed(d: ClosedDeps, steps: ClosedSteps, transfer: 
   }
   if (!loadId) throw new Error(`Load ${transfer.id} has no vendor id to refund`);
   await postSuspense(d, transfer, loadId, now);
-  let refund: Transfer;
-  try {
-    refund = await refundClosed(d, transfer, loadId, now);
-  } catch (e) {
-    // A vendor return got to the load first and reversed `:closed`: it owns the money, nothing is refunded.
-    if (e instanceof ClosedRaceLost) return (await d.transfers.get(transfer.id)) ?? transfer;
-    throw e;
-  }
+  const refund = await refundClosed(d, transfer, loadId, now);
   if (refund.state === 'failed') await escalate(d, transfer, refund, now);
   await openClosedCase(d, transfer, partyId, 'refund', refund.id, now);
   return steps.fail(transfer, MEMBER_CLOSED, now);
@@ -173,7 +193,7 @@ async function postSuspense(d: ClosedDeps, transfer: Transfer, loadId: string | 
       { accountId: await d.accounts.systemAccount('suspense', currency), currency, amountMinor: -minor },
     ],
     metadata: { workflowId, provider: d.provider, ...(loadId ? { loadId } : {}), reason: MEMBER_CLOSED },
-  });
+  }, liveGuard(transfer, false));
 }
 
 /**

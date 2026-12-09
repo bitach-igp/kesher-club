@@ -249,3 +249,28 @@ describe('TransferService.apply guard (T-1232)', () => {
     expect(order.rows.map((r) => r.to_state)).toEqual(['created', 'submitted', 'settled']);
   });
 });
+
+describe('create guard (T-1351)', () => {
+  const input = (key: string) => ({ idempotencyKey: key, kind: 'refund' as const, amount: money(100n, 'USD') });
+  const rows = async (key: string) => (await db.query<{ n: number }>('select count(*)::int as n from ops.transfer where idempotency_key = $1', [key])).rows[0]!.n;
+
+  it('runs before the insert, and a throw writes nothing', async () => {
+    const seen: number[] = [];
+    await expect(transfers.create(input('guard-throws-1'), now, async (tx) => {
+      seen.push((await tx.query<{ n: number }>('select count(*)::int as n from ops.transfer where idempotency_key = $1', ['guard-throws-1'])).rows[0]!.n);
+      throw new Error('lost');
+    })).rejects.toThrow('lost');
+    expect(seen).toEqual([0]);
+    expect(await rows('guard-throws-1')).toBe(0);
+    expect(await db.query('select 1 from ops.transfer_event e join ops.transfer t on t.id = e.transfer_id where t.idempotency_key = $1', ['guard-throws-1']).then((r) => r.rows.length)).toBe(0);
+  });
+
+  it('a replayed key returns the existing transfer and skips the guard', async () => {
+    const first = await transfers.create(input('guard-replay-1'), now, async () => undefined);
+    const guard = vi.fn(async () => { throw new Error('must not run'); });
+    const again = await transfers.create(input('guard-replay-1'), now, guard);
+    expect(again.id).toBe(first.id);
+    expect(guard).not.toHaveBeenCalled();
+    expect(await rows('guard-replay-1')).toBe(1);
+  });
+});

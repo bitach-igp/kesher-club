@@ -323,6 +323,61 @@ describe('TST-WAL-005: a refund that has started keeps the suspense booking', ()
     expect((await usd(m.partyId)).available.minor).toBe(0n);
   });
 
+  it('a vendor return that finishes before the suspense journal: nothing is posted, nothing is refunded', async () => {
+    const m = await closedWithPulled('+12125550739');
+    const refund = vi.spyOn(host.simulators.funding, 'refund');
+    const realPost = app.services.ledger.post.bind(app.services.ledger);
+    let ran = false;
+    vi.spyOn(app.services.ledger, 'post').mockImplementation(async (...a: Parameters<typeof realPost>) => {
+      if (!ran && a[0].idempotencyKey === closedKey(m.key)) {
+        ran = true;
+        await app.services.loads.fail((await app.services.transfers.get(m.transfer.id))!, 'RETURNED', NOW);
+      }
+      return realPost(...a);
+    });
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(ran).toBe(true);
+    expect(await journals(closedKey(m.key))).toBe(0);
+    expect(await suspenseNet(m.transfer.id)).toBe(0n);
+    expect(await partnerNet(m.transfer.id)).toBe(0n);
+    expect(refund).not.toHaveBeenCalled();
+    expect(await app.services.transfers.byKey(closedRefundKey(m.transfer.id))).toBeUndefined();
+    expect((await app.services.transfers.get(m.transfer.id))!).toMatchObject({ state: 'failed', failureCode: 'RETURNED' });
+    expect((await cases('load_member_closed_refund_failed')).filter((c) => c.dedupe_key === `load-member-closed-refund:${m.transfer.id}`)).toHaveLength(0);
+  });
+
+  it('a vendor return between its reversal of :closed and its fail: the refund is not created, the money goes back once', async () => {
+    const m = await closedWithPulled('+12125550740');
+    const refund = vi.spyOn(host.simulators.funding, 'refund');
+    const realCreate = app.services.transfers.create.bind(app.services.transfers);
+    vi.spyOn(app.services.transfers, 'create').mockImplementation(async (...a: Parameters<typeof realCreate>) => {
+      if (a[0].idempotencyKey === closedRefundKey(m.transfer.id)) {
+        const j = (await db.query<{ id: string }>(`select id from ledger.journal where idempotency_key = $1`, [closedKey(m.key)])).rows[0]!;
+        await app.services.ledger.reverse(j.id, `${closedKey(m.key)}:reversal`);
+      }
+      return realCreate(...a);
+    });
+    const out = await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(out!.state).toBe('submitted');
+    expect(refund).not.toHaveBeenCalled();
+    expect(await app.services.transfers.byKey(closedRefundKey(m.transfer.id))).toBeUndefined();
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(1);
+    expect(await suspenseNet(m.transfer.id)).toBe(0n);
+    expect(await partnerNet(m.transfer.id)).toBe(0n);
+  });
+
+  it('a return that read no refund but meets one at the reversal: :closed stays, the load fails, exactly one returned case', async () => {
+    const m = await crashAtFail('+12125550741', 'pm_ok');
+    const rt = (await app.services.transfers.byKey(closedRefundKey(m.transfer.id)))!;
+    const realByKey = app.services.transfers.byKey.bind(app.services.transfers);
+    vi.spyOn(app.services.transfers, 'byKey').mockImplementationOnce(async (k: string) => (k === closedRefundKey(m.transfer.id) ? undefined : realByKey(k)));
+    const out = await app.services.loads.fail((await app.services.transfers.get(m.transfer.id))!, 'RETURNED', NOW);
+    expect(out).toMatchObject({ state: 'failed', failureCode: 'RETURNED' });
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
+    expect(await suspenseNet(m.transfer.id, rt.id)).toBe(0n);
+    expect((await cases('load_member_closed_returned')).filter((c) => c.dedupe_key === `load-member-closed-returned:${m.transfer.id}`)).toHaveLength(1);
+  });
+
   it('a getRefund answer that is not an outage opens the refund-failed case and does not leave the sweep retrying silently', async () => {
     const m = await crashBeforeRelease('+12125550738');
     vi.spyOn(host.simulators.funding, 'getRefund').mockRejectedValueOnce(new FundingError('UNKNOWN_REFUND', 'gone'));
@@ -330,6 +385,9 @@ describe('TST-WAL-005: a refund that has started keeps the suspense booking', ()
     const cs = (await cases('load_member_closed_refund_failed')).filter((c) => c.dedupe_key === `load-member-closed-refund:${m.transfer.id}`);
     expect(cs).toHaveLength(1);
     expect(cs[0]).toMatchObject({ status: 'open', severity: 'high', payload: { failureCode: 'UNKNOWN_REFUND' } });
+    expect((await app.services.transfers.get(m.transfer.id))!).toMatchObject({ state: 'failed', failureCode: MEMBER_CLOSED });
+    expect((await app.services.transfers.byKey(m.rkey))!.state).toBe('submitted');
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(-5_000n);
   });
 
   it('a crash between the vendor ref and the release journal: the rerun reads the refund (getRefund), never refunds again, posts the journal once and settles', async () => {
