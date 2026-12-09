@@ -32,7 +32,7 @@ phases:
         base="https://releases.hashicorp.com/terraform/${terraform_version}"
         sums="terraform_${terraform_version}_SHA256SUMS"
         zip="terraform_${terraform_version}_linux_amd64.zip"
-        command -v gpg > /dev/null || { apt-get update -qq && apt-get install -y -qq gnupg; }
+        command -v gpg > /dev/null || { echo "DEPLOY REFUSED: gpg is not installed on this build image."; exit 1; }
         curl -fsSL --proto =https --tlsv1.2 --retry 3 -o "$dir/$sums" "$base/$sums"
         curl -fsSL --proto =https --tlsv1.2 --retry 3 -o "$dir/$sums.72D7468F.sig" "$base/$sums.72D7468F.sig"
         cat > "$dir/hashicorp-security.asc" <<'ZUZ_HASHICORP_KEY'
@@ -44,7 +44,9 @@ phases:
         gpg --batch --quiet --import "$dir/hashicorp-security.asc"
         fpr="$(gpg --batch --with-colons --fingerprint | awk -F: '$1 == "fpr" { print $10; exit }')"
         [ "$fpr" = "C874011F0AB405110D02105534365D9472D7468F" ] || { echo "DEPLOY REFUSED: the embedded HashiCorp key is not C874011F0AB405110D02105534365D9472D7468F ($fpr)."; exit 1; }
-        gpg --batch --verify "$dir/$sums.72D7468F.sig" "$dir/$sums"
+        [ "$(gpg --batch --with-colons --list-keys | grep -c '^pub:')" = 1 ] || { echo "DEPLOY REFUSED: the embedded HashiCorp key file holds more than one primary key."; exit 1; }
+        status="$(gpg --batch --status-fd 1 --verify "$dir/$sums.72D7468F.sig" "$dir/$sums" 2> /dev/null)" || { echo "DEPLOY REFUSED: the signature on $sums does not verify."; exit 1; }
+        printf '%s\n' "$status" | grep -Eq '^\[GNUPG:\] VALIDSIG .* C874011F0AB405110D02105534365D9472D7468F$' || { echo "DEPLOY REFUSED: $sums is not signed by C874011F0AB405110D02105534365D9472D7468F."; exit 1; }
         grep -Fxq "${terraform_zip_sha256}  $zip" "$dir/$sums" || { echo "DEPLOY REFUSED: the signed SHA256SUMS does not list the pinned terraform_zip_sha256 for $zip."; exit 1; }
         curl -fsSL --proto =https --tlsv1.2 --retry 3 -o "$dir/terraform.zip" "$base/$zip"
         echo "${terraform_zip_sha256}  $dir/terraform.zip" | sha256sum -c -

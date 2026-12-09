@@ -247,11 +247,16 @@ run "deploy_buildspec_runs_the_gate_then_the_record_check_then_deploy_sh" {
       strcontains(c, "[ \"$fpr\" = \"C874011F0AB405110D02105534365D9472D7468F\" ] || { echo \"DEPLOY REFUSED:") &&
       strcontains(c, "gpg --batch --with-colons --fingerprint") &&
       strcontains(c, "grep -Fxq \"186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8  $zip\" \"$dir/$sums\" || { echo \"DEPLOY REFUSED:") &&
+      strcontains(c, "[ \"$(gpg --batch --with-colons --list-keys | grep -c '^pub:')\" = 1 ] || { echo \"DEPLOY REFUSED:") &&
+      strcontains(c, "status=\"$(gpg --batch --status-fd 1 --verify \"$dir/$sums.72D7468F.sig\" \"$dir/$sums\" 2> /dev/null)\" || { echo \"DEPLOY REFUSED:") &&
+      strcontains(c, "printf '%s\\n' \"$status\" | grep -Eq '^\\[GNUPG:\\] VALIDSIG .* C874011F0AB405110D02105534365D9472D7468F$' || { echo \"DEPLOY REFUSED:") &&
+      strcontains(c, "command -v gpg > /dev/null || { echo \"DEPLOY REFUSED:") && !strcontains(c, "apt-get") && !strcontains(c, "|| true") && !strcontains(c, "|| :") &&
+      strcontains(replace(file("./modules/prod-pipeline/keys/hashicorp-security.asc"), "\n", ""), "BMh0AR8KtAURDQIQVTQ2XZRy10aP") &&
       length(split("command -v gpg", c)[0]) < length(split("curl", c)[0]) &&
       length(split("curl", c)[0]) < length(split("--import", c)[0]) &&
       length(split("--import", c)[0]) < length(split("--with-colons --fingerprint", c)[0]) &&
-      length(split("--with-colons --fingerprint", c)[0]) < length(split("gpg --batch --verify", c)[0]) &&
-      length(split("gpg --batch --verify", c)[0]) < length(split("grep -Fxq", c)[0]) &&
+      length(split("--with-colons --fingerprint", c)[0]) < length(split("--status-fd 1 --verify", c)[0]) &&
+      length(split("--status-fd 1 --verify", c)[0]) < length(split("grep -Fxq", c)[0]) &&
       length(split("grep -Fxq", c)[0]) < length(split("sha256sum -c -", c)[0]) &&
       length(split("sha256sum -c -", c)[0]) < length(split("unzip", c)[0]) &&
       length(split("unzip", c)[0]) < length(split("install -m 0755", c)[0]))
