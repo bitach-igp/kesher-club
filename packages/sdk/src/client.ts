@@ -29,6 +29,11 @@ export interface RequestOptions<P extends Path, M extends HttpMethod> {
   body?: BodyOf<P, M>;
   /** Supplied by the caller for retries so a double-tap never creates two transfers (REQ-PAY-005). */
   idempotencyKey?: string;
+  /**
+   * Ask for a fresh `X-Step-Up` on an operation whose contract declares it optional ('when-asked').
+   * Throws on an operation whose contract has no such header; no effect where it is always sent.
+   */
+  stepUp?: true;
   signal?: AbortSignal;
 }
 
@@ -62,12 +67,15 @@ export interface ClientOptions {
   traceparent?: () => string | undefined;
 }
 
-/** Operations whose contract declares Idempotency-Key / X-Step-Up. A test keeps this in sync with the YAML. */
-const HEADER_OPS: Record<string, { idempotency: boolean; stepUp: boolean }> = {
+/**
+ * Operations whose contract declares Idempotency-Key / X-Step-Up. A test keeps this in sync with the YAML.
+ * `stepUp: 'when-asked'` marks the header declared inline as optional: sent only when the caller passes `stepUp: true`.
+ */
+const HEADER_OPS: Record<string, { idempotency: boolean; stepUp: boolean | 'when-asked' }> = {
   'post /memberships': { idempotency: true, stepUp: true },
   'post /memberships/{id}/cancel': { idempotency: true, stepUp: false },
   'post /me/qualification/evidence': { idempotency: true, stepUp: false },
-  'post /per-diem/{id}/card/status': { idempotency: true, stepUp: false },
+  'post /per-diem/{id}/card/status': { idempotency: true, stepUp: 'when-asked' },
   'post /institutions/{id}/members/{memberId}/per-diem': { idempotency: true, stepUp: true },
   'post /institution-applications': { idempotency: true, stepUp: false },
   'post /institution-applications/{id}/signatories': { idempotency: true, stepUp: false },
@@ -102,7 +110,7 @@ const HEADER_OPS: Record<string, { idempotency: boolean; stepUp: boolean }> = {
   'post /fx/conversions': { idempotency: true, stepUp: true },
   'post /cards/physical': { idempotency: true, stepUp: false },
   'post /cards/{id}/activate': { idempotency: true, stepUp: true },
-  'post /cards/{id}/status': { idempotency: true, stepUp: false },
+  'post /cards/{id}/status': { idempotency: true, stepUp: 'when-asked' },
   'post /cards/{id}/details-token': { idempotency: false, stepUp: true },
   'patch /cards/{id}/controls': { idempotency: true, stepUp: false },
   'post /cards/{id}/provisioning/{wallet}': { idempotency: true, stepUp: true },
@@ -145,9 +153,11 @@ export function createClient(options: ClientOptions) {
     if (token) headers['authorization'] = `Bearer ${token}`;
     const tp = options.traceparent?.();
     if (tp) headers['traceparent'] = tp;
-    const needs = HEADER_OPS[`${String(method)} ${path}`];
+    const op = `${String(method)} ${path}`;
+    const needs = HEADER_OPS[op];
+    if (opts.stepUp && !needs?.stepUp) throw new Error(`${op} does not take a step-up token (no X-Step-Up in the contract)`);
     if (needs?.idempotency) headers['idempotency-key'] = opts.idempotencyKey ?? newKey();
-    if (needs?.stepUp) {
+    if (needs?.stepUp === true || (needs?.stepUp === 'when-asked' && opts.stepUp)) {
       if (!options.getStepUpToken) throw new Error(`${String(method)} ${path} needs a step-up token (REQ-AUTH-006)`);
       headers['x-step-up'] = await options.getStepUpToken();
     }
