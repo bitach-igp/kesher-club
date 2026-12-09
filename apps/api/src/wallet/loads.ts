@@ -37,7 +37,7 @@ import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
 import { anyClosed, MEMBER_CLOSED } from './member-closed.ts';
-import { ClosedRaceLost, closedGuard, closedKey, closedRefundKey, isClosedLoad, MemberClosedError, openClosedReturnedCase, refuseClosed, returnGuard, type ClosedVendor } from './load-closed.ts';
+import { ClosedRaceLost, closedGuard, closedKey, closedRefundKey, failGuard, isClosedLoad, MemberClosedError, openClosedReturnedCase, refuseClosed, returnGuard, type ClosedVendor } from './load-closed.ts';
 import { contactRef, ensureFundingAccount, fundingAccountKey, type FundingDetails } from './load-accounts.ts';
 import { openReturnedCase, openUnknownLoadCase, unknownLoadOpen } from './load-cases.ts';
 import { creditAttemptState, creditKey, creditMayHaveMoved, creditStep, recordCreditBegan, recordCreditOutcome, type CreditOutcome } from './load-credit.ts';
@@ -313,11 +313,12 @@ export class LoadService implements LoadActivities {
     // hold is reversed below, so no database trouble with it delays the reversal.
     const mayHaveMoved = (held || current.state === 'submitted') && this.d.credit ? await this.creditMayHaveMoved(current) : undefined;
     // A load still `submitted` may have a hold journal posted a moment before its row moved (T-0547): the journal decides, not the state.
-    if (held || current.state === 'submitted') {
-      // A vendor return reverses the suspense journal of a load refused while the vendor held it; the refusal's own failure (MEMBER_CLOSED) never does:
-      // its amount stays in `suspense` until the refund's release journal (or people) move it (T-1351).
-      // Once branch 3 has started a refund (a transfer keyed `closedRefundKey`), the release journal or finance owns that money, so a vendor return
-      // keeps the suspense booking too and opens a case instead; only branch 2 (no refund transfer) is reversed.
+    const live = held || current.state === 'submitted';
+    // A vendor return reverses the suspense journal of a load refused while the vendor held it; the refusal's own failure (MEMBER_CLOSED) never does:
+    // its amount stays in `suspense` until the refund's release journal (or people) move it (T-1351).
+    // Once branch 3 has started a refund (a transfer keyed `closedRefundKey`), the release journal or finance owns that money, so a vendor return
+    // keeps the suspense booking too and opens a case instead; only branch 2 (no refund transfer) is reversed. Returns whether a refund was seen.
+    const decide = async (): Promise<boolean> => {
       let refund = code === MEMBER_CLOSED ? undefined : await this.d.transfers.byKey(closedRefundKey(transfer.id));
       const keys = [holdKey(workflowId), releaseKey(workflowId), ...(code === MEMBER_CLOSED || refund ? [] : [closedKey(workflowId)])];
       if (refund) await openClosedReturnedCase(this.d.db, current, refund, code, now);
@@ -333,16 +334,25 @@ export class LoadService implements LoadActivities {
           if (refund) await openClosedReturnedCase(this.d.db, current, refund, code, now);
         }
       }
-    }
+      return refund !== undefined;
+    };
+    let sawRefund = live ? await decide() : false;
     // A failure of this insert leaves the transfer unfailed: the next sweep retries the whole step, idempotently (reversals are keyed `{key}:reversal`).
     // It is visible only as sweep lag or errors.
     if (mayHaveMoved) await this.openReturnedCase(current, mayHaveMoved, code, 'before_journal', now);
-    try {
-      return await this.d.transfers.apply(transfer.id, 'fail', now, { failureCode: code, reason: held ? 'returned during hold' : 'vendor' });
-    } catch (e) {
-      const after = (await this.d.transfers.get(transfer.id))?.state;
-      if (after === 'settled' || after === 'cancelled') for (const r of reversals) await this.d.ledger.reverse(r.id, `${r.idempotencyKey}:undo`);
-      throw e;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        // The reads above ran without the load lock: under it, `failGuard` checks they still hold (no refund missed, no `:closed` skipped), else decide again.
+        return await this.d.transfers.apply(transfer.id, 'fail', now, { failureCode: code, reason: held ? 'returned during hold' : 'vendor', ...(live && code !== MEMBER_CLOSED ? { guard: failGuard(current, sawRefund) } : {}) });
+      } catch (e) {
+        if (e instanceof ClosedRaceLost && attempt < 3) {
+          sawRefund = await decide();
+          continue;
+        }
+        const after = (await this.d.transfers.get(transfer.id))?.state;
+        if (after === 'settled' || after === 'cancelled') for (const r of reversals) await this.d.ledger.reverse(r.id, `${r.idempotencyKey}:undo`);
+        throw e;
+      }
     }
   }
 

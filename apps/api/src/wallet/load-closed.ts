@@ -71,8 +71,8 @@ export function closedGuard(transfer: Transfer): ((tx: SqlClient) => Promise<voi
 
 /** Thrown inside a lock-holding transaction when the other side (the refund, or the return's reversal of `:closed`) got there first. */
 export class ClosedRaceLost extends Error {
-  readonly reason: 'refund_started' | 'load_moved' | 'reversed';
-  constructor(reason: 'refund_started' | 'load_moved' | 'reversed') {
+  readonly reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale';
+  constructor(reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale') {
     super(`closed-load race lost: ${reason}`);
     this.name = 'ClosedRaceLost';
     this.reason = reason;
@@ -96,6 +96,18 @@ export const refundGuard = (load: Transfer) => liveGuard(load, true);
 export const returnGuard = (load: Transfer) => async (tx: SqlClient): Promise<void> => {
   await lockLoad(tx, load.id);
   if ((await tx.query('select 1 from ops.transfer where idempotency_key = $1', [closedRefundKey(load.id)])).rows[0]) throw new ClosedRaceLost('refund_started');
+};
+
+/**
+ * The guard of `apply('fail')` for a vendor return (run under the load row's lock): what `fail()` decided from its reads must still hold. A refund
+ * transfer it did not see, or a `:closed` booking posted after its reads and never reversed, throws `stale` and `fail()` decides again.
+ */
+export const failGuard = (load: Transfer, knownRefund: boolean) => async (tx: SqlClient): Promise<void> => {
+  const k = closedKey(load.idempotencyKey);
+  const r = (await tx.query<{ refund: boolean; closed: boolean; reversed: boolean }>(
+    `select exists(select 1 from ops.transfer where idempotency_key = $1) as refund, exists(select 1 from ledger.journal where idempotency_key = $2) as closed,
+            exists(select 1 from ledger.journal where idempotency_key = $3) as reversed`, [closedRefundKey(load.id), k, `${k}:reversal`])).rows[0]!;
+  if (r.refund !== knownRefund || (!r.refund && r.closed && !r.reversed)) throw new ClosedRaceLost('stale');
 };
 
 export interface ClosedDeps {
@@ -146,6 +158,17 @@ export async function refuseClosed(d: ClosedDeps, steps: ClosedSteps, transfer: 
  */
 async function raceLost(d: ClosedDeps, transfer: Transfer, e: ClosedRaceLost, now: Date): Promise<Transfer> {
   const current = (await d.transfers.get(transfer.id)) ?? transfer;
+  // A vendor return failed the load after it decided there was nothing to reverse, and this run's `:closed` booking came after: reverse it, once.
+  if (current.state === 'failed' && current.failureCode !== MEMBER_CLOSED && !(await d.transfers.byKey(closedRefundKey(transfer.id)))) {
+    const posted = (await d.db.query<{ id: string }>('select id from ledger.journal where idempotency_key = $1', [closedKey(transfer.idempotencyKey)])).rows[0];
+    if (posted) {
+      try {
+        await d.ledger.reverse(posted.id, `${closedKey(transfer.idempotencyKey)}:reversal`, { guard: returnGuard(transfer) });
+      } catch (err) {
+        if (!(err instanceof ClosedRaceLost)) throw err;
+      }
+    }
+  }
   if (e.reason === 'load_moved' && current.state !== 'failed') {
     await reopenableCase(d.db, {
       kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(transfer.id), severity: 'high', now,

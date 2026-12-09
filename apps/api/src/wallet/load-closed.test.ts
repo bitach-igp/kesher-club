@@ -378,6 +378,66 @@ describe('TST-WAL-005: a refund that has started keeps the suspense booking', ()
     expect((await cases('load_member_closed_returned')).filter((c) => c.dedupe_key === `load-member-closed-returned:${m.transfer.id}`)).toHaveLength(1);
   });
 
+  it('a :closed booking posted between the return\'s reads and its fail: reversed exactly once, suspense and partner 0n, no case', async () => {
+    const m = await closedWithPulled('+12125550742');
+    const realApply = app.services.transfers.apply.bind(app.services.transfers);
+    let ran = false;
+    vi.spyOn(app.services.transfers, 'apply').mockImplementation(async (...a: Parameters<typeof realApply>) => {
+      if (!ran && a[0] === m.transfer.id && a[1] === 'fail') {
+        ran = true;
+        const { minor, currency } = m.transfer.amount;
+        await app.services.ledger.post({
+          idempotencyKey: closedKey(m.key), kind: 'load_member_closed', transferId: m.transfer.id, effectiveAt: NOW,
+          postings: [
+            { accountId: await app.services.accounts.systemAccount('partner_settlement', currency), currency, amountMinor: minor },
+            { accountId: await app.services.accounts.systemAccount('suspense', currency), currency, amountMinor: -minor },
+          ],
+        });
+      }
+      return realApply(...a);
+    });
+    const out = await app.services.loads.fail((await app.services.transfers.get(m.transfer.id))!, 'RETURNED', NOW);
+    expect(ran).toBe(true);
+    expect(out).toMatchObject({ state: 'failed', failureCode: 'RETURNED' });
+    expect(await journals(closedKey(m.key))).toBe(1);
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(1);
+    expect(await suspenseNet(m.transfer.id)).toBe(0n);
+    expect(await partnerNet(m.transfer.id)).toBe(0n);
+    expect((await cases('load_member_closed_refund_failed')).filter((c) => c.dedupe_key === `load-member-closed-refund:${m.transfer.id}`)).toHaveLength(0);
+    expect((await cases('load_member_closed_returned')).filter((c) => c.dedupe_key === `load-member-closed-returned:${m.transfer.id}`)).toHaveLength(0);
+  });
+
+  it('a refusal whose load a return failed without reversing: the refusal reverses its own :closed once', async () => {
+    const m = await closedWithPulled('+12125550743');
+    const refund = vi.spyOn(host.simulators.funding, 'refund');
+    const realCreate = app.services.transfers.create.bind(app.services.transfers);
+    vi.spyOn(app.services.transfers, 'create').mockImplementation(async (...a: Parameters<typeof realCreate>) => {
+      if (a[0].idempotencyKey === closedRefundKey(m.transfer.id)) await app.services.transfers.apply(m.transfer.id, 'fail', NOW, { failureCode: 'RETURNED' });
+      return realCreate(...a);
+    });
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(refund).not.toHaveBeenCalled();
+    expect((await app.services.transfers.get(m.transfer.id))!).toMatchObject({ state: 'failed', failureCode: 'RETURNED' });
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(1);
+    expect(await suspenseNet(m.transfer.id)).toBe(0n);
+    expect(await partnerNet(m.transfer.id)).toBe(0n);
+  });
+
+  it('a refusal that loses its lock race on a load that is neither live nor failed opens a case, never silence', async () => {
+    const m = await closedWithPulled('+12125550744');
+    const refund = vi.spyOn(host.simulators.funding, 'refund');
+    const realCreate = app.services.transfers.create.bind(app.services.transfers);
+    vi.spyOn(app.services.transfers, 'create').mockImplementation(async (...a: Parameters<typeof realCreate>) => {
+      if (a[0].idempotencyKey === closedRefundKey(m.transfer.id)) await app.services.transfers.apply(m.transfer.id, 'settle', NOW);
+      return realCreate(...a);
+    });
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(refund).not.toHaveBeenCalled();
+    const cs = (await cases('load_member_closed_refund_failed')).filter((c) => c.dedupe_key === `load-member-closed-refund:${m.transfer.id}`);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'high', payload: { loadTransferId: m.transfer.id, reason: 'load_moved', loadState: 'settled' } });
+  });
+
   it('a getRefund answer that is not an outage opens the refund-failed case and does not leave the sweep retrying silently', async () => {
     const m = await crashBeforeRelease('+12125550738');
     vi.spyOn(host.simulators.funding, 'getRefund').mockRejectedValueOnce(new FundingError('UNKNOWN_REFUND', 'gone'));
