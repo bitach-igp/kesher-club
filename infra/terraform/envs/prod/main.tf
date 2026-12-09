@@ -277,6 +277,8 @@ provider "aws" {
 
 data "aws_partition" "current" {}
 
+data "aws_caller_identity" "current" {}
+
 # ---- account guard rails -----------------------------------------------------------------------
 
 resource "aws_s3_account_public_access_block" "this" {
@@ -1437,6 +1439,29 @@ resource "aws_iam_role_policy" "deploy_pipeline_guard" {
 
 # ---- break-glass -------------------------------------------------------------------------------
 
+# T-1297 (owner decision 2026-12-09): an Identity Center session never carries aws:MultiFactorAuthPresent (AWS: the key is absent for
+# federated identities), so the old MFA condition made the role impossible to assume. MFA is enforced by Identity Center itself (a
+# precondition, docs/setup/prod-pipeline.md). The trust names the permission-set roles from var.break_glass_principal_arns, matches them
+# by aws:PrincipalArn, and requires a session name with the break-glass prefix. The caller chooses the session name, so the IdP does not
+# verify it; it is an audit aid, not an identity proof. Never an account id literal: the ARNs are the variable's.
+locals {
+  break_glass_session_name_pattern = "break-glass-*"
+}
+
+# A principal inside prod would let prod's own roles walk into break-glass; anything but a role ARN is no permission-set role.
+resource "terraform_data" "break_glass_principals" {
+  lifecycle {
+    precondition {
+      condition     = alltrue([for a in var.break_glass_principal_arns : can(regex("^arn:[^:]+:iam::[0-9]{12}:role/.+$", a))])
+      error_message = "break_glass_principal_arns must each be an IAM role ARN (an Identity Center permission-set role in club-shared); a user, root, account or wildcard is refused."
+    }
+    precondition {
+      condition     = alltrue([for a in var.break_glass_principal_arns : !contains([var.account_id, data.aws_caller_identity.current.account_id], try(regex("^arn:[^:]+:iam::([0-9]{12}):", a)[0], ""))])
+      error_message = "break_glass_principal_arns names a principal inside the prod account; only club-shared Identity Center roles may assume zuz-break-glass."
+    }
+  }
+}
+
 data "aws_iam_policy_document" "break_glass_trust" {
   count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
 
@@ -1447,20 +1472,55 @@ data "aws_iam_policy_document" "break_glass_trust" {
       identifiers = var.break_glass_principal_arns
     }
     condition {
-      test     = "Bool"
-      variable = "aws:MultiFactorAuthPresent"
-      values   = ["true"]
+      test     = "ArnEquals"
+      variable = "aws:PrincipalArn"
+      values   = var.break_glass_principal_arns
+    }
+    condition {
+      test     = "StringLike"
+      variable = "sts:RoleSessionName"
+      values   = [local.break_glass_session_name_pattern]
     }
   }
 }
 
-# One-hour sessions, every call lands in the org CloudTrail; use is an incident by definition.
+# One-hour sessions (role chaining is capped at one hour anyway), every call lands in the org CloudTrail; use is an incident by definition.
 resource "aws_iam_role" "break_glass" {
   count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
 
   name                 = "zuz-break-glass"
   assume_role_policy   = data.aws_iam_policy_document.break_glass_trust[0].json
   max_session_duration = 3600
+
+  depends_on = [terraform_data.break_glass_principals]
+}
+
+# Every AssumeRole of zuz-break-glass pages. It sees only STS calls made in this stack's region (a global-endpoint call is logged in
+# us-east-1; regional endpoints log where called): other regions are a follow-up in the card.
+resource "aws_cloudwatch_event_rule" "break_glass_assumed" {
+  count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
+
+  name        = "${local.name}-break-glass-assumed"
+  description = "zuz-break-glass was assumed. It is an incident by definition: confirm who and why."
+  tags        = local.tags
+
+  event_pattern = jsonencode({
+    source        = ["aws.sts"]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventSource       = ["sts.amazonaws.com"]
+      eventName         = ["AssumeRole"]
+      requestParameters = { roleArn = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${aws_iam_role.break_glass[0].name}"] }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "break_glass_assumed" {
+  count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
+
+  rule      = aws_cloudwatch_event_rule.break_glass_assumed[0].name
+  target_id = "pages"
+  arn       = module.alarms.pages_topic_arn
 }
 
 resource "aws_iam_role_policy_attachment" "break_glass" {

@@ -151,7 +151,7 @@ if an action or resource is missing, a statement is anything but `Deny`, or the 
 administrator could rewrite `zuz-break-glass`'s trust (dropping its MFA condition), assume it and detach the guard, or mint an access key
 for an approver and approve a release. `ExemptRoles` and `ApproverAndAdminUserCredentials` deny that. Their legitimate users are not
 affected, because none is a guarded principal: `zuz-deploy` is assumed from club-shared's `zuz-github-ci-prod`, `zuz-break-glass` from
-club-shared's Identity Center roles (`break_glass_principal_arns`, MFA enforced by Identity Center), `OrganizationAccountAccessRole` from
+club-shared's Identity Center roles (`break_glass_principal_arns`, MFA enforced by Identity Center itself: see "The break-glass trust"), `OrganizationAccountAccessRole` from
 the management account, and the Identity Center administrators sign in through SAML. The guard is attached only to principals of this
 account. If you ever trust a principal of this account to assume `zuz-break-glass`, do not guard it: it would lose break-glass.
 The approver list is read when the root is planned, so **re-apply after adding an approver**; each one adds about 50 characters, and the
@@ -206,6 +206,21 @@ the plan first; it should show only the IAM change.
 on others) can create a new, unguarded principal and act through it. Only an Organizations service control policy (the account layout,
 Group A) or removing those rights closes that; T-0083's audit prints such principals as "can escape the guard". The account's root user
 and the exempt administrators are not guarded at all: the guard narrows who can act, it is not a wall against an administrator.
+
+## The break-glass trust (T-1297)
+
+`zuz-break-glass` (AdministratorAccess, one-hour sessions) is assumed from club-shared's Identity Center permission-set roles, chained.
+A federated session never carries `aws:MultiFactorAuthPresent`, so the trust does not ask for it. What it requires instead:
+
+- **Precondition: MFA must be required in the Identity Center settings** (Settings, Authentication, Multi-factor authentication: "Every time they sign in", or at least for the permission sets named here). The trust cannot see it; if it is off, break-glass is one password away from an administrator.
+- **Principals.** Only the roles in `break_glass_principal_arns`, matched by `aws:PrincipalArn` (and named as principals). They are the `AWSReservedSSO_<set>_<id>` roles under `role/aws-reserved/sso.amazonaws.com/` in club-shared; no id is hardcoded in code. The plan refuses (a `terraform_data` precondition) any element that is not a role ARN or that names the prod account, so prod's own roles cannot walk into break-glass.
+- **Session name.** `sts:RoleSessionName` must match `break-glass-*`. The caller chooses the session name, so the IdP does not verify it: it labels the CloudTrail record and the page, it does not prove who the caller is.
+- **One hour.** `max_session_duration` is 3600; a chained session is capped at one hour anyway.
+- **It pages.** An EventBridge rule in `envs/prod` matches every `AssumeRole` of `zuz-break-glass` and targets the alarms module's pages topic. It sees only STS calls logged in the prod region; an assume through another region's STS endpoint is not seen (follow-up in T-1297).
+
+Rehearse after the owner applies: sign in to club-shared through Identity Center with the permission set, then
+`aws sts assume-role --role-arn <break_glass_role_arn output> --role-session-name break-glass-rehearsal --duration-seconds 3600`.
+The page must fire; resolve it as a rehearsal. A session name without the prefix must be refused with `AccessDenied`.
 
 ## Design and threat model (T-0096)
 

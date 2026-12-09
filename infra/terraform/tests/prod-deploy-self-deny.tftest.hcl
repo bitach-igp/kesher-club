@@ -61,7 +61,7 @@ run "prod_deploy_role_cannot_change_pass_or_assume_itself_or_break_glass" {
   }
 
   variables {
-    break_glass_principal_arns = ["arn:aws:iam::111111111111:role/owner-admin"]
+    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_ZuzAdmin_0123456789abcdef"]
     account_id                 = "111111111111"
     region                     = "us-east-1"
     shared_account_id          = "222222222222"
