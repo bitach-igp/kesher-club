@@ -82,6 +82,12 @@ variable "locked_backup_vault_arn" {
   type        = string
 }
 
+variable "kms_cross_account_narrow" {
+  description = "T-1343: narrow kms_rds's cross-account statement (CreateGrant only for AWS resources, the decrypt family only through backup and rds endpoints). Turn on only after a copy into zuz-locked has completed and envs/shared's kms_backup_cross_account_narrow copy passed (README, DR). Rollback: set false and apply, which restores T-1331's broad statement."
+  type        = bool
+  default     = false
+}
+
 variable "webhook_provider_cidrs" {
   description = "Provider egress ranges allowed to reach the webhook listener. Empty disables the listener."
   type        = list(string)

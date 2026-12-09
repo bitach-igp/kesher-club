@@ -27,6 +27,14 @@ locals {
     secrets   = []
   }
 
+  # T-1343: the kms:ViaService values of kms_rds's narrowed statement (used only when var.kms_cross_account_narrow). backup and rds in the
+  # key's own region and in the region of the copy destination, read from the locked vault's ARN (the ARN's fourth field is its region).
+  # Step 0: see modules/kms/main.tf; the owner confirms them from a completed copy job's CloudTrail events before turning the toggle on.
+  kms_cross_account_via_services = [
+    for pair in setproduct(["backup", "rds"], distinct([var.region, element(split(":", var.locked_backup_vault_arn), 3)])) :
+    "${pair[0]}.${pair[1]}.amazonaws.com"
+  ]
+
   hosts = {
     # T-1174: the public API host of the apps and the member token issuer. Phase 1 fronts the IL API with it (see the api rule below).
     api   = "api.${var.domain}"
@@ -299,8 +307,11 @@ resource "aws_s3_account_public_access_block" "this" {
 module "kms_rds" {
   source            = "../../modules/kms"
   cross_account_ids = local.kms_cross_account_ids.rds
-  name              = "${local.name}-rds"
-  description       = "RDS storage, Performance Insights and the managed master secret"
+  # T-1343: off by default (T-1331's broad statement); see var.kms_cross_account_narrow.
+  cross_account_narrow       = var.kms_cross_account_narrow
+  cross_account_via_services = local.kms_cross_account_via_services
+  name                       = "${local.name}-rds"
+  description                = "RDS storage, Performance Insights and the managed master secret"
 }
 
 module "kms_secrets" {

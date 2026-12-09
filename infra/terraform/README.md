@@ -185,6 +185,34 @@ No other prod key is shared. First-run check after the first copy job: it comple
 `kms:CreateGrant` or `kms:Decrypt` AccessDenied means look at `module.kms_rds`'s key policy in prod first (the source key), then at
 `module.kms_backup` in `envs/shared` (the destination vault's key).
 
+### Narrowing the backup keys (T-1343)
+
+The broad `CrossAccountBackupCopy` statement of T-1331 stays the default. Two toggles, both `false`, narrow it: `kms_backup_cross_account_narrow`
+in `envs/shared` (the destination key, `module.kms_backup`) and `kms_cross_account_narrow` in `envs/prod` (the source key, `module.kms_rds`).
+Narrowed, `kms:CreateGrant` is allowed only with `Bool kms:GrantIsForAWSResource = true` (statement `CrossAccountBackupGrant`), and the decrypt
+family (`kms:Decrypt`, `kms:DescribeKey`, `kms:ReEncrypt*`, `kms:GenerateDataKey*`) only under `StringEquals kms:ViaService`, whose values are
+`backup` and `rds` endpoints (`<service>.<region>.amazonaws.com`) in the key's own region and in the copy destination's region
+(`locked_vault_region`). The AWS KMS condition-keys page gives the value form but not which region's endpoint calls during a cross-Region,
+cross-account copy, so both are listed; the owner confirms the values from the CloudTrail events (`kms:ViaService`, `invokedBy`) of a
+completed copy job before turning a toggle on.
+
+Rollout (operator, after merge; each step is one variable in one root's apply):
+
+- Prerequisite: T-1331 applied, and one copy job of a prod RDS recovery point into `zuz-locked` has reached `COMPLETED` with the broad
+  statements. Until then both toggles stay `false`.
+- Alarm: a failed copy job pages through the existing `<env>-backup-copy-failed` EventBridge rule in `modules/alarms` (`Copy Job State Change`,
+  state `FAILED`, to the pages topic, RUN-08), in the source account and region of each copy. Confirm it is applied in prod (and staging, if
+  used below) before step 1; this card adds no alarm.
+- Step 1, non-prod path first: set `kms_backup_cross_account_narrow = true` in `envs/shared` and apply. This narrows only the destination
+  key. Drive it with an on-demand copy job (`aws backup start-copy-job`) from staging into `zuz-locked` if a staging copy has already
+  completed there with the broad statement; otherwise with an on-demand prod copy job, run straight after the apply and before the next
+  03:00 UTC scheduled run. It must reach `COMPLETED`.
+- Step 2: set `kms_cross_account_narrow = true` in `envs/prod`, apply, run an on-demand prod copy job into `zuz-locked`; it must reach
+  `COMPLETED`. Then watch the next scheduled copy.
+- Rollback, at any step (a `FAILED` copy, a `backup-copy-failed` page, or CloudTrail `AccessDenied` on `kms:Decrypt`, `kms:ReEncrypt*`,
+  `kms:GenerateDataKey*` or `kms:CreateGrant`): set the variable back to `false` in that root and apply; this restores T-1331's broad
+  statement. Re-run the copy job, and record the `viaService` value CloudTrail shows so the local can be corrected in a follow-up card.
+
 ## Markets
 
 Phase 1 launches only IL; US stays dormant. Each env root (`envs/prod`, `envs/staging`) takes

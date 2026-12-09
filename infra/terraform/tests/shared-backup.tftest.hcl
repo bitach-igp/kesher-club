@@ -230,3 +230,40 @@ run "locked_vault_region_outside_allowed_regions" {
 
   expect_failures = [aws_backup_vault.locked]
 }
+
+# T-1343: module.kms_backup's narrowing toggle, off by default (T-1331's broad statement). On, the kms:ViaService values are backup and rds
+# in var.locked_vault_region, which is both the key's region and the copy destination's.
+run "kms_backup_is_not_narrowed_by_default" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  assert {
+    condition     = var.kms_backup_cross_account_narrow == false && length(module.kms_backup.cross_account_via_services) == 0
+    error_message = "kms_backup_cross_account_narrow defaults to false and then module.kms_backup.cross_account_via_services is empty"
+  }
+}
+
+run "kms_backup_narrowed_names_backup_and_rds_in_the_vault_region" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    kms_backup_cross_account_narrow = true
+  }
+
+  assert {
+    condition     = toset(module.kms_backup.cross_account_via_services) == toset(["backup.eu-central-1.amazonaws.com", "rds.eu-central-1.amazonaws.com"]) && length(module.kms_backup.cross_account_via_services) == 2
+    error_message = "narrowed: exactly backup and rds in locked_vault_region (eu-central-1)"
+  }
+
+  assert {
+    condition     = toset(module.kms_backup.cross_account_ids) == toset(["444444444444", "555555555555"])
+    error_message = "narrowing changes the conditions, not the accounts the key names"
+  }
+}
