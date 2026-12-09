@@ -166,6 +166,7 @@ export class MemberAccountService {
 
         if (opened.status === 'owner_rejected') {
           await linkRef(tx, { entityType: PERDIEM_OWNER_REF, entityId: enrolmentId, provider, externalId: opened.ownerRef });
+          // Rule (T-1338): never write, under `org.member`, a case kind whose decision takes `org.member`. `decide` takes it only for `per_diem_open_unconfirmed`; this kind's decision locks its own case row alone.
           await reopenableCase(tx, { kind: OWNER_REJECTED_CASE, dedupeKey: ownerRejectedCaseKey(enrolmentId), severity: 'medium', payload: { enrolmentId }, now });
           return { kind: 'done', value: { ownerRef: opened.ownerRef, status: 'owner_rejected', created: true } };
         }

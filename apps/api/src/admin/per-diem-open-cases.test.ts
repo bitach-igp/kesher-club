@@ -1,0 +1,335 @@
+// TST-WAL-010 and TST-ADM-005 (T-1338): staff resolve an unconfirmed per-diem open from the ops queue. `per_diem_open_unconfirmed` and
+// `per_diem_closure_blocked` are listed with their summaries; resolving the open case writes outcome `absent` for its seq in the decision's
+// transaction (after `org.member for update`), refused 409 when a ref now exists or when a replay or bank-answered marker exists for the seq;
+// dismissing writes nothing. The attempt and the case are written through `MemberAccountService.open` with a bank that loses the answer
+// before doing any work.
+import { randomBytes } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { Secret, uuidv7 } from '@zuz/domain';
+import { fixedClock, MemberAccountError, MemberAccountSimulator, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type MemberAccountErrorCode, type OpenedMemberAccount, type OpenMemberAccountInput } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
+import { STAFF_AUDIENCE, STAFF_ISSUER } from './staff-token.ts';
+import { createApp, type App } from '../app.ts';
+import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
+import { generateSigningKey } from '../auth/tokens.ts';
+import { StaticFlags } from '../billing/capabilities.ts';
+import { createPiiCipher } from '../crypto/pii.ts';
+import type { Database, SqlClient } from '../db.ts';
+import { linkRef } from '../ops/external-ref.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
+import { dispatch } from '../server.ts';
+import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey } from '../wallet/closure.ts';
+import { MemberAccountService, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey } from '../wallet/member-accounts.ts';
+import type { OwnerDetailsReader } from '../wallet/sub-accounts.ts';
+import type { OpsCase } from './cases.ts';
+
+const NOW = new Date('2026-12-08T09:00:00Z');
+const PROVIDER = 'simulator';
+const HOME = 'h:chap1';
+const OPS = { sub: 'ops-admin-a', roles: ['ops'] };
+const FINANCE = { sub: 'finance-b', roles: ['finance'] };
+const SUPPORT = { sub: 'support-1', roles: ['support'] };
+type Who = { sub: string; roles: string[] };
+
+interface Step {
+  before?: Error;
+  after?: Error;
+  answer?: 'closed' | 'frozen';
+}
+const err = (code: MemberAccountErrorCode): MemberAccountError => new MemberAccountError(code, 'scripted');
+
+/** The simulator with a script: one step per `openAccount` call, the error thrown before or after doing the work. */
+class Bank extends MemberAccountSimulator {
+  script: Step[] = [];
+  override async openAccount(input: OpenMemberAccountInput, key: string): Promise<OpenedMemberAccount> {
+    const step = this.script.shift();
+    if (step?.before) throw step.before;
+    const r = await super.openAccount(input, key);
+    if (step?.after) throw step.after;
+    return step?.answer && 'accountRef' in r ? { ...r, status: step.answer } : r;
+  }
+}
+
+let db: TestDatabase;
+let host: SimulatorHost;
+let app: App;
+let privateKey: CryptoKey;
+let service: MemberAccountService;
+let institutionId: string;
+let seq = 0;
+let signing: Awaited<ReturnType<typeof generateSigningKey>>;
+const bank = new Bank(fixedClock('2026-12-01T00:00:00Z'));
+const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+const details = new Map<string, OpenMemberAccountInput['owner']>();
+const owners: OwnerDetailsReader = {
+  read: async (partyId) => {
+    const o = details.get(partyId);
+    return o ? { owner: o } : undefined;
+  },
+};
+/** Every statement the staff app runs inside a transaction, in order, while `log` is on. */
+const statements: string[] = [];
+
+interface Member {
+  partyId: string;
+  access: string;
+  stepUp: string;
+}
+async function register(phone: string): Promise<Member> {
+  const s = app.services;
+  const started = await s.otp.start({ phone, locale: 'en' });
+  const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
+  const device = new SimPasskeyDevice();
+  const r1 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: 'iphone-1', deviceName: 'Dana' });
+  const r2 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: 'iphone-1', deviceName: 'Dana', response: await device.register(r1.options!) });
+  const access = r2.tokens!.accessToken;
+  const principal = await s.tokens.verifyAccess(access);
+  const su = await s.stepUp.start(principal);
+  const stepUp = (await s.stepUp.complete(principal, await device.authenticate(su.options))).stepUpToken;
+  return { partyId: principal.partyId, access, stepUp };
+}
+const member = () => register(`+1212555${String(4000 + seq++)}`);
+const close = (m: Member) => dispatch(app, { method: 'POST', url: '/v1/me/closure', headers: { authorization: `Bearer ${m.access}`, 'idempotency-key': `closure-${uuidv7()}`, 'x-step-up': m.stepUp }, rawBody: '', now: NOW });
+
+async function enrol(m: Member): Promise<string> {
+  const id = uuidv7(NOW);
+  await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Noa Example', $3, 'active')`, [id, institutionId, m.partyId]);
+  seq += 1;
+  details.set(m.partyId, { firstName: 'Noa', lastName: 'Example', email: `pdo${seq}@example.test`, mobile: `+97250128${String(1000 + seq)}` });
+  return id;
+}
+
+const token = (who: Who) =>
+  new SignJWT({ roles: who.roles }).setProtectedHeader({ alg: 'ES256', kid: 'admin-1' }).setIssuer(STAFF_ISSUER).setAudience(STAFF_AUDIENCE).setSubject(who.sub).setIssuedAt(Math.floor(NOW.getTime() / 1000)).setExpirationTime(Math.floor(NOW.getTime() / 1000) + 300).sign(privateKey);
+const staff = async (who: Who, method: string, url: string, body?: unknown) =>
+  dispatch(app, { method, url: `/v1${url}`, headers: { authorization: `Bearer ${await token(who)}` }, rawBody: body === undefined ? '' : JSON.stringify(body), now: NOW });
+const list = async (query = '') => ((await staff(SUPPORT, 'GET', `/admin/cases${query}`)).body as { items: OpsCase[] }).items;
+const decide = (who: Who, id: string, decision: 'resolved' | 'dismissed', note = 'Finance asked the bank: no account exists for this student') => staff(who, 'POST', `/admin/cases/${id}/decisions`, { decision, note });
+const openCaseOf = async (e: string, n = 1) => (await db.query<{ id: string; status: string; payload: Record<string, unknown> }>(`select id, status::text, payload from ops.case where kind = $1 and dedupe_key = $2`, [PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey(e, n)])).rows[0]!;
+const outcomes = async (e: string) => (await db.query<{ seq: number; value: string }>(`select seq, value from ops.workflow_marker where kind = $1 and subject_id = $2 order by seq`, [PERDIEM_OPEN_OUTCOME, e])).rows.map((x) => `${x.seq}:${x.value}`);
+const audits = async (caseId: string) => (await db.query<{ action: string; payload: Record<string, unknown> }>(`select action, payload from audit.entry where subject = $1 and action in ('case.resolved', 'case.dismissed') order by seq`, [caseId])).rows;
+const markerCount = async () => Number((await db.query<{ n: string }>('select count(*) as n from ops.workflow_marker')).rows[0]!.n);
+const userStatus = async (m: Member) => (await db.query<{ status: string }>(`select status::text as status from identity.user_account where party_id = $1`, [m.partyId])).rows[0]!.status;
+const caseStatus = async (id: string) => (await db.query<{ status: string }>('select status::text as status from ops.case where id = $1', [id])).rows[0]!.status;
+
+/** The bank loses the answer before doing any work: the attempt is committed, no ref, the case opens. */
+async function lose(e: string): Promise<void> {
+  bank.script.push({ before: err('PROVIDER_UNAVAILABLE') });
+  await expect(service.open({ enrolmentId: e }, NOW)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+}
+/** An enrolment with one lost attempt, its member, and its open case. */
+async function stuck(): Promise<{ m: Member; e: string; caseId: string }> {
+  const m = await member();
+  const e = await enrol(m);
+  await lose(e);
+  return { m, e, caseId: (await openCaseOf(e)).id };
+}
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  signing = await generateSigningKey();
+  const pair = await generateKeyPair('ES256');
+  privateKey = pair.privateKey;
+  const jwk = { ...(await exportJWK(pair.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' };
+  host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
+  host.registry.register('member-account', PROVIDER, () => bank);
+  host.registry.bind({ capability: 'member-account', market: 'US', provider: PROVIDER, mode: 'sandbox' });
+  // The app's database records each statement a transaction runs, so a test can see the lock order of a decision.
+  const recording: Database = {
+    query: (t, p) => db.query(t, p),
+    transaction: (fn) => db.transaction((tx) => fn({ query: ((t: string, p?: readonly unknown[]) => (statements.push(t), tx.query(t, p))) as SqlClient['query'] })),
+  };
+  app = createApp({ db: recording, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii, identity: new PostgresIdentityRepository(db, pii) });
+  service = new MemberAccountService({ db, flags: new StaticFlags(undefined, { 'wallet.perDiem': true }), port: bank, provider: PROVIDER, homeOf: async () => HOME, owners, eligible: async () => true });
+  institutionId = uuidv7(NOW);
+  await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [institutionId]);
+}, 60_000);
+afterAll(async () => db.close());
+afterEach(() => {
+  bank.script = [];
+});
+
+describe('TST-ADM-005: the per-diem closure cases join the queue', () => {
+  it('lists per_diem_open_unconfirmed and per_diem_closure_blocked with their summaries, and ?kind= filters each', async () => {
+    const { m, e, caseId } = await stuck();
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    const blocked = (await db.query<{ id: string }>(`select id from ops.case where kind = $1 and dedupe_key = $2`, [PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey(m.partyId)])).rows[0]!.id;
+    const all = await list();
+    expect(all.find((c) => c.id === caseId)).toMatchObject({ kind: PERDIEM_OPEN_UNCONFIRMED_CASE, status: 'open', summary: `open unconfirmed · attempt 1 · ${e}`, payload: { enrolmentId: e, seq: 1 } });
+    expect(all.find((c) => c.id === blocked)).toMatchObject({ kind: PER_DIEM_CLOSURE_CASE, summary: `open unconfirmed · ${e}` });
+    expect((await list('?kind=per_diem_open_unconfirmed')).map((c) => c.id)).toContain(caseId);
+    expect((await list('?kind=per_diem_open_unconfirmed')).every((c) => c.kind === PERDIEM_OPEN_UNCONFIRMED_CASE)).toBe(true);
+    expect((await list('?kind=per_diem_closure_blocked')).map((c) => c.id)).toContain(blocked);
+    expect((await list('?kind=per_diem_closure_blocked')).every((c) => c.kind === PER_DIEM_CLOSURE_CASE)).toBe(true);
+    expect((await staff(SUPPORT, 'GET', `/admin/cases/${caseId}`)).status).toBe(200);
+  });
+});
+
+describe('TST-WAL-010: resolving an unconfirmed per-diem open', () => {
+  it('ops resolves with a note: outcome absent for that seq, one audit row with the payload, and the member then closes', async () => {
+    const { m, e, caseId } = await stuck();
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    const r = await decide(OPS, caseId, 'resolved');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ id: caseId, status: 'resolved', note: 'Finance asked the bank: no account exists for this student' });
+    expect(await outcomes(e)).toEqual(['1:absent']);
+    const rows = await audits(caseId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ action: 'case.resolved', payload: { kind: PERDIEM_OPEN_UNCONFIRMED_CASE, enrolmentId: e, seq: 1, outcome: 'absent', written: true } });
+    expect((await close(m)).body).toMatchObject({ state: 'closed' });
+    expect(await userStatus(m)).toBe('closed');
+  });
+
+  it('finance may resolve too', async () => {
+    const { e, caseId } = await stuck();
+    expect((await decide(FINANCE, caseId, 'resolved')).status).toBe(200);
+    expect(await outcomes(e)).toEqual(['1:absent']);
+  });
+
+  it('dismissed writes no outcome: the attempt keeps blocking', async () => {
+    const { m, e, caseId } = await stuck();
+    expect((await decide(OPS, caseId, 'dismissed', 'Not sure yet')).status).toBe(200);
+    expect(await outcomes(e)).toEqual([]);
+    expect((await audits(caseId))[0]).toMatchObject({ action: 'case.dismissed' });
+    expect((await audits(caseId))[0]!.payload).not.toHaveProperty('outcome');
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await userStatus(m)).toBe('active');
+  });
+
+  it('a support staff member: 403, nothing written', async () => {
+    const { m, e, caseId } = await stuck();
+    const before = await markerCount();
+    expect((await decide(SUPPORT, caseId, 'resolved')).status).toBe(403);
+    expect(await caseStatus(caseId)).toBe('open');
+    expect(await outcomes(e)).toEqual([]);
+    expect(await markerCount()).toBe(before);
+    expect(await audits(caseId)).toEqual([]);
+    expect((await close(m)).body).toMatchObject({ state: 'blocked' });
+  });
+
+  it('a ref stored before the decision (the replay found the account): 409, case still open, no outcome, no audit row', async () => {
+    const { e, caseId } = await stuck();
+    await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: e, provider: PROVIDER, externalId: `d:${e}` });
+    const r = await decide(OPS, caseId, 'resolved');
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await caseStatus(caseId)).toBe('open');
+    expect(await outcomes(e)).toEqual([]);
+    expect(await audits(caseId)).toEqual([]);
+    // Dismissing is still allowed: the account exists, the case has nothing left to say.
+    expect((await decide(OPS, caseId, 'dismissed')).status).toBe(200);
+  });
+
+  it('an outcome already refused for that seq: the decision stands, the outcome stays refused, audit written false', async () => {
+    const { e, caseId } = await stuck();
+    expect(await putMarker(db, { kind: PERDIEM_OPEN_OUTCOME, subjectId: e, seq: 1, value: 'refused' })).toBe(true);
+    expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
+    expect(await outcomes(e)).toEqual(['1:refused']);
+    expect((await audits(caseId))[0]).toMatchObject({ action: 'case.resolved', payload: { enrolmentId: e, seq: 1, outcome: 'absent', written: false } });
+  });
+
+  it('a later attempt (seq 2) still blocks after seq 1 was resolved absent', async () => {
+    const { m, e, caseId } = await stuck();
+    expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
+    bank.script.push({ before: err('PROVIDER_UNAVAILABLE') });
+    await expect(service.open({ enrolmentId: e }, NOW)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await outcomes(e)).toEqual(['1:absent']);
+    expect((await openCaseOf(e, 2)).status).toBe('open');
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await userStatus(m)).toBe('active');
+  });
+
+  it('resolving twice: the second answers 409 as a decided case does, and writes nothing again', async () => {
+    const { e, caseId } = await stuck();
+    expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
+    const markers = await markerCount();
+    const again = await decide(OPS, caseId, 'resolved');
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await markerCount()).toBe(markers);
+    expect(await outcomes(e)).toEqual(['1:absent']);
+    expect(await audits(caseId)).toHaveLength(1);
+  });
+
+  it('resolving per_diem_closure_blocked writes nothing but the decision and its audit row', async () => {
+    const { m, e } = await stuck();
+    await close(m);
+    const id = (await db.query<{ id: string }>(`select id from ops.case where kind = $1 and dedupe_key = $2`, [PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey(m.partyId)])).rows[0]!.id;
+    const before = await markerCount();
+    expect((await decide(OPS, id, 'resolved', 'Looked at it')).status).toBe(200);
+    expect(await markerCount()).toBe(before);
+    expect(await outcomes(e)).toEqual([]);
+    expect((await audits(id))[0]!.payload).not.toHaveProperty('outcome');
+  });
+
+  it('takes org.member for update after the case row, and reads the markers after that', async () => {
+    const { caseId } = await stuck();
+    statements.length = 0;
+    expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
+    const at = (re: RegExp) => statements.findIndex((s) => re.test(s));
+    const caseRow = at(/update ops\.case set status/i);
+    const lock = at(/from org\.member where id = \$1 for update/i);
+    const read = at(/from ops\.workflow_marker/i);
+    const put = at(/insert into ops\.workflow_marker/i);
+    expect(caseRow).toBeGreaterThanOrEqual(0);
+    expect(lock).toBeGreaterThan(caseRow);
+    expect(read).toBeGreaterThan(lock);
+    expect(put).toBeGreaterThan(read);
+  });
+
+  it('a case whose payload is not an enrolment id and a positive seq is refused 422 and nothing is written', async () => {
+    const bad = uuidv7(NOW);
+    await db.query(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at) values ($1, $2, 'bad-payload-1', 'medium', 'open', $3, $4)`, [bad, PERDIEM_OPEN_UNCONFIRMED_CASE, { enrolmentId: 'not-a-uuid', seq: 1 }, NOW]);
+    const worse = uuidv7(NOW);
+    await db.query(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at) values ($1, $2, 'bad-payload-2', 'medium', 'open', $3, $4)`, [worse, PERDIEM_OPEN_UNCONFIRMED_CASE, { enrolmentId: uuidv7(NOW), seq: 0 }, NOW]);
+    const before = await markerCount();
+    for (const id of [bad, worse]) {
+      expect((await decide(OPS, id, 'resolved')).status).toBe(422);
+      expect(await caseStatus(id)).toBe('open');
+    }
+    expect(await markerCount()).toBe(before);
+  });
+});
+
+describe('T-1337 review: absent is refused against a replay or a bank answer', () => {
+  it('a perdiem_open_replay marker for the seq: 409, case open, no outcome, no audit row', async () => {
+    const { e, caseId } = await stuck();
+    // A replay of open that is lost again writes the marker under the lock.
+    bank.script.push({ before: err('PROVIDER_UNAVAILABLE') });
+    await expect(service.open({ enrolmentId: e }, NOW)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await getMarker(db, PERDIEM_OPEN_REPLAY, e, 1)).toBe('replay');
+    const r = await decide(OPS, caseId, 'resolved');
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await caseStatus(caseId)).toBe('open');
+    expect(await outcomes(e)).toEqual([]);
+    expect(await audits(caseId)).toEqual([]);
+    expect((await decide(OPS, caseId, 'dismissed')).status).toBe(200);
+  });
+
+  it('a perdiem_open_bank_answered marker, even when the case payload lost bankAnswered: 409', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    bank.script.push({ answer: 'closed' });
+    await expect(service.open({ enrolmentId: e }, NOW)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
+    expect(await getMarker(db, PERDIEM_OPEN_BANK_ANSWERED, e, 1)).toBe('closed');
+    const c = await openCaseOf(e);
+    expect(c.payload).toMatchObject({ bankAnswered: 'closed' });
+    await db.query(`update ops.case set payload = payload - 'bankAnswered' where id = $1`, [c.id]);
+    const r = await decide(OPS, c.id, 'resolved');
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await caseStatus(c.id)).toBe('open');
+    expect(await outcomes(e)).toEqual([]);
+    expect(await audits(c.id)).toEqual([]);
+  });
+
+  it('a marker for another seq does not stop a resolution of this one', async () => {
+    const { e, caseId } = await stuck();
+    await putMarker(db, { kind: PERDIEM_OPEN_REPLAY, subjectId: e, seq: 2, value: 'replay' });
+    expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
+    expect(await outcomes(e)).toEqual(['1:absent']);
+  });
+});

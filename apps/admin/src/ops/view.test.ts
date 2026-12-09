@@ -36,7 +36,7 @@ describe('T-0931 ops queue model', () => {
 
   it('T-1340: the per-diem and allowance kinds follow fx_conversion_unclear, each in words that name no provider and say what resolving does', () => {
     const eight = ['per_diem_move_stuck', 'per_diem_move_resume_blocked', 'per_diem_credit_stuck', 'allowance_rail_conflict', 'allowance_resume_blocked', 'allowance_payment_conflict', 'allowance_late_leg', 'perdiem_owner_rejected'] as const;
-    expect(KINDS.slice(KINDS.indexOf('fx_conversion_unclear') + 1)).toEqual(eight);
+    expect(KINDS.slice(KINDS.indexOf('fx_conversion_unclear') + 1, KINDS.indexOf('fx_conversion_unclear') + 1 + eight.length)).toEqual(eight);
     for (const k of KINDS) {
       expect(KIND_WORDS[k].label.length, k).toBeGreaterThan(0);
       expect(KIND_WORDS[k].hint.length, k).toBeGreaterThan(0);
@@ -51,6 +51,22 @@ describe('T-0931 ops queue model', () => {
     const late = suspense({ id: 'l', kind: 'allowance_late_leg', payload: {} });
     expect(actionsFor(late, OPS)).toEqual({ assign: true, resolve: true, dismiss: true, record: false });
     expect(actionsFor(late, SUPPORT)).toEqual({ assign: false, resolve: false, dismiss: false, record: false });
+  });
+
+  it('T-1338: the two per-diem closure kinds follow T-1340\'s, each with words, no provider named, and the open-unconfirmed hint says when to resolve', () => {
+    expect(KINDS.slice(KINDS.indexOf('perdiem_owner_rejected') + 1)).toEqual(['per_diem_open_unconfirmed', 'per_diem_closure_blocked']);
+    for (const k of KINDS) {
+      expect(KIND_WORDS[k].label.length, k).toBeGreaterThan(0);
+      expect(KIND_WORDS[k].hint.length, k).toBeGreaterThan(0);
+    }
+    for (const k of ['per_diem_open_unconfirmed', 'per_diem_closure_blocked'] as const) expect(`${KIND_WORDS[k].label} ${KIND_WORDS[k].hint}`, k).not.toMatch(/crowded|stripe/i);
+    expect(KIND_WORDS.per_diem_open_unconfirmed.label).toBe('Per-diem open unconfirmed');
+    expect(KIND_WORDS.per_diem_open_unconfirmed.hint).toContain('only after the bank confirms no account');
+    expect(KIND_WORDS.per_diem_closure_blocked.label).toBe('Closure waiting on a per-diem');
+    expect(KIND_WORDS.per_diem_closure_blocked.hint).toContain('Resolving this case changes nothing by itself');
+    const open = suspense({ id: 'u', kind: 'per_diem_open_unconfirmed', payload: {} });
+    expect(actionsFor(open, OPS)).toEqual({ assign: true, resolve: true, dismiss: true, record: false });
+    expect(actionsFor(open, SUPPORT)).toEqual({ assign: false, resolve: false, dismiss: false, record: false });
   });
 
   it('offers actions by kind, status and role: support nothing, a suspense credit no Resolve, Record to finance only', () => {

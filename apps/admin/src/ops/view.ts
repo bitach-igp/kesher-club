@@ -9,6 +9,7 @@ import type { AdminActor, DepositRail, OpsCase, OpsCaseFilter, OpsCaseKind, OpsC
 /** The queue's order: money with no owner first, then what the bank statement disagrees with, then the proofs. */
 export const KINDS: readonly OpsCaseKind[] = ['suspense', 'deposit_not_on_statement', 'payout_account_mismatch', 'balance_break', 'system_total_break', 'unbalanced_journal', 'kyb_application', 'subaccount_owner_failed', 'card_dispute', 'fx_conversion_unclear',
   'per_diem_move_stuck', 'per_diem_move_resume_blocked', 'per_diem_credit_stuck', 'allowance_rail_conflict', 'allowance_resume_blocked', 'allowance_payment_conflict', 'allowance_late_leg', 'perdiem_owner_rejected',
+  'per_diem_open_unconfirmed', 'per_diem_closure_blocked',
 ];
 export const STATUSES: readonly OpsCaseStatus[] = ['open', 'investigating', 'resolved', 'dismissed'];
 
@@ -30,6 +31,8 @@ export const KIND_WORDS: Record<OpsCaseKind, { label: string; hint: string }> = 
   allowance_payment_conflict: { label: 'Allowance key reused', hint: "An allowance payment's key was used before with a different student or amount, so nothing was sent and this payment is recorded failed. Find the payment that owns the key with finance, then resolve. Resolving pays no one." },
   allowance_late_leg: { label: 'Allowance paid after its run closed', hint: "A payment reached the bank after its allowance run had closed, or the sweep found a payment with no record. Finance reconciles the run's totals with the bank, then resolves. For a payment the sweep could not record, resolving hands it back to the sweep: it may then record the payment as pending, and the allowance job may send it to the bank under its original key. Resolving or dismissing both do this, so decide such a case only once finance agrees the student should be paid." },
   perdiem_owner_rejected: { label: 'Per-diem owner details refused', hint: 'The bank refused the account owner details a student gave, so no per-diem account was opened for them. There is no way yet to send corrected details. Tell the student their per-diem is not available for now, then resolve this case. Resolving opens nothing.' },
+  per_diem_open_unconfirmed: { label: 'Per-diem open unconfirmed', hint: "Zuz asked the bank to open a student's per-diem account and never got the answer, so the student cannot close their Zuz account. First ask finance to retry the open: that settles it if the bank answers. Resolve this case only after the bank confirms no account exists for this student; that records it and lets the closure go ahead. Otherwise dismiss it: the closure stays blocked." },
+  per_diem_closure_blocked: { label: 'Closure waiting on a per-diem', hint: "A member asked to close their account while a per-diem account of theirs is open at the bank or money to or from it is unresolved. Close the per-diem at the bank or finish the money; the member's next try then closes. Resolving this case changes nothing by itself." },
   subaccount_owner_failed: { label: 'Member owner refused', hint: 'The vendor refused a member sub-account owner, so loads to it wait uncredited. Fix or re-invite the owner at the vendor, then resolve this case: that lets the loads be credited. Dismissing keeps them blocked and the case reopens when the next load is blocked.' },
 };
 
