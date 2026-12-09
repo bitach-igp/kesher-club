@@ -30,3 +30,9 @@ Expected:
 - **Step 16:** check violation `qualification_verified_has_evidence`, NOT permission denied. That proves club_app's new column grant is in place, while the checks still hold.
 - **Step 17:** one row, `verified | doc_abcdefghijklmnopqrstuvwxyz | doc_abcdefghijklmnopqrstuvwxyz`.
 Report back: the output of steps 4 to 17 (trimmed), the date, and whether any refusal differed from the expected one. Then docker rm -f kesher-pg.
+
+## Result
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Steps 6-17 run on a throwaway PG16 with identity 0015: all expected outcomes matched.

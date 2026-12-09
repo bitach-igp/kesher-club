@@ -21,3 +21,11 @@ Steps (from repo root, PowerShell on Windows unless stated):
 17. docker exec -i kesher-pg psql -U postgres -d club -c "set role club_app; select attempt, provider from ops.fx_hedge_attempt order by attempt"
 Expected: step 6 shows the ledger revisions applied (latest 0041); step 7 shows ops.fx_hedge_attempt; step 8 inserts the probe transfer as postgres (INSERT 0 1); steps 9 and 9a insert as club_app (INSERT 0 1 each); step 10 (a second attempt 1 for the same transfer) fails with a unique violation (fx_hedge_attempt_transfer_id_attempt_key); step 11 (attempt 3) fails with a check violation (fx_hedge_attempt_attempt_check); step 12 (a transfer_id that does not exist) fails with a foreign-key violation (fx_hedge_attempt_transfer_id_fkey); steps 13, 14 and 15 (update, delete, truncate as club_app) fail with permission denied for table fx_hedge_attempt; step 16 (attempt 2 for the same transfer) inserts (INSERT 0 1); step 17 shows two rows, (1, simulator) and (2, simulator). Re-running step 5 changes nothing.
 Report back: the output of steps 6 to 17 (trimmed), the date, and whether any refusal differed from the expected one. Then docker rm -f kesher-pg.
+
+## Result
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Ledger 0041 ops.fx_hedge_attempt applied; re-run a no-op.
+- Steps 6-17 all matched: unique, check and FK refusals; update/delete/truncate permission denied; final rows (1,simulator),(2,simulator).
+- Run on main 8e364ae9.

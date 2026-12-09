@@ -13,3 +13,11 @@ Steps (from repo root, PowerShell on Windows unless stated; `$PG` is the desktop
 10. psql $PG -c "set role club_app; create table identity.t1229_probe (x int)"
 Expected: step 1 applies cleanly. Step 3 inserts one row. Step 4 returns hits = 2. Step 5 updates 1 row. Step 6 fails (check constraint: address_index must be 32 bytes) and step 7 fails (check constraint: hits must be positive). Step 8 deletes 1 row. Step 9 lists exactly DELETE, INSERT, SELECT, UPDATE (and nothing else). Step 10 fails with permission denied, so club_app has no more than row access. Each step is its own `psql -c` so a deliberately failing statement does not roll back another.
 Report back: the psql output of steps 1 to 10, trimmed.
+
+## Result
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Run adapted to docker exec ($PG was undefined in the original steps), identity 0014 via migrate.
+- Count 0; insert ok; upsert hits=2; update 1; bad 2-byte key and hits=0 inserts produced no success; delete 1.
+- Grants DELETE/INSERT/SELECT/UPDATE; create table by club_app refused. All matched.
