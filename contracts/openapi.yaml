@@ -2610,6 +2610,39 @@ paths:
                   status: { type: string, enum: [open, owner_rejected] }
                   created: { type: boolean }
         default: { $ref: "#/components/responses/Problem" }
+  /institutions/{id}/members/{memberId}/funder-link:
+    post:
+      operationId: sendMemberFunderLink
+      summary: Send the roster's parent email one sealed sign-up link for a student
+      description: >-
+        REQ-INS-030, REQ-WAL-015 (T-1370), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only;
+        anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed enrolment get 404 alike
+        and nothing is sent. `memberId` is the roster row. Requires an Idempotency-Key, scoped to the sending staff member (the same key
+        for another student is 409); no step-up and no body: the address is the roster's and is never accepted, returned or logged. The
+        email carries a link open for 7 days; the parent signs up, passes the T1 identity check and accepts (T-1369), which only makes
+        them someone the student may confirm as funder. 422 VALIDATION_FAILED with `reason`: `not_joined` (the student has not joined)
+        or `no_parent_email`. 409 IDEMPOTENCY_CONFLICT with `reason`: `has_funder` (a recorded funder, a membership funder or an active
+        funding link) or `link_open` (with `expiresAt`: one open link per enrolment; a new one can be sent after it expires).
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: memberId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201":
+          description: The link was sent (a replay of the same key answers the same body and sends nothing)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, expiresAt]
+                properties:
+                  status: { type: string, enum: [sent] }
+                  expiresAt: { type: string, format: date-time }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
   /institutions/{id}/statement:
     get:
       operationId: getInstitutionStatement
