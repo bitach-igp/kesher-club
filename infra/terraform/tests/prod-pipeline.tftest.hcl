@@ -250,6 +250,15 @@ run "deploy_buildspec_runs_the_gate_then_the_record_check_then_deploy_sh" {
       strcontains(c, "[ \"$(gpg --batch --with-colons --list-keys | grep -c '^pub:')\" = 1 ] || { echo \"DEPLOY REFUSED:") &&
       strcontains(c, "status=\"$(gpg --batch --status-fd 1 --verify \"$dir/$sums.72D7468F.sig\" \"$dir/$sums\" 2> /dev/null)\" || { echo \"DEPLOY REFUSED:") &&
       strcontains(c, "printf '%s\\n' \"$status\" | grep -Eq '^\\[GNUPG:\\] VALIDSIG .* C874011F0AB405110D02105534365D9472D7468F$' || { echo \"DEPLOY REFUSED:") &&
+      # T-1342: an expired or revoked signing key, or no GOODSIG, is refused (gpg exits 0 and prints VALIDSIG for an expired key); each check reads the captured status only and exits inside the subshell.
+      strcontains(c, "if printf '%s\\n' \"$status\" | grep -Eq '^\\[GNUPG:\\] EXPKEYSIG '; then echo \"DEPLOY REFUSED: $sums is signed by an expired HashiCorp key (EXPKEYSIG); replace keys/hashicorp-security.asc (docs/setup/prod-pipeline.md, Dated reminders).\"; exit 1; fi") &&
+      strcontains(c, "if printf '%s\\n' \"$status\" | grep -Eq '^\\[GNUPG:\\] REVKEYSIG '; then echo \"DEPLOY REFUSED: $sums is signed by a revoked HashiCorp key (REVKEYSIG).\"; exit 1; fi") &&
+      strcontains(c, "if ! printf '%s\\n' \"$status\" | grep -Eq '^\\[GNUPG:\\] GOODSIG '; then echo \"DEPLOY REFUSED: gpg reported no GOODSIG for $sums.\"; exit 1; fi") &&
+      length(regexall("--status-fd 1 --verify", c)) == 1 && length(regexall("gpg --batch --status-fd", c)) == 1 &&
+      length(split("--status-fd 1 --verify", c)[0]) < length(split("EXPKEYSIG", c)[0]) &&
+      length(split("EXPKEYSIG", c)[0]) < length(split("REVKEYSIG '", c)[0]) &&
+      length(split("REVKEYSIG '", c)[0]) < length(split("GOODSIG '", c)[0]) &&
+      length(split("GOODSIG '", c)[0]) < length(split("VALIDSIG", c)[0]) &&
       strcontains(c, "command -v gpg > /dev/null || { echo \"DEPLOY REFUSED:") && !strcontains(c, "apt-get") && !strcontains(c, "|| true") && !strcontains(c, "|| :") &&
       strcontains(replace(file("./modules/prod-pipeline/keys/hashicorp-security.asc"), "\n", ""), "BMh0AR8KtAURDQIQVTQ2XZRy10aP") &&
       length(split("command -v gpg", c)[0]) < length(split("curl", c)[0]) &&
