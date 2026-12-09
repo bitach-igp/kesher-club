@@ -7,7 +7,8 @@
 // could make every sign-in on an instance fail for up to a minute.
 //
 // Privacy (AGENTS.md: never log PII): an IP address is personal data. Only its blind index (`pii.index`: HMAC-SHA256 under the index key,
-// so the IPv4 space cannot be enumerated back) reaches the repository and the table. This file logs nothing and the 429 detail is fixed copy.
+// so the IPv4 space cannot be enumerated back) reaches the repository and the table. This file logs nothing; the address limit's 429 detail is fixed copy, and a `checkKey` caller's detail is its own
+// fixed copy too: it never carries the subject or other PII.
 //
 // A request with no public address (`clientIp` is undefined) is not counted: lumping those into one shared bucket would let one caller
 // lock out every in-network test and job. It is NOT proof the caller is internal: a server that relays a member's ceremony through the
@@ -37,11 +38,16 @@ export class CeremonyRateLimiter {
   async check(req: HttpRequest): Promise<void> {
     const address = clientIp(req);
     if (address === undefined) return;
-    const at = req.now.getTime();
+    await this.checkKey(address, INDEX_CONTEXT, req.now, 'Too many sign-in attempts from this network; try again in a minute');
+  }
+
+  /** Counts `subject` under `context` in the same one-minute window (a party id and an address never share a bucket); throws RATE_LIMITED with `detail` past the limit. `detail` is fixed copy: never the subject or other PII. */
+  async checkKey(subject: string, context: string, now: Date, detail: string): Promise<void> {
+    const at = now.getTime();
     const start = Math.floor(at / WINDOW_MS) * WINDOW_MS;
-    const hits = await this.o.repo.hitAuthRate(this.o.index(address, INDEX_CONTEXT), new Date(start).toISOString(), new Date(start - 2 * WINDOW_MS).toISOString());
+    const hits = await this.o.repo.hitAuthRate(this.o.index(subject, context), new Date(start).toISOString(), new Date(start - 2 * WINDOW_MS).toISOString());
     if (hits > this.o.limitPerMinute) {
-      throw new DomainError('RATE_LIMITED', 'Too many sign-in attempts from this network; try again in a minute', { retryAfterSeconds: Math.max(1, Math.ceil((start + WINDOW_MS - at) / 1000)) });
+      throw new DomainError('RATE_LIMITED', detail, { retryAfterSeconds: Math.max(1, Math.ceil((start + WINDOW_MS - at) / 1000)) });
     }
   }
 }
