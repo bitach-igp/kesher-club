@@ -85,7 +85,7 @@ run "dkim_and_stricter_policy" {
   }
 }
 
-run "a_long_dkim_key_is_split_into_quoted_strings_and_a_null_return_path_is_skipped" {
+run "a_long_postmark_dkim_key_is_two_strings_joined_by_inner_quotes_and_a_null_return_path_is_skipped" {
   command = plan
 
   module {
@@ -97,9 +97,20 @@ run "a_long_dkim_key_is_split_into_quoted_strings_and_a_null_return_path_is_skip
     return_path_target = null
   }
 
+  # The AWS provider adds the outer quotes itself, so the value carries only the inner pair: first 255 characters, "", the other 153.
   assert {
-    condition     = length(regexall("\" \"", one(one(aws_route53_record.dkim).records))) == 1 && startswith(one(one(aws_route53_record.dkim).records), "\"k=rsa;p=") && endswith(one(one(aws_route53_record.dkim).records), "\"")
-    error_message = "a 408 character key becomes two quoted strings of at most 255 characters"
+    condition     = one(one(aws_route53_record.dkim).records) == "${substr("k=rsa;p=${join("", [for i in range(400) : "A"])}", 0, 255)}\"\"${substr("k=rsa;p=${join("", [for i in range(400) : "A"])}", 255, 153)}"
+    error_message = "a 408 character key is exactly two chunks (255 and 153) joined by an inner pair of quotes"
+  }
+
+  assert {
+    condition     = !startswith(one(one(aws_route53_record.dkim).records), "\"") && !endswith(one(one(aws_route53_record.dkim).records), "\"")
+    error_message = "no outer quotes: the provider adds them, and a doubled pair is refused by Route 53 (InvalidCharacterString)"
+  }
+
+  assert {
+    condition     = replace(one(one(aws_route53_record.dkim).records), "\"\"", "") == "k=rsa;p=${join("", [for i in range(400) : "A"])}"
+    error_message = "the chunks reassemble to the key"
   }
 
   assert {
@@ -268,17 +279,30 @@ run "a_long_extra_dkim_is_split_and_reassembles" {
   }
 
   variables {
-    extra_dkim = { google = "v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}" }
+    extra_dkim = {
+      google = "v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}"
+      short  = "v=DKIM1;k=rsa;p=SHORT"
+    }
   }
 
   assert {
-    condition     = one(aws_route53_record.extra_dkim["google"].records) == "\"${join("\" \"", regexall(".{1,255}", "v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}"))}\"" && aws_route53_record.extra_dkim["google"].name == "google._domainkey.zuzime.com"
-    error_message = "the record is the quoted-parts form under <selector>._domainkey"
+    condition     = aws_route53_record.extra_dkim["google"].name == "google._domainkey.zuzime.com" && one(aws_route53_record.extra_dkim["google"].records) == "${substr("v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}", 0, 255)}\"\"${substr("v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}", 255, 255)}\"\"${substr("v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}", 510, 10)}"
+    error_message = "a 520 character key is three chunks (255, 255, 10) joined by an inner pair of quotes, under <selector>._domainkey"
   }
 
   assert {
-    condition     = replace(one(aws_route53_record.extra_dkim["google"].records), "\" \"", "") == "\"v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}\"" && length(regexall("\" \"", one(aws_route53_record.extra_dkim["google"].records))) == 2
-    error_message = "a 520 character key is three quoted strings that reassemble to the input"
+    condition     = replace(one(aws_route53_record.extra_dkim["google"].records), "\"\"", "") == "v=DKIM1;k=rsa;p=${join("", [for i in range(500) : "B"])}" && length(regexall("\"\"", one(aws_route53_record.extra_dkim["google"].records))) == 2
+    error_message = "the chunks reassemble to the input"
+  }
+
+  assert {
+    condition     = one(aws_route53_record.extra_dkim["short"].records) == "v=DKIM1;k=rsa;p=SHORT"
+    error_message = "a value of 255 characters or fewer is written plain, with no quotes at all"
+  }
+
+  assert {
+    condition     = alltrue([for r in values(aws_route53_record.extra_dkim) : !startswith(one(r.records), "\"") && !endswith(one(r.records), "\"")])
+    error_message = "no extra DKIM value starts or ends with a quote: the provider adds the outer pair"
   }
 }
 
@@ -325,7 +349,7 @@ run "two_selectors_may_share_one_key_and_one_may_equal_the_postmark_key" {
   }
 
   assert {
-    condition     = one(aws_route53_record.extra_dkim["a"].records) == "\"k=rsa;p=SAME\"" && one(aws_route53_record.extra_dkim["b"].records) == "\"k=rsa;p=SAME\"" && one(one(aws_route53_record.dkim).records) == "\"k=rsa;p=SAME\""
+    condition     = one(aws_route53_record.extra_dkim["a"].records) == "k=rsa;p=SAME" && one(aws_route53_record.extra_dkim["b"].records) == "k=rsa;p=SAME" && one(one(aws_route53_record.dkim).records) == "k=rsa;p=SAME"
     error_message = "identical keys under different selectors each get their own record"
   }
 }
