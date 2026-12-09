@@ -3,12 +3,25 @@
 # Postmark's records (apex SPF, one DKIM TXT, the pm-bounces return path) stay while Postmark is selectable. SES (T-1153) adds its
 # own: three Easy DKIM CNAMEs and a custom MAIL FROM subdomain with an MX and its own SPF, per identity in `ses_identities`. SES
 # is not added to the apex SPF: its SPF lives on the MAIL FROM subdomain.
+# T-1381: a domain moved in with mail already hosted elsewhere (Google Workspace) adds an apex MX, site verifications in the apex TXT
+# record set beside the SPF string, and more DKIM selectors; all empty by default.
 
 locals {
   spf = "v=spf1 ${join(" ", [for h in var.spf_includes : "include:${h}"])} ~all"
   rua = "mailto:${var.dmarc_report_address}"
-  # Route 53 takes a TXT value as quoted strings of at most 255 characters each; a 2048-bit DKIM key is longer than one.
-  dkim_value = var.dkim == null ? null : "\"${join("\" \"", regexall(".{1,255}", var.dkim.value))}\""
+  # Route 53 takes a TXT value as quoted strings of at most 255 characters each; a 2048-bit DKIM key is longer than one. The AWS
+  # provider wraps every `records` value in quotes itself, so a long value is written as chunk\"\"chunk (inner \"\" only, no outer
+  # quotes): the provider's quotes make "chunk""chunk", two strings. A value of 255 characters or fewer stays plain (T-1382).
+  dkim_value = var.dkim == null ? null : local.dkim_quoted[""]
+  # The same form for the other senders' keys (T-1381), keyed by selector so two selectors may share a key (or one equal Postmark's).
+  # The "" entry is Postmark's: no selector is empty.
+  dkim_quoted = merge(
+    { for k, v in var.extra_dkim : k => join("\"\"", regexall(".{1,255}", v)) },
+    var.dkim == null ? {} : { "" = join("\"\"", regexall(".{1,255}", var.dkim.value)) },
+  )
+
+  # One apex TXT record set: the SPF string and any site verifications (T-1381). Route 53 allows one TXT RRset per name.
+  apex_txt = concat([local.spf], var.apex_txt_verifications)
 
   # Easy DKIM: each identity publishes three CNAMEs, <token>._domainkey.<domain> -> <token>.dkim.amazonses.com.
   ses_dkim_records = flatten([
@@ -29,7 +42,34 @@ resource "aws_route53_record" "spf" {
   name    = var.domain
   type    = "TXT"
   ttl     = 300
-  records = [local.spf]
+  records = local.apex_txt
+}
+
+resource "aws_route53_record" "mx" {
+  count = length(var.mx_records) == 0 ? 0 : 1
+
+  zone_id = var.zone_id
+  name    = var.domain
+  type    = "MX"
+  ttl     = 300
+  records = [for m in var.mx_records : "${m.priority} ${m.host}"]
+}
+
+resource "aws_route53_record" "extra_dkim" {
+  for_each = var.extra_dkim
+
+  zone_id = var.zone_id
+  name    = "${each.key}._domainkey.${var.domain}"
+  type    = "TXT"
+  ttl     = 300
+  records = [local.dkim_quoted[each.key]]
+
+  lifecycle {
+    precondition {
+      condition     = var.dkim == null ? true : each.key != var.dkim.selector
+      error_message = "An extra DKIM selector must differ from the Postmark selector: both would write the same record name."
+    }
+  }
 }
 
 resource "aws_route53_record" "dmarc" {

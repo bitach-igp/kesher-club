@@ -327,12 +327,21 @@ export interface MyPerDiem {
   hasCard: boolean;
 }
 
+/** One item of `GET /funded-per-diems` (T-1359): names only, no balance, card or party id. */
+export interface FundedPerDiem {
+  enrolmentId: string;
+  institutionName: string;
+  memberName?: string | undefined;
+}
+
 /** The member's own per-diem accounts (T-1355, REQ-WAL-013, REQ-CRD-004). FEATURE_OFF 404 while `wallet.perDiem` is off; PROVIDER_UNAVAILABLE 503 while the bank is unreadable. */
 export interface PerDiemApi {
   list(): Promise<{ items: readonly MyPerDiem[] }>;
   card(enrolmentId: string): Promise<PerDiemCard>;
   /** month is YYYY-MM (UTC), never after the current month. */
   report(enrolmentId: string, month: string): Promise<PerDiemReport>;
+  /** The accounts the caller funds (T-1360, REQ-WAL-014), 50 a page; read only, no key, no step-up. */
+  funded(cursor?: string): Promise<{ items: readonly FundedPerDiem[]; nextCursor?: string }>;
   /** frozen: no step-up. active: a passkey step-up is taken for this request. */
   setCardStatus(enrolmentId: string, status: 'frozen' | 'active', idempotencyKey: string): Promise<PerDiemCard>;
 }
@@ -551,6 +560,7 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
       list: () => client.get('/per-diem'),
       card: (id) => client.get('/per-diem/{id}/card', { path: { id } }),
       report: (id, month) => client.get('/per-diem/{id}/report', { path: { id }, query: { month } }),
+      funded: (cursor) => client.get('/funded-per-diems', cursor ? { query: { cursor } } : {}),
       setCardStatus: (id, status, idempotencyKey) =>
         client.post('/per-diem/{id}/card/status', { path: { id }, body: { status }, idempotencyKey, ...(status === 'active' ? { stepUp: true as const } : {}) }),
     },

@@ -325,7 +325,7 @@ jobs:
       - run: terraform fmt -check -recursive infra
       - name: Validate every root without a backend
         run: |
-          for d in infra/terraform/bootstrap infra/terraform/envs/shared infra/terraform/envs/staging infra/terraform/envs/prod infra/terraform/envs/prod-pipeline infra/preview; do
+          for d in infra/terraform/bootstrap infra/terraform/envs/shared infra/terraform/envs/staging infra/terraform/envs/prod infra/terraform/envs/prod-pipeline infra/terraform/envs/prod-access infra/preview; do
             (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
           done
       - name: Module tests (plan mode, mocked provider)

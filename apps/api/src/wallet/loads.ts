@@ -95,6 +95,12 @@ export class LoadService implements LoadActivities {
     this.d = d;
   }
 
+  /** What the closed-load refund poll (T-1352) posts and reads with: the same ledger, accounts, transfers and funding provider this service uses. */
+  get closedRefundDeps(): { db: Database; ledger: PostgresLedger; accounts: AccountService; transfers: TransferService; provider: string } {
+    const { db, ledger, accounts, transfers, provider } = this.d;
+    return { db, ledger, accounts, transfers, provider };
+  }
+
   /** How many vendor credits answered `credited` in this process, and how many were refused (a new refusal, not a load a case already holds); a sweep reports the difference (T-0705). */
   get creditedCount(): number {
     return this.credits;
