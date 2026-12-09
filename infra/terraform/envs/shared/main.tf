@@ -120,6 +120,9 @@ resource "aws_organizations_account" "member" {
   close_on_deletion          = false
   tags                       = { Environment = each.key }
 
+  # T-1366: CreateAccount fails with AWSOrganizationsNotInUseException until the organization exists; nothing else here orders it.
+  depends_on = [aws_organizations_organization.this]
+
   lifecycle {
     ignore_changes = [role_name]
   }
@@ -153,6 +156,9 @@ resource "aws_organizations_account" "prod" {
   name              = "club-prod"
   email             = var.prod_account_email
   close_on_deletion = false
+
+  # T-1366: an account joins an organization that exists.
+  depends_on = [aws_organizations_organization.this]
 
   lifecycle {
     prevent_destroy = true
@@ -274,6 +280,9 @@ resource "aws_organizations_policy" "guardrails" {
   description = "Region allow-list, audit-trail protection, no leaving the Organization"
   type        = "SERVICE_CONTROL_POLICY"
   content     = data.aws_iam_policy_document.scp.json
+
+  # T-1366: the policy type is enabled by the organization (enabled_policy_types), so it is created after it.
+  depends_on = [aws_organizations_organization.this]
 
   lifecycle {
     precondition {

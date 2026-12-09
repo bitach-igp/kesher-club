@@ -259,8 +259,10 @@ data "aws_iam_policy_document" "trust_prod" {
       sid     = "NoGitHubOrAnyonePathToProd"
       effect  = "Deny"
       actions = local.prod_denied_actions
+      # T-1366: a TRUST policy refuses the bare "Principal": "*" that type "*" renders (MalformedPolicyDocument: invalid principal "STAR").
+      # {"AWS": "*"} is accepted and still matches every principal. Resource policies (S3, ECR, KMS) keep type "*".
       principals {
-        type        = "*"
+        type        = "AWS"
         identifiers = ["*"]
       }
     }
@@ -307,7 +309,7 @@ resource "aws_iam_role" "ci_prod" {
         ]) == 1 && (var.prod_pipeline_cutover || length([
           for st in data.aws_iam_policy_document.trust_prod.statement : st
           if st.effect == "Deny" && length(setsubtract(toset(local.prod_denied_actions), toset(st.actions))) == 0 && try(length(st.condition), 0) == 0 &&
-          alltrue([for p in try(tolist(st.principals), []) : p.type == "*" && toset(p.identifiers) == toset(["*"])])
+          alltrue([for p in try(tolist(st.principals), []) : p.type == "AWS" && toset(p.identifiers) == toset(["*"])])
       ]) == 1)
       error_message = "the prod role's trust must be one Allow of sts:AssumeRole for the prod pipeline's deploy build role alone (after the cut-over), or T-0074's root Allow plus a Deny of every principal (before it): never a GitHub OIDC subject (T-0074, T-0096, T-0078)."
     }
