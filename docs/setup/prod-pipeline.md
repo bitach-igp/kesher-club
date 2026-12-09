@@ -236,6 +236,13 @@ a new execution. A mismatch between the release record and the ECR digests may m
 rewrite the record to make it agree. A refusal is never retried by hand around the gate: no re-running a command from the build in a shell, no editing the
 parameters it reads.
 
+## Dated reminders
+
+The repo keeps no separate calendar of dated reminders (`docs/runbooks/README.md`'s table is for alarms; `docs/ops/phase-1-rollout-plan.md`'s calendar is the rollout's), so this one lives here. The owner also puts it in their calendar.
+
+- **2030-03-01: HashiCorp's security key `72D7468F` (fingerprint `C874011F0AB405110D02105534365D9472D7468F`) expires.** From that day every prod deploy refuses with the `EXPKEYSIG` line (`DEPLOY REFUSED: ... signed by an expired HashiCorp key`). By 2030-01-01: fetch `https://www.hashicorp.com/.well-known/pgp-key.txt`, check it with `gpg --show-keys` (same fingerprint and a later expiry, or a new key announced by a HashiCorp bulletin), and replace `infra/terraform/modules/prod-pipeline/keys/hashicorp-security.asc` in a card of its own (with the fingerprint literal if the key changed).
+- Source of the date: `gpg --show-keys` on the embedded `keys/hashicorp-security.asc` shows the primary key and its signing subkey `[expires: 2030-03-01]`; T-1327's PR records that output and the date fetched.
+
 ## Rolling back
 
 Start the pipeline with the earlier tag's commit (`start-pipeline-execution` with `--source-revisions` for that commit, as `release.yml`
