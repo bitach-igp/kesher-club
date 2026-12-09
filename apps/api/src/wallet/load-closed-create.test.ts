@@ -3,7 +3,7 @@
 // answer an unfunded member gets (403 FORBIDDEN), before any transfer row exists and before any vendor call. A replay of a load created
 // before the closure is not refused at creation (settlement is T-1351's). An active member loads as today.
 import { randomBytes } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { money, Secret, uuidv7 } from '@zuz/domain';
 import { FundingAccountSimulator, fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
@@ -77,6 +77,10 @@ beforeAll(async () => {
 afterAll(async () => db.close());
 
 describe('TST-WAL-002, TST-WAL-005: no new load for a closed member', () => {
+  // A failing assertion must not leave a spy behind for the next test.
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('an active member is loaded by their funder as today', async () => {
     const funder = await register('+12125550401');
     const kid = await register('+12125550402');
@@ -100,7 +104,6 @@ describe('TST-WAL-002, TST-WAL-005: no new load for a closed member', () => {
     const unfunded = await unfundedRefusal(funder, 'load-unfunded-0001');
     expect(whole(r)).toEqual(whole(unfunded));
     expect(create).not.toHaveBeenCalled();
-    create.mockRestore();
     expect(await app.services.transfers.byKey('load-closed-0001')).toBeUndefined();
     expect(await transfersTouching(kid.partyId)).toBe(0);
   });
@@ -122,7 +125,6 @@ describe('TST-WAL-002, TST-WAL-005: no new load for a closed member', () => {
     const input = { payerPartyId: funder.partyId, memberPartyId: kid.partyId, method: 'apple_pay' as const, amount: money(10_000n, 'USD'), paymentMethodId: 'pm_ok' };
     await expect(runLoad(app.services.loads, input, 'load-closed-funder1', NOW)).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'You can load your own purse or one you fund' });
     expect(create).not.toHaveBeenCalled();
-    create.mockRestore();
     expect(await app.services.transfers.byKey('load-closed-funder1')).toBeUndefined();
     expect(await transfersTouching(kid.partyId)).toBe(0);
   });
@@ -167,7 +169,6 @@ describe('TST-WAL-002, TST-WAL-005: no new load for a closed member', () => {
     expect(rule).toBeDefined();
     await expect(app.services.autoReload.attempt(rule!, NOW)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(create).not.toHaveBeenCalled();
-    create.mockRestore();
     expect(await transfersTouching(closed.partyId)).toBe(0);
   });
 
