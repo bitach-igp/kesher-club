@@ -178,6 +178,13 @@ min 35 / max 400 days; `changeable_for_days = 3` cooling-off, after which the lo
 resources stay in `region`), so prod's copy from `eu-west-1` is one cross-Region, cross-account action. `envs/shared` turns on
 cross-account backup in the management account (`aws_backup_global_settings`); without it no cross-account copy runs.
 
+The copy decrypts with prod's source key (T-1331): AWS Backup requires a customer managed source key to be shared with the destination
+account, and RDS recovery points keep the DB's key, `module.kms_rds`. Its policy carries the `kms` module's `CrossAccountBackupCopy`
+statement for club-shared's root (`shared_account_id`) and no other account; `envs/prod` refuses `shared_account_id == account_id`.
+No other prod key is shared. First-run check after the first copy job: it completes in `zuz-locked` (eu-central-1). A failure with
+`kms:CreateGrant` or `kms:Decrypt` AccessDenied means look at `module.kms_rds`'s key policy in prod first (the source key), then at
+`module.kms_backup` in `envs/shared` (the destination vault's key).
+
 ## Markets
 
 Phase 1 launches only IL; US stays dormant. Each env root (`envs/prod`, `envs/staging`) takes
