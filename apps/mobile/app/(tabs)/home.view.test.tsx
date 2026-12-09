@@ -47,7 +47,7 @@ const off = () =>
     }),
   );
 
-async function mount(locale: Locale, opts: { statusFails?: boolean; capsOff?: boolean } = {}) {
+async function mount(locale: Locale, opts: { statusFails?: boolean; capsOff?: boolean; perDiems?: string[] } = {}) {
   const router = memoryRouter();
   const status = opts.statusFails ? ({ get: () => Promise.reject(new Error('down')) } as unknown as StatusApi) : undefined;
   const model = createHomeModel({
@@ -55,6 +55,7 @@ async function mount(locale: Locale, opts: { statusFails?: boolean; capsOff?: bo
     kyc,
     cards,
     ...(status ? { status } : {}),
+    ...(opts.perDiems ? { perDiem: { list: async () => ({ items: opts.perDiems!.map((n, i) => ({ enrolmentId: `e${i}`, institutionId: `i${i}`, institutionName: n, hasCard: false })) }) } } : {}),
     ...(opts.capsOff ? { capabilities: off as never } : {}),
     router,
     now: () => new Date('2026-11-10T09:00:00Z'),
@@ -102,5 +103,28 @@ describe('Home settings card: Close account (T-1260)', () => {
     for (const l of ['en', 'he'] as const) {
       for (const k of ['close.entry', 'close.entry.hint'] as const) expect(COPY[l][k]).not.toMatch(/zuz|זוז/i);
     }
+  });
+});
+
+describe('Home per-diem rows (T-1358, TST-WAL-013)', () => {
+  for (const locale of ['en', 'he'] as const) {
+    it(`${locale}: one row per per-diem with the institution's name and no raw key; the first opens its screen`, async () => {
+      const router = await mount(locale, { perDiems: ['Beit Midrash Alef', 'Beit Midrash Bet'] });
+      const card = screen.getByTestId('home-per-diem');
+      expect(card.textContent).toContain('Beit Midrash Alef');
+      expect(card.textContent).toContain('Beit Midrash Bet');
+      expect(card.textContent).not.toContain('perDiem.');
+      expect(card.textContent).not.toContain('{institution}');
+      expect(screen.getByTestId('home-per-diem-1')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('home-per-diem-0'));
+      expect(router.current()).toBe('/per-diem?enrolment=e0');
+      cleanup();
+    });
+  }
+  it('an empty list shows no per-diem card and Close account stays last in settings', async () => {
+    await mount('en', { perDiems: [] });
+    expect(screen.queryByTestId('home-per-diem')).toBeNull();
+    const ids = rows();
+    expect(ids[ids.length - 1]).toBe('home-close');
   });
 });

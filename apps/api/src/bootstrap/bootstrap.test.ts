@@ -80,7 +80,7 @@ describe('production bootstrap (T-0046)', () => {
     const fresh = await createTestDatabase();
     try {
       const asApp = await fresh.asRole('club_app', async (q) => run({ query: q.query, transaction: async (fn) => { await q.query('begin'); try { const out = await fn(q); await q.query('commit'); return out; } catch (e) { await q.query('rollback'); throw e; } } }, { appEnv: 'prod' }));
-      expect(asApp.created).toHaveLength(8);
+      expect(asApp.created).toHaveLength(BOOTSTRAP_SYSTEM_ACCOUNTS.length * 2);
     } finally {
       await fresh.close();
     }
@@ -140,7 +140,7 @@ describe('command line', () => {
     const fake: PgDatabase = { query: db.query, transaction: db.transaction, close: async () => { closed = true; } };
     await main(['--', '--admin-email', 'a.person@example.org'], { APP_ENV: 'staging', DATABASE_URL: 'postgres://u:secret@h/db' }, { connect: () => fake, out: (l) => lines.push(l) });
     expect(closed).toBe(true);
-    expect(lines.at(-1)).toBe(JSON.stringify({ service: 'bootstrap', event: 'done', created: 0, existing: 8 }));
+    expect(lines.at(-1)).toBe(JSON.stringify({ service: 'bootstrap', event: 'done', created: 0, existing: BOOTSTRAP_SYSTEM_ACCOUNTS.length * 2 }));
     expect(lines.join('\n')).not.toMatch(/a\.person|secret/);
   });
 
@@ -162,8 +162,8 @@ describe('command line', () => {
     const fresh = await createTestDatabase();
     try {
       const [a, b] = await Promise.all([run(fresh, { appEnv: 'prod' }), run(fresh, { appEnv: 'prod' })]);
-      expect(a.created.length + b.created.length).toBe(8);
-      expect(new Set([...a.created, ...b.created]).size).toBe(8);
+      expect(a.created.length + b.created.length).toBe(BOOTSTRAP_SYSTEM_ACCOUNTS.length * 2);
+      expect(new Set([...a.created, ...b.created]).size).toBe(BOOTSTRAP_SYSTEM_ACCOUNTS.length * 2);
     } finally {
       await fresh.close();
     }

@@ -1,0 +1,316 @@
+// No load settles into a closed member's purse (T-1351, REQ-WAL-005, REQ-WAL-002, REQ-WAL-012). T-1349 stops a new load for a closed member;
+// this stops one created before the closure from settling after it. `LoadService` calls into here from `settle`, `hold` and `release`:
+//
+//  - the plain read (`isClosedLoad`), before the vendor credit, so no credit is made for a closed member;
+//  - the `for share` guard (`closedGuard`) on the three credit journals, which orders the posting against the closure's `for update`;
+//  - `refuseClosed`, which takes one of three branches (the vendor may already have credited; the vendor holds the money; refund).
+//
+// Why the guard is `for share` and not a plain read plus a re-check: a re-check is still a read. Between it and the posting's commit the closure
+// can commit, and T-1345's balance-row lock cannot see a posting to a purse with no balance row yet, nor one that has not written its row when the
+// closure reads. `for share` on the user row orders the posting against the closure's `for update` on that same row whatever the balance rows
+// hold: if the closure committed first, the guard reads `closed` and nothing is posted; if the guard holds the row first, the closure waits until
+// the posting commits and T-1345's re-read then sees the credit and does not close. The plain read stays as the early exit that keeps a closed
+// member from a vendor credit. The lock lasts only for the posting transaction, which makes no vendor call.
+//
+// The ledger shows the partner holding the payer's money from the moment the vendor takes it: a refused load is booked `partner_settlement` to the
+// system `suspense` account on the LOAD (`{workflowId}:closed`, never `settleKey`: a later replay of `settle` would find it and settle the load),
+// and the vendor's confirmed refund books it back on the REFUND transfer (`{key}:settle`, which T-1352's poll posts by the same key). Recon matches
+// the partner's charge to the first and the partner's refund to the second, and an amount not refunded stays visible in `suspense`.
+import { DomainError, type Posting } from '@zuz/domain';
+import { FundingError, type FundingPort, type Refund } from '@zuz/ports';
+import type { Database, SqlClient } from '../db.ts';
+import type { AccountService } from '../ledger/accounts.ts';
+import type { PostgresLedger } from '../ledger/post.ts';
+import { openCase } from '../ops/cases.ts';
+import { linkRef, refOf } from '../ops/external-ref.ts';
+import { settleKey } from '../transfers/journal-keys.ts';
+import type { Transfer, TransferService } from '../transfers/service.ts';
+import { reopenableCase } from './load-cases.ts';
+import { anyClosed, MEMBER_CLOSED, noneClosed } from './member-closed.ts';
+
+/** The suspense journal of a refused load, on the load transfer. Not `settleKey`: a replay of `settle` must never find it and settle the load. */
+export const closedKey = (workflowId: string): string => `${workflowId}:closed`;
+/** The refund transfer's idempotency key; its prefix never matches the closure's `closure:{partyId}:` refunds. */
+export const closedRefundKey = (loadTransferId: string): string => `closed-load:${loadTransferId}`;
+export const CLOSED_JOURNAL_KIND = 'load_member_closed';
+export const CLOSED_CASE = 'load_member_closed';
+export const CLOSED_REFUND_FAILED_CASE = 'load_member_closed_refund_failed';
+/** A vendor return that reached a load whose closed-load refund had already started: nothing is reversed, people decide (not `load_returned_after_release`: no wallet was credited). */
+export const CLOSED_RETURNED_CASE = 'load_member_closed_returned';
+export const closedReturnedCaseKey = (transferId: string): string => `load-member-closed-returned:${transferId}`;
+const REFUND_JOURNAL_KIND = 'refund';
+export const closedCaseKey = (transferId: string): string => `load-member-closed:${transferId}`;
+export const closedRefundCaseKey = (loadTransferId: string): string => `load-member-closed-refund:${loadTransferId}`;
+
+/** Thrown by the credit journals' guard when the member has closed. Not a `DomainError`: the error-code set is closed and `MEMBER_CLOSED` is a failure code. */
+export class MemberClosedError extends Error {
+  constructor() {
+    super(MEMBER_CLOSED);
+    this.name = 'MemberClosedError';
+  }
+}
+
+/** The plain, lock-free read before a vendor credit: true when the load's member has closed. An institution deposit is never checked. */
+export async function isClosedLoad(db: Pick<SqlClient, 'query'>, transfer: Transfer): Promise<boolean> {
+  if (transfer.kind !== 'load' || transfer.toPartyId === undefined) return false;
+  return anyClosed(db, [transfer.toPartyId]);
+}
+
+/**
+ * The `ledger.post` guard of the `load`, `load_hold` and `load_release` journals (T-1232): inside the posting transaction, after the replay check and
+ * before anything is written, the member's user row is read `for share`. A closed member throws `MemberClosedError`. Undefined for a deposit.
+ * Lock order: this user row first, then the balance rows in account-id order, the closure's order (see `ClosureService.settle`).
+ */
+export function closedGuard(transfer: Transfer): ((tx: SqlClient) => Promise<void>) | undefined {
+  const member = transfer.toPartyId;
+  if (transfer.kind !== 'load' || member === undefined) return undefined;
+  return async (tx) => {
+    if (!(await noneClosed(tx, [member]))) throw new MemberClosedError();
+  };
+}
+
+/** Thrown inside a lock-holding transaction when the other side (the refund, or the return's reversal of `:closed`) got there first. */
+export class ClosedRaceLost extends Error {
+  readonly reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale';
+  constructor(reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale') {
+    super(`closed-load race lost: ${reason}`);
+    this.name = 'ClosedRaceLost';
+    this.reason = reason;
+  }
+}
+
+/**
+ * The turn-taking of a closed-load refund and a vendor return (T-1351): both lock the load's `ops.transfer` row `for update`, then look.
+ * `refundGuard` (before the refund transfer is created): the load must still be `submitted` and `:closed` not reversed. `returnGuard` (before
+ * `:closed` is reversed): no refund transfer exists. Whoever locks second sees the first's work, so the money goes back once.
+ */
+const lockLoad = (tx: SqlClient, loadId: string) => tx.query<{ state: string }>('select state from ops.transfer where id = $1 for update', [loadId]);
+const LIVE = new Set(['submitted', 'pending_hold', 'pending']);
+/** The guard of the `:closed` journal and, with the reversal check, of the refund transfer: the load row is locked and must still be live. */
+export const liveGuard = (load: Transfer, checkReversal: boolean) => async (tx: SqlClient): Promise<void> => {
+  const row = (await lockLoad(tx, load.id)).rows[0];
+  if (!row || !LIVE.has(row.state)) throw new ClosedRaceLost('load_moved');
+  if (checkReversal && (await tx.query('select 1 from ledger.journal where idempotency_key = $1', [`${closedKey(load.idempotencyKey)}:reversal`])).rows[0]) throw new ClosedRaceLost('reversed');
+};
+export const refundGuard = (load: Transfer) => liveGuard(load, true);
+export const returnGuard = (load: Transfer) => async (tx: SqlClient): Promise<void> => {
+  await lockLoad(tx, load.id);
+  if ((await tx.query('select 1 from ops.transfer where idempotency_key = $1', [closedRefundKey(load.id)])).rows[0]) throw new ClosedRaceLost('refund_started');
+};
+
+/**
+ * The guard of `apply('fail')` for a vendor return (run under the load row's lock): what `fail()` decided from its reads must still hold. A refund
+ * transfer it did not see, or a `:closed` booking posted after its reads and never reversed, throws `stale` and `fail()` decides again.
+ */
+export const failGuard = (load: Transfer, knownRefund: boolean) => async (tx: SqlClient): Promise<void> => {
+  const k = closedKey(load.idempotencyKey);
+  const r = (await tx.query<{ refund: boolean; closed: boolean; reversed: boolean }>(
+    `select exists(select 1 from ops.transfer where idempotency_key = $1) as refund, exists(select 1 from ledger.journal where idempotency_key = $2) as closed,
+            exists(select 1 from ledger.journal where idempotency_key = $3) as reversed`, [closedRefundKey(load.id), k, `${k}:reversal`])).rows[0]!;
+  if (r.refund !== knownRefund || (!r.refund && r.closed && !r.reversed)) throw new ClosedRaceLost('stale');
+};
+
+export interface ClosedDeps {
+  db: Database;
+  port: FundingPort;
+  ledger: PostgresLedger;
+  accounts: AccountService;
+  transfers: TransferService;
+  /** Registry provider name, the key space of ops.external_ref. */
+  provider: string;
+}
+
+/** The parts of `LoadService` this step calls back into. */
+export interface ClosedSteps {
+  /** The existing read of our own records: the vendor load id when the vendor may already have credited the wallet. */
+  creditMayHaveMoved(transfer: Transfer): Promise<string | undefined>;
+  fail(transfer: Transfer, code: string, now: Date): Promise<Transfer>;
+  recordAsked(transferId: string, now: Date): Promise<void>;
+  vendorLoadOf(transferId: string): Promise<string | undefined>;
+}
+
+/** What the vendor says of the load: its id when the caller has it, and its status (`on_hold` means it has collected but cannot be refunded yet). */
+export interface ClosedVendor {
+  loadId?: string;
+  status: string;
+}
+
+/**
+ * A load that must not credit a closed member. One of three branches:
+ *  1. The vendor may already have credited (our records only): no refund (refunding as well could pay out twice). Suspense journal, case
+ *     `after_credit`, then the load fails MEMBER_CLOSED. Terminal; `fail` opens its own `before_journal` case. The money stays in `suspense`.
+ *  2. The vendor holds the money (ACH `on_hold`): suspense journal, case `awaiting_vendor`, the vendor asked again in 6 hours. NOT terminal.
+ *  3. Otherwise: suspense journal FIRST, then the tracked refund, then the case, and the load fails LAST, so a crash before it leaves the load
+ *     `submitted` and the sweep reruns the step with the same keys.
+ */
+export async function refuseClosed(d: ClosedDeps, steps: ClosedSteps, transfer: Transfer, vendor: ClosedVendor, now: Date): Promise<Transfer> {
+  try {
+    return await refuse(d, steps, transfer, vendor, now);
+  } catch (e) {
+    if (e instanceof ClosedRaceLost) return raceLost(d, transfer, e, now);
+    throw e;
+  }
+}
+
+/**
+ * A vendor return got to the load first (a reversal of `:closed` is under way or done, or the load is already failed): it owns the money and
+ * nothing is booked or refunded. A load that is neither live nor failed (settled, cancelled) has a booking nobody will undo: a case, never silence.
+ */
+async function raceLost(d: ClosedDeps, transfer: Transfer, e: ClosedRaceLost, now: Date): Promise<Transfer> {
+  const current = (await d.transfers.get(transfer.id)) ?? transfer;
+  // A vendor return failed the load after it decided there was nothing to reverse, and this run's `:closed` booking came after: reverse it, once.
+  if (current.state === 'failed' && current.failureCode !== MEMBER_CLOSED && !(await d.transfers.byKey(closedRefundKey(transfer.id)))) {
+    const posted = (await d.db.query<{ id: string }>('select id from ledger.journal where idempotency_key = $1', [closedKey(transfer.idempotencyKey)])).rows[0];
+    if (posted) {
+      try {
+        await d.ledger.reverse(posted.id, `${closedKey(transfer.idempotencyKey)}:reversal`, { guard: returnGuard(transfer) });
+      } catch (err) {
+        if (!(err instanceof ClosedRaceLost)) throw err;
+      }
+    }
+  }
+  if (e.reason === 'load_moved' && current.state !== 'failed') {
+    await reopenableCase(d.db, {
+      kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(transfer.id), severity: 'high', now,
+      payload: { loadTransferId: transfer.id, reason: 'load_moved', loadState: current.state },
+    });
+  }
+  return current;
+}
+
+async function refuse(d: ClosedDeps, steps: ClosedSteps, transfer: Transfer, vendor: ClosedVendor, now: Date): Promise<Transfer> {
+  const partyId = transfer.toPartyId!;
+  const loadId = vendor.loadId ?? (await steps.vendorLoadOf(transfer.id));
+  const moved = await steps.creditMayHaveMoved(transfer);
+  if (moved) {
+    await postSuspense(d, transfer, moved, now);
+    await openClosedCase(d, transfer, partyId, 'after_credit', undefined, now);
+    return steps.fail(transfer, MEMBER_CLOSED, now);
+  }
+  if (vendor.status === 'on_hold') {
+    await postSuspense(d, transfer, loadId, now);
+    await openClosedCase(d, transfer, partyId, 'awaiting_vendor', undefined, now);
+    // Our own record of the ask: `stale()` returns the load again only HELD_RECHECK_MS later; a webhook still reaches it at once.
+    await steps.recordAsked(transfer.id, now);
+    return transfer;
+  }
+  if (!loadId) throw new Error(`Load ${transfer.id} has no vendor id to refund`);
+  await postSuspense(d, transfer, loadId, now);
+  const refund = await refundClosed(d, transfer, loadId, now);
+  if (refund.state === 'failed') await escalate(d, transfer, refund, now);
+  await openClosedCase(d, transfer, partyId, 'refund', refund.id, now);
+  return steps.fail(transfer, MEMBER_CLOSED, now);
+}
+
+/** The suspense journal: partner_settlement +amount (the side the load's own settle journal debits), suspense -amount; no member account is touched. */
+async function postSuspense(d: ClosedDeps, transfer: Transfer, loadId: string | undefined, now: Date): Promise<void> {
+  const { minor, currency } = transfer.amount;
+  const workflowId = transfer.idempotencyKey;
+  await d.ledger.post({
+    idempotencyKey: closedKey(workflowId),
+    kind: CLOSED_JOURNAL_KIND,
+    transferId: transfer.id,
+    effectiveAt: now,
+    postings: [
+      { accountId: await d.accounts.systemAccount('partner_settlement', currency), currency, amountMinor: minor },
+      { accountId: await d.accounts.systemAccount('suspense', currency), currency, amountMinor: -minor },
+    ],
+    metadata: { workflowId, provider: d.provider, ...(loadId ? { loadId } : {}), reason: MEMBER_CLOSED },
+  }, liveGuard(transfer, false));
+}
+
+/**
+ * The tracked refund, the closure's model (`ClosureService.refundAgainst`, whose success journal debits a wallet this load never credited, so it is
+ * not reused). The refund transfer is found by its key and the vendor is not asked to refund twice once it has a ref; a rerun after a crash reads
+ * the refund it already made. `succeeded` books the money back out of `suspense`, `failed` fails the transfer, `pending` leaves it `submitted`
+ * for T-1352's poll. An outage throws and leaves the transfer `submitted` with no ref: the rerun calls again with the same key.
+ */
+async function refundClosed(d: ClosedDeps, load: Transfer, loadId: string, now: Date): Promise<Transfer> {
+  const key = closedRefundKey(load.id);
+  let t = (await d.transfers.byKey(key)) ?? (await d.transfers.create({ idempotencyKey: key, kind: 'refund', fromPartyId: load.toPartyId!, amount: load.amount }, now, refundGuard(load)));
+  if (t.state === 'created') t = await d.transfers.apply(t.id, 'submit', now, { reason: 'closed member load refund' });
+  if (t.state !== 'submitted') return t;
+  const known = await refOf(d.db, 'refund', t.id, d.provider);
+  let refund: Refund;
+  if (known) {
+    try {
+      refund = await d.port.getRefund(known);
+    } catch (e) {
+      if (e instanceof FundingError && e.code === 'PROVIDER_UNAVAILABLE') throw unavailable();
+      // Any other vendor answer would be retried by the sweep forever with nobody told: a case makes it visible, the refund stays `submitted`.
+      if (e instanceof FundingError) {
+        await reopenableCase(d.db, {
+          kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(load.id), severity: 'high', now,
+          payload: { loadTransferId: load.id, refundTransferId: t.id, failureCode: e.code },
+        });
+        return t;
+      }
+      throw e;
+    }
+  } else {
+    try {
+      refund = await d.port.refund({ loadId, amount: load.amount }, key);
+    } catch (e) {
+      if (e instanceof FundingError && e.code === 'PROVIDER_UNAVAILABLE') throw unavailable();
+      if (e instanceof FundingError) return d.transfers.apply(t.id, 'fail', now, { failureCode: e.code, reason: e.message.slice(0, 200) });
+      throw e;
+    }
+    await linkRef(d.db, { entityType: 'refund', entityId: t.id, provider: d.provider, externalId: refund.refundId });
+  }
+  switch (refund.status) {
+    case 'pending':
+      return t;
+    case 'failed':
+      return d.transfers.apply(t.id, 'fail', now, { failureCode: refund.failureCode ?? 'REFUND_FAILED', reason: 'vendor refused the refund' });
+    case 'succeeded': {
+      const { minor, currency } = load.amount;
+      const journal = await d.ledger.post({
+        idempotencyKey: settleKey(key),
+        kind: REFUND_JOURNAL_KIND,
+        transferId: t.id,
+        effectiveAt: now,
+        postings: await releasePostings(d, minor, currency),
+        metadata: { closedLoad: true, provider: d.provider, refundId: refund.refundId, loadId: refund.loadId },
+      });
+      return d.transfers.apply(t.id, 'settle', now, { journalId: journal.id });
+    }
+  }
+}
+
+const unavailable = (): DomainError => new DomainError('PROVIDER_UNAVAILABLE', 'Funding is temporarily unavailable; try again');
+
+/**
+ * A vendor return (`fail` with a vendor code) on a load whose closed-load refund transfer exists: `:closed` is left in place (the release journal or
+ * finance owns that money). A failed refund opens the refund-failed case; otherwise `load_member_closed_returned`. Ids and the code only.
+ */
+export async function openClosedReturnedCase(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer, failureCode: string, now: Date): Promise<void> {
+  if (refund.state === 'failed') return escalate({ db }, load, refund, now);
+  await reopenableCase(db, {
+    kind: CLOSED_RETURNED_CASE, dedupeKey: closedReturnedCaseKey(load.id), severity: 'high', now,
+    payload: { transferId: load.id, partyId: load.toPartyId, refundTransferId: refund.id, refundState: refund.state, failureCode },
+  });
+}
+
+/** The release journal's postings: suspense +amount, partner_settlement -amount (the side the closure's refund journal credits). */
+async function releasePostings(d: ClosedDeps, minor: bigint, currency: Transfer['amount']['currency']): Promise<Posting[]> {
+  return [
+    { accountId: await d.accounts.systemAccount('suspense', currency), currency, amountMinor: minor },
+    { accountId: await d.accounts.systemAccount('partner_settlement', currency), currency, amountMinor: -minor },
+  ];
+}
+
+/** A refund the vendor will not make: the money is at the vendor and no refund is on its way. A second case, never relying on the first to change. T-1352 opens the same one. */
+export async function escalate(d: Pick<ClosedDeps, 'db'>, load: Transfer, refund: Transfer, now: Date): Promise<void> {
+  await reopenableCase(d.db, {
+    kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(load.id), severity: 'high', now,
+    payload: { loadTransferId: load.id, refundTransferId: refund.id, failureCode: refund.failureCode ?? 'REFUND_FAILED' },
+  });
+}
+
+/** The one case per load for people (`openCase` leaves an existing one alone); payload ids only, the amount is in the suspense journal. */
+async function openClosedCase(d: Pick<ClosedDeps, 'db'>, load: Transfer, partyId: string, stage: 'after_credit' | 'awaiting_vendor' | 'refund', refundTransferId: string | undefined, now: Date): Promise<void> {
+  await openCase(d.db, {
+    kind: CLOSED_CASE, dedupeKey: closedCaseKey(load.id), severity: 'high', now,
+    payload: { transferId: load.id, partyId, stage, ...(refundTransferId ? { refundTransferId } : {}) },
+  });
+}
