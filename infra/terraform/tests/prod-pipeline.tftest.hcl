@@ -447,3 +447,61 @@ run "shared_region_has_no_default" {
     error_message = "shared_region has no default in the module or the root"
   }
 }
+
+# T-1303: the module outputs the pipeline's own name and ARN (PROD_PIPELINE_NAME, T-0079, reads the name), and the existing outputs stay.
+run "module_outputs_the_pipelines_name_and_arn" {
+  command = apply
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  assert {
+    condition     = output.pipeline_name == aws_codepipeline.this.name && output.pipeline_name == "zuz-prod-release"
+    error_message = "pipeline_name must be the pipeline's own name"
+  }
+
+  assert {
+    condition     = output.pipeline_arn == aws_codepipeline.this.arn
+    error_message = "pipeline_arn must be the pipeline's own arn"
+  }
+
+  assert {
+    condition     = output.starter_role_arn == aws_iam_role.starter.arn && output.deploy_role_arn == aws_iam_role.deploy.arn && output.verify_role_arn == aws_iam_role.verify.arn && output.pipeline_role_arn == aws_iam_role.pipeline.arn
+    error_message = "the existing outputs are unchanged"
+  }
+}
+
+# T-1303: the root passes both through (a whole-root plan of envs/prod-pipeline against the mock provider; the ARN is unknown at plan, so its wiring is read from the source; its S3 backend is not read under a test).
+run "root_outputs_the_pipelines_name_and_arn_from_the_module" {
+  command = plan
+
+  variables {
+    prod_account_id                = "111111111111"
+    region                         = "eu-west-1"
+    secret_admin_principal_arns    = ["arn:aws:iam::111111111111:role/admin"]
+    approver_iam_group_name        = "zuz-prod-approvers"
+    shared_account_id              = "222222222222"
+    shared_region                  = "us-east-1"
+    codeconnections_connection_arn = "arn:aws:codeconnections:eu-west-1:111111111111:connection/00000000-0000-0000-0000-000000000002"
+  }
+
+  module {
+    source = "./envs/prod-pipeline"
+  }
+
+  assert {
+    condition     = output.pipeline_name == "zuz-prod-release"
+    error_message = "the root's pipeline_name must be the module's"
+  }
+
+  assert {
+    condition     = output.pipeline_name != "" && alltrue([for n in ["artifact_bucket_name", "kms_key_arn", "terraform_vars_parameter_name", "pager_endpoint_parameter_name", "github_token_secret_name", "approvers", "approver_policy_json"] : can(regex("output \"${n}\"", file("./envs/prod-pipeline/outputs.tf")))])
+    error_message = "the root's existing outputs are unchanged"
+  }
+
+  assert {
+    condition     = output.pipeline_name == module.pipeline.pipeline_name && can(regex("output \"pipeline_arn\" \\{[^}]*value\\s*=\\s*module\\.pipeline\\.pipeline_arn", file("./envs/prod-pipeline/outputs.tf")))
+    error_message = "the root's pipeline_name and pipeline_arn come from the module"
+  }
+}
