@@ -19,6 +19,26 @@
 // close-and-reissue (R5) waits on Q63/Q74 and is not built here. Vendor ids live only in ops.external_ref. The refs are the service's answer,
 // never an HTTP response body. Nothing here logs, and no error or case payload carries a name, mobile or email.
 // The owner reader and `homeOf` run inside the lock: the reader reads through its own connection, so it must not need the locked row.
+//
+// A CLOSED MEMBER (T-1336, REQ-WAL-012) is never given a first call. Right after `org.member ... for update` (and after the stored-refs answer, which
+// is always returned), BOTH transactions run `noneClosed` (`for share` on the member's `identity.user_account` row, held to the commit): in (A) before
+// the attempt is written, in (B) before the bank call. T-1335's closure takes `for update` on that row, so each transaction is serialised against
+// it: the closure either committed first (the share read sees `closed` and nobody is asked) or waits for this commit and then sees the attempt (it
+// blocks as `open_unconfirmed`). A refusal is 404 `NOT_FOUND` "Enrolment not found", the answer a missing enrolment gets, so it reveals nothing.
+//   - Nothing to hide: no attempt is unresolved. (A) refuses before any marker; (B) (a first call that nothing replayed) ends its own attempt
+//     `refused`, which is exact because no bank call was made for it; no case.
+//   - Something to hide: an attempt with no outcome and no ref exists, which may have reached the bank (the lost-answer case of T-1337; it can pre-date
+//     the closure only through the race this card closes). A replay or an aged attempt is NOT a leg with a stored ref, so "resume is never refused"
+//     cannot mean calling the bank: a replay that found nothing there would open a NEW account for a closed member. The equivalent of the leg rule
+//     is that the attempt stays unresolved and visible: no call, no new attempt, no outcome written, and after the commit the
+//     `per_diem_open_unconfirmed` case is opened for each unresolved seq (as a lost answer does), so staff resolve it (T-1338) and a bank account is
+//     never silently dropped. The case is written outside the transactions: its decision takes `org.member`, so it must never be written under it.
+// Lock order (T-1336; nothing takes `identity.user_account` and then `org.member`): `open` takes `org.member for update`, then `user_account for
+// share`, and `noneClosed` is the LAST lock each of its transactions takes (the owner reader and `homeOf` only read). T-1335's closure takes
+// `user_account for update` alone and no `org.member` lock; the other writers of that row (`setUserStatus`, `eraseClosed`) are single statements
+// that take no lock afterwards. The one write after `noneClosed` that is not a ref or marker is (B)'s `owner_rejected` case: its row is locked only by
+// its own decision, which takes neither `org.member` nor the user row, so nothing waiting on it can be waiting on us. It is a row lock: no advisory prefix is added (P8 unchanged). PGlite runs one transaction at a time, so the lock
+// itself is proven only on real Postgres (a two-connection probe is a desktop-handoff follow-up).
 import { DomainError } from '@zuz/domain';
 import { isMemberAccountPort, MemberAccountError, type MemberAccountStatus, type OpenMemberAccountInput } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
@@ -27,6 +47,7 @@ import { openCase } from '../ops/cases.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';
 import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import { reopenableCase } from './load-cases.ts';
+import { noneClosed } from './member-closed.ts';
 import type { OwnerDetailsReader } from './sub-accounts.ts';
 
 export const PER_DIEM_FLAG = 'wallet.perDiem';
@@ -111,7 +132,9 @@ export class MemberAccountService {
     for (let round = 0; round < 3; round += 1) {
       const plan = await this.admit(enrolmentId, now);
       if ('done' in plan) return plan.done;
+      if ('closed' in plan) throw await this.refuseClosed(enrolmentId, plan.closed, now);
       const out = await this.call(enrolmentId, plan, now);
+      if (out.kind === 'closed') throw await this.refuseClosed(enrolmentId, out.unresolved, now);
       if (out.kind === 'stale') continue;
       if (out.kind === 'refused') throw out.error;
       if (out.kind === 'answered') {
@@ -129,13 +152,21 @@ export class MemberAccountService {
     return t !== undefined && t.getTime() > now.getTime() ? t : now;
   }
 
+  /** T-1336: a closed member is refused as a missing enrolment; every attempt still unresolved is surfaced to staff (outside any transaction), never hidden. */
+  private async refuseClosed(enrolmentId: string, unresolved: number[], now: Date): Promise<DomainError> {
+    for (const seq of unresolved) await this.openUnconfirmedCase(enrolmentId, seq, now);
+    return new DomainError('NOT_FOUND', 'Enrolment not found');
+  }
+
   /** (A) The guards and the attempt marker, committed BEFORE the bank is asked, so a lost answer can never leave the closure blind (T-1337). */
-  private async admit(enrolmentId: string, now: Date): Promise<{ done: OpenedPerDiem } | OpenPlan> {
+  private async admit(enrolmentId: string, now: Date): Promise<{ done: OpenedPerDiem } | { closed: number[] } | OpenPlan> {
     const { db, provider } = this.d;
     return db.transaction(async (tx) => {
       const m = await lockEnrolment(tx, enrolmentId);
       const stored = await storedAnswer(tx, enrolmentId, provider);
       if (stored) return { done: stored };
+      // T-1336: `for share` on the user row, before the attempt is written and before anything else is read for the call. No marker, ref or case is written here.
+      if (!(await noneClosed(tx, [m.member_party_id]))) return { closed: await unresolvedOpenAttempts(tx, enrolmentId) };
 
       const unresolved = await unresolvedOpenAttempt(tx, enrolmentId);
       // An unresolved attempt older than the call window is never called again under its seq: a new seq starts, with the same key (T-1338).
@@ -173,12 +204,18 @@ export class MemberAccountService {
     const unconfirmed: { error?: unknown } = {};
     try {
       return await db.transaction(async (tx): Promise<CallOutcome> => {
-        await lockEnrolment(tx, enrolmentId);
+        const member = await lockEnrolment(tx, enrolmentId);
         const stored = await storedAnswer(tx, enrolmentId, provider);
         if (stored) return { kind: 'done', value: stored };
         if (await getMarker(tx, PERDIEM_OPEN_OUTCOME, enrolmentId, seq)) return { kind: 'stale' };
         // No bank call for an attempt past the call window (T-1338): (A) starts a new seq. Read under the lock, so it is exact against a decision.
         if ((await openAttemptAge(tx, enrolmentId, seq, () => this.live(now))) > OPEN_CALL_WINDOW_MS) return { kind: 'stale' };
+        // T-1336: the LAST lock of this transaction, held until the commit, so the closure is ordered against the bank call below.
+        if (!(await noneClosed(tx, [member.member_party_id]))) {
+          // A first call nothing replayed made no bank call for this seq, so ending it `refused` is exact; a replay may have reached the bank: it stays unresolved.
+          if (!replay && (await getMarker(tx, PERDIEM_OPEN_REPLAY, enrolmentId, seq)) === undefined) await putMarker(tx, { kind: PERDIEM_OPEN_OUTCOME, subjectId: enrolmentId, seq, value: 'refused' });
+          return { kind: 'closed', unresolved: await unresolvedOpenAttempts(tx, enrolmentId) };
+        }
 
         let opened;
         try {
@@ -234,7 +271,7 @@ interface OpenPlan {
   homeRef: string;
   owner: OpenMemberAccountInput['owner'];
 }
-type CallOutcome = { kind: 'done'; value: OpenedPerDiem } | { kind: 'refused'; error: unknown } | { kind: 'answered'; status: 'frozen' | 'closed' } | { kind: 'stale' };
+type CallOutcome = { kind: 'done'; value: OpenedPerDiem } | { kind: 'refused'; error: unknown } | { kind: 'answered'; status: 'frozen' | 'closed' } | { kind: 'stale' } | { kind: 'closed'; unresolved: number[] };
 
 async function lockEnrolment(tx: SqlClient, enrolmentId: string): Promise<{ institution_id: string; member_party_id: string }> {
   const m = (await tx.query<{ institution_id: string; member_party_id: string | null; status: string }>('select institution_id, member_party_id, status from org.member where id = $1 for update', [enrolmentId])).rows[0];
