@@ -317,9 +317,24 @@ export class ClosureService {
    *  - `decide` (ops queue): the `ops.case` row, then `org.member` `for update`.
    *  - `MemberAccountService.open`: `org.member` `for update`, then `identity.user_account` `for share`.
    *  - the per-diem leg claim: the advisory lock on the leg key, then `identity.user_account` `for share`.
-   *  - this closure: `identity.user_account` `for update`, and nothing after it.
-   * So `identity.user_account` is always taken LAST and nothing is awaited while it is held: no path waits for a lock while holding the user row,
-   * and no cycle can form. It is a row lock, not an advisory lock, so the T-1204 P8 table does not change.
+   *  - this closure: `identity.user_account` `for update`, then the member's `ops.account_balance` rows `for share` in account-id order, and
+   *    nothing after them (T-1345). It waits for nothing else, makes no port call and writes no case while holding them.
+   *  - a ledger posting (`post`, `postNoOverdraft`, `reverse`): the advisory `wallet:{id}` locks of debited wallets (no-overdraft only), then a
+   *    guard's row lock if any (an `ops.transfer` row), then the `ops.account_balance` rows in account-id order. The ledger core NEVER takes
+   *    `identity.user_account` (a source guard in closure-balance-race.test.ts fails on it). A caller's guard may take it, but only `for share`
+   *    and before the balance rows: T-1351 adds exactly that to the load credit journals (user row, then balance rows: the closure's order).
+   * So the user row is taken first by the closure and by nobody after a balance row, and both sides take balance rows in account-id order, so
+   * two of them cannot cross; no path waits for a lock while holding the user row or a balance row it is not about to release, and no cycle
+   * can form. They are row locks, not advisory locks, so the T-1204 P8 table does not change.
+   *
+   * Step 1b (T-1345): under the lock the purse balances are read on `tx`, then the balance rows are locked `for share` (a separate statement:
+   * Postgres refuses a locking clause on the nullable side of an outer join) and read AGAIN, because a posting that had written a row but not
+   * committed is waited for by the `for share`, and only a new statement sees what it committed. Any non-zero balance returns from the
+   * transaction having written nothing; after the commit the answer is the one a non-empty purse gets outside it (HOLDS_OUTSTANDING, OVERDRAWN,
+   * or the `open` view, whose next Close press refunds it through `close()`). `ledger.account` is never locked (`club_app` has no UPDATE on it).
+   * What this does NOT close: a balance row that does not exist yet cannot be locked, so a first posting in flight on it is not waited for; and a
+   * load that settles AFTER this commit still credits the closed account. Both are money arriving for a closed member, which T-1349 (creation)
+   * and T-1351 (settlement, refund) refuse and refund.
    *
    * Why the pair is race-free: a start that reaches the bank holds `for share` on the member's row from before its bank call until the call's
    * outcome is written, and its leg row (or ref) is written before that. If it commits first, step 2 or 3 sees its ref or unended leg and blocks.
@@ -333,11 +348,13 @@ export class ClosureService {
       const read = await this.perDiemRead(partyId);
       if (read.block) return this.perDiemBlockedView(partyId, read.block, read.enrolmentIds, now);
       const known = new Set(read.refs.map(refKey));
-      const outcome = await this.d.db.transaction(async (tx): Promise<'closed' | 'already' | { block: PerDiemBlock }> => {
+      const outcome = await this.d.db.transaction(async (tx): Promise<'closed' | 'already' | { block: PerDiemBlock } | { balances: PurseBalance[] }> => {
         const locked = await tx.query<{ status: string }>(`select status::text as status from identity.user_account where party_id = $1 for update`, [partyId]);
         const row = locked.rows[0];
         if (!row) throw new DomainError('NOT_FOUND', 'Account not found');
         if (row.status === 'closed') return 'already';
+        const balances = await this.lockedBalances(tx, partyId);
+        if (balances.some((b) => b.balance !== 0n)) return { balances };
         const now2 = await this.perDiemRefs(partyId, tx);
         const late = now2.refs.filter((r) => !known.has(refKey(r)));
         if (late.length > 0) return { block: { why: 'account_open', enrolmentIds: [...new Set(late.map((r) => r.enrolmentId))] } };
@@ -350,6 +367,13 @@ export class ClosureService {
         return 'closed';
       });
       // ---- after the commit: no lock is held from here ----
+      if (typeof outcome === 'object' && 'balances' in outcome) {
+        // T-1345: a load settled between the read above and the lock. Nothing was written; the member presses Close again to have it refunded.
+        const holds = outcome.balances.some((b) => b.type === 'pending' && b.balance !== 0n);
+        if (holds) return this.blocked(partyId, 'HOLDS_OUTSTANDING', now);
+        if (outcome.balances.some((b) => b.type === 'wallet' && b.balance > 0n)) return this.blocked(partyId, 'OVERDRAWN', now);
+        return this.view(partyId, 'open', now);
+      }
       if (typeof outcome === 'object') return this.perDiemBlockedView(partyId, outcome.block, outcome.block.enrolmentIds, now);
       if (outcome === 'closed') {
         await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
@@ -361,6 +385,24 @@ export class ClosureService {
     }
     const lastFailed = refunds.filter((t) => t.state === 'failed').sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
     return this.blocked(partyId, lastFailed && Date.parse(lastFailed.updatedAt) >= now.getTime() - 60_000 ? 'REFUND_FAILED' : 'NO_REFUND_SOURCE', now);
+  }
+
+  /**
+   * T-1345: the member's wallet and pending balances on `tx`, the rows locked `for share` in account-id order, then read again. Ledger balances
+   * are credit-normal: a wallet balance below zero is money the member owns. A purse with no balance row reads zero and has nothing to lock.
+   */
+  private async lockedBalances(tx: SqlClient, partyId: string): Promise<PurseBalance[]> {
+    const read = async (): Promise<PurseBalance[]> => {
+      const r = await tx.query<{ id: string; type: 'wallet' | 'pending'; currency: string; balance: string }>(
+        `select a.id, a.type::text as type, a.currency::text as currency, coalesce(b.balance_minor, 0)::text as balance from ledger.account a left join ops.account_balance b on b.account_id = a.id where a.owner_party_id = $1 and a.type in ('wallet', 'pending') order by a.id`,
+        [partyId],
+      );
+      return r.rows.map((x) => ({ id: x.id, type: x.type, currency: x.currency, balance: BigInt(x.balance) }));
+    };
+    const first = await read();
+    if (first.length === 0) return first;
+    await tx.query(`select account_id from ops.account_balance where account_id = any($1::uuid[]) order by account_id for share`, [first.map((b) => b.id)]);
+    return read();
   }
 
   /** T-1332: the gate, then (only when it blocks) the case write and the blocked view. An outage throws PROVIDER_UNAVAILABLE and writes no case. */
@@ -492,6 +534,14 @@ export class ClosureService {
     const r = await this.d.db.query<{ entity_id: string; external_id: string }>(`select entity_id, external_id from ops.external_ref where entity_type = 'refund' and provider = $1 and entity_id = any($2::uuid[])`, [this.d.provider, transferIds]);
     return new Map(r.rows.map((x) => [x.entity_id, x.external_id]));
   }
+}
+
+/** A purse's cached ledger balance (credit-normal: the member's money is a negative wallet balance), as read under the closure's lock. */
+interface PurseBalance {
+  id: string;
+  type: 'wallet' | 'pending';
+  currency: string;
+  balance: bigint;
 }
 
 interface RefundableLoad {

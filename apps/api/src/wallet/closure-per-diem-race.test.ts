@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { money, Secret, uuidv7 } from '@zuz/domain';
-import { fixedClock, MemberAccountSimulator, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type MemberAccountView } from '@zuz/ports';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createApp, type App } from '../app.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
@@ -15,7 +15,6 @@ import { SocialTokenRevoker } from '../auth/social.ts';
 import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
-import type { Database, QueryResult, SqlClient } from '../db.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
@@ -24,73 +23,11 @@ import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey } from './closure.ts';
 import { runLoad } from './loads.ts';
 import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
 import { creditNote } from './per-diem-credit.ts';
+import { Bank, Recorder, type Ev } from './test-closure-recorder.ts';
 
 const NOW = new Date('2026-12-08T09:00:00Z');
 const PROVIDER = 'simulator';
 const HOME = 'h:chap1';
-
-/** The simulator with a hook that runs once, on the n-th `account` read after it is armed, before that read answers. */
-class Bank extends MemberAccountSimulator {
-  private armed: { left: number; run: () => Promise<void> } | undefined;
-  reads = 0;
-  armOnRead(n: number, run: () => Promise<void>): void {
-    this.armed = { left: n, run };
-  }
-  override async account(ref: string): Promise<MemberAccountView> {
-    this.reads += 1;
-    if (this.armed && --this.armed.left === 0) {
-      const { run } = this.armed;
-      this.armed = undefined;
-      await run();
-    }
-    return super.account(ref);
-  }
-}
-
-interface Ev {
-  tx: number | undefined; // undefined: the pool
-  sql: string;
-}
-/** Records every statement by client, a COMMIT marker (tx set) after each transaction, and runs `beforeCommit` on a transaction that took the user-row lock. */
-class Recorder {
-  events: Ev[] = [];
-  private nextTx = 1;
-  beforeCommit: ((raw: SqlClient) => Promise<void>) | undefined;
-  private readonly base: Database;
-  constructor(base: Database) {
-    this.base = base;
-  }
-  readonly db: Database = {
-    query: (t, p) => {
-      this.events.push({ tx: undefined, sql: t });
-      return this.base.query(t, p);
-    },
-    transaction: async <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> => {
-      const id = this.nextTx++;
-      let locked = false;
-      const out = await this.base.transaction(async (raw) => {
-        const r = await fn({
-          query: async <R,>(t: string, p?: readonly unknown[]): Promise<QueryResult<R>> => {
-            this.events.push({ tx: id, sql: t });
-            if (/identity\.user_account[\s\S]*for update/i.test(t)) locked = true;
-            return raw.query<R>(t, p);
-          },
-        });
-        if (locked && this.beforeCommit) await this.beforeCommit(raw);
-        return r;
-      });
-      this.events.push({ tx: id, sql: 'COMMIT' });
-      return out;
-    },
-  };
-  /** The closure transaction's id: the one that ran `for update` on identity.user_account. */
-  closureTx(): number | undefined {
-    return this.events.find((e) => e.tx !== undefined && /identity\.user_account[\s\S]*for update/i.test(e.sql))?.tx;
-  }
-  reset(): void {
-    this.events = [];
-  }
-}
 
 let db: TestDatabase;
 let host: SimulatorHost;
