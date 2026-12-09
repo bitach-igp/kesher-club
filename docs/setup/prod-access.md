@@ -233,7 +233,7 @@ manual path. After the first `envs/prod` apply (which creates the alarm), **chec
 (`aws sts get-caller-identity --profile zuz-prod-access`, after `aws sso login`) and confirm the page arrives (the pager receives an
 alert naming `OrganizationAccountAccessRole`, within a few minutes). If nothing arrives: confirm the profile has both lines above and
 `aws configure get region --profile zuz-prod-access` prints `eu-west-1`; look in the console (CloudTrail -> Event history, region
-eu-west-1, event name `AssumeRole`) for the call; if it is logged elsewhere, the alarm cannot see it (T-1369). Treat a silent alarm as
+eu-west-1, event name `AssumeRole`) for the call; if it is logged elsewhere, the alarm cannot see it (T-1380). Treat a silent alarm as
 broken: tell the engineer on call before relying on it.
 
 Then `export AWS_PROFILE=zuz-prod-access` (after `aws sso login`) and run the plan/apply of step 5 again. Sessions last at most one hour.
@@ -251,7 +251,7 @@ Keep `terraform.tfstate` in the folder you ran it from (copy it back from the pa
 - No MFA condition in the trust: Identity Center sessions never carry the `aws:MultiFactorAuthPresent` flag. Identity Center
   must itself require MFA (its settings; the same precondition as for break-glass, `docs/setup/prod-pipeline.md`).
 - Nothing in prod itself can assume it: a role ARN inside prod in `admin_role_arns` is refused at plan time.
-- It pages, in one region: an EventBridge rule in `envs/prod` (applied with `envs/prod`; `zuz-deploy` may not change it) sends an alert to the alarms module's pages topic when this role is assumed, **but only for `AssumeRole` calls AWS logs in eu-west-1**. An assume sent to another region's or the global STS endpoint is not seen (the other-regions alarm is T-1369). Until `envs/prod` is applied there is no alert. Applying this root as the role pages too: expected. Confirm it with the check in "Later changes".
+- It pages, in one region: an EventBridge rule in `envs/prod` (applied with `envs/prod`; `zuz-deploy` may not change it) sends an alert to the alarms module's pages topic when this role is assumed, **but only for `AssumeRole` calls AWS logs in eu-west-1**. An assume sent to another region's or the global STS endpoint is not seen (the other-regions alarm is T-1380). Until `envs/prod` is applied there is no alert. Applying this root as the role pages too: expected. Confirm it with the check in "Later changes".
 
 ## The alternative: create the same role by hand
 
