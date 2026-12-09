@@ -45,7 +45,7 @@ locals {
     verify = templatefile("${path.module}/buildspec/verify.yml.tftpl", { path = local.build_path, verify_sh = chomp(file("${path.module}/scripts/verify.sh")) })
     deploy = templatefile("${path.module}/buildspec/deploy.yml.tftpl", {
       path              = local.build_path, gate_sh = chomp(file("${path.module}/scripts/gate.sh")), record_sh = chomp(file("${path.module}/scripts/record.sh")),
-      guard_sh          = chomp(file("${path.module}/scripts/guard.sh")),
+      guard_sh          = chomp(file("${path.module}/scripts/guard.sh")), hashicorp_key = chomp(file("${path.module}/keys/hashicorp-security.asc")),
       terraform_version = var.terraform_version, terraform_zip_sha256 = var.terraform_zip_sha256,
     })
   }
