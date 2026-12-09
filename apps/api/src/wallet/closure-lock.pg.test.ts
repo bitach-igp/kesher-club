@@ -9,6 +9,7 @@
 // CI's `postgres` job runs it. A probe whose expected outcome does not hold is a FINDING (see `phase1-races.pg.test.ts`): report it, fix it in a card.
 // The closure runs through its OWN app on its own wrapped `Database` (same pool), so a barrier pauses only the closure's transaction. "Waiting" is
 // observed in `pg_stat_activity` (bounded 5 s), never slept for. Every transaction sets a 15 s `lock_timeout`, so a hang fails instead of stalling CI.
+// Run it on a fresh database each time: the simulator's account ids repeat, so stale `ops.external_ref` rows from an earlier run fail it.
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DomainError, money, Secret, uuidv7 } from '@zuz/domain';
