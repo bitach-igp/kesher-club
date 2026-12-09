@@ -82,3 +82,49 @@ variable "caa_report_address" {
   type        = string
   default     = null
 }
+
+variable "mx_records" {
+  description = "Apex MX records (T-1381), for a domain whose mail is hosted elsewhere, e.g. Google Workspace: priority and host. A host is a fully qualified name, with or without the trailing dot. Empty writes no apex MX."
+  type = list(object({
+    priority = number
+    host     = string
+  }))
+  default = []
+
+  validation {
+    condition     = alltrue([for m in var.mx_records : can(regex("^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+\\.?$", m.host))])
+    error_message = "Each MX host must be a fully qualified name (labels separated by dots, optional trailing dot), not empty."
+  }
+
+  validation {
+    condition     = alltrue([for m in var.mx_records : m.priority >= 0 && m.priority <= 65535 && m.priority == floor(m.priority)])
+    error_message = "Each MX priority must be a whole number from 0 to 65535."
+  }
+}
+
+variable "apex_txt_verifications" {
+  description = "Extra apex TXT values (T-1381), such as google-site-verification=<token>. They are published in the same TXT record set as the SPF string: Route 53 allows one TXT record set per name."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for v in var.apex_txt_verifications : trimspace(v) != "" && length(v) <= 255 && !strcontains(v, "\"")])
+    error_message = "Each apex TXT value must be non-empty, at most 255 characters, and must not contain a double quote."
+  }
+}
+
+variable "extra_dkim" {
+  description = "DKIM keys of senders other than Postmark (T-1381), selector => public-key TXT value (v=DKIM1;k=rsa;p=...), e.g. Google Workspace's google selector. A value over 255 characters is split into quoted strings."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for k, v in var.extra_dkim : trimspace(k) != "" && trimspace(v) != "" && !strcontains(v, "\"")])
+    error_message = "Each extra DKIM selector and value must be non-empty, and a value must not contain a double quote."
+  }
+
+  validation {
+    condition     = alltrue([for k in keys(var.extra_dkim) : can(regex("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", k))])
+    error_message = "Each extra DKIM selector must be one DNS label: letters, digits and hyphens, no dots or spaces."
+  }
+}
