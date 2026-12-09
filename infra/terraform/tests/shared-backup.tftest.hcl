@@ -145,7 +145,7 @@ run "cross_account_backup_and_locked_vault" {
   assert {
     condition = toset(flatten([
       for st in data.aws_iam_policy_document.vault.statement : [for p in st.principals : p.identifiers]
-    ])) == toset(["arn:aws:iam::444444444444:root", "arn:aws:iam::555555555555:root"]) && toset(local.member_ids) == toset(["444444444444", "555555555555"])
+    ])) == toset(["arn:aws:iam::444444444444:root", "arn:aws:iam::555555555555:root"]) && toset(local.member_ids) == toset(["444444444444", "555555555555"]) && toset(module.kms_backup.cross_account_ids) == toset(["444444444444", "555555555555"])
     error_message = "the zuz-locked vault policy and module.kms_backup's cross_account_ids are staging's and prod's account ids alone"
   }
 

@@ -51,3 +51,34 @@ run "named_distribution_may_decrypt_only_through_its_arn" {
     error_message = "decrypt and data-key only, for the CloudFront service, conditioned on the distribution ARN"
   }
 }
+
+# T-1341: the accounts a key names are readable per module, so an env's test can assert each key apart.
+run "cross_account_ids_output_is_empty_when_unset" {
+  command = plan
+
+  module {
+    source = "./modules/kms"
+  }
+
+  assert {
+    condition     = length(output.cross_account_ids) == 0
+    error_message = "a key shared with no account outputs an empty list"
+  }
+}
+
+run "cross_account_ids_output_equals_the_input" {
+  command = plan
+
+  module {
+    source = "./modules/kms"
+  }
+
+  variables {
+    cross_account_ids = ["222222222222"]
+  }
+
+  assert {
+    condition     = toset(output.cross_account_ids) == toset(["222222222222"]) && length(output.cross_account_ids) == 1
+    error_message = "the output names exactly the accounts given"
+  }
+}

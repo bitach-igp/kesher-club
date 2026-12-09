@@ -124,7 +124,7 @@ variables {
   ecr_registry            = "222222222222.dkr.ecr.eu-west-1.amazonaws.com"
   preview_ecr_registry    = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
   image_tag               = "abc1234"
-  locked_backup_vault_arn = "arn:aws:backup:il-central-1:222222222222:backup-vault:zuz-locked"
+  locked_backup_vault_arn = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
   temporal_namespace      = "zuz"
   webhook_provider_cidrs  = ["198.51.100.0/24"]
