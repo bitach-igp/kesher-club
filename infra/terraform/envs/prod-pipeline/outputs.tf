@@ -30,3 +30,13 @@ output "approver_policy_json" {
   description = "For a permission set: paste this in as its inline policy."
   value       = module.base.approver_policy_json
 }
+
+output "pipeline_name" {
+  description = "The repository variable PROD_PIPELINE_NAME (T-0079); start and approve executions of this pipeline (docs/setup/prod-pipeline.md)."
+  value       = module.pipeline.pipeline_name
+}
+
+output "pipeline_arn" {
+  description = "The prod release pipeline's ARN."
+  value       = module.pipeline.pipeline_arn
+}

@@ -30,3 +30,12 @@ output "starter_role_arn" {
 output "starter_role_name" {
   value = aws_iam_role.starter.name
 }
+
+output "pipeline_name" {
+  description = "The repository variable PROD_PIPELINE_NAME (T-0079)."
+  value       = aws_codepipeline.this.name
+}
+
+output "pipeline_arn" {
+  value = aws_codepipeline.this.arn
+}
