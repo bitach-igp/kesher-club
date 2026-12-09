@@ -31,6 +31,8 @@ guarded=(
   aws_iam_role_policy.deploy_pipeline_guard
   aws_iam_role.break_glass
   aws_iam_role_policy_attachment.break_glass
+  aws_cloudwatch_event_rule.break_glass_assumed
+  aws_cloudwatch_event_target.break_glass_assumed
 )
 guarded_roles=(zuz-deploy zuz-break-glass)
 list="$(printf '%s\n' "${guarded[@]}" | jq -R . | jq -sc .)"
