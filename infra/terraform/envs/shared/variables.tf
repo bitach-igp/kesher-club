@@ -185,3 +185,10 @@ variable "staging_deploy_cutover" {
   type        = bool
   default     = true
 }
+
+variable "interim_site_enabled" {
+  description = "T-1383: serve a static \"Coming soon\" page at the apex and www of root_domain (private S3 bucket, CloudFront with Origin Access Control, ACM certificate in us-east-1, alias A and AAAA records). Off by default, so the live plan is unchanged until the owner turns it on. MUST be set back to false (and applied) before the first envs/prod apply that creates web_apex: prod's web distribution takes the same apex alias and CloudFront refuses an alias another distribution holds (docs/setup/domain.md, \"Interim Coming Soon page\"). Needs region = us-east-1, the only region CloudFront takes certificates from."
+  type        = bool
+  default     = false
+  nullable    = false
+}

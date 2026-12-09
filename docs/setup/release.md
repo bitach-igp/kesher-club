@@ -157,6 +157,8 @@ The owner's order (T-1305):
 
 **Apply order (T-1306):** `envs/staging` and `envs/prod` still default `dr_region` to a region outside `allowed_regions`, which this SCP denies: apply `envs/shared` now, but do NOT apply `envs/staging` (or `envs/prod`) until T-1308 has moved `dr_region` to eu-central-1.
 
+**Before the FIRST `envs/prod` apply that creates `web_apex` (T-1383).** If the interim Coming soon page is on, turn it off first: in `envs/shared` run `terraform output interim_site_enabled`; it must print `false`. If it prints `true`, remove `interim_site_enabled = true` from the tfvars, apply `envs/shared` (the distribution, the certificate and the apex and `www` records go), and wait until the distribution is deleted. Prod's web distribution takes the same apex alias, CloudFront refuses an alias another distribution holds (in any account), and Route 53 refuses a second record at a name that exists. The steps are in `docs/setup/domain.md`, "Interim Coming Soon page". `www.zuzime.com` has no record after that until a card adds one.
+
 **Who may change the account public-access block and `OrganizationAccountAccessRole` (T-1306).** In every account the SCP binds,
 `s3:PutAccountPublicAccessBlock` is denied to every principal but `OrganizationAccountAccessRole` (`ProtectAccountPublicAccessBlock`),
 the operator role that applies `envs/staging` and `envs/prod`; `zuz-deploy`'s CI applies only read the block. And only that role may
