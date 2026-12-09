@@ -3,6 +3,8 @@
 // and one settlement journal. The deterministic body is `runLoad` (apps/api/src/wallet/loads.ts); this
 // side hosts it for Temporal (ADR-002) and adds what only the worker does: the sweep that asks the
 // vendor about loads whose webhook never came, so a member's money is never stuck on a lost event.
+import { applyClosedRefund, openUnconfirmedRefundCase, pendingClosedRefunds } from '@zuz/api/wallet/load-closed';
+import { refOf } from '@zuz/api/ops/external-ref';
 import { applyVendorState, runLoad, type LoadInput, type LoadRun, type LoadService } from '@zuz/api/wallet/loads';
 import type { Transfer } from '@zuz/api/transfers/service';
 import { FundingError, type FundingPort } from '@zuz/ports';
@@ -21,6 +23,8 @@ export interface SweepReport {
   open: number;
   /** How many times the sweep asked the vendor about a load, counting a failed read and the read inside `release` (T-0681). */
   vendorReads: number;
+  /** The closed members' refunds read this sweep (T-1352): every `getRefund` made, a failed read included; and how many of them ended settled or failed. */
+  refunds: { read: number; settled: number; failed: number };
   errors: { transferId: string; error: string }[];
 }
 
@@ -46,7 +50,7 @@ export class LoadWorkflow {
   /** Loads left submitted past STALE_AFTER_MS: the vendor's view of each is applied; a repeat is a no-op. */
   async sweep(olderThanMs = STALE_AFTER_MS, limit = 100): Promise<SweepReport> {
     const now = this.clock();
-    const report: SweepReport = { ranAt: now.toISOString(), attempted: 0, settled: 0, failed: 0, held: 0, open: 0, vendorReads: 0, errors: [] };
+    const report: SweepReport = { ranAt: now.toISOString(), attempted: 0, settled: 0, failed: 0, held: 0, open: 0, vendorReads: 0, refunds: { read: 0, settled: 0, failed: 0 }, errors: [] };
     // Reads made by this sweep's own call plus the release step's (a `pending` load resumed here is read again inside `release`).
     const releaseReadsBefore = this.loads.vendorReads;
     for (const t of await this.loads.stale(now, olderThanMs, limit)) {
@@ -62,7 +66,39 @@ export class LoadWorkflow {
       }
     }
     report.vendorReads += this.loads.vendorReads - releaseReadsBefore;
+    await this.followClosedRefunds(now, olderThanMs, report);
     return report;
+  }
+
+  /**
+   * The refunds of closed members' loads that the vendor has not yet confirmed (T-1352): each is read through `getRefund` and settled or failed by
+   * `applyClosedRefund` (which locks the refund transfer and replays by key, so a concurrent rerun or a repeat of this sweep cannot settle twice).
+   * One error is recorded and the next refund is still read. A failed read fails nothing; once 24 hours have passed since the refund transfer was made
+   * and it is still `submitted`, a person is told (`REFUND_UNCONFIRMED`).
+   */
+  private async followClosedRefunds(now: Date, olderThanMs: number, report: SweepReport): Promise<void> {
+    // The same dependencies the load service posts with: one set of ledger, accounts and transfers, never a second wiring that could drift.
+    const { db, ledger, accounts, transfers, provider } = this.loads['d'];
+    const deps = { db, ledger, accounts, transfers, provider };
+    for (const t of await pendingClosedRefunds(db, transfers, now, olderThanMs, 50)) {
+      try {
+        const refundId = await refOf(db, 'refund', t.id, provider);
+        if (!refundId) continue;
+        report.refunds.read += 1;
+        let after = t;
+        try {
+          after = await applyClosedRefund(deps, t, await this.port.getRefund(refundId), now);
+        } catch (e) {
+          report.errors.push({ transferId: t.id, error: (e as Error).message.slice(0, 200) });
+          if (!(e instanceof FundingError)) continue;
+        }
+        if (after.state === 'settled') report.refunds.settled += 1;
+        else if (after.state === 'failed') report.refunds.failed += 1;
+        else await openUnconfirmedRefundCase(deps, after, now);
+      } catch (e) {
+        report.errors.push({ transferId: t.id, error: (e as Error).message.slice(0, 200) });
+      }
+    }
   }
 
   private async resume(t: Transfer, now: Date, asked: () => void): Promise<Transfer> {

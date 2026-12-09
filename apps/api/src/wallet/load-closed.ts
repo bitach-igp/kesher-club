@@ -257,27 +257,96 @@ async function refundClosed(d: ClosedDeps, load: Transfer, loadId: string, now: 
     }
     await linkRef(d.db, { entityType: 'refund', entityId: t.id, provider: d.provider, externalId: refund.refundId });
   }
-  switch (refund.status) {
-    case 'pending':
-      return t;
-    case 'failed':
-      return d.transfers.apply(t.id, 'fail', now, { failureCode: refund.failureCode ?? 'REFUND_FAILED', reason: 'vendor refused the refund' });
-    case 'succeeded': {
-      const { minor, currency } = load.amount;
-      const journal = await d.ledger.post({
-        idempotencyKey: settleKey(key),
-        kind: REFUND_JOURNAL_KIND,
-        transferId: t.id,
-        effectiveAt: now,
-        postings: await releasePostings(d, minor, currency),
-        metadata: { closedLoad: true, provider: d.provider, refundId: refund.refundId, loadId: refund.loadId },
-      });
-      return d.transfers.apply(t.id, 'settle', now, { journalId: journal.id });
-    }
-  }
+  return applyClosedRefund(d, t, refund, now);
 }
 
 const unavailable = (): DomainError => new DomainError('PROVIDER_UNAVAILABLE', 'Funding is temporarily unavailable; try again');
+
+export interface ClosedRefundDeps {
+  db: Database;
+  ledger: PostgresLedger;
+  accounts: AccountService;
+  transfers: TransferService;
+  provider: string;
+}
+
+/**
+ * The state step of a closed-load refund, run on the first answer (`refundClosed`) and on every poll answer (T-1352), the one place that settles
+ * or fails it. `succeeded` posts the release journal (`settleKey(closedRefundKey(loadId))`, found by its key on a replay) and settles the refund
+ * transfer with it; `failed` fails it with the vendor's code and opens the refund-failed case; `pending` changes nothing. The refund transfer's row
+ * is locked `for update` (`refundOpenGuard`) in both the journal's transaction and the transition, so a poll and a rerun that run at the same time
+ * cannot both settle, or one settle and the other fail: whoever locks second finds it no longer `submitted` and returns what is there.
+ */
+export async function applyClosedRefund(d: ClosedRefundDeps, refundTransfer: Transfer, refund: Refund, now: Date): Promise<Transfer> {
+  if (refund.status === 'pending') return refundTransfer;
+  const guard = refundOpenGuard(refundTransfer.id);
+  try {
+    if (refund.status === 'failed') {
+      const failed = await d.transfers.apply(refundTransfer.id, 'fail', now, { failureCode: refund.failureCode ?? 'REFUND_FAILED', reason: 'vendor refused the refund', guard });
+      await escalate(d, await loadOfRefund(d.transfers, refundTransfer), failed, now);
+      return failed;
+    }
+    const { minor, currency } = refundTransfer.amount;
+    const journal = await d.ledger.post({
+      idempotencyKey: settleKey(refundTransfer.idempotencyKey),
+      kind: REFUND_JOURNAL_KIND,
+      transferId: refundTransfer.id,
+      effectiveAt: now,
+      postings: await releasePostings(d, minor, currency),
+      metadata: { closedLoad: true, provider: d.provider, refundId: refund.refundId, loadId: refund.loadId },
+    }, guard);
+    return await d.transfers.apply(refundTransfer.id, 'settle', now, { journalId: journal.id, guard });
+  } catch (e) {
+    if (e instanceof ClosedRaceLost) return (await d.transfers.get(refundTransfer.id)) ?? refundTransfer;
+    throw e;
+  }
+}
+
+/** Locks the refund transfer's row and requires it still `submitted`: a refund already settled or failed by the other side is not touched again. */
+const refundOpenGuard = (refundId: string) => async (tx: SqlClient): Promise<void> => {
+  const row = (await tx.query<{ state: string }>('select state from ops.transfer where id = $1 for update', [refundId])).rows[0];
+  if (row?.state !== 'submitted') throw new ClosedRaceLost('stale');
+};
+
+const loadOfRefund = async (transfers: TransferService, refund: Transfer): Promise<Transfer> => {
+  const load = await transfers.get(refund.idempotencyKey.slice(CLOSED_REFUND_PREFIX.length));
+  if (!load) throw new Error(`Closed-load refund ${refund.id} has no load`);
+  return load;
+};
+
+const CLOSED_REFUND_PREFIX = 'closed-load:';
+/** A refund the vendor has not confirmed or refused this long after the refund transfer was made is put in front of a person. */
+export const REFUND_UNCONFIRMED_AFTER_MS = 24 * 3_600_000;
+export const REFUND_UNCONFIRMED = 'REFUND_UNCONFIRMED';
+
+/**
+ * The closed-load refunds to follow (T-1352): this market's `closed-load:` refund transfers left `submitted` for `olderThanMs` or more, with a
+ * vendor refund ref, oldest first. A closure's own refund (`closure:{partyId}:`) never matches, and a refund with no ref (the outage case) is the
+ * load's rerun to make.
+ */
+export async function pendingClosedRefunds(db: Pick<SqlClient, 'query'>, transfers: TransferService, now: Date, olderThanMs: number, limit: number): Promise<Transfer[]> {
+  const rows = (await db.query<{ id: string }>(
+    `select t.id from ops.transfer t
+      where t.kind = 'refund' and t.idempotency_key like $1 and t.state = 'submitted' and t.market = $2 and t.updated_at <= $3
+        and exists (select 1 from ops.external_ref r where r.entity_type = 'refund' and r.entity_id::text = t.id::text)
+      order by t.updated_at, t.id limit $4`,
+    [`${CLOSED_REFUND_PREFIX}%`, transfers.market, new Date(now.getTime() - olderThanMs), limit])).rows;
+  return transfers.getMany(rows.map((r) => r.id));
+}
+
+/**
+ * A refund still `submitted` 24 hours after its transfer was made (the vendor keeps answering `pending`, or its read keeps failing): the refund-failed
+ * case is opened with `REFUND_UNCONFIRMED` so a person looks. The transfer stays `submitted` and polling goes on. `openCase` leaves an existing case
+ * alone and never reopens a resolved one, so a person's decision is not undone every cycle. True when a case was opened.
+ */
+export async function openUnconfirmedRefundCase(d: Pick<ClosedRefundDeps, 'db' | 'transfers'>, refund: Transfer, now: Date): Promise<boolean> {
+  if (refund.state !== 'submitted' || now.getTime() - Date.parse(refund.createdAt) < REFUND_UNCONFIRMED_AFTER_MS) return false;
+  const load = await loadOfRefund(d.transfers, refund);
+  return openCase(d.db, {
+    kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(load.id), severity: 'high', now,
+    payload: { loadTransferId: load.id, refundTransferId: refund.id, failureCode: REFUND_UNCONFIRMED },
+  });
+}
 
 /**
  * A vendor return (`fail` with a vendor code) on a load whose closed-load refund transfer exists: `:closed` is left in place (the release journal or
@@ -292,7 +361,7 @@ export async function openClosedReturnedCase(db: Pick<ClosedDeps, 'db'>['db'], l
 }
 
 /** The release journal's postings: suspense +amount, partner_settlement -amount (the side the closure's refund journal credits). */
-async function releasePostings(d: ClosedDeps, minor: bigint, currency: Transfer['amount']['currency']): Promise<Posting[]> {
+async function releasePostings(d: Pick<ClosedDeps, 'accounts'>, minor: bigint, currency: Transfer['amount']['currency']): Promise<Posting[]> {
   return [
     { accountId: await d.accounts.systemAccount('suspense', currency), currency, amountMinor: minor },
     { accountId: await d.accounts.systemAccount('partner_settlement', currency), currency, amountMinor: -minor },

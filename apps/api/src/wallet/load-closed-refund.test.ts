@@ -1,0 +1,203 @@
+// A refund of a closed member's load is followed to the end (T-1352, REQ-WAL-005). TST-WAL-005: `pendingClosedRefunds` selects the `closed-load:` refund
+// transfers left `submitted` with a vendor ref (never the closure's), and `applyClosedRefund` settles (release journal, once) or fails (the
+// refund-failed case, the money still in suspense) one of them, however often and however concurrently it runs. The sweep that drives them is
+// tested in apps/worker/src/wallet/load-workflow.test.ts.
+import { randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { money, Secret } from '@zuz/domain';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
+import { createPiiCipher } from '../crypto/pii.ts';
+import { generateSigningKey } from '../auth/tokens.ts';
+import { StaticFlags } from '../billing/capabilities.ts';
+import { createApp, type App } from '../app.ts';
+import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
+import { settleKey, type LoadInput, type LoadService } from './loads.ts';
+import { applyClosedRefund, closedRefundKey, openUnconfirmedRefundCase, pendingClosedRefunds, REFUND_UNCONFIRMED_AFTER_MS } from './load-closed.ts';
+import { MEMBER_CLOSED } from './member-closed.ts';
+
+let db: TestDatabase;
+let app: App;
+let host: SimulatorHost;
+const NOW = new Date('2026-11-02T09:00:00Z');
+const HOUR = 3_600_000;
+let seq = 0;
+
+async function register(phone: string): Promise<string> {
+  const s = app.services;
+  const started = await s.otp.start({ phone, locale: 'en' });
+  const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
+  const device = new SimPasskeyDevice();
+  const r1 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: `dev-${phone}`, deviceName: 'Dana' });
+  const r2 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: `dev-${phone}`, deviceName: 'Dana', response: await device.register(r1.options!) });
+  return (await s.tokens.verifyAccess(r2.tokens!.accessToken)).partyId;
+}
+
+const count = async (sql: string, args: unknown[]) => (await db.query<{ n: number }>(sql, args)).rows[0]!.n;
+const journals = (key: string) => count(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [key]);
+const usd = async (partyId: string) => (await app.services.accounts.purses(partyId)).find((p) => p.currency === 'USD')!;
+const cases = async (kind: string) => (await db.query<{ status: string; severity: string; dedupe_key: string; payload: Record<string, unknown> }>(`select status, severity, dedupe_key, payload from ops.case where kind = $1 order by opened_at`, [kind])).rows;
+/** The postings of a journal by account type, sorted: what each side of a booking is. */
+const sides = async (key: string) => (await db.query<{ type: string; amount_minor: string }>(`select a.type::text, p.amount_minor::text from ledger.journal j join ledger.posting p on p.journal_id = j.id join ledger.account a on a.id = p.account_id where j.idempotency_key = $1 order by a.type::text`, [key])).rows;
+/** What the transfers' journals leave in `suspense`: the amount still unbooked back. */
+const suspenseNet = async (...transferIds: string[]) => BigInt((await db.query<{ s: string | null }>(`select coalesce(sum(p.amount_minor), 0)::text as s from ledger.journal j join ledger.posting p on p.journal_id = j.id join ledger.account a on a.id = p.account_id where a.type::text = 'suspense' and j.transfer_id = any($1::uuid[])`, [transferIds])).rows[0]!.s ?? '0');
+const partnerNet = async (...transferIds: string[]) => BigInt((await db.query<{ s: string | null }>(`select coalesce(sum(p.amount_minor), 0)::text as s from ledger.journal j join ledger.posting p on p.journal_id = j.id join ledger.account a on a.id = p.account_id where a.type::text = 'partner_settlement' and j.transfer_id = any($1::uuid[])`, [transferIds])).rows[0]!.s ?? '0');
+
+interface Pulled {
+  transfer: Awaited<ReturnType<LoadService['begin']>>;
+  key: string;
+  vendorLoadId: string;
+}
+
+/** A load as `runLoad` leaves it when the vendor's answer has not been applied yet: pulled, linked, `submitted`. The vendor answer arrives later. */
+async function pulled(svc: LoadService, partyId: string, o: { minor?: bigint; pm?: string; method?: 'card' | 'ach' } = {}): Promise<Pulled> {
+  seq += 1;
+  const key = `closed-load-${seq}-${partyId.slice(-6)}`;
+  const input: LoadInput = { payerPartyId: partyId, memberPartyId: partyId, method: o.method ?? 'card', amount: money(o.minor ?? 5_000n, 'USD'), paymentMethodId: o.pm ?? 'pm_ok' };
+  const begun = await svc.begin(input, key, NOW);
+  const transfer = await svc.submit(begun, NOW);
+  const vendor = await svc.pull(input, key);
+  await svc.link(transfer, vendor);
+  return { transfer, key, vendorLoadId: vendor.loadId };
+}
+
+const mainPii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
+  app = createApp({ db, registry: host.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true }), pii: mainPii, identity: new PostgresIdentityRepository(db, mainPii) });
+}, 60_000);
+afterAll(async () => db.close());
+
+/** A closed member's load refused with a refund the vendor answers `pending`: the refund transfer is `submitted` with its vendor ref. */
+async function pendingRefund(phone: string, o: { minor?: bigint } = {}) {
+  const partyId = await register(phone);
+  const p = await pulled(app.services.loads, partyId, { pm: 'pm_slowrefund', ...(o.minor ? { minor: o.minor } : {}) });
+  expect((await app.services.closure.close(partyId, NOW)).state).toBe('closed');
+  await app.services.loads.applyVendorLoad(p.vendorLoadId, NOW);
+  const rt = (await app.services.transfers.byKey(closedRefundKey(p.transfer.id)))!;
+  expect(rt.state).toBe('submitted');
+  const refundId = (await db.query<{ external_id: string }>(`select external_id from ops.external_ref where entity_type = 'refund' and entity_id = $1`, [rt.id])).rows[0]!.external_id;
+  const deps = { db, ledger: app.services.ledger, accounts: app.services.accounts, transfers: app.services.transfers, provider: app.services.loads['d'].provider };
+  return { partyId, ...p, rt, refundId, deps };
+}
+const later = (ms: number) => new Date(NOW.getTime() + ms);
+const refundCases = async (loadId: string) => (await cases('load_member_closed_refund_failed')).filter((c) => c.dedupe_key === `load-member-closed-refund:${loadId}`);
+
+describe('TST-WAL-005: a pending refund of a closed member\'s load is followed to the end', () => {
+  it('pending, then succeeded: the refund transfer settles with the release journal once, suspense nets zero, the load stays failed MEMBER_CLOSED, no refund-failed case', async () => {
+    const m = await pendingRefund('+12125550801');
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(-5_000n);
+    // Still pending on the first read: nothing changes.
+    const same = await applyClosedRefund(m.deps, m.rt, await host.simulators.funding.getRefund(m.refundId), later(11 * 60_000));
+    expect(same.state).toBe('submitted');
+    expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(0);
+
+    host.simulators.funding.settleRefund(m.refundId, 'succeeded');
+    const at = later(12 * 60_000);
+    const done = await applyClosedRefund(m.deps, m.rt, await host.simulators.funding.getRefund(m.refundId), at);
+    expect(done).toMatchObject({ state: 'settled', journalId: expect.any(String) });
+    expect(await sides(settleKey(closedRefundKey(m.transfer.id)))).toEqual([{ type: 'partner_settlement', amount_minor: '-5000' }, { type: 'suspense', amount_minor: '5000' }]);
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(0n);
+    expect(await partnerNet(m.transfer.id, m.rt.id)).toBe(0n);
+    expect((await app.services.transfers.get(m.transfer.id))!).toMatchObject({ state: 'failed', failureCode: MEMBER_CLOSED });
+    expect(await refundCases(m.transfer.id)).toHaveLength(0);
+    expect((await usd(m.partyId)).available.minor).toBe(0n);
+
+    // A repeat (a second sweep, a rerun) finds it settled: no second journal, no second transition.
+    const again = await applyClosedRefund(m.deps, m.rt, await host.simulators.funding.getRefund(m.refundId), at);
+    expect(again.state).toBe('settled');
+    expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(1);
+    expect((await app.services.transfers.history(m.rt.id)).filter((e) => e.to === 'settled')).toHaveLength(1);
+    expect((await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50)).map((t) => t.id)).not.toContain(m.rt.id);
+  });
+
+  it('pending, then failed: the refund transfer fails with the vendor code, one refund-failed case, the amount stays in suspense, and it is not read again', async () => {
+    const m = await pendingRefund('+12125550802', { minor: 7_000n });
+    host.simulators.funding.settleRefund(m.refundId, 'failed');
+    const vendor = await host.simulators.funding.getRefund(m.refundId);
+    const failed = await applyClosedRefund(m.deps, m.rt, vendor, later(12 * 60_000));
+    expect(failed).toMatchObject({ state: 'failed', failureCode: 'REFUND_REFUSED' });
+    const cs = await refundCases(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'high', payload: { loadTransferId: m.transfer.id, refundTransferId: m.rt.id, failureCode: 'REFUND_REFUSED' } });
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(-7_000n);
+    expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(0);
+    expect((await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50)).map((t) => t.id)).not.toContain(m.rt.id);
+    // A replay with the same answer changes nothing.
+    expect((await applyClosedRefund(m.deps, m.rt, vendor, later(13 * 60_000))).state).toBe('failed');
+    expect(await refundCases(m.transfer.id)).toHaveLength(1);
+    expect((await app.services.transfers.history(m.rt.id)).filter((e) => e.to === 'failed')).toHaveLength(1);
+  });
+
+  it('two polls at once settle once: one journal, one transition, and a failed answer that loses the race changes nothing', async () => {
+    const m = await pendingRefund('+12125550803');
+    host.simulators.funding.settleRefund(m.refundId, 'succeeded');
+    const ok = await host.simulators.funding.getRefund(m.refundId);
+    const results = await Promise.all([applyClosedRefund(m.deps, m.rt, ok, later(12 * 60_000)), applyClosedRefund(m.deps, m.rt, ok, later(12 * 60_000))]);
+    expect(results.map((r) => r.state)).toEqual(['settled', 'settled']);
+    expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(1);
+    expect((await app.services.transfers.history(m.rt.id)).filter((e) => e.to === 'settled')).toHaveLength(1);
+    // A contradicting `failed` answer after the settlement is refused by the lock: still settled, no case.
+    const late = await applyClosedRefund(m.deps, m.rt, { ...ok, status: 'failed', failureCode: 'REFUND_REFUSED' }, later(13 * 60_000));
+    expect(late.state).toBe('settled');
+    expect(await refundCases(m.transfer.id)).toHaveLength(0);
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(0n);
+  });
+
+  it('a crash after the release journal and before the settlement: the next poll finds the journal by its key and settles, once', async () => {
+    const m = await pendingRefund('+12125550804');
+    host.simulators.funding.settleRefund(m.refundId, 'succeeded');
+    const ok = await host.simulators.funding.getRefund(m.refundId);
+    const realApply = app.services.transfers.apply.bind(app.services.transfers);
+    const apply = vi.spyOn(app.services.transfers, 'apply').mockRejectedValueOnce(new Error('crash before settle')).mockImplementation(realApply);
+    await expect(applyClosedRefund(m.deps, m.rt, ok, later(12 * 60_000))).rejects.toThrow('crash before settle');
+    apply.mockRestore();
+    expect((await app.services.transfers.get(m.rt.id))!.state).toBe('submitted');
+    expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(1);
+    expect((await applyClosedRefund(m.deps, m.rt, ok, later(13 * 60_000))).state).toBe('settled');
+    expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(1);
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(0n);
+  });
+
+  it('selection: the closed-load refund with a ref, older than the cutoff; never a closure refund, one without a ref, or one younger', async () => {
+    const m = await pendingRefund('+12125550805');
+    const ids = async (at: Date, olderThanMs = 10 * 60_000, limit = 50) => (await pendingClosedRefunds(db, app.services.transfers, at, olderThanMs, limit)).map((t) => t.id);
+    expect(await ids(later(9 * 60_000))).not.toContain(m.rt.id);
+    expect(await ids(later(10 * 60_000))).toContain(m.rt.id);
+    expect(await ids(later(HOUR), 10 * 60_000, 1)).toHaveLength(1);
+    // The closure's own refund: same kind, a `closure:` key, a vendor ref, `submitted`.
+    const other = await register('+12125550806');
+    const closure = await app.services.transfers.create({ idempotencyKey: `closure:${other}:1`, kind: 'refund', fromPartyId: other, amount: money(1_000n, 'USD') }, NOW);
+    await app.services.transfers.apply(closure.id, 'submit', NOW);
+    await db.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ('refund', $1, $2, $3)`, [closure.id, m.deps.provider, `re_closure_${other.slice(-6)}`]);
+    // A closed-load refund whose vendor call never answered: no ref, the load's rerun owns it.
+    const noRef = await app.services.transfers.create({ idempotencyKey: `closed-load:${other}`, kind: 'refund', fromPartyId: other, amount: money(1_000n, 'USD') }, NOW);
+    await app.services.transfers.apply(noRef.id, 'submit', NOW);
+    const picked = await ids(later(HOUR));
+    expect(picked).toContain(m.rt.id);
+    expect(picked).not.toContain(closure.id);
+    expect(picked).not.toContain(noRef.id);
+    // Oldest first.
+    const all = await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50);
+    expect(all.map((t) => t.updatedAt)).toEqual([...all.map((t) => t.updatedAt)].sort());
+  });
+
+  it('REFUND_UNCONFIRMED: none at 23 hours, one at 24 hours from the refund transfer\'s creation, and a decision on it is not reopened every cycle', async () => {
+    const m = await pendingRefund('+12125550807');
+    expect(await openUnconfirmedRefundCase(m.deps, m.rt, later(23 * HOUR))).toBe(false);
+    expect(await refundCases(m.transfer.id)).toHaveLength(0);
+    expect(REFUND_UNCONFIRMED_AFTER_MS).toBe(24 * HOUR);
+    expect(await openUnconfirmedRefundCase(m.deps, m.rt, later(24 * HOUR))).toBe(true);
+    expect(await openUnconfirmedRefundCase(m.deps, m.rt, later(24 * HOUR + 60_000))).toBe(false);
+    const cs = await refundCases(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'high', payload: { loadTransferId: m.transfer.id, refundTransferId: m.rt.id, failureCode: 'REFUND_UNCONFIRMED' } });
+    expect((await app.services.transfers.get(m.rt.id))!.state).toBe('submitted');
+    await db.query(`update ops.case set status = 'resolved' where dedupe_key = $1`, [`load-member-closed-refund:${m.transfer.id}`]);
+    expect(await openUnconfirmedRefundCase(m.deps, m.rt, later(25 * HOUR))).toBe(false);
+    expect((await refundCases(m.transfer.id))[0]!.status).toBe('resolved');
+  });
+});

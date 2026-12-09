@@ -2,9 +2,16 @@
 // carries it, one journal partner_settlement → wallet lands on success and never a second one however
 // often the run repeats; a decline fails once; an outage leaves the run resumable; the sweep finishes
 // loads whose webhook never came. Over the API's LoadService, the funding simulator and PGlite.
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, uuidv7 } from '@zuz/domain';
-import { BillingSimulator, FundingError, FundingSimulator, fixedClock, type FundingPort, type Load } from '@zuz/ports';
+import { money, Secret, uuidv7 } from '@zuz/domain';
+import { BillingSimulator, FundingError, FundingSimulator, fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingPort, type Load, type Refund } from '@zuz/ports';
+import { createRegistry } from '@zuz/api/registry';
+import { createPiiCipher } from '@zuz/api/crypto/pii';
+import { PostgresIdentityRepository } from '@zuz/api/auth/pg-repository';
+import { generateSigningKey } from '@zuz/api/auth/tokens';
+import { createApp, type App } from '@zuz/api/app';
+import { closedRefundKey } from '@zuz/api/wallet/load-closed';
 import { StaticFlags } from '@zuz/api/billing/capabilities';
 import { MembershipService } from '@zuz/api/billing/memberships';
 import { PlanService } from '@zuz/api/billing/plans';
@@ -316,5 +323,130 @@ describe('a held load is asked about once per interval (T-0558, TST-WAL-003)', (
     expect((await db.query(`select 1 from ops.case where kind = 'load_unknown' and dedupe_key = $1`, [`load-unknown:${h.transfer.id}`])).rows).toHaveLength(1);
     expect((await db.query(`select 1 from ops.load_check where transfer_id = $1`, [h.transfer.id])).rows).toHaveLength(1);
     h.port.getLoad = real;
+  });
+});
+
+/** T-1352 (REQ-WAL-005): the sweep follows a closed member's refund the vendor answered `pending` to the end. */
+describe('the sweep follows a closed load\'s refund (T-1352, TST-WAL-005)', () => {
+  const T0 = new Date('2026-11-02T09:00:00Z');
+  const MIN = 60_000;
+  const HOUR = 3_600_000;
+  let cdb: TestDatabase;
+  let app: App;
+  let funding: FundingSimulator;
+  let at = T0;
+  let seq = 0;
+  const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+  const count = async (sql: string, args: unknown[]) => (await cdb.query<{ n: number }>(sql, args)).rows[0]!.n;
+  const refundCases = async (loadId: string) => (await cdb.query<{ payload: Record<string, unknown> }>(`select payload from ops.case where kind = 'load_member_closed_refund_failed' and dedupe_key = $1`, [`load-member-closed-refund:${loadId}`])).rows;
+  const suspenseNet = async (...ids: string[]) => BigInt((await cdb.query<{ s: string | null }>(`select coalesce(sum(p.amount_minor), 0)::text as s from ledger.journal j join ledger.posting p on p.journal_id = j.id join ledger.account a on a.id = p.account_id where a.type::text = 'suspense' and j.transfer_id = any($1::uuid[])`, [ids])).rows[0]!.s ?? '0');
+
+  async function register(phone: string): Promise<string> {
+    const s = app.services;
+    const started = await s.otp.start({ phone, locale: 'en' });
+    const verified = await s.otp.verify({ otpId: started.otpId, code: SIM_OTP_CODE, purpose: 'register' });
+    const device = new SimPasskeyDevice();
+    const r1 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: `dev-${phone}`, deviceName: 'Dana' });
+    const r2 = await s.passkeys.register({ otpSessionToken: verified.otpSessionToken!, deviceId: `dev-${phone}`, deviceName: 'Dana', response: await device.register(r1.options!) });
+    return (await s.tokens.verifyAccess(r2.tokens!.accessToken)).partyId;
+  }
+
+  /** A closed member's card load refused with a refund the vendor answers `pending` (made at T0). */
+  async function pendingRefund(phone: string) {
+    const partyId = await register(phone);
+    seq += 1;
+    const input: LoadInput = { payerPartyId: partyId, memberPartyId: partyId, method: 'card', amount: money(5_000n, 'USD'), paymentMethodId: 'pm_slowrefund' };
+    const loads = app.services.loads;
+    const begun = await loads.begin(input, `sweep-refund-${seq}-${partyId.slice(-6)}`, T0);
+    const transfer = await loads.submit(begun, T0);
+    const vendor = await loads.pull(input, begun.idempotencyKey);
+    await loads.link(transfer, vendor);
+    expect((await app.services.closure.close(partyId, T0)).state).toBe('closed');
+    await loads.applyVendorLoad(vendor.loadId, T0);
+    const rt = (await app.services.transfers.byKey(closedRefundKey(transfer.id)))!;
+    const refundId = (await cdb.query<{ external_id: string }>(`select external_id from ops.external_ref where entity_type = 'refund' and entity_id = $1`, [rt.id])).rows[0]!.external_id;
+    return { partyId, load: transfer, rt, refundId };
+  }
+  const sweeper = (port: FundingPort = funding) => new LoadWorkflow(app.services.loads, port, () => at);
+  const stateOf = async (id: string) => (await app.services.transfers.get(id))!.state;
+
+  beforeAll(async () => {
+    cdb = await createTestDatabase();
+    const made = createRegistry('sim', fixedClock(T0.toISOString()) as AdvanceableClock);
+    funding = made.simulators.simulators.funding;
+    app = createApp({ db: cdb, registry: made.registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii, identity: new PostgresIdentityRepository(cdb, pii) });
+  }, 60_000);
+  afterAll(async () => cdb.close());
+
+  it('a refund still pending is read each cycle once it is 10 minutes old and left alone; once confirmed, one sweep settles it with the release journal and suspense is back to zero', async () => {
+    const m = await pendingRefund('+12125550901');
+    const getRefund = vi.spyOn(funding, 'getRefund');
+    at = new Date(T0.getTime() + 9 * MIN);
+    expect((await sweeper().sweep()).refunds).toEqual({ read: 0, settled: 0, failed: 0 });
+    at = new Date(T0.getTime() + 10 * MIN);
+    expect((await sweeper().sweep()).refunds).toEqual({ read: 1, settled: 0, failed: 0 });
+    at = new Date(T0.getTime() + 11 * MIN);
+    expect((await sweeper().sweep()).refunds).toEqual({ read: 1, settled: 0, failed: 0 });
+    expect(getRefund).toHaveBeenCalledTimes(2);
+    expect(await stateOf(m.rt.id)).toBe('submitted');
+
+    funding.settleRefund(m.refundId, 'succeeded');
+    at = new Date(T0.getTime() + 12 * MIN);
+    const report = await sweeper().sweep();
+    expect(report.refunds).toEqual({ read: 1, settled: 1, failed: 0 });
+    expect(report.errors).toEqual([]);
+    expect(await stateOf(m.rt.id)).toBe('settled');
+    expect(await count(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [`${closedRefundKey(m.load.id)}:settle`])).toBe(1);
+    expect(await suspenseNet(m.load.id, m.rt.id)).toBe(0n);
+    expect((await app.services.transfers.get(m.load.id))!).toMatchObject({ state: 'failed', failureCode: 'MEMBER_CLOSED' });
+    expect(await refundCases(m.load.id)).toHaveLength(0);
+    // The next sweep reads nothing for it.
+    at = new Date(T0.getTime() + 13 * MIN);
+    expect((await sweeper().sweep()).refunds.read).toBe(0);
+    getRefund.mockRestore();
+  });
+
+  it('pending, then failed: the refund fails with the vendor\'s code, one case, the amount still in suspense, and a further sweep reads nothing for it', async () => {
+    const m = await pendingRefund('+12125550902');
+    funding.settleRefund(m.refundId, 'failed');
+    at = new Date(T0.getTime() + 11 * MIN);
+    expect((await sweeper().sweep()).refunds).toMatchObject({ settled: 0, failed: 1 });
+    expect((await app.services.transfers.get(m.rt.id))!).toMatchObject({ state: 'failed', failureCode: 'REFUND_REFUSED' });
+    const cs = await refundCases(m.load.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]!.payload).toMatchObject({ loadTransferId: m.load.id, refundTransferId: m.rt.id, failureCode: 'REFUND_REFUSED' });
+    expect(await suspenseNet(m.load.id, m.rt.id)).toBe(-5_000n);
+    at = new Date(T0.getTime() + 12 * MIN);
+    const again = await sweeper().sweep();
+    expect(again.refunds.read).toBe(0);
+    expect(await refundCases(m.load.id)).toHaveLength(1);
+  });
+
+  it('a getRefund that throws is recorded and the next refund is still read; unconfirmed after 24 hours opens one REFUND_UNCONFIRMED case, and at 23 hours none', async () => {
+    const a = await pendingRefund('+12125550903');
+    const b = await pendingRefund('+12125550904');
+    const real = funding.getRefund.bind(funding);
+    const down: FundingPort = { ...funding, createLoad: (i, k) => funding.createLoad(i, k), getLoad: (id) => funding.getLoad(id), parseWebhook: (h, x) => funding.parseWebhook(h, x), refund: (i, k) => funding.refund(i, k),
+      getRefund: async (id: string): Promise<Refund> => {
+        if (id === a.refundId) throw new FundingError('PROVIDER_UNAVAILABLE', 'down');
+        return real(id);
+      } };
+    funding.settleRefund(b.refundId, 'succeeded');
+    at = new Date(T0.getTime() + 23 * HOUR);
+    const first = await sweeper(down).sweep();
+    expect(first.errors.map((e) => e.transferId)).toEqual([a.rt.id]);
+    expect(first.refunds).toEqual({ read: 2, settled: 1, failed: 0 });
+    expect(await stateOf(b.rt.id)).toBe('settled');
+    expect(await stateOf(a.rt.id)).toBe('submitted');
+    expect(await refundCases(a.load.id)).toHaveLength(0);
+
+    at = new Date(T0.getTime() + 24 * HOUR);
+    await sweeper(down).sweep();
+    await sweeper(down).sweep();
+    const cs = await refundCases(a.load.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]!.payload).toMatchObject({ loadTransferId: a.load.id, refundTransferId: a.rt.id, failureCode: 'REFUND_UNCONFIRMED' });
+    expect(await stateOf(a.rt.id)).toBe('submitted');
+    expect(await suspenseNet(a.load.id, a.rt.id)).toBe(-5_000n);
   });
 });
