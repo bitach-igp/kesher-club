@@ -400,6 +400,149 @@ run "principal_that_is_an_sso_path_without_the_permission_set_name_is_refused" {
   expect_failures = [terraform_data.break_glass_principals_are_sso_roles]
 }
 
+run "pattern_naming_every_permission_set_is_refused" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_*"]
+    account_id                 = "111111111111"
+    region                     = "us-east-1"
+    shared_account_id          = "222222222222"
+    hosted_zone_id             = "Z0000000000000000000"
+    ecr_registry               = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
+    image_tag                  = "sha-abc123abc123"
+    image_digests              = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+    locked_backup_vault_arn    = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
+    temporal_address           = "temporal.zuz.internal:7233"
+    temporal_namespace         = "zuz"
+    admin_oidc_issuer          = "https://identitycenter.example/oidc"
+    admin_oidc_client_id       = "zuz-admin"
+    admin_oidc_jwks_url        = "https://identitycenter.example/oidc/keys"
+    pager_endpoint             = "https://events.pager.example/integration/test/enqueue"
+  }
+
+  plan_options {
+    target = [
+      terraform_data.shared_account_differs, terraform_data.break_glass_principals_not_in_prod, terraform_data.break_glass_principals_are_sso_roles, aws_iam_role.break_glass, aws_cloudwatch_event_rule.break_glass_assumed,
+      aws_cloudwatch_event_target.break_glass_assumed, data.aws_iam_policy_document.deploy_iam,
+    ]
+  }
+
+  expect_failures = [terraform_data.break_glass_principals_are_sso_roles]
+}
+
+run "pattern_with_a_star_inside_the_set_name_is_refused" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Zuz*Admin_*"]
+    account_id                 = "111111111111"
+    region                     = "us-east-1"
+    shared_account_id          = "222222222222"
+    hosted_zone_id             = "Z0000000000000000000"
+    ecr_registry               = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
+    image_tag                  = "sha-abc123abc123"
+    image_digests              = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+    locked_backup_vault_arn    = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
+    temporal_address           = "temporal.zuz.internal:7233"
+    temporal_namespace         = "zuz"
+    admin_oidc_issuer          = "https://identitycenter.example/oidc"
+    admin_oidc_client_id       = "zuz-admin"
+    admin_oidc_jwks_url        = "https://identitycenter.example/oidc/keys"
+    pager_endpoint             = "https://events.pager.example/integration/test/enqueue"
+  }
+
+  plan_options {
+    target = [
+      terraform_data.shared_account_differs, terraform_data.break_glass_principals_not_in_prod, terraform_data.break_glass_principals_are_sso_roles, aws_iam_role.break_glass, aws_cloudwatch_event_rule.break_glass_assumed,
+      aws_cloudwatch_event_target.break_glass_assumed, data.aws_iam_policy_document.deploy_iam,
+    ]
+  }
+
+  expect_failures = [terraform_data.break_glass_principals_are_sso_roles]
+}
+
+run "pattern_with_no_set_name_before_the_id_is_refused" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO__*"]
+    account_id                 = "111111111111"
+    region                     = "us-east-1"
+    shared_account_id          = "222222222222"
+    hosted_zone_id             = "Z0000000000000000000"
+    ecr_registry               = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
+    image_tag                  = "sha-abc123abc123"
+    image_digests              = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+    locked_backup_vault_arn    = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
+    temporal_address           = "temporal.zuz.internal:7233"
+    temporal_namespace         = "zuz"
+    admin_oidc_issuer          = "https://identitycenter.example/oidc"
+    admin_oidc_client_id       = "zuz-admin"
+    admin_oidc_jwks_url        = "https://identitycenter.example/oidc/keys"
+    pager_endpoint             = "https://events.pager.example/integration/test/enqueue"
+  }
+
+  plan_options {
+    target = [
+      terraform_data.shared_account_differs, terraform_data.break_glass_principals_not_in_prod, terraform_data.break_glass_principals_are_sso_roles, aws_iam_role.break_glass, aws_cloudwatch_event_rule.break_glass_assumed,
+      aws_cloudwatch_event_target.break_glass_assumed, data.aws_iam_policy_document.deploy_iam,
+    ]
+  }
+
+  expect_failures = [terraform_data.break_glass_principals_are_sso_roles]
+}
+
+run "named_sets_with_and_without_a_region_segment_are_accepted" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_ZuzAdmin_0123456789abcdef", "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/eu-west-1/AWSReservedSSO_ZuzAdmin_*", "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_ZuzBreakGlass_*"]
+    account_id                 = "111111111111"
+    region                     = "us-east-1"
+    shared_account_id          = "222222222222"
+    hosted_zone_id             = "Z0000000000000000000"
+    ecr_registry               = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
+    image_tag                  = "sha-abc123abc123"
+    image_digests              = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+    locked_backup_vault_arn    = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
+    temporal_address           = "temporal.zuz.internal:7233"
+    temporal_namespace         = "zuz"
+    admin_oidc_issuer          = "https://identitycenter.example/oidc"
+    admin_oidc_client_id       = "zuz-admin"
+    admin_oidc_jwks_url        = "https://identitycenter.example/oidc/keys"
+    pager_endpoint             = "https://events.pager.example/integration/test/enqueue"
+  }
+
+  plan_options {
+    target = [
+      terraform_data.shared_account_differs, terraform_data.break_glass_principals_not_in_prod, terraform_data.break_glass_principals_are_sso_roles, aws_iam_role.break_glass, aws_cloudwatch_event_rule.break_glass_assumed,
+      aws_cloudwatch_event_target.break_glass_assumed, data.aws_iam_policy_document.deploy_iam,
+    ]
+  }
+
+  assert {
+    condition     = length(aws_iam_role.break_glass) == 1
+    error_message = "a named permission set, with or without a region segment, is accepted"
+  }
+}
+
 run "empty_list_creates_no_role" {
   command = plan
 
