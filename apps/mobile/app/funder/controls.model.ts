@@ -82,8 +82,10 @@ export interface ControlsModel {
 
 export function createControlsModel(deps: ControlsDeps, cardId: string): ControlsModel {
   const store = createStore<ControlsState>({ mode: 'loading', busy: false, needsStepUp: false });
-  // One key per distinct change, kept until any call succeeds (then all go): a retry is the same request to the server.
+  // At most ONE pending key: the change last attempted. A different change clears it first, and any success clears it,
+  // so a key whose request may have landed is never replayed after another change. A retry is the same request to the server.
   const pending = new Map<string, string>();
+  let last: string | undefined;
   const keyFor = (change: string) => {
     let k = pending.get(change);
     if (!k) pending.set(change, (k = deps.newKey()));
@@ -92,6 +94,8 @@ export function createControlsModel(deps: ControlsDeps, cardId: string): Control
 
   const run = async (change: string, call: (key: string) => Promise<Card>, notice: CopyKey) => {
     if (store.get().busy) return;
+    if (last !== change) pending.clear();
+    last = change;
     store.patch({ busy: true, error: undefined, notice: undefined });
     try {
       const card = await call(keyFor(change));

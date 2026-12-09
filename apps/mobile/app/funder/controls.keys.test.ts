@@ -19,13 +19,14 @@ function setup() {
   let card: Card = structuredClone(CARD);
   const answers = new Map<string, Card>();
   const keys: string[] = [];
-  let down = false;
+  let fault: { applies: boolean; err: Error } | null = null;
   const once = (key: string, apply: () => Card): Card => {
     keys.push(key);
+    if (fault && !fault.applies) throw fault.err;
     const seen = answers.get(key);
     const answer = seen ?? apply();
     answers.set(key, answer);
-    if (down) throw new Error('network');
+    if (fault) throw fault.err;
     return answer;
   };
   const cards: Pick<CardsApi, 'getCard' | 'updateControls' | 'setStatus'> = {
@@ -42,7 +43,11 @@ function setup() {
   };
   let n = 0;
   const model = createControlsModel({ cards, newKey: () => `key-${++n}-0000` }, 'c1');
-  return { model, keys, status: () => card.status, online: () => card.controls.online, setDown: (v: boolean) => (down = v) };
+  return { model, keys, status: () => card.status, online: () => card.controls.online, setDown: (v: boolean) => (fault = v ? { applies: true, err: new Error('network') } : null),
+    /** The next calls fail with `err`: `applies` is whether the request reached the issuer before the answer was lost. */
+    fail: (err: Error, applies: boolean) => (fault = { applies, err }),
+    ok: () => (fault = null),
+  };
 }
 
 describe('TST-CRD-005 pending keys (T-1365)', () => {
@@ -77,5 +82,71 @@ describe('TST-CRD-005 pending keys (T-1365)', () => {
     expect(t.keys[3]).not.toBe(t.keys[0]);
     expect(t.keys[3]).not.toBe(t.keys[2]);
     expect(t.online()).toBe(false);
+  });
+
+  it('two failures in a row that both landed: the third call is a new request, not a replay of the first', async () => {
+    const t = setup();
+    await t.model.load();
+    t.setDown(true);
+    await t.model.freeze();
+    await t.model.unfreeze();
+    t.setDown(false);
+    expect(t.status()).toBe('active');
+    await t.model.freeze();
+    expect(t.keys[2]).not.toBe(t.keys[0]);
+    expect(t.keys[2]).not.toBe(t.keys[1]);
+    expect(t.status()).toBe('frozen');
+    expect(t.model.store.get().card?.status).toBe('frozen');
+  });
+
+  it('the same with a toggle: off, on (both landed, both lost), then off again is a new request', async () => {
+    const t = setup();
+    await t.model.load();
+    t.setDown(true);
+    await t.model.setToggle('online', false);
+    await t.model.setToggle('online', true);
+    t.setDown(false);
+    expect(t.online()).toBe(true);
+    await t.model.setToggle('online', false);
+    expect(t.keys[2]).not.toBe(t.keys[0]);
+    expect(t.keys[2]).not.toBe(t.keys[1]);
+    expect(t.online()).toBe(false);
+    expect(t.model.store.get().card?.controls.online).toBe(false);
+  });
+
+  it('a request that never landed is retried under the same key', async () => {
+    const t = setup();
+    await t.model.load();
+    t.fail(new Error('network'), false);
+    await t.model.freeze();
+    await t.model.freeze();
+    t.ok();
+    await t.model.freeze();
+    expect(new Set(t.keys).size).toBe(1);
+    expect(t.status()).toBe('frozen');
+  });
+
+  it.each(['NOT_FOUND', 'FORBIDDEN', 'VALIDATION_FAILED'])('a definite %s refusal drops its key: the next attempt is new', async (code) => {
+    const t = setup();
+    await t.model.load();
+    t.fail(Object.assign(new Error(code), { code, status: 404 }), false);
+    await t.model.freeze();
+    t.ok();
+    await t.model.freeze();
+    expect(t.keys).toHaveLength(2);
+    expect(t.keys[1]).not.toBe(t.keys[0]);
+  });
+
+  it('STEP_UP_REQUIRED keeps the key: after stepUpDone the second tap sends the same one', async () => {
+    const t = setup();
+    await t.model.load();
+    t.fail(Object.assign(new Error('step up'), { code: 'STEP_UP_REQUIRED', status: 401 }), false);
+    await t.model.unfreeze();
+    expect(t.model.store.get().needsStepUp).toBe(true);
+    t.ok();
+    t.model.stepUpDone();
+    await t.model.unfreeze();
+    expect(t.keys).toHaveLength(2);
+    expect(t.keys[1]).toBe(t.keys[0]);
   });
 });
