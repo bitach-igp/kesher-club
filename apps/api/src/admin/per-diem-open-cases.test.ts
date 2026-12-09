@@ -477,3 +477,95 @@ describe('T-1338: no bank call after the open window, and absent only after it s
     expect(await caseCount()).toBe(1);
   });
 });
+
+describe('T-1338: every unresolved attempt blocks, and a refusal needs every earlier outcome', () => {
+  const caseKeys = async (e: string) => (await db.query<{ dedupe_key: string }>(`select dedupe_key from ops.case where kind = $1 and dedupe_key like $2 order by dedupe_key`, [PERDIEM_OPEN_UNCONFIRMED_CASE, `per-diem-open:${e}:%`])).rows.map((x) => x.dedupe_key);
+  const closureAttempts = async (m: Member) => (await db.query<{ payload: { attempts?: { enrolmentId: string; seq: number }[] } }>(`select payload from ops.case where kind = $1 and dedupe_key = $2`, [PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey(m.partyId)])).rows[0]?.payload.attempts;
+  const closeAt = async (m: Member, ms: number) => app.services.closure.close(m.partyId, new Date(NOW.getTime() + ms));
+
+  it('seq 1 lost after the bank opened the account, then a retry 90 s later is refused: the refusal is not an outcome, both seqs block and are listed, seq 1 gets its case after the settle bound', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    bank.script.push({ after: err('PROVIDER_UNAVAILABLE') });
+    await expect(service.open({ enrolmentId: e }, NOW)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    bank.script.push({ before: err('VALIDATION_FAILED') });
+    await expect(service.open({ enrolmentId: e }, new Date(NOW.getTime() + 90_000))).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    // No `refused` for seq 2: seq 1 has no outcome, so the refusal is not definite.
+    expect(await outcomes(e)).toEqual([]);
+    expect(await closeAt(m, 91_000)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await closureAttempts(m)).toEqual([{ enrolmentId: e, seq: 1 }, { enrolmentId: e, seq: 2 }]);
+    // `open` opened both cases at once (each was ambiguous). Seq 1's case write is lost here, as after a crash: the closure opens it, after the settle bound.
+    expect(await caseKeys(e)).toEqual([perDiemOpenUnconfirmedKey(e, 1), perDiemOpenUnconfirmedKey(e, 2)]);
+    await db.query(`delete from ops.case where kind = $1 and dedupe_key = $2`, [PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey(e, 1)]);
+    await closeAt(m, OPEN_SETTLE_MS - 1);
+    expect(await caseKeys(e)).toEqual([perDiemOpenUnconfirmedKey(e, 2)]);
+    expect(await closeAt(m, OPEN_SETTLE_MS + 1)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await caseKeys(e)).toEqual([perDiemOpenUnconfirmedKey(e, 1), perDiemOpenUnconfirmedKey(e, 2)]);
+    expect(await userStatus(m)).toBe('active');
+  });
+
+  it('staff resolving both seqs lifts the block; resolving only one does not', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    await lose(e);
+    bank.script.push({ before: err('PROVIDER_UNAVAILABLE') });
+    await expect(service.open({ enrolmentId: e }, new Date(NOW.getTime() + 90_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    const c1 = (await openCaseOf(e, 1)).id;
+    const c2 = (await openCaseOf(e, 2)).id;
+    expect((await decide(OPS, c1, 'resolved', undefined, LATER)).status).toBe(200);
+    expect(await closeAt(m, OPEN_SETTLE_MS + 91_000)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect((await decide(OPS, c2, 'resolved', undefined, new Date(NOW.getTime() + 90_000 + OPEN_SETTLE_MS))).status).toBe(200);
+    expect(await outcomes(e)).toEqual(['1:absent', '2:absent']);
+    expect(await closeAt(m, 2 * OPEN_SETTLE_MS)).toMatchObject({ state: 'closed' });
+  });
+
+  it('a refusal on seq 2 is definite when seq 1 already has an outcome', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    await lose(e);
+    expect((await decide(OPS, (await openCaseOf(e, 1)).id, 'resolved')).status).toBe(200);
+    bank.script.push({ before: err('VALIDATION_FAILED') });
+    await expect(service.open({ enrolmentId: e }, LATER)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await outcomes(e)).toEqual(['1:absent', '2:refused']);
+    expect(await closeAt(m, OPEN_SETTLE_MS * 2)).toMatchObject({ state: 'closed' });
+  });
+
+  it('the live clock moves past the window between (A) and (B): no bank call for that seq, and seq 2 is used', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    const calls: string[] = [];
+    const real = bank.openAccount.bind(bank);
+    bank.openAccount = async (input, key) => {
+      calls.push(key);
+      return real(input, key);
+    };
+    let offset = 0;
+    let delayed = false;
+    const hooked: Database = {
+      query: (t, p) => db.query(t, p),
+      transaction: (fn) =>
+        db.transaction((tx) =>
+          fn({
+            query: (async (t: string, p?: readonly unknown[]) => {
+              // (B)'s first age read: the call was held up two windows since (A). The delay ends once seq 2 is written.
+              if (!delayed && /select created_at from ops\.workflow_marker/.test(t)) {
+                delayed = true;
+                offset = 2 * OPEN_CALL_WINDOW_MS;
+              }
+              else if (offset > 0 && /insert into ops\.workflow_marker/.test(t)) offset = 0;
+              return tx.query(t, p);
+            }) as SqlClient['query'],
+          }),
+        ),
+    };
+    const svc = new MemberAccountService({ db: hooked, flags: new StaticFlags(undefined, { 'wallet.perDiem': true }), port: bank, provider: PROVIDER, homeOf: async () => HOME, owners, eligible: async () => true, clock: { now: () => new Date(NOW.getTime() + offset) } });
+    try {
+      expect(await svc.open({ enrolmentId: e }, NOW)).toMatchObject({ created: true, status: 'open' });
+    } finally {
+      bank.openAccount = real;
+    }
+    expect(calls).toEqual([perDiemKey(e)]);
+    const seqs = (await db.query<{ seq: number }>(`select seq from ops.workflow_marker where kind = $1 and subject_id = $2 order by seq`, [PERDIEM_OPEN_ATTEMPT, e])).rows.map((x) => x.seq);
+    expect(seqs).toEqual([1, 2]);
+  });
+});

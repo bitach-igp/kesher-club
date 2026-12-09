@@ -26,7 +26,7 @@ import type { Transfer, TransferConversion, TransferService } from '../transfers
 import { settleKey } from '../transfers/journal-keys.ts';
 import { reopenableCase } from './load-cases.ts';
 import { openCase } from '../ops/cases.ts';
-import { OPEN_SETTLE_MS, openAttemptCreatedAt, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
+import { OPEN_SETTLE_MS, openAttemptCreatedAt, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey, unresolvedOpenAttempts } from './member-accounts.ts';
 import { RAIL_CASE, railCaseKey as creditRailCaseKey, STUCK_CASE as CREDIT_STUCK_CASE, stuckCaseKey as creditStuckCaseKey } from './per-diem-credit.ts';
 import { NOTE_PREFIX, legKey, parseMoveNote, STUCK_CASE as MOVE_STUCK_CASE, stuckCaseKey as moveStuckCaseKey } from './per-diem-move.ts';
 import { RESUME_BLOCKED_CASE, resumeBlockedKey } from './per-diem-move-resume.ts';
@@ -382,12 +382,11 @@ export class ClosureService {
     return { block, enrolmentIds, refs };
   }
 
-  /** T-1337: the member's enrolments whose latest open attempt is unresolved (no ref, no outcome). Reads Zuz's own rows, takes no lock, calls no port. */
+  /** T-1337: the member's enrolments with an open attempt that is unresolved (no ref, no outcome), every such seq. Reads Zuz's own rows, takes no lock, calls no port. */
   private async unresolvedOpens(db: Pick<SqlClient, 'query'>, enrolmentIds: readonly string[]): Promise<OpenAttempt[]> {
     const found: OpenAttempt[] = [];
     for (const enrolmentId of enrolmentIds) {
-      const seq = await unresolvedOpenAttempt(db, enrolmentId);
-      if (seq !== undefined) found.push({ enrolmentId, seq });
+      for (const seq of await unresolvedOpenAttempts(db, enrolmentId)) found.push({ enrolmentId, seq });
     }
     return found;
   }
