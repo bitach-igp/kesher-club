@@ -23,5 +23,9 @@ Expected: step 6 shows the ledger revisions applied (latest 0041); step 7 shows 
 Report back: the output of steps 6 to 17 (trimmed), the date, and whether any refusal differed from the expected one. Then docker rm -f kesher-pg.
 
 ## Result
-PASS (desktop checker, before 2026-12-08 05:09, throwaway Postgres 16 in Docker; recorded 2026-12-09 from the checker state file `C:\dev\bitach\IGP\06-ops\desktop-checker.md`; the request was already on `main` when it ran, so the result could not be pushed to its branch).
-- Migration 0041 applied; all steps matched.
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Ledger 0041 ops.fx_hedge_attempt applied; re-run a no-op.
+- Steps 6-17 all matched: unique, check and FK refusals; update/delete/truncate permission denied; final rows (1,simulator),(2,simulator).
+- Run on main 8e364ae9.

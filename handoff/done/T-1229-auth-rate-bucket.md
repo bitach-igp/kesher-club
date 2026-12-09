@@ -15,5 +15,9 @@ Expected: step 1 applies cleanly. Step 3 inserts one row. Step 4 returns hits = 
 Report back: the psql output of steps 1 to 10, trimmed.
 
 ## Result
-PASS, adapted (desktop checker, before 2026-12-08 05:09, throwaway Postgres 16 in Docker; recorded 2026-12-09 from the checker state file `C:\dev\bitach\IGP\06-ops\desktop-checker.md`; the request was already on `main` when it ran, so the result could not be pushed to its branch).
-- `$PG` was undefined in the request, so the checker ran the steps against its throwaway database in adapted form. The results matched; T-1214 was merged on that basis.
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Run adapted to docker exec ($PG was undefined in the original steps), identity 0014 via migrate.
+- Count 0; insert ok; upsert hits=2; update 1; bad 2-byte key and hits=0 inserts produced no success; delete 1.
+- Grants DELETE/INSERT/SELECT/UPDATE; create table by club_app refused. All matched.

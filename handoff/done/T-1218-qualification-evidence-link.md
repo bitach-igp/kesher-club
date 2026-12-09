@@ -32,5 +32,7 @@ Expected:
 Report back: the output of steps 4 to 17 (trimmed), the date, and whether any refusal differed from the expected one. Then docker rm -f kesher-pg.
 
 ## Result
-PASS (desktop checker, before 2026-12-08 05:09, throwaway Postgres 16 in Docker; recorded 2026-12-09 from the checker state file `C:\dev\bitach\IGP\06-ops\desktop-checker.md`; the request was already on `main` when it ran, so the result could not be pushed to its branch).
-- All expected outcomes matched.
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Steps 6-17 run on a throwaway PG16 with identity 0015: all expected outcomes matched.

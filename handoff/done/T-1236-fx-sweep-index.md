@@ -21,6 +21,9 @@ Expected: step 4 applies the new ledger version with `ok` for all nine schemas a
 Report back: the output of steps 4 to 13, with 9a (trimmed), the date, and any difference from the expected. Then step 14.
 
 ## Result
-PASS (desktop checker, before 2026-12-08 05:09, throwaway Postgres 16 in Docker; recorded 2026-12-09 from the checker state file `C:\dev\bitach\IGP\06-ops\desktop-checker.md`; the request was already on `main` when it ran, so the result could not be pushed to its branch).
-- Migration 0042 applied; the rerun was a no-op; the partial index is valid.
-- The sweep queries use `transfer_fx_sweep_idx`. All steps matched.
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Ledger 0042 migrate ok, re-run no-op; index valid (indisvalid t, predicate as expected).
+- Steps 9/9a/10/12 use transfer_fx_sweep_idx (index or bitmap scan), step 11 bitmap on it; no Seq Scan on transfer.
+- Grants select/insert/update. All matched.

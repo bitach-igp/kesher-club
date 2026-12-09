@@ -21,8 +21,10 @@ Expected: step 4 applies the new ledger version with `ok` for every schema and A
 Report back: the output of steps 4 to 11 (trimmed), the date, and any difference from the expected. Then step 12.
 
 ## Result
-PASS (desktop checker, 2026-12-08 around 05:09, throwaway Postgres 16 in Docker; recorded 2026-12-09 from the checker state file `C:\dev\bitach\IGP\06-ops\desktop-checker.md`; the request was already on `main` when it ran, so the result could not be pushed to its branch).
-- Ledger migration 0047 applied cleanly on all 9 schemas; a rerun applied nothing.
-- `transfer_per_diem_move_idx` is valid, with the expected columns and predicate.
-- Both resume queries use an Index Scan on it (0.39 ms and 0.86 ms), no Seq Scan.
-- Grants unchanged. No differences from expected.
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Run 2026-12-08 on main b662c161. Step 4 applied ledger 0047 ok for all 9 schemas; step 5 applied nothing.
+- Step 6: transfer_per_diem_move_idx valid (btree created_at,id; predicate as expected).
+- Steps 9/10: Index Scan using transfer_per_diem_move_idx on o (0.39 ms / 0.86 ms), no Seq Scan on o.
+- Step 11: grants select/insert/update unchanged. No difference from expected. Container removed.
