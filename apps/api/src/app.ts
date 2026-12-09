@@ -90,6 +90,8 @@ import { PostgresLedger } from './ledger/post.ts';
 import { PlanService } from './billing/plans.ts';
 import { PlanCatalogue, planCatalogueHandlers } from './billing/plan-catalogue.ts';
 import { FunderInvites, funderInviteHandlers } from './billing/funder-invites.ts';
+import { FundingLinkInvites, fundingLinkInviteHandlers } from './billing/funding-link-invites.ts';
+import { FundingLinks } from './billing/funding-links.ts';
 import { HouseholdService, householdHandlers } from './wallet/household.ts';
 import { TransactionService, transactionHandlers } from './wallet/transactions.ts';
 import { EntitlementService } from './billing/entitlements.ts';
@@ -190,6 +192,8 @@ export interface AppOptions {
   invitesPerPhone?: number;
   /** Calls a minute per source address across registerPasskey, authenticatePasskey and stepUp (T-1229). Unset: 30. main.ts passes the validated AUTH_CEREMONY_RATE_PER_MINUTE config. */
   authCeremonyRatePerMinute?: number;
+  /** New funding link invites a minute per sender (T-1368). Unset: 5. */
+  fundingInviteRatePerMinute?: number;
   /** The evidence kinds the owner approved for qualification review (T-1103, T-1112). Unset: the shipped list, which is empty, so no decision can be recorded. Tests inject one. */
   qualificationBases?: readonly string[];
   /**
@@ -404,6 +408,7 @@ function buildServices(o: AppOptions) {
   // The bank feed (T-0618): bound only where a bank is (ADR-006 decides which); the manual record stays the fallback.
   const planCatalogue = new PlanCatalogue(o.db, plans, approvals, audit);
   const funderInvites = new FunderInvites({ db: o.db, plans, memberships, billing: billingPort, kyc, notify: notifyPort, flags, displayNames });
+  const fundingLinkInvites = new FundingLinkInvites({ db: o.db, notify: notifyPort, flags, displayNames, links: new FundingLinks({ db: o.db, flags }), kyc, rate: new CeremonyRateLimiter({ repo: identity, index: (v, c) => pii.index(v, c), limitPerMinute: o.fundingInviteRatePerMinute ?? 5 }) });
   const transactions = new TransactionService(o.db, flags);
   const households = new HouseholdService({ db: o.db, accounts, displayNames, invites: funderInvites, flags, transactions, cards });
   const deposits = new InstitutionDeposits({ db: o.db, ledger, accounts, transfers, approvals, audit, flags, kyb: kybGate });
@@ -420,7 +425,7 @@ function buildServices(o: AppOptions) {
   // webhook-replay job never marks an event the job applied as failed.
   const billingMode = o.registry.bindingFor('billing', o.market)?.mode;
   if (billingMode && billingMode !== 'sim') webhooks.bind(BILLING_WEBHOOK_PROVIDER, { verifier: billingWebhookVerifier(billingPort, flags), process: stripeEventProcessor(inbound) });
-  return { clock, identity, tokens, otp, passkeys, authEvents, authEventDelivery, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, erasure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, authEvents, authEventDelivery, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, erasure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, fundingLinkInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
@@ -536,6 +541,7 @@ export function createApp(o: AppOptions): App {
     ...priceRuleHandlers(new PriceRules(o.db, s.approvals, s.audit)),
     ...planCatalogueHandlers(s.planCatalogue),
     ...funderInviteHandlers(s.funderInvites),
+    ...fundingLinkInviteHandlers(s.fundingLinkInvites),
     ...householdHandlers(s.households),
     ...transactionHandlers(s.transactions),
     ...institutionAdminHandlers(new InstitutionAdmin(o.db, s.identity, s.approvals, s.audit)),
