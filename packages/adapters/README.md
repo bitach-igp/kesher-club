@@ -2,7 +2,7 @@
 
 `@zuz/adapters` — vendor adapters behind the ports of `@zuz/ports` (constitution art. 1). One folder
 per vendor under `src/`; each adapter `implements` its port, passes the port's contract suite on every
-PR against an in-memory fake of the vendor API, and nightly against the vendor sandbox. App and domain
+PR against an in-memory fake of the vendor API, and weekly against the vendor sandbox. App and domain
 code never import from here directly; the provider registry binds a capability to a vendor per market.
 
 Rules that apply to every adapter here:
@@ -20,7 +20,7 @@ Rules that apply to every adapter here:
   handler stores the raw event in `ops.inbound_event` and a worker calls the adapter.
 
 Sandbox runs: `.github/workflows/sandbox-contract.yml` runs the suites that can run against a vendor sandbox (Stripe smoke, Twilio,
-Postmark, Expo, Crowded) nightly and on demand, each only when its Actions secrets are set. Secret names and the ports that have no
+Postmark, Expo, Crowded) weekly and on demand, each only when its Actions secrets are set. Secret names and the ports that have no
 sandbox suite yet: `docs/setup/sandbox-contracts.md`.
 
 Commands: `pnpm --filter @zuz/adapters typecheck`, `pnpm --filter @zuz/adapters test`, root `pnpm lint`.

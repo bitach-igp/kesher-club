@@ -34,7 +34,7 @@ const portJobs = jobNames.filter((j) => j !== 'uncovered');
 
 test('runs on a schedule and by hand, never on a pull request, push or fork-reachable event', () => {
   assert.deepEqual(triggers.sort(), ['schedule', 'workflow_dispatch']);
-  assert.match(code, /cron: "\d+ \d+ \* \* \*"/);
+  assert.match(code, /cron: "\d+ \d+ \* \* \d"/);
   assert.doesNotMatch(code, /pull_request|pull_request_target|workflow_run|^\s+push:/m);
 });
 

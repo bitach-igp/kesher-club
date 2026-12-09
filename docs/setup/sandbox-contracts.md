@@ -1,8 +1,8 @@
 # Sandbox contract runs (T-0690)
 
 Every adapter passes its port's contract suite on each PR against an in-memory fake. A fake cannot notice a vendor changing its
-sandbox, so `.github/workflows/sandbox-contract.yml` runs the suites that can run unattended against the real sandboxes, nightly at
-03:17 UTC and on demand (Actions tab, "sandbox-contract", Run workflow).
+sandbox, so `.github/workflows/sandbox-contract.yml` runs the suites that can run unattended against the real sandboxes, weekly (Mondays
+03:17 UTC; nightly until T-1384, cut to save Actions minutes) and on demand (Actions tab, "sandbox-contract", Run workflow).
 
 ## How it behaves
 
@@ -43,7 +43,7 @@ to the workflow, its secret names to the table above and to `tools/release/sandb
 `PROVIDER_MEMBER_ACCOUNT=crowded` binds `CrowdedPerDiemAccounts` (capability `member-account`) and `CrowdedMemberCards` (`member-card`) over
 one `CrowdedClient`, in `sandbox` mode, from `CROWDED_BASE_URL`, `CROWDED_API_TOKEN` and `CROWDED_MEMBER_HMAC_KEY` (32 or more characters, no
 default); a missing one stops the process at boot. `memberAccountContract` and `memberCardContract` run against `FakeCrowded` on every PR and,
-when `CROWDED_SANDBOX_TOKEN` is set, against the sandbox in the nightly `crowded` job above, with the same suites in both places.
+when `CROWDED_SANDBOX_TOKEN` is set, against the sandbox in the scheduled `crowded` job above, with the same suites in both places.
 
 Amounts are integer US cents on the wire. A per-diem funding of 12.34 USD (`Money` 1234n) goes to the vendor as the JSON number `1234`: never
 `12.34` and never a string. `FakeCrowded` refuses both (a book item whose amount is not a positive integer fails with `VALIDATION_ERROR`), and
