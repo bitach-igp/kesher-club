@@ -314,8 +314,9 @@ export class ClosureService {
    *
    * The close is ONE transaction under a row lock (T-1335, REQ-WAL-012). The bank gate (T-1332) and Zuz's own money check (T-1333) run first,
    * outside any transaction: the gate calls the bank port, and no port call is ever made while a lock is held. Then, in one transaction:
-   *  1. `select status from identity.user_account ... for update`. Already `closed`: another call closed it first; commit, then revoke and erase
-   *     from here (both idempotent) and answer the closed view. Nothing is written twice.
+   *  1. `select status from identity.user_account ... for update`. Already `closed`: another call closed it first; commit, then `mend()` what is
+   *     missing (with an `account_closed` marker: each step under its own write-once marker; without one, a pre-T-1346 closure: the plain
+   *     idempotent revoke and erase, no audit row) and answer the closed view. Nothing is written twice.
    *  2. Under the lock, re-read the member's enrolments and per-diem refs on `tx`. A ref the gate did not read as `closed` (opened since the bank
    *     read) blocks with `account_open`.
    *  3. Under the lock, `unresolvedPerDiemMoney(tx, ...)`. True blocks with `money_in_flight`.
