@@ -1526,8 +1526,6 @@ test('T-1329 callers: a direct dispatch can override; release.yml (push or dispa
   // workflow holds image_tag only.
   const ctx = { github: { event_name: 'workflow_dispatch', event: { inputs: { ref: 'main' } } }, inputs: { image_tag: TAG } };
   assert.equal(evalAllow(ALLOW_EXPR, ctx.inputs), 'false');
-  // The broken version (keyed on the event name) would say true in (c).
-  assert.equal(ctx.github.event_name === 'workflow_dispatch', true);
 });
 
 test('T-1329 release.yml is unchanged in shape: handoff needs deploy-staging, which passes no rollback input', () => {
@@ -1624,6 +1622,12 @@ maybe('T-1329 check-order.sh never overrides an unresolvable tag, a bad tag or a
     assert.equal(order(r, r.B, r.A, { ...o, mark: r.NONE }).status, 1, 'the mark names no commit');
     assert.equal(order(r, r.B, r.A, { ...o, mark: 'garbage' }).status, 1);
     assert.equal(order(r, r.B, r.A, { mark: 'DENIED' }).status, 1);
+    // A ref named like a prefix and pointing elsewhere must not be followed.
+    const cFull = git(r.dir, 'rev-parse', r.C.slice(4)).stdout.trim();
+    git(r.dir, 'tag', r.B.slice(4), cFull);
+    assert.equal(order(r, r.B, r.A, o).status, 1, 'new tag shadowed by a ref');
+    assert.equal(order(r, r.A, r.B, o).status, 1, 'deployed tag shadowed by a ref');
+    git(r.dir, 'tag', '-d', r.B.slice(4));
     // An ambiguous prefix: a git that cannot pick one commit answers non-zero from rev-parse.
     const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'git-shim-'));
     const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();

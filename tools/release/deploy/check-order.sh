@@ -32,7 +32,8 @@ hard_fail() {
 resolve() {
   local hex="${1#sha-}" sha
   sha="$(git rev-parse --verify --quiet "${hex}^{commit}" 2>/dev/null)" || return 0
-  if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$sha"; fi
+  # Object names only: rev-parse prefers a ref named like the prefix, so the answer must start with the hex or it is refused.
+  if [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [[ "$sha" == "$hex"* ]]; then printf '%s\n' "$sha"; fi
 }
 
 if ! [[ "$new_tag" =~ $tag_re ]]; then
@@ -40,7 +41,8 @@ if ! [[ "$new_tag" =~ $tag_re ]]; then
   exit 1
 fi
 if [ "$allow" = "true" ]; then
-  if [ "${#reason}" -lt 10 ] || [ "${#reason}" -gt 200 ] || ! LC_ALL=C bash -c '[[ "$1" =~ ^[[:print:]]+$ ]]' _ "$reason"; then
+  LC_ALL=C
+  if [ "${#reason}" -lt 10 ] || [ "${#reason}" -gt 200 ] || ! [[ "$reason" =~ ^[[:print:]]+$ ]]; then
     echo "::error::allow_rollback needs a rollback_reason of 10 to 200 printable characters on one line."
     exit 1
   fi
@@ -80,7 +82,7 @@ fi
 # A newer deploy that died mid-way leaves its mark; an older tag must not land over its half-rolled services.
 rc=0
 out="$(ssm_call get-parameter deploy "/zuz/staging/deploy-in-progress")" || rc=$?
-if [ "$rc" -eq 1 ]; then
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
   hard_fail "Could not read /zuz/staging/deploy-in-progress; refusing to deploy ${new_tag} (this is never overridden)."
 elif [ "$rc" -eq 0 ]; then
   mark_tag="$(jq -r '.Parameter.Value' <<<"$out" 2>/dev/null)" || mark_tag=""
