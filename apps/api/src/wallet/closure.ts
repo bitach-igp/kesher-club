@@ -58,6 +58,34 @@ export interface OpenAttempt {
   seq: number;
 }
 
+const lateral = (leg: string, alias: string): string =>
+  `left join lateral (select t.state, t.kind = 'p2p' and t.from_party_id is null and t.to_party_id is not null and t.note = o.note as ok from ops.transfer t where t.idempotency_key = left(o.idempotency_key, -length($2::text)) || ${leg}::text and right(o.idempotency_key, length($2::text)) = $2::text) ${alias} on true`;
+const TRANSFER_COLUMNS = `o.id, o.idempotency_key as key, o.kind::text as kind, o.state::text as state, o.note`;
+
+/**
+ * The statement `unresolvedPerDiemMoney` runs (T-1333), exported so its plan test and the desktop handoff run the real text (T-1344). Binds: `$1`
+ * the member's enrolment ids, `$2` `:out`, `$3` `:in`, `$4` `:undo`, `$5` the member's party id. The note filters are literals from the owning
+ * modules, never bind parameters, so the partial indexes below apply. Which index serves each arm:
+ *  - sender (`from_party_id = $5`): `(from_party_id, created_at desc)` (0003);
+ *  - recipient (a first leg of someone else's move naming the member's enrolment as recipient, in every state): `transfer_per_diem_recipient_idx`
+ *    (ledger 0048, partial expression index on `split_part(note, ':', 3)`; T-1322's 0047 is limited to submitted and settled legs and cannot
+ *    serve it). The `from_party_id <> $5` stays a filter. Keep this arm's `split_part` condition, `kind`, `to_party_id`, `from_party_id` and
+ *    `note like` predicates spelled as the index has them, or the planner cannot use it (closure-money-index.test.ts pins both sides);
+ *  - credit (`kind = 'allowance'`, `to_party_id = $5`): `(to_party_id, created_at desc)` (0003);
+ *  - the sibling lookups (`in`, `undo`): the unique `idempotency_key`.
+ */
+export const UNRESOLVED_PER_DIEM_SQL = `select ${TRANSFER_COLUMNS}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where o.kind = 'p2p' and o.from_party_id = $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 2) = any($1::text[])
+     union all
+     select ${TRANSFER_COLUMNS}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where split_part(o.note, ':', 3) = any($1::text[]) and o.kind = 'p2p' and o.to_party_id is null and o.from_party_id is not null and o.note like '${NOTE_PREFIX}%' and o.from_party_id <> $5
+     union all
+     select ${TRANSFER_COLUMNS}, null, false, null, false
+       from ops.transfer o
+      where o.kind = 'allowance' and o.to_party_id = $5`;
+
 /**
  * T-1333 (REQ-WAL-011): true while per-diem money to or from one of the member's enrolments is not proven ended, read from Zuz's own rows
  * (`ops.transfer`, `ops.case`) only, so a bank outage cannot hide it. A SQL client in (T-1335 passes its transaction), a boolean out; no
@@ -75,28 +103,9 @@ export async function unresolvedPerDiemMoney(db: Pick<SqlClient, 'query'>, party
   if (enrolmentIds.length === 0) return false;
   const mine = new Set(enrolmentIds);
   const out = legKey('', 'out');
-  // The note filters are literals from the owning modules. T-1322's partial index (0047) is limited to `state in ('submitted', 'settled')`, so
-  // this query cannot use it: the recipient arm of the moves is a filtered scan of `ops.transfer` (a recipient has no leg to bound by until
-  // `in` exists, and the `out` leg names only the sender's party). The sender arm is bounded by `from_party_id` (index
-  // `(from_party_id, created_at)`), and the credit arms by `to_party_id` (index `(to_party_id, created_at)`). The enrolment ids are read
-  // from the note by `parseMoveNote` / `STORED_NOTE` below; the SQL only narrows to rows naming one of them.
-  const lateral = (leg: string, alias: string): string =>
-    `left join lateral (select t.state, t.kind = 'p2p' and t.from_party_id is null and t.to_party_id is not null and t.note = o.note as ok from ops.transfer t where t.idempotency_key = left(o.idempotency_key, -length($2::text)) || ${leg}::text and right(o.idempotency_key, length($2::text)) = $2::text) ${alias} on true`;
-  const columns = `o.id, o.idempotency_key as key, o.kind::text as kind, o.state::text as state, o.note`;
-  const rows = await db.query<TransferRow>(
-    `select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
-       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
-      where o.kind = 'p2p' and o.from_party_id = $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 2) = any($1::text[])
-     union all
-     select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
-       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
-      where o.kind = 'p2p' and o.from_party_id is not null and o.from_party_id <> $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 3) = any($1::text[])
-     union all
-     select ${columns}, null, false, null, false
-       from ops.transfer o
-      where o.kind = 'allowance' and o.to_party_id = $5`,
-    [[...mine], out, legKey('', 'in'), legKey('', 'undo'), partyId],
-  );
+  // The statement is UNRESOLVED_PER_DIEM_SQL; the enrolment ids are read from the note by `parseMoveNote` / `STORED_NOTE` below, the SQL only
+  // narrows to rows naming one of them.
+  const rows = await db.query<TransferRow>(UNRESOLVED_PER_DIEM_SQL, [[...mine], out, legKey('', 'in'), legKey('', 'undo'), partyId]);
   const caseKeys: string[] = [];
   for (const r of rows.rows) {
     if (r.kind === 'allowance') {
