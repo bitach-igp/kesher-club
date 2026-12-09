@@ -1,4 +1,4 @@
-# T-1367: envs/shared passes the mail-move variables (Google Workspace MX, apex verification, extra DKIM, SPF includes) through to
+# T-1381: envs/shared passes the mail-move variables (Google Workspace MX, apex verification, extra DKIM, SPF includes) through to
 # modules/mail-records, and with none set plans exactly today's records (no MX, one apex TXT with the Postmark SPF). Nothing reaches AWS.
 
 mock_provider "aws" {

@@ -194,7 +194,7 @@ run "refuses_a_mail_from_domain_outside_the_identity" {
   expect_failures = [var.ses_identities]
 }
 
-# T-1367: moving a domain that already has mail (zuzime.com from GoDaddy, Google Workspace). The zone must carry the MX, the apex
+# T-1381: moving a domain that already has mail (zuzime.com from GoDaddy, Google Workspace). The zone must carry the MX, the apex
 # TXT (SPF and the site verification in ONE record set: Route 53 allows one TXT RRset per name) and the extra DKIM selectors.
 
 run "defaults_add_no_mx_no_verification_and_no_extra_dkim" {

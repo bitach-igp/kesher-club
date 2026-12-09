@@ -84,7 +84,7 @@ variable "caa_report_address" {
 }
 
 variable "mx_records" {
-  description = "Apex MX records (T-1367), for a domain whose mail is hosted elsewhere, e.g. Google Workspace: priority and host. A host is a fully qualified name, with or without the trailing dot. Empty writes no apex MX."
+  description = "Apex MX records (T-1381), for a domain whose mail is hosted elsewhere, e.g. Google Workspace: priority and host. A host is a fully qualified name, with or without the trailing dot. Empty writes no apex MX."
   type = list(object({
     priority = number
     host     = string
@@ -103,7 +103,7 @@ variable "mx_records" {
 }
 
 variable "apex_txt_verifications" {
-  description = "Extra apex TXT values (T-1367), such as google-site-verification=<token>. They are published in the same TXT record set as the SPF string: Route 53 allows one TXT record set per name."
+  description = "Extra apex TXT values (T-1381), such as google-site-verification=<token>. They are published in the same TXT record set as the SPF string: Route 53 allows one TXT record set per name."
   type        = list(string)
   default     = []
 
@@ -114,7 +114,7 @@ variable "apex_txt_verifications" {
 }
 
 variable "extra_dkim" {
-  description = "DKIM keys of senders other than Postmark (T-1367), selector => public-key TXT value (v=DKIM1;k=rsa;p=...), e.g. Google Workspace's google selector. A value over 255 characters is split into quoted strings."
+  description = "DKIM keys of senders other than Postmark (T-1381), selector => public-key TXT value (v=DKIM1;k=rsa;p=...), e.g. Google Workspace's google selector. A value over 255 characters is split into quoted strings."
   type        = map(string)
   default     = {}
 

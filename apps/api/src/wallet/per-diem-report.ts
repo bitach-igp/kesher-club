@@ -15,7 +15,8 @@ import { DomainError, money, type Money } from '@zuz/domain';
 import { isMemberAccountPort, MemberAccountError, type MemberAccountPort, type MemberAccountStatus } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
-import { PER_DIEM_FLAG, perDiemAccountOf } from './member-accounts.ts';
+import type { DisplayNameService } from '../me/display-name.ts';
+import { PERDIEM_ACCOUNT_REF, PER_DIEM_FLAG, perDiemAccountOf } from './member-accounts.ts';
 
 /** At most this many rows are answered; a longer month sets `truncated` and the totals still cover every row read. */
 export const REPORT_ROW_LIMIT = 500;
@@ -29,6 +30,33 @@ export interface PerDiemReportDeps {
   provider: string;
   /** The current instant; a test passes a fixed one. */
   now?: () => Date;
+  /** T-1359: the names `funded` shows; without it no `memberName` is given. */
+  displayNames?: Pick<DisplayNameService, 'getMany'>;
+}
+
+/** T-1359: enrolments per page of `funded`. */
+export const FUNDED_PAGE_SIZE = 50;
+
+export interface FundedPerDiem {
+  enrolmentId: string;
+  institutionName: string;
+  memberName?: string;
+}
+
+/**
+ * T-1359: the ONE funder rule, as a SQL fragment over `org.member` aliased `m` and its parameters (`$first` the caller, `$first + 1` the
+ * provider). The enrolment's recorded funder is the caller, the caller is not the member, the enrolment is `verified` or `active`, and a
+ * per-diem account ref is stored for the bound provider. `monthly`'s funder branch and `funded` both run it, so the listing can never be wider than
+ * what the report allows.
+ */
+export function fundedEnrolmentWhere(partyId: string, provider: string, first = 1): { sql: string; params: [string, string] } {
+  const p = `$${first}`;
+  const v = `$${first + 1}`;
+  return {
+    sql: `(m.funder_party_id = ${p} and m.member_party_id is distinct from ${p} and m.status in ('verified', 'active')
+      and exists (select 1 from ops.external_ref r where r.entity_type = '${PERDIEM_ACCOUNT_REF}' and r.entity_id = m.id and r.provider = ${v}))`,
+    params: [partyId, provider],
+  };
 }
 
 export interface PerDiemReportRow {
@@ -72,10 +100,15 @@ export class PerDiemReportService {
     const to = new Date(Date.UTC(year, index + 1, 1));
 
     if (typeof enrolmentId !== 'string' || !UUID.test(enrolmentId)) throw notFound();
-    const e = (await db.query<{ member_party_id: string | null; funder_party_id: string | null; status: string }>('select member_party_id, funder_party_id, status from org.member where id = $1', [enrolmentId])).rows[0];
+    const e = (await db.query<{ member_party_id: string | null; status: string }>('select member_party_id, status from org.member where id = $1', [enrolmentId])).rows[0];
     const isMember = !!e && e.member_party_id === partyId;
-    const isFunder = !!e && !isMember && e.funder_party_id === partyId;
-    if (!e || !(isMember || isFunder) || (e.status !== 'verified' && e.status !== 'active')) throw notFound();
+    if (isMember) {
+      if (e.status !== 'verified' && e.status !== 'active') throw notFound();
+    } else {
+      // The funder branch: the same predicate `funded` lists by (fail closed: it holds the funder to the member's enrolment status).
+      const f = fundedEnrolmentWhere(partyId, provider, 2);
+      if (!e || (await db.query(`select 1 from org.member m where m.id = $1 and ${f.sql}`, [enrolmentId, ...f.params])).rows.length === 0) throw notFound();
+    }
     const accountRef = await perDiemAccountOf(db, enrolmentId, provider);
     if (!accountRef) throw notFound();
 
@@ -84,6 +117,28 @@ export class PerDiemReportService {
     } catch (err) {
       throw err instanceof DomainError ? err : mapPortError(err);
     }
+  }
+
+  /** T-1359: the per-diem accounts of the enrolments `partyId` is the recorded funder of, by enrolment id, one page. Reads Zuz's records only. */
+  async funded(partyId: string, cursor: string | undefined): Promise<{ items: FundedPerDiem[]; nextCursor?: string }> {
+    const { db, provider } = this.d;
+    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(this.d.port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    if (cursor !== undefined && !UUID.test(cursor)) throw new DomainError('VALIDATION_FAILED', 'cursor is not valid');
+    const f = fundedEnrolmentWhere(partyId, provider, 1);
+    const rows = (
+      await db.query<{ id: string; member_party_id: string | null; name: string }>(
+        `select m.id, m.member_party_id, i.name from org.member m join org.institution i on i.id = m.institution_id
+          where ${f.sql}${cursor !== undefined ? ' and m.id > $3' : ''} order by m.id limit ${FUNDED_PAGE_SIZE + 1}`,
+        cursor !== undefined ? [...f.params, cursor] : f.params,
+      )
+    ).rows;
+    const page = rows.slice(0, FUNDED_PAGE_SIZE);
+    const names = this.d.displayNames ? await this.d.displayNames.getMany(page.flatMap((r) => (r.member_party_id ? [r.member_party_id] : []))) : new Map<string, { displayName?: string }>();
+    const items = page.map((r): FundedPerDiem => {
+      const memberName = r.member_party_id ? names.get(r.member_party_id)?.displayName : undefined;
+      return { enrolmentId: r.id, institutionName: r.name, ...(memberName ? { memberName } : {}) };
+    });
+    return { items, ...(rows.length > FUNDED_PAGE_SIZE ? { nextCursor: page[page.length - 1]!.id } : {}) };
   }
 
   private async read(port: MemberAccountPort, accountRef: string, month: string, from: Date, to: Date, withMemo: boolean): Promise<PerDiemReport> {

@@ -90,13 +90,13 @@ variable "postmark_dkim" {
 }
 
 variable "spf_includes" {
-  description = "Hostnames the apex SPF record includes (T-1367). The default is Postmark only; a domain whose staff mail is on Google Workspace passes [\"_spf.google.com\", \"spf.mtasv.net\"]."
+  description = "Hostnames the apex SPF record includes (T-1381). The default is Postmark only; a domain whose staff mail is on Google Workspace passes [\"_spf.google.com\", \"spf.mtasv.net\"]."
   type        = list(string)
   default     = ["spf.mtasv.net"]
 }
 
 variable "mx_records" {
-  description = "Apex MX records (T-1367) of a domain moved in with its mail elsewhere, e.g. [{ priority = 1, host = \"smtp.google.com.\" }]. Empty writes none. Real values come from the owner's tfvars, never the repo."
+  description = "Apex MX records (T-1381) of a domain moved in with its mail elsewhere, e.g. [{ priority = 1, host = \"smtp.google.com.\" }]. Empty writes none. Real values come from the owner's tfvars, never the repo."
   type = list(object({
     priority = number
     host     = string
@@ -105,13 +105,13 @@ variable "mx_records" {
 }
 
 variable "apex_txt_verifications" {
-  description = "Extra apex TXT values (T-1367), e.g. google-site-verification=<token>; published in the same record set as the SPF string. Empty writes none."
+  description = "Extra apex TXT values (T-1381), e.g. google-site-verification=<token>; published in the same record set as the SPF string. Empty writes none."
   type        = list(string)
   default     = []
 }
 
 variable "extra_dkim" {
-  description = "DKIM keys of other senders (T-1367), selector => TXT value, e.g. { google = \"v=DKIM1;k=rsa;p=...\" }. Empty writes none."
+  description = "DKIM keys of other senders (T-1381), selector => TXT value, e.g. { google = \"v=DKIM1;k=rsa;p=...\" }. Empty writes none."
   type        = map(string)
   default     = {}
 }

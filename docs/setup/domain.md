@@ -18,7 +18,7 @@ is written by the environment roots; the mail and certificate records below are 
 5. **Raise DMARC** to `quarantine` (`-var dmarc_policy=quarantine`) after two clean weeks of aggregate reports, and to `reject` once no
    legitimate mail fails. Read the reports before each step.
 
-## Moving an existing domain (zuzime.com from GoDaddy) (T-1367)
+## Moving an existing domain (zuzime.com from GoDaddy) (T-1381)
 
 `zuzime.com` already sends and receives mail through Google Workspace, with its DNS at GoDaddy. Changing the registrar's name servers to
 the Route 53 zone makes the zone the only source of answers, so the zone must carry everything the domain uses **before** the switch.
