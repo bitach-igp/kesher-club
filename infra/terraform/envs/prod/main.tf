@@ -1478,7 +1478,7 @@ resource "terraform_data" "break_glass_principals_are_sso_roles" {
   lifecycle {
     precondition {
       condition     = alltrue([for a in var.break_glass_principal_arns : can(regex("^arn:[a-z-]+:iam::${var.shared_account_id}:role/aws-reserved/sso\\.amazonaws\\.com/(\\*|\\*/|[a-z0-9-]+/)?AWSReservedSSO_[A-Za-z0-9+=,.@-]+_(\\*|[0-9a-f]{16})$", a))])
-      error_message = "break_glass_principal_arns must each be arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/<optional region>/AWSReservedSSO_<set>_<id> (a * may stand for the region segment or the id): an Identity Center permission-set role of club-shared."
+      error_message = "break_glass_principal_arns must each be arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/<optional region>/AWSReservedSSO_<set>_<id> (a * may stand for the region segment or the id; the set name may not contain _ or *): an Identity Center permission-set role of club-shared."
     }
   }
 }
