@@ -36,6 +36,7 @@ import type { Transfer, TransferConversion, TransferService } from '../transfers
 import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
+import { anyClosed } from './member-closed.ts';
 import { contactRef, ensureFundingAccount, fundingAccountKey, type FundingDetails } from './load-accounts.ts';
 import { openReturnedCase, openUnknownLoadCase, unknownLoadOpen } from './load-cases.ts';
 import { creditAttemptState, creditKey, creditMayHaveMoved, creditStep, recordCreditBegan, recordCreditOutcome, type CreditOutcome } from './load-credit.ts';
@@ -58,6 +59,9 @@ export type { CreditOutcome };
 // The funding-account step and the pricing, legs and parsing moved to load-accounts.ts and load-pricing.ts (T-0767); the public names stay exported from here.
 export { fundingAccountKey };
 export type { FundingDetails };
+
+/** The answer `parse` gives a payer who does not fund the member, so a refusal says nothing about the member's account. */
+const CLOSED_ANSWER = 'You can load your own purse or one you fund';
 
 interface Deps {
   db: Database;
@@ -108,6 +112,8 @@ export class LoadService implements LoadActivities {
   async request(payerPartyId: string, body: unknown, key: string, now: Date): Promise<LoadView> {
     if (!(await this.d.flags.isOn(WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled yet');
     const input = await this.parse(payerPartyId, body);
+    // A closed member or payer (T-1349): the unfunded-member answer, before the account gate so a hosted load makes no vendor call either.
+    if (await this.closedParty(input)) throw new DomainError('FORBIDDEN', CLOSED_ANSWER);
     // The account gate runs before the transfer begins: a refused member leaves nothing behind.
     if (input.method === 'hosted') await this.ensureFundingAccount(input.payerPartyId, now);
     const run = await runLoad(this, input, key, now);
@@ -119,11 +125,19 @@ export class LoadService implements LoadActivities {
   /** A replay finds its transfer and keeps its price; a first run prices the conversion before anything exists. */
   async begin(input: LoadInput, workflowId: string, now: Date): Promise<Transfer> {
     const found = await this.d.transfers.byKey(workflowId);
+    // No new load for a closed member or payer, whoever creates it (auto-reload included); a replay of an existing load is settlement's to refuse (T-1351).
+    if (!found && (await this.closedParty(input))) throw new DomainError('FORBIDDEN', CLOSED_ANSWER);
     const conversion = found ? undefined : await this.price(input, now);
     const kind = input.kind ?? 'load';
     const t = found ?? (await this.d.transfers.create({ idempotencyKey: workflowId, kind, fromPartyId: input.payerPartyId, toPartyId: input.memberPartyId, amount: input.amount, ...(conversion ? { conversion } : {}) }, now));
     if (t.kind !== kind) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
     return t;
+  }
+
+  /** True when the member or payer of a plain load is closed; an institution deposit's payee is not a member and is not checked. */
+  private async closedParty(input: LoadInput): Promise<boolean> {
+    if ((input.kind ?? 'load') === 'deposit') return false;
+    return anyClosed(this.d.db, [input.memberPartyId, input.payerPartyId]);
   }
 
   submit(transfer: Transfer, now: Date): Promise<Transfer> {
