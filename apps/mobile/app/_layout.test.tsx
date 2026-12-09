@@ -472,7 +472,12 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
     return nav.router as { replace: ReturnType<typeof vi.fn> };
   }
   const expired = { 'zuz.session': JSON.stringify({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(START - 1000).toISOString() }) };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+  });
   afterEach(() => {
+    vi.useRealTimers();
     nav.native = undefined;
     nav.router = {};
     nav.rejectRestore = false;
@@ -482,12 +487,18 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
   it('starts covered with no redirect, and uncovers and routes once the restore settles', async () => {
     const { default: RootLayout } = await layoutFor('preview');
     let answer: (r: Response) => void = () => undefined;
-    const router = mount(expired, (() => new Promise<Response>((r) => (answer = r))) as unknown as typeof globalThis.fetch);
+    const asked: string[] = [];
+    const router = mount(expired, ((url: URL | string) => {
+      asked.push(new URL(String(url)).pathname);
+      return new Promise<Response>((r) => (answer = r));
+    }) as unknown as typeof globalThis.fetch);
     render(<RootLayout />);
     expect(screen.getByTestId('appearance-held')).toBeTruthy();
     expect(router.replace).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(asked).toEqual(['/v1/auth/token/refresh']));
+    expect(router.replace).not.toHaveBeenCalled();
     await act(async () => {
-      answer(new Response(JSON.stringify({ accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: new Date(Date.now() + 600_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      answer(new Response(JSON.stringify({ accessToken: 'ACCESS-SECRET-2', refreshToken: 'REFRESH-SECRET-2', accessExpiresAt: new Date(START + 600_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } }));
     });
     expect(router.replace).toHaveBeenCalledWith('/(tabs)/home');
   });
@@ -502,23 +513,18 @@ describe('the real RootLayout waits for the restore (T-1251)', () => {
   });
 
   it('a refresh refused mid-session re-renders the layout so the member is sent to sign-in', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      const { default: RootLayout } = await layoutFor('preview');
-      nav.useApi = (await import('../src/api.ts')).useApi;
-      const valid = { 'zuz.session': JSON.stringify({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(Date.now() + 120_000).toISOString() }) };
-      const refused = new Response(JSON.stringify({ type: 'about:blank', title: 'x', status: 401, code: 'UNAUTHENTICATED' }), { status: 401, headers: { 'content-type': 'application/problem+json' } });
-      const router = mount(valid, (async () => refused.clone()) as typeof globalThis.fetch);
-      render(<RootLayout />);
-      await act(async () => undefined);
-      expect(router.replace).toHaveBeenCalledWith('/(tabs)/home');
-      router.replace.mockClear();
-      vi.setSystemTime(Date.now() + 90_000); // inside the 60 s skew of expiry
-      await act(async () => void (await nav.api!.preferences.get().catch(() => undefined)));
-      expect(router.replace).toHaveBeenCalledWith('/(auth)/sign-in');
-    } finally {
-      vi.useRealTimers();
-    }
+    const { default: RootLayout } = await layoutFor('preview');
+    nav.useApi = (await import('../src/api.ts')).useApi;
+    const valid = { 'zuz.session': JSON.stringify({ accessToken: 'ACCESS-SECRET-1', refreshToken: 'REFRESH-SECRET-1', accessExpiresAt: new Date(Date.now() + 120_000).toISOString() }) };
+    const refused = new Response(JSON.stringify({ type: 'about:blank', title: 'x', status: 401, code: 'UNAUTHENTICATED' }), { status: 401, headers: { 'content-type': 'application/problem+json' } });
+    const router = mount(valid, (async () => refused.clone()) as typeof globalThis.fetch);
+    render(<RootLayout />);
+    await act(async () => undefined);
+    expect(router.replace).toHaveBeenCalledWith('/(tabs)/home');
+    router.replace.mockClear();
+    vi.setSystemTime(Date.now() + 90_000); // inside the 60 s skew of expiry
+    await act(async () => void (await nav.api!.preferences.get().catch(() => undefined)));
+    expect(router.replace).toHaveBeenCalledWith('/(auth)/sign-in');
   });
 });
 
