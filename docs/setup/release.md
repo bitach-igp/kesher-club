@@ -570,7 +570,7 @@ window with no workflow running, back to back; the throwaway workflow of step 3 
 
    Collect six subjects, from two throwaway pull requests that both carry the probe:
    - **a pull request**: open pull request A (`plain` on `opened`);
-   - **a closed pull request**: close A **unmerged** (`plain` on `closed`, the event `preview.yml` destroys on when the PR carries the `preview` label);
+   - **a closed pull request**: close A **unmerged** (`plain` on `closed`, the event `preview.yml` destroys on when a state object for the PR exists);
    - **a merged-then-closed pull request**: open pull request B and **merge** it (`plain` on `closed` with `merged: true`);
    - **a push on `main`**: B's merge pushes the probe to `main` (`plain` on the push);
    - **a staging environment job**: the `staging` job of that push;

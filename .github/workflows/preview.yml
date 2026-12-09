@@ -19,14 +19,14 @@ permissions:
   id-token: write
   pull-requests: write
 
-# T-1384: one group per PR and kind. A newer deploy cancels the deploy still running for the same PR (a superseded build is wasted
-# minutes; terraform stops gracefully and releases the state lock). A teardown (closed, or the preview label removed) is never
-# cancelled: it has its own group and cancel-in-progress is false for it, so a half-done destroy cannot be abandoned. A label event
-# for another label gets a group of its own (the run id), so it cannot cancel a running deploy. A teardown that meets a deploy still
-# holding the state lock waits for it (-lock-timeout) instead of failing.
+# T-1384: one group per PR and kind, and nothing in flight is ever cancelled: a cancelled apply or destroy could leave the state lock held
+# and the preview half-built. GitHub keeps at most one pending run per group (a newer pending run replaces the older pending one), so a
+# burst of pushes still collapses to the running build plus the latest. A teardown (closed, or the preview label removed) has its own
+# group. A label event for another label gets a group of its own (the run id), so it cannot replace a pending deploy. A teardown that
+# meets a deploy still holding the state lock waits for it (-lock-timeout) instead of failing.
 concurrency:
   group: preview-${{ github.event.pull_request.number }}-${{ (github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) && 'teardown' || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'preview') && format('ignore-{0}', github.run_id) || 'deploy' }}
-  cancel-in-progress: ${{ !(github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) }}
+  cancel-in-progress: false
 
 env:
   AWS_REGION: ${{ vars.AWS_REGION }}
@@ -264,9 +264,10 @@ jobs:
 
   destroy:
     name: destroy
-    # T-1384: a closed pull request is torn down only if it carries the label (it had a preview); removing the label tears down too. A pull
-    # request that never had one is skipped, so nothing is destroyed, no state object is touched and no comment is posted for it.
-    if: ((github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'preview')) || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
+    # T-1384: runs on every closed PR and when the `preview` label is removed, and the first step after the credentials looks for the PR's
+    # state object: no state means no preview (never labelled, or already destroyed), and every later step is skipped, so nothing is
+    # destroyed and no comment is posted. Not gating `closed` on the label means a preview whose label was removed first is still found.
+    if: (github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -295,16 +296,34 @@ jobs:
           role-session-name: preview-destroy-pr-${{ github.event.pull_request.number }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # Only "not found" means there is no preview; any other error (permissions, a wrong bucket) fails the job rather than skip a destroy.
+      - name: Is there a preview state for this PR?
+        id: state
+        run: |
+          bucket="$(sed -n 's/^bucket *= *"\(.*\)"/\1/p' infra/preview/backend.hcl)"
+          if out="$(aws s3api head-object --bucket "$bucket" --key "preview/pr-${PR_NUMBER}.tfstate" --region "$AWS_REGION" 2>&1)"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif grep -qE 'Not Found|NoSuchKey|404' <<<"$out"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No state object preview/pr-${PR_NUMBER}.tfstate: this pull request has no preview; nothing to destroy."
+          else
+            echo "$out"
+            exit 1
+          fi
+
       - uses: hashicorp/setup-terraform@v3
+        if: steps.state.outputs.exists == 'true'
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
       - name: Terraform init (per-PR state)
+        if: steps.state.outputs.exists == 'true'
         working-directory: infra/preview
         run: terraform init -backend-config=backend.hcl -backend-config="key=preview/pr-${PR_NUMBER}.tfstate"
 
       - name: Terraform destroy
+        if: steps.state.outputs.exists == 'true'
         working-directory: infra/preview
         run: |
           terraform destroy -auto-approve -lock-timeout=10m \
@@ -314,11 +333,13 @@ jobs:
             -var "shared_account_id=${{ vars.AWS_SHARED_ACCOUNT_ID }}"
 
       - name: Remove the empty state object
+        if: steps.state.outputs.exists == 'true'
         run: |
           bucket="$(sed -n 's/^bucket *= *"\(.*\)"/\1/p' infra/preview/backend.hcl)"
           aws s3 rm "s3://${bucket}/preview/pr-${PR_NUMBER}.tfstate" --region "$AWS_REGION"
 
       - name: Note the teardown on the PR
+        if: steps.state.outputs.exists == 'true'
         uses: actions/github-script@v7
         with:
           script: |

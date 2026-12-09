@@ -1,6 +1,6 @@
 # infra/preview — preview environment per pull request (T-0010)
 
-**Add the `preview` label to a pull request to get a preview environment** (T-1384: previews cost Actions minutes and AWS spend, so a PR without the label has none). Removing the label, or closing a labelled PR, destroys it.
+**Add the `preview` label to a pull request to get a preview environment** (T-1384: previews cost Actions minutes and AWS spend, so a PR without the label has none). Removing the label, or closing the PR, destroys it if a state object `preview/pr-<n>.tfstate` exists; a PR with no preview is skipped silently.
 
 One Terraform root, applied once per PR by `.github/workflows/preview.yml`, that stands up on the
 **staging** cluster:

@@ -44,39 +44,57 @@ test('contract and zap hang off deploy, so they run only when a preview was depl
   assert.doesNotMatch(job('contract') + job('zap'), /^ {4}if:/m);
 });
 
-test('destroy runs for a closed pull request that has the label or for the removal of the label, and for nothing else', () => {
+test('destroy runs on closed (label or not) and on removal of the preview label, behind the same guards', () => {
   const cond = ifOf('destroy');
-  assert.ok(cond.includes(`github.event.action == 'closed' && ${HAS_LABEL}`), 'closed only with the label');
+  assert.match(cond, /github\.event\.action == 'closed'/);
   assert.match(cond, /github\.event\.action == 'unlabeled' && github\.event\.label\.name == 'preview'/);
+  assert.doesNotMatch(cond, /labels\.\*\.name/, 'closed is not gated on the label: a removed label must not leak a preview');
   assert.match(cond, /head\.repo\.full_name == github\.repository/);
   assert.match(cond, /vars\.AWS_CI_ROLE_ARN != ''/);
-  // a bare "closed" (a pull request that never had a preview) must not match
-  assert.doesNotMatch(cond.replace(`github.event.action == 'closed' && ${HAS_LABEL}`, ''), /github\.event\.action == 'closed'/);
   assert.doesNotMatch(cond, /\|\| true|always\(\)/);
 });
 
-test('teardown keeps its guarantees: per-PR state key, the same role, a bounded lock wait, no failure on an empty state', () => {
+test('destroy first checks that a per-PR state object exists; every terraform and comment step waits for it', () => {
+  const d = job('destroy');
+  const steps = d.split(/^ {6}- /m).slice(1);
+  const check = steps.find((x) => /id: state\b/.test(x));
+  assert.ok(check, 'a step with id: state');
+  assert.match(check, /aws s3api head-object --bucket "\$bucket" --key "preview\/pr-\$\{PR_NUMBER\}\.tfstate"/);
+  assert.match(check, /exists=false/);
+  assert.match(check, /exists=true/);
+  // only "not found" means no state; any other error (permissions) fails the job rather than skipping a needed destroy
+  assert.match(check, /Not Found|404|NoSuchKey/);
+  assert.match(check, /exit 1/);
+  // the check comes after the credentials, before init
+  assert.ok(d.indexOf('id: state') > d.indexOf('configure-aws-credentials'));
+  assert.ok(d.indexOf('id: state') < d.indexOf('terraform init'));
+  for (const marker of ['hashicorp/setup-terraform', 'terraform init', 'terraform destroy', 'aws s3 rm', 'github-script']) {
+    const step = steps.find((x) => x.includes(marker));
+    assert.ok(step, marker);
+    assert.match(step, /if: steps\.state\.outputs\.exists == 'true'/, `${marker} runs only when state exists`);
+  }
+});
+
+test('teardown keeps its guarantees: per-PR state key, the same role, a bounded lock wait, no failure swallowed', () => {
   const d = job('destroy');
   assert.match(d, /key=preview\/pr-\$\{PR_NUMBER\}\.tfstate/);
   assert.match(d, /role-to-assume: \$\{\{ vars\.AWS_CI_ROLE_ARN \}\}/);
   assert.match(d, /terraform destroy -auto-approve -lock-timeout=10m/);
-  assert.match(code(read('.github/workflows/preview.yml')), /terraform apply -auto-approve -lock-timeout=10m/);
+  assert.match(preview, /terraform apply -auto-approve -lock-timeout=10m/);
   assert.doesNotMatch(d, /continue-on-error|\|\| true/);
 });
 
-test('concurrency: one group per PR and kind; a deploy cancels the superseded deploy; a teardown is never cancelled', () => {
+test('concurrency: one group per PR and kind; nothing in flight is ever cancelled', () => {
   const m = /^concurrency:\n {2}group: (.*)\n {2}cancel-in-progress: (.*)$/m.exec(preview);
   assert.ok(m, 'workflow-level concurrency');
   const [, group, cancel] = m;
   assert.match(group, /^preview-\$\{\{ github\.event\.pull_request\.number \}\}-/);
   assert.match(group, /'teardown'/);
   assert.match(group, /'deploy'/);
-  // events that do nothing (another label) get a group of their own, so they cannot cancel a running deploy
+  // events that do nothing (another label) get a group of their own, so they cannot replace a pending deploy
   assert.match(group, /format\('ignore-\{0\}', github\.run_id\)/);
-  // cancel-in-progress is an expression that is false for the teardown events (closed, unlabeled with the preview label)
-  assert.match(cancel, /^\$\{\{ !\(github\.event\.action == 'closed' \|\| \(github\.event\.action == 'unlabeled' && github\.event\.label\.name == 'preview'\)\) \}\}$/);
-  assert.doesNotMatch(cancel, /^true$/);
-  assert.notEqual(cancel, 'false', 'deploys are cancelled');
+  // a running apply or destroy is never cancelled (a stuck state lock, a half-applied stack); at most one run waits per group
+  assert.equal(cancel, 'false');
 });
 
 test('the preview comment tells how to get a preview', () => {
