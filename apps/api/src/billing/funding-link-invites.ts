@@ -8,7 +8,7 @@
 // one sender's concurrent sends serialise and cannot both pass.
 import { randomBytes } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
-import { DomainError, uuidv7 } from '@zuz/domain';
+import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import type { NotifyPort } from '@zuz/ports';
 import type { CeremonyRateLimiter } from '../auth/rate-limit.ts';
 import { iso } from '../dates.ts';
@@ -112,6 +112,24 @@ export class FundingLinkInvites {
     return r.rows.map((x) => view(x, now));
   }
 
+  /**
+   * The sender's own open invite, ended by one conditional update (no lock: it only narrows, and a concurrent cancel or accept
+   * decides by who updates the open row first). Another sender's invite, an institution row and an unknown id answer 404 alike; a
+   * decided one, or an open one past its days (which reads expired), 409. A cancelled invite still counts toward the daily caps.
+   */
+  async cancel(senderPartyId: string, id: string, now: Date): Promise<FundingLinkInvite> {
+    await this.requireOn();
+    if (!isUuidShape(id)) throw notFound();
+    const done = await this.d.db.query<Row>(
+      `update billing.funding_link_invite set status = 'cancelled', decided_at = $3 where id = $1 and sent_by = $2 and kind = 'from_funder' and status = 'open' and expires_at > $3 returning *`,
+      [id, senderPartyId, now],
+    );
+    if (done.rows[0]) return view(done.rows[0], now);
+    const r = (await this.d.db.query<Row>('select * from billing.funding_link_invite where id = $1', [id])).rows[0];
+    if (!r || r.kind !== 'from_funder' || r.sent_by !== senderPartyId) throw notFound();
+    throw new DomainError('IDEMPOTENCY_CONFLICT', `This invite is ${statusAt(r, now)}`);
+  }
+
   /** The sender's lock, then the replay re-check, the daily caps, the open-invite check and the insert, in one READ COMMITTED transaction. */
   private async insertLocked(tx: SqlClient, sender: string, input: Input, key: string, token: string, now: Date): Promise<{ row: Row; fresh: boolean }> {
     const lock = await tx.query<{ level: string }>(`select current_setting('transaction_isolation') as level from (select pg_advisory_xact_lock(hashtextextended('funding-link-invite:' || $1::text, 0))) l`, [sender]);
@@ -171,6 +189,7 @@ export class FundingLinkInvites {
   }
 }
 
+const notFound = (): DomainError => new DomainError('NOT_FOUND', 'Invite not found');
 const openConflict = (): DomainError => new DomainError('IDEMPOTENCY_CONFLICT', 'You already have an open invite for this contact: cancel it to send a new one');
 
 /** The body, checked in full: a name, and exactly one of a phone (E.164) or an email. */
@@ -190,6 +209,7 @@ function parse(body: unknown): Input {
 export function fundingLinkInviteHandlers(invites: FundingLinkInvites): Record<string, Handler> {
   return {
     createFundingLinkInvite: route(async (req) => created(await invites.create(requirePrincipal(req).partyId, req.body, requireIdempotencyKey(req), req.now))),
+    cancelFundingLinkInvite: route(async (req) => ok(await invites.cancel(requirePrincipal(req).partyId, req.params['id'] ?? '', req.now))),
     listFundingLinkInvites: route(async (req) => ok({ items: await invites.list(requirePrincipal(req).partyId, req.now) })),
   };
 }
