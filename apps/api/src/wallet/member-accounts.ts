@@ -42,6 +42,18 @@ export const PERDIEM_OPEN_REPLAY = 'perdiem_open_replay';
 /** Written when the bank answered a frozen or closed account that no ref records (value `frozen` or `closed`). Not an outcome: the attempt stays unresolved; T-1338 must refuse `absent` against it. */
 export const PERDIEM_OPEN_BANK_ANSWERED = 'perdiem_open_bank_answered';
 export const OPEN_OUTCOMES = ['refused', 'absent'] as const;
+/**
+ * T-1338: how long after an attempt was written a bank call may still be started for it. (B) makes no call for an older attempt (it answers
+ * `stale`, and `open` starts a new seq under the same key), so after this window no FIRST call for the seq can newly land at the bank.
+ * The attempt's `created_at` is written from the service's `now` (see `putAttempt`), and every comparison uses the same clock.
+ */
+export const OPEN_CALL_WINDOW_MS = 60_000;
+/** The bank client's own call timeout (`CrowdedClient` default `timeoutMs`, 15 s; configurable, so the margin below is generous). */
+export const OPEN_PORT_TIMEOUT_MS = 15_000;
+/** Slack for a call the client gave up on but the bank is still processing, and for clock skew between workers. */
+export const OPEN_SETTLE_MARGIN_MS = 300_000;
+/** An attempt younger than this may still have a bank call in flight or about to land: staff cannot resolve it `absent`, and the closure opens no case for it. */
+export const OPEN_SETTLE_MS = OPEN_CALL_WINDOW_MS + OPEN_PORT_TIMEOUT_MS + OPEN_SETTLE_MARGIN_MS;
 export const PERDIEM_OPEN_UNCONFIRMED_CASE = 'per_diem_open_unconfirmed';
 export const perDiemOpenUnconfirmedKey = (enrolmentId: string, seq: number): string => `per-diem-open:${enrolmentId}:${seq}`;
 export const perDiemKey = (enrolmentId: string): string => `perdiem-account:${enrolmentId}`;
@@ -89,7 +101,7 @@ export class MemberAccountService {
     // (B) answers `stale` when the attempt (A) chose was resolved in between (another call's definite refusal, or staff): (A) runs again and
     // writes the next attempt. Bounded: a third stale answer is a retryable IDEMPOTENCY_CONFLICT, never an unbounded loop.
     for (let round = 0; round < 3; round += 1) {
-      const plan = await this.admit(enrolmentId);
+      const plan = await this.admit(enrolmentId, now);
       if ('done' in plan) return plan.done;
       const out = await this.call(enrolmentId, plan, now);
       if (out.kind === 'stale') continue;
@@ -104,7 +116,7 @@ export class MemberAccountService {
   }
 
   /** (A) The guards and the attempt marker, committed BEFORE the bank is asked, so a lost answer can never leave the closure blind (T-1337). */
-  private async admit(enrolmentId: string): Promise<{ done: OpenedPerDiem } | OpenPlan> {
+  private async admit(enrolmentId: string, now: Date): Promise<{ done: OpenedPerDiem } | OpenPlan> {
     const { db, provider } = this.d;
     return db.transaction(async (tx) => {
       const m = await lockEnrolment(tx, enrolmentId);
@@ -112,7 +124,9 @@ export class MemberAccountService {
       if (stored) return { done: stored };
 
       const unresolved = await unresolvedOpenAttempt(tx, enrolmentId);
-      const replay = unresolved !== undefined;
+      // An unresolved attempt older than the call window is never called again under its seq: a new seq starts, with the same key (T-1338).
+      const aged = unresolved !== undefined && (await openAttemptAge(tx, enrolmentId, unresolved, now)) > OPEN_CALL_WINDOW_MS;
+      const replay = unresolved !== undefined && !aged;
       // A replay was admitted when the attempt was made: the home and the owner details are read again only because the call needs them.
       const homeRef = await this.d.homeOf(m.institution_id, tx);
       if (!homeRef) throw new DomainError('FEATURE_OFF', NO_HOME);
@@ -120,12 +134,12 @@ export class MemberAccountService {
       const details = await this.d.owners.read(m.member_party_id);
       if (!details?.owner) throw new DomainError('VALIDATION_FAILED', 'Owner details are needed first', { detailsRequired: true });
 
-      if (unresolved !== undefined) {
+      if (unresolved !== undefined && !aged) {
         await putMarker(tx, { kind: PERDIEM_OPEN_REPLAY, subjectId: enrolmentId, seq: unresolved, value: 'replay' });
         return { seq: unresolved, replay, homeRef, owner: details.owner };
       }
       const seq = (await lastAttempt(tx, enrolmentId)) + 1;
-      await putMarker(tx, { kind: PERDIEM_OPEN_ATTEMPT, subjectId: enrolmentId, seq, value: 'attempt' });
+      await putAttempt(tx, enrolmentId, seq, now);
       return { seq, replay, homeRef, owner: details.owner };
     });
   }
@@ -148,6 +162,8 @@ export class MemberAccountService {
         const stored = await storedAnswer(tx, enrolmentId, provider);
         if (stored) return { kind: 'done', value: stored };
         if (await getMarker(tx, PERDIEM_OPEN_OUTCOME, enrolmentId, seq)) return { kind: 'stale' };
+        // No bank call for an attempt past the call window (T-1338): (A) starts a new seq. Read under the lock, so it is exact against a decision.
+        if ((await openAttemptAge(tx, enrolmentId, seq, now)) > OPEN_CALL_WINDOW_MS) return { kind: 'stale' };
 
         let opened;
         try {
@@ -216,6 +232,24 @@ async function storedAnswer(tx: SqlClient, enrolmentId: string, provider: string
   if (!ownerRef) return undefined;
   const accountRef = await refOf(tx, PERDIEM_ACCOUNT_REF, enrolmentId, provider);
   return accountRef ? { ownerRef, accountRef, status: 'open', created: false } : { ownerRef, status: 'owner_rejected', created: false };
+}
+
+/** The attempt marker, with `created_at` from the service's `now` (not the database clock) so the window and settle bound follow the same clock as the callers. First writer wins. */
+async function putAttempt(tx: SqlClient, enrolmentId: string, seq: number, now: Date): Promise<void> {
+  await tx.query(`insert into ops.workflow_marker (kind, subject_id, seq, value, created_at) values ($1, $2, $3, $4, $5) on conflict do nothing`, [PERDIEM_OPEN_ATTEMPT, enrolmentId, seq, 'attempt', now]);
+}
+
+/** When the attempt was written, if it was. */
+export async function openAttemptCreatedAt(db: Pick<SqlClient, 'query'>, enrolmentId: string, seq: number): Promise<Date | undefined> {
+  const r = await db.query<{ created_at: string | Date }>('select created_at from ops.workflow_marker where kind = $1 and subject_id = $2 and seq = $3', [PERDIEM_OPEN_ATTEMPT, enrolmentId, seq]);
+  const at = r.rows[0]?.created_at;
+  return at === undefined ? undefined : new Date(at);
+}
+
+/** Milliseconds since the attempt was written, at `now`; 0 when it has no row (never older than a window it does not have). */
+async function openAttemptAge(db: Pick<SqlClient, 'query'>, enrolmentId: string, seq: number, now: Date): Promise<number> {
+  const at = await openAttemptCreatedAt(db, enrolmentId, seq);
+  return at === undefined ? 0 : now.getTime() - at.getTime();
 }
 
 async function lastAttempt(db: Pick<SqlClient, 'query'>, enrolmentId: string): Promise<number> {

@@ -18,7 +18,7 @@ import { RESUME_BLOCKED_CASE as MOVE_RESUME_BLOCKED_CASE } from '../wallet/per-d
 import { STUCK_CASE as CREDIT_STUCK_CASE, RAIL_CASE } from '../wallet/per-diem-credit.ts';
 import { RESUME_BLOCKED_CASE as ALLOWANCE_RESUME_BLOCKED_CASE } from '../institutions/allowance/resume.ts';
 import { PAYMENT_CONFLICT_CASE, LATE_LEG_CASE } from '../institutions/allowance/activities.ts';
-import { OWNER_REJECTED_CASE, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE } from '../wallet/member-accounts.ts';
+import { OWNER_REJECTED_CASE, OPEN_SETTLE_MS, openAttemptCreatedAt, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE } from '../wallet/member-accounts.ts';
 import { PER_DIEM_CLOSURE_CASE } from '../wallet/closure.ts';
 
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
@@ -213,7 +213,7 @@ export class OpsCases {
    * account: in those cases "absent" cannot be true, and the case payload's `bankAnswered` is advisory only, so the markers are what is read.
    * Returns whether this call wrote the outcome (first write wins).
    */
-  private async recordAbsentOpen(tx: SqlClient, payload: Record<string, unknown>): Promise<{ enrolmentId: string; seq: number; written: boolean }> {
+  private async recordAbsentOpen(tx: SqlClient, payload: Record<string, unknown>, now: Date): Promise<{ enrolmentId: string; seq: number; written: boolean }> {
     const enrolmentId = payload['enrolmentId'];
     const seq = payload['seq'];
     if (typeof enrolmentId !== 'string' || !isUuidShape(enrolmentId) || typeof seq !== 'number' || !Number.isInteger(seq) || seq < 1) {
@@ -233,6 +233,12 @@ export class OpsCases {
     if (ref.rows.length > 0) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This open was confirmed by the bank; dismiss the case', { reason: 'account_exists' });
     if ((await getMarker(tx, PERDIEM_OPEN_REPLAY, enrolmentId, seq)) !== undefined || (await getMarker(tx, PERDIEM_OPEN_BANK_ANSWERED, enrolmentId, seq)) !== undefined) {
       throw new DomainError('IDEMPOTENCY_CONFLICT', 'The bank may already hold an account for this student: the open was retried or answered. Ask finance to retry the open, or dismiss the case', { reason: 'open_not_absent' });
+    }
+    // The last bank call for this attempt must have had time to settle: `open` starts no call after its call window, and the client gives up after its own timeout.
+    const startedAt = await openAttemptCreatedAt(tx, enrolmentId, seq);
+    if (startedAt === undefined) throw new DomainError('VALIDATION_FAILED', 'This case does not name an enrolment and an attempt', { reason: 'case_payload_invalid' });
+    if (now.getTime() - startedAt.getTime() < OPEN_SETTLE_MS) {
+      throw new DomainError('IDEMPOTENCY_CONFLICT', 'A bank call for this attempt may still be settling; ask the bank and decide again after a few minutes', { reason: 'open_settling' });
     }
     const written = await putMarker(tx, { kind: PERDIEM_OPEN_OUTCOME, subjectId: enrolmentId, seq, value: 'absent' });
     return { enrolmentId, seq, written };
@@ -260,7 +266,7 @@ export class OpsCases {
       const cleared = decision === 'resolved' && current.kind === OWNER_FAILED_CASE ? await this.clearOwnerMarker(tx, current.payload) : undefined;
       // T-1338: staff resolving an unconfirmed open say the bank confirmed no account, so the outcome `absent` goes in the SAME transaction as the
       // decision and its audit row. Dismissing writes no outcome: the attempt keeps blocking the closure.
-      const absent = decision === 'resolved' && current.kind === PERDIEM_OPEN_UNCONFIRMED_CASE ? await this.recordAbsentOpen(tx, r.rows[0].payload) : undefined;
+      const absent = decision === 'resolved' && current.kind === PERDIEM_OPEN_UNCONFIRMED_CASE ? await this.recordAbsentOpen(tx, r.rows[0].payload, now) : undefined;
       await this.audit.record({ actorId: by.partyId, actorRole: by.role, action: `case.${decision}`, subject: id, reason: trimmed, before: { status: current.status }, after: { status: decision }, payload: { kind: current.kind, ...(cleared === undefined ? {} : { markerCleared: cleared }), ...(absent ? { enrolmentId: absent.enrolmentId, seq: absent.seq, outcome: 'absent', written: absent.written } : {}) } }, now, inTx(tx));
       return toCase(r.rows[0]);
     });

@@ -26,7 +26,7 @@ import type { Transfer, TransferConversion, TransferService } from '../transfers
 import { settleKey } from '../transfers/journal-keys.ts';
 import { reopenableCase } from './load-cases.ts';
 import { openCase } from '../ops/cases.ts';
-import { PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
+import { OPEN_SETTLE_MS, openAttemptCreatedAt, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
 import { RAIL_CASE, railCaseKey as creditRailCaseKey, STUCK_CASE as CREDIT_STUCK_CASE, stuckCaseKey as creditStuckCaseKey } from './per-diem-credit.ts';
 import { NOTE_PREFIX, legKey, parseMoveNote, STUCK_CASE as MOVE_STUCK_CASE, stuckCaseKey as moveStuckCaseKey } from './per-diem-move.ts';
 import { RESUME_BLOCKED_CASE, resumeBlockedKey } from './per-diem-move-resume.ts';
@@ -395,8 +395,11 @@ export class ClosureService {
   /** The reopenable case for a block, written on the pool and never inside the closure transaction, then the blocked view. */
   private async perDiemBlockedView(partyId: string, block: PerDiemBlock, enrolmentIds: readonly string[], now: Date): Promise<ClosureView> {
     await reopenableCase(this.d.db, { kind: PER_DIEM_CLOSURE_CASE, dedupeKey: perDiemClosureCaseKey(partyId), severity: 'medium', payload: { partyId, enrolmentIds: block.enrolmentIds.length > 0 ? block.enrolmentIds : enrolmentIds, why: block.why, ...(block.attempts ? { attempts: block.attempts } : {}) }, now });
-    // A crash between the bank answer and the refs opened no case in `open`: the closure opens it, once per attempt (idempotent).
+    // A crash between the bank answer and the refs opened no case in `open`: the closure opens it, once per attempt (idempotent), but only for an
+    // attempt old enough that no bank call can still land (T-1338): staff are told to ask the bank only once the case shows.
     for (const a of block.attempts ?? []) {
+      const at = await openAttemptCreatedAt(this.d.db, a.enrolmentId, a.seq);
+      if (at !== undefined && now.getTime() - at.getTime() <= OPEN_SETTLE_MS) continue;
       await openCase(this.d.db, { kind: PERDIEM_OPEN_UNCONFIRMED_CASE, dedupeKey: perDiemOpenUnconfirmedKey(a.enrolmentId, a.seq), severity: 'medium', payload: { enrolmentId: a.enrolmentId, seq: a.seq }, now });
     }
     return this.blocked(partyId, 'PER_DIEM_OPEN', now);

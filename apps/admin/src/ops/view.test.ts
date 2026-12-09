@@ -62,6 +62,8 @@ describe('T-0931 ops queue model', () => {
     for (const k of ['per_diem_open_unconfirmed', 'per_diem_closure_blocked'] as const) expect(`${KIND_WORDS[k].label} ${KIND_WORDS[k].hint}`, k).not.toMatch(/crowded|stripe/i);
     expect(KIND_WORDS.per_diem_open_unconfirmed.label).toBe('Per-diem open unconfirmed');
     expect(KIND_WORDS.per_diem_open_unconfirmed.hint).toContain('only after the bank confirms no account');
+    expect(KIND_WORDS.per_diem_open_unconfirmed.hint).toContain('Ask the bank only once this case shows');
+    expect(KIND_WORDS.per_diem_open_unconfirmed.hint).toContain('has had time to settle');
     expect(KIND_WORDS.per_diem_closure_blocked.label).toBe('Closure waiting on a per-diem');
     expect(KIND_WORDS.per_diem_closure_blocked.hint).toContain('Resolving this case changes nothing by itself');
     const open = suspense({ id: 'u', kind: 'per_diem_open_unconfirmed', payload: {} });

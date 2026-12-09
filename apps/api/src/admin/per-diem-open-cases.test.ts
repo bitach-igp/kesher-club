@@ -21,11 +21,13 @@ import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey } from '../wallet/closure.ts';
-import { MemberAccountService, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey } from '../wallet/member-accounts.ts';
+import { MemberAccountService, OPEN_CALL_WINDOW_MS, OPEN_SETTLE_MS, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemKey, perDiemOpenUnconfirmedKey, PERDIEM_OPEN_ATTEMPT } from '../wallet/member-accounts.ts';
 import type { OwnerDetailsReader } from '../wallet/sub-accounts.ts';
 import type { OpsCase } from './cases.ts';
 
 const NOW = new Date('2026-12-08T09:00:00Z');
+/** Attempts are written at NOW; a decision is made once the last bank call for them has had time to settle (T-1338). */
+const LATER = new Date(NOW.getTime() + OPEN_SETTLE_MS + 1_000);
 const PROVIDER = 'simulator';
 const HOME = 'h:chap1';
 const OPS = { sub: 'ops-admin-a', roles: ['ops'] };
@@ -59,6 +61,8 @@ let privateKey: CryptoKey;
 let service: MemberAccountService;
 let institutionId: string;
 let seq = 0;
+/** The app's clock: the staff token's lifetime is judged against it, so a call at another time moves it for the call. */
+let clockNow = NOW;
 let signing: Awaited<ReturnType<typeof generateSigningKey>>;
 const bank = new Bank(fixedClock('2026-12-01T00:00:00Z'));
 const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
@@ -103,12 +107,18 @@ async function enrol(m: Member): Promise<string> {
   return id;
 }
 
-const token = (who: Who) =>
-  new SignJWT({ roles: who.roles }).setProtectedHeader({ alg: 'ES256', kid: 'admin-1' }).setIssuer(STAFF_ISSUER).setAudience(STAFF_AUDIENCE).setSubject(who.sub).setIssuedAt(Math.floor(NOW.getTime() / 1000)).setExpirationTime(Math.floor(NOW.getTime() / 1000) + 300).sign(privateKey);
-const staff = async (who: Who, method: string, url: string, body?: unknown) =>
-  dispatch(app, { method, url: `/v1${url}`, headers: { authorization: `Bearer ${await token(who)}` }, rawBody: body === undefined ? '' : JSON.stringify(body), now: NOW });
+const token = (who: Who, at: Date) =>
+  new SignJWT({ roles: who.roles }).setProtectedHeader({ alg: 'ES256', kid: 'admin-1' }).setIssuer(STAFF_ISSUER).setAudience(STAFF_AUDIENCE).setSubject(who.sub).setIssuedAt(Math.floor(at.getTime() / 1000)).setExpirationTime(Math.floor(at.getTime() / 1000) + 300).sign(privateKey);
+const staff = async (who: Who, method: string, url: string, body?: unknown, at: Date = NOW) => {
+  clockNow = at;
+  try {
+    return await dispatch(app, { method, url: `/v1${url}`, headers: { authorization: `Bearer ${await token(who, at)}` }, rawBody: body === undefined ? '' : JSON.stringify(body), now: at });
+  } finally {
+    clockNow = NOW;
+  }
+};
 const list = async (query = '') => ((await staff(SUPPORT, 'GET', `/admin/cases${query}`)).body as { items: OpsCase[] }).items;
-const decide = (who: Who, id: string, decision: 'resolved' | 'dismissed', note = 'Finance asked the bank: no account exists for this student') => staff(who, 'POST', `/admin/cases/${id}/decisions`, { decision, note });
+const decide = (who: Who, id: string, decision: 'resolved' | 'dismissed', note = 'Finance asked the bank: no account exists for this student', at: Date = LATER) => staff(who, 'POST', `/admin/cases/${id}/decisions`, { decision, note }, at);
 const openCaseOf = async (e: string, n = 1) => (await db.query<{ id: string; status: string; payload: Record<string, unknown> }>(`select id, status::text, payload from ops.case where kind = $1 and dedupe_key = $2`, [PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey(e, n)])).rows[0]!;
 const outcomes = async (e: string) => (await db.query<{ seq: number; value: string }>(`select seq, value from ops.workflow_marker where kind = $1 and subject_id = $2 order by seq`, [PERDIEM_OPEN_OUTCOME, e])).rows.map((x) => `${x.seq}:${x.value}`);
 const audits = async (caseId: string) => (await db.query<{ action: string; payload: Record<string, unknown> }>(`select action, payload from audit.entry where subject = $1 and action in ('case.resolved', 'case.dismissed') order by seq`, [caseId])).rows;
@@ -147,7 +157,7 @@ beforeAll(async () => {
       return tx.query(t, p);
     }) as SqlClient['query'] })),
   };
-  app = createApp({ db: recording, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii, identity: new PostgresIdentityRepository(db, pii) });
+  app = createApp({ db: recording, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => clockNow, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii, identity: new PostgresIdentityRepository(db, pii) });
   service = new MemberAccountService({ db, flags: new StaticFlags(undefined, { 'wallet.perDiem': true }), port: bank, provider: PROVIDER, homeOf: async () => HOME, owners, eligible: async () => true });
   institutionId = uuidv7(NOW);
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [institutionId]);
@@ -365,5 +375,105 @@ describe('T-1337 review: absent is refused against a replay or a bank answer', (
     await putMarker(db, { kind: PERDIEM_OPEN_REPLAY, subjectId: e, seq: 2, value: 'replay' });
     expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
     expect(await outcomes(e)).toEqual(['1:absent']);
+  });
+});
+
+describe('T-1338: no bank call after the open window, and absent only after it settles', () => {
+  it('the decision answers 409 open_settling until OPEN_SETTLE_MS has passed since the attempt, then succeeds', async () => {
+    const { e, caseId } = await stuck();
+    for (const at of [NOW, new Date(NOW.getTime() + OPEN_SETTLE_MS - 1)]) {
+      const r = await decide(OPS, caseId, 'resolved', undefined, at);
+      expect(r.status).toBe(409);
+      expect(r.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', reason: 'open_settling' });
+      expect(await caseStatus(caseId)).toBe('open');
+      expect(await outcomes(e)).toEqual([]);
+      expect(await audits(caseId)).toEqual([]);
+    }
+    expect((await decide(OPS, caseId, 'resolved', undefined, new Date(NOW.getTime() + OPEN_SETTLE_MS))).status).toBe(200);
+    expect(await outcomes(e)).toEqual(['1:absent']);
+  });
+
+  it('the settle bound covers the call window and the bank client timeout', () => {
+    expect(OPEN_SETTLE_MS).toBeGreaterThan(OPEN_CALL_WINDOW_MS + 15_000);
+  });
+
+  it('(B) makes no bank call for an attempt older than the window: the run moves to seq 2 and makes one call', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    const calls: { key: string; subjectId: string }[] = [];
+    const real = bank.openAccount.bind(bank);
+    bank.openAccount = async (input, key) => {
+      calls.push({ key, subjectId: input.subjectId });
+      return real(input, key);
+    };
+    let aged = false;
+    const aging: Database = {
+      query: (t, p) => db.query(t, p),
+      transaction: (fn) =>
+        db.transaction((tx) =>
+          fn({
+            query: (async (t: string, p?: readonly unknown[]) => {
+              // The first attempt-age read is (B)'s, under the lock: the attempt turns two windows old just before it.
+              if (!aged && /select created_at from ops\.workflow_marker/.test(t)) {
+                aged = true;
+                await tx.query(`update ops.workflow_marker set created_at = created_at - interval '2 minutes' where kind = $1 and subject_id = $2`, [PERDIEM_OPEN_ATTEMPT, e]);
+              }
+              return tx.query(t, p);
+            }) as SqlClient['query'],
+          }),
+        ),
+    };
+    const late = new MemberAccountService({ db: aging, flags: new StaticFlags(undefined, { 'wallet.perDiem': true }), port: bank, provider: PROVIDER, homeOf: async () => HOME, owners, eligible: async () => true });
+    try {
+      expect(await late.open({ enrolmentId: e }, NOW)).toMatchObject({ created: true, status: 'open' });
+    } finally {
+      bank.openAccount = real;
+    }
+    expect(aged).toBe(true);
+    expect(calls).toEqual([{ key: perDiemKey(e), subjectId: e }]);
+    const attempts = (await db.query<{ seq: number }>(`select seq from ops.workflow_marker where kind = $1 and subject_id = $2 order by seq`, [PERDIEM_OPEN_ATTEMPT, e])).rows.map((x) => x.seq);
+    expect(attempts).toEqual([1, 2]);
+  });
+
+  it('a replay of an old seq makes no call under that seq: a new seq starts, with the same key', async () => {
+    const { e } = await stuck();
+    const calls: string[] = [];
+    const real = bank.openAccount.bind(bank);
+    bank.openAccount = async (input, key) => {
+      calls.push(key);
+      return real(input, key);
+    };
+    try {
+      // Young: a replay under seq 1 (marker written, no new attempt).
+      bank.script.push({ before: err('PROVIDER_UNAVAILABLE') });
+      await expect(service.open({ enrolmentId: e }, new Date(NOW.getTime() + 1_000))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+      expect(await getMarker(db, PERDIEM_OPEN_REPLAY, e, 1)).toBe('replay');
+      expect(calls).toHaveLength(1);
+      // Old: no call under seq 1; seq 2 is a first call with the same key and finds the account.
+      const old = new Date(NOW.getTime() + OPEN_CALL_WINDOW_MS + 1_000);
+      expect(await service.open({ enrolmentId: e }, old)).toMatchObject({ created: true, status: 'open' });
+    } finally {
+      bank.openAccount = real;
+    }
+    expect(calls).toEqual([perDiemKey(e), perDiemKey(e)]);
+    const seqs = (await db.query<{ seq: number }>(`select seq from ops.workflow_marker where kind = $1 and subject_id = $2 order by seq`, [PERDIEM_OPEN_ATTEMPT, e])).rows.map((x) => x.seq);
+    expect(seqs).toEqual([1, 2]);
+    expect(await getMarker(db, PERDIEM_OPEN_REPLAY, e, 2)).toBeUndefined();
+  });
+
+  it('the closure blocks a young attempt without opening a case, and opens one once the attempt is past the settle bound', async () => {
+    const m = await member();
+    const e = await enrol(m);
+    // The attempt is written and the process dies before any answer: no case from open.
+    await db.query(`insert into ops.workflow_marker (kind, subject_id, seq, value, created_at) values ($1, $2, 1, 'attempt', $3)`, [PERDIEM_OPEN_ATTEMPT, e, NOW]);
+    const caseCount = async () => (await db.query(`select 1 from ops.case where kind = $1 and dedupe_key = $2`, [PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey(e, 1)])).rows.length;
+    expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await caseCount()).toBe(0);
+    // The service directly: the step-up token would have expired by then.
+    const at = async (ms: number) => ({ body: await app.services.closure.close(m.partyId, new Date(NOW.getTime() + ms)) });
+    expect((await at(OPEN_SETTLE_MS)).body).toMatchObject({ state: 'blocked' });
+    expect(await caseCount()).toBe(0);
+    expect((await at(OPEN_SETTLE_MS + 1)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await caseCount()).toBe(1);
   });
 });
