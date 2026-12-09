@@ -55,8 +55,8 @@ describe('the funder cancels an open free invite (TST-WAL-015, T-1378)', () => {
     expect(r.body).toMatchObject({ id, status: 'cancelled', contact: '•••• 0101' });
     expect(JSON.stringify(r.body)).not.toMatch(/token|5555550101/);
     // The token's row reads cancelled, so nothing may open it.
-    const row = await db.query<{ status: string; decided_at: Date }>('select status, decided_at from billing.funding_link_invite where token_hash = $1 and status = $2', [sha256Url(tokenOf('+15555550101')), 'open']);
-    expect(row.rows).toHaveLength(0);
+    const row = await db.query<{ id: string; status: string }>('select id, status from billing.funding_link_invite where token_hash = $1', [sha256Url(tokenOf('+15555550101'))]);
+    expect(row.rows).toEqual([{ id, status: 'cancelled' }]);
     expect((await db.query<{ decided_at: Date | null }>('select decided_at from billing.funding_link_invite where id = $1', [id])).rows[0]!.decided_at).not.toBeNull();
     const again = await cancel('ben', id);
     expect([again.status, code(again)]).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
@@ -93,6 +93,9 @@ describe('the funder cancels an open free invite (TST-WAL-015, T-1378)', () => {
     }
     const fourth = await invite('dave', 'dave-send-0004', '+15555550199');
     expect([fourth.status, code(fourth)]).toEqual([429, 'RATE_LIMITED']);
+    // The daily cap, not the minute limiter: its own detail and a retry about a day out.
+    expect((fourth.body as { detail?: string }).detail).toBe('You have sent the most invites allowed in a day; try again tomorrow');
+    expect((fourth.body as { retryAfterSeconds?: number }).retryAfterSeconds).toBeGreaterThan(86_000);
     expect((await db.query<{ n: number }>(`select count(*)::int as n from billing.funding_link_invite where sent_by = $1`, [people['dave']!.partyId])).rows[0]!.n).toBe(3);
   });
 
