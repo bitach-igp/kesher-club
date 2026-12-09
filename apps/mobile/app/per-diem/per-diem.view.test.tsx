@@ -2,7 +2,7 @@
 // T-1357 TST-WAL-013: the per-diem screen over the T-1356 model and a fake PerDiemApi, in English and Hebrew.
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { PerDiemApi, PerDiemCard, PerDiemReport } from '../../src/api.ts';
+import type { PerDiemApi, PerDiemCard, PerDiemFunderView, PerDiemReport } from '../../src/api.ts';
 import { COPY, LocaleProvider, type Locale } from '../../src/i18n.ts';
 import { memoryRouter, RouterProvider } from '../../src/navigation.ts';
 import { createPerDiemModel } from './per-diem.model.ts';
@@ -22,9 +22,10 @@ const report = (currency: 'USD' | 'ILS', memo?: string): PerDiemReport => ({
   ],
 });
 
-function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; reportErr?: Error; items?: 'none'; funder?: { memberName?: string } } = {}) {
+function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; reportErr?: Error; items?: 'none'; funder?: { memberName?: string }; fd?: PerDiemFunderView } = {}) {
   const calls: string[] = [];
   let card: PerDiemCard['status'] = 'active';
+  let fd: PerDiemFunderView = opts.fd ?? { candidates: [] };
   const api: PerDiemApi = {
     async list() {
       return { items: opts.items === 'none' ? [] : [{ enrolmentId: 'e1', institutionId: 'i1', institutionName: 'Yeshiva', hasCard: true }] };
@@ -39,6 +40,20 @@ function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; 
     },
     async funded() {
       return { items: opts.funder ? [{ enrolmentId: 'e1', institutionName: 'Yeshiva', ...(opts.funder.memberName ? { memberName: opts.funder.memberName } : {}) }] : [] };
+    },
+    async funder() {
+      calls.push('funder');
+      return fd;
+    },
+    async setFunder(_id, funderId) {
+      calls.push(`setFunder:${funderId}`);
+      const c = fd.candidates.find((x) => x.funderId === funderId)!;
+      fd = { ...fd, current: { funderId, ...(c.name ? { name: c.name } : {}), verified: c.verified } };
+      return fd;
+    },
+    async removeFunder() {
+      calls.push('removeFunder');
+      fd = { candidates: fd.candidates };
     },
     async setCardStatus(_id, status) {
       calls.push(`set:${status}`);
@@ -101,10 +116,11 @@ describe('PerDiemView', () => {
     await settle();
     expect(screen.getByText(COPY.en['perDiem.unavailable'])).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/[$₪]\s?\d|\d\s?[$₪]/);
-    const before = calls.length;
+    const reports = () => calls.filter((c) => c.startsWith('report')).length;
+    const before = reports();
     fireEvent.click(screen.getByTestId('per-diem-retry'));
     await settle();
-    expect(calls.length).toBe(before + 1);
+    expect(reports()).toBe(before + 1);
   });
 
   it('off: the empty state and a button that replaces to Home', async () => {
@@ -156,5 +172,90 @@ describe('PerDiemView as funder (T-1361, TST-WAL-014)', () => {
     mount('en', { funder: {} });
     await settle();
     expect(screen.getByTestId('screen-per-diem').textContent).toContain(COPY.en['perDiem.funded.titleNoName']);
+  });
+});
+
+describe('PerDiemView funder section (T-1363, TST-WAL-014, TST-WAL-015)', () => {
+  const F1 = '0190aaaa-0000-7000-8000-000000000001';
+  const F2 = '0190aaaa-0000-7000-8000-000000000002';
+  const cands: PerDiemFunderView = {
+    candidates: [
+      { funderId: F1, name: 'Avi Levi', source: 'membership', verified: true },
+      { funderId: F2, source: 'institution_link', verified: false },
+    ],
+  };
+  for (const locale of ['en', 'he'] as const) {
+    const c = COPY[locale];
+    const fill = (k: keyof typeof c, name: string) => c[k].replace('{name}', name);
+
+    it(`${locale}: none, with no candidate`, async () => {
+      mount(locale);
+      await settle();
+      expect(screen.getByText(c['perDiem.funder.title'])).toBeTruthy();
+      expect(screen.getByTestId('per-diem-funder-none').textContent).toBe(c['perDiem.funder.none']);
+    });
+
+    it(`${locale}: candidates show source and status; an unverified row cannot be pressed`, async () => {
+      mount(locale, { fd: cands });
+      await settle();
+      const row0 = screen.getByTestId('per-diem-funder-candidate-0').textContent ?? '';
+      expect(row0).toContain(fill('perDiem.funder.offer', 'Avi Levi'));
+      expect(row0).toContain(c['perDiem.funder.source.membership']);
+      expect(row0).toContain(c['perDiem.funder.verified']);
+      const row1 = screen.getByTestId('per-diem-funder-candidate-1').textContent ?? '';
+      expect(row1).toContain(fill('perDiem.funder.offer', c['perDiem.funder.noName']));
+      expect(row1).toContain(c['perDiem.funder.source.institution_link']);
+      expect(row1).toContain(c['perDiem.funder.unverified']);
+      expect(screen.getByTestId('per-diem-funder-candidate-0').getAttribute('role')).toBe('button');
+      expect(screen.getByTestId('per-diem-funder-candidate-1').getAttribute('role')).not.toBe('button');
+      expect(screen.getByTestId('per-diem-funder-candidate-1').querySelector('[role="button"]')).toBeNull();
+    });
+
+    it(`${locale}: the confirm step repeats the sentence, source and status before any call, then confirms`, async () => {
+      const { calls } = mount(locale, { fd: cands });
+      await settle();
+      fireEvent.click(screen.getByTestId('per-diem-funder-candidate-0'));
+      await settle();
+      expect(screen.getByTestId('per-diem-funder-sentence').textContent).toBe(fill('perDiem.funder.offer', 'Avi Levi'));
+      expect(screen.getByTestId('per-diem-funder-source').textContent).toBe(c['perDiem.funder.source.membership']);
+      expect(screen.getByTestId('per-diem-funder-status').textContent).toBe(c['perDiem.funder.verified']);
+      expect(calls.some((x) => x.startsWith('setFunder'))).toBe(false);
+      fireEvent.click(screen.getByTestId('per-diem-funder-confirm'));
+      await settle();
+      expect(calls).toContain(`setFunder:${F1}`);
+      expect(screen.getByTestId('per-diem-funder-current').textContent).toBe(fill('perDiem.funder.current', 'Avi Levi'));
+      expect(screen.getByTestId('per-diem-funder-status').textContent).toBe(c['perDiem.funder.verified']);
+    });
+
+    it(`${locale}: pressing an unverified row asks nothing; Cancel closes the confirm step`, async () => {
+      const { calls } = mount(locale, { fd: cands });
+      await settle();
+      fireEvent.click(screen.getByTestId('per-diem-funder-candidate-1'));
+      await settle();
+      expect(screen.queryByTestId('per-diem-funder-sentence')).toBeNull();
+      fireEvent.click(screen.getByTestId('per-diem-funder-candidate-0'));
+      fireEvent.click(screen.getByTestId('per-diem-funder-cancel'));
+      await settle();
+      expect(screen.queryByTestId('per-diem-funder-sentence')).toBeNull();
+      expect(calls.some((x) => x.startsWith('setFunder'))).toBe(false);
+    });
+
+    it(`${locale}: a funder set shows the current sentence and Remove calls removeFunder once`, async () => {
+      const { calls } = mount(locale, { fd: { ...cands, current: { funderId: F1, name: 'Avi Levi', verified: true } } });
+      await settle();
+      expect(screen.getByTestId('per-diem-funder-current').textContent).toBe(fill('perDiem.funder.current', 'Avi Levi'));
+      fireEvent.click(screen.getByTestId('per-diem-funder-remove'));
+      await settle();
+      expect(calls.filter((x) => x === 'removeFunder')).toHaveLength(1);
+      expect(screen.queryByTestId('per-diem-funder-current')).toBeNull();
+      expect(screen.getByTestId('per-diem-funder-candidate-0')).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/\bperDiem\.funder\./);
+    });
+  }
+
+  it('funder mode shows no such section', async () => {
+    mount('en', { funder: { memberName: 'Dan' }, fd: cands });
+    await settle();
+    expect(screen.queryByText(COPY.en['perDiem.funder.title'])).toBeNull();
   });
 });

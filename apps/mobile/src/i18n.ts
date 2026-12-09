@@ -951,6 +951,19 @@ const en = {
   'perDiem.funded.entryNoName': 'An account you support at {institution}',
   'perDiem.funded.hint': 'Balance and activity',
   'perDiem.funded.note': 'You see amounts and dates. Merchant details stay private.',
+  'perDiem.funder.title': 'Who can see this account',
+  'perDiem.funder.current': "{name} can see this account's amounts and dates, not merchant details.",
+  'perDiem.funder.remove': 'Remove',
+  'perDiem.funder.offer': 'Let {name} see amounts and dates',
+  'perDiem.funder.source.membership': 'Pays for your membership',
+  'perDiem.funder.source.funder_invite': 'Linked by their invite',
+  'perDiem.funder.source.institution_link': "Linked through your school's sign-up link",
+  'perDiem.funder.verified': 'ID verified',
+  'perDiem.funder.unverified': 'ID not verified',
+  'perDiem.funder.none': 'Only you can see this account.',
+  'perDiem.funder.noName': 'Your funder',
+  'perDiem.funder.confirm': 'Confirm with your passkey',
+  'perDiem.funder.stepUp': 'Confirm with your passkey to continue.',
 } as const;
 
 export type CopyKey = keyof typeof en;
@@ -1903,6 +1916,19 @@ const he: Record<CopyKey, string> = {
   'perDiem.funded.entryNoName': 'חשבון שאתם תומכים בו ב{institution}',
   'perDiem.funded.hint': 'יתרה ותנועות',
   'perDiem.funded.note': 'אתם רואים סכומים ותאריכים. פרטי בתי העסק נשארים פרטיים.',
+  'perDiem.funder.title': 'מי יכול לראות את החשבון הזה',
+  'perDiem.funder.current': '{name} יכול לראות את הסכומים והתאריכים בחשבון הזה, לא את פרטי בתי העסק.',
+  'perDiem.funder.remove': 'הסרה',
+  'perDiem.funder.offer': 'לאפשר ל{name} לראות סכומים ותאריכים',
+  'perDiem.funder.source.membership': 'משלם על החברות שלכם',
+  'perDiem.funder.source.funder_invite': 'מקושר דרך ההזמנה שלו',
+  'perDiem.funder.source.institution_link': 'מקושר דרך קישור ההרשמה של המוסד שלכם',
+  'perDiem.funder.verified': 'הזהות מאומתת',
+  'perDiem.funder.unverified': 'הזהות לא מאומתת',
+  'perDiem.funder.none': 'רק אתם יכולים לראות את החשבון הזה.',
+  'perDiem.funder.noName': 'התומך שלכם',
+  'perDiem.funder.confirm': 'אשרו עם מפתח הגישה',
+  'perDiem.funder.stepUp': 'אשרו עם מפתח הגישה כדי להמשיך.',
 };
 
 const maps: Record<Locale, Record<CopyKey, string>> = { en, he };

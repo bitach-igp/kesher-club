@@ -10,7 +10,7 @@ import { intlLocale, t, useLocale, type Locale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
 import { useParams, useRouter } from '../../src/navigation.ts';
 import { fmt } from '../(tabs)/home.model.ts';
-import { createPerDiemModel, type PerDiemModel } from './per-diem.model.ts';
+import { createPerDiemModel, type FunderCandidate, type PerDiemModel } from './per-diem.model.ts';
 
 /** `?as=funder` is the read-only funder mode (T-1361); anything else reads as the member. */
 export function useViewer(): 'member' | 'funder' {
@@ -117,8 +117,66 @@ export function PerDiemView({ model, viewer = 'member' }: { model: PerDiemModel;
               <ListRow title={t(`perDiem.card.status.${s.card}`, locale)} last />
             </Card>
           )}
+          {s.funder ? <FunderSection model={model} /> : null}
         </>
       )}
     </Screen>
+  );
+}
+
+/** T-1363: "Who can see this account". A funder is named by what the server sent (untrusted text, shown as text only). */
+function FunderSection({ model }: { model: PerDiemModel }) {
+  const s = useStore(model.store);
+  const locale = useLocale();
+  const f = s.funder;
+  if (!f) return null;
+  const nameOf = (n: string | undefined) => n ?? t('perDiem.funder.noName', locale);
+  const status = (verified: boolean) => t(verified ? 'perDiem.funder.verified' : 'perDiem.funder.unverified', locale);
+  const sourceLine = (c: FunderCandidate) => t(`perDiem.funder.source.${c.source}`, locale);
+  let body;
+  if (s.confirming) {
+    const c = s.confirming;
+    body = (
+      <Card>
+        <Txt testID="per-diem-funder-sentence">{t('perDiem.funder.offer', locale, { name: nameOf(c.name) })}</Txt>
+        <Txt tone="secondary" testID="per-diem-funder-source">{sourceLine(c)}</Txt>
+        <Txt tone="secondary" testID="per-diem-funder-status">{status(c.verified)}</Txt>
+        {s.funderNeedsStepUp ? <Banner tone="info" body={t('perDiem.funder.stepUp', locale)} testID="per-diem-funder-stepup" /> : null}
+        <Button label={t('perDiem.funder.confirm', locale)} onPress={() => void model.confirmFunder(c.funderId)} loading={s.funderBusy} testID="per-diem-funder-confirm" />
+        <Button label={t('common.cancel', locale)} variant="secondary" onPress={model.cancelFunder} disabled={s.funderBusy} testID="per-diem-funder-cancel" />
+      </Card>
+    );
+  } else if (f.current) {
+    body = (
+      <Card>
+        <Txt testID="per-diem-funder-current">{t('perDiem.funder.current', locale, { name: nameOf(f.current.name) })}</Txt>
+        <Txt tone="secondary" testID="per-diem-funder-status">{status(f.current.verified)}</Txt>
+        <Button label={t('perDiem.funder.remove', locale)} variant="secondary" onPress={() => void model.removeFunder()} loading={s.funderBusy} testID="per-diem-funder-remove" />
+      </Card>
+    );
+  } else if (f.candidates.length > 0) {
+    body = (
+      <Card>
+        {f.candidates.map((c, i) => (
+          <ListRow
+            key={c.funderId}
+            title={t('perDiem.funder.offer', locale, { name: nameOf(c.name) })}
+            subtitle={`${sourceLine(c)} · ${status(c.verified)}`}
+            {...(c.verified ? { onPress: () => model.offerFunder(c.funderId) } : {})}
+            last={i === f.candidates.length - 1}
+            testID={`per-diem-funder-candidate-${i}`}
+          />
+        ))}
+      </Card>
+    );
+  } else {
+    body = <Txt tone="secondary" testID="per-diem-funder-none">{t('perDiem.funder.none', locale)}</Txt>;
+  }
+  return (
+    <>
+      <Txt variant="headline">{t('perDiem.funder.title', locale)}</Txt>
+      {s.funderError ? <Banner tone="danger" body={t(s.funderError, locale)} /> : null}
+      {body}
+    </>
   );
 }
