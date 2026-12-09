@@ -105,6 +105,7 @@ import { ClosureService } from './wallet/closure.ts';
 import { ErasureService } from './identity/erasure.ts';
 import { walletHandlers } from './wallet/handlers.ts';
 import { memberAccountHandlers } from './wallet/member-account-handlers.ts';
+import { funderLinkHandlers, InstitutionFunderLink } from './institutions/funder-link.ts';
 import { MemberAccountService } from './wallet/member-accounts.ts';
 import type { OwnerDetailsReader } from './wallet/sub-accounts.ts';
 import { perDiemHome } from './wallet/per-diem-home.ts';
@@ -470,6 +471,8 @@ export function createApp(o: AppOptions): App {
     // T-1362: the member confirms which funder sees a per-diem; candidates come from T-1367's one predicate.
     ...perDiemFunderHandlers(new PerDiemFunderService({ db: o.db, flags: s.flags, links: new FundingLinks({ db: o.db, flags: s.flags }), kyc: s.kyc, displayNames: s.displayNames, audit: s.audit, provider: accountBinding?.provider }), s.stepUp),
     ...memberAccountHandlers({ db: o.db, service: memberAccounts, stepUp: s.stepUp, staffOf, audit: s.audit }),
+    // T-1370: the institution sends the roster's parent one sealed sign-up link (T-1369 accepts it).
+    ...funderLinkHandlers(new InstitutionFunderLink({ db: o.db, notify: o.registry.resolve<NotifyPort>('notify', o.market), flags: s.flags, audit: s.audit, staffOf })),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients, o.sendWizardOrganizations),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
