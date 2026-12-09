@@ -3,8 +3,11 @@
 // control, no household row, no membership. It only makes the funder someone the member may confirm on a per-diem enrolment, and
 // `funderCandidates` is the ONE place that says who that is. Nothing else may re-derive it.
 import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
+import type { AuditService } from '../audit/service.ts';
 import type { SqlClient } from '../db.ts';
 import { iso } from '../dates.ts';
+import { noContent, ok, requirePrincipal, route, type Handler } from '../http.ts';
+import type { DisplayNameService } from '../me/display-name.ts';
 import type { FeatureFlags } from './capabilities.ts';
 
 export const FUNDER_LINK_FLAG = 'wallet.funderLink';
@@ -85,6 +88,21 @@ export class FundingLinks {
     return mine.rowCount ? 'already' : 'not_found';
   }
 
+  /** Which side of the link the caller is, for the audit row; null when they are neither. */
+  async sideOf(linkId: string, callerPartyId: string): Promise<'member' | 'funder' | null> {
+    if (!isUuidShape(linkId) || !isUuidShape(callerPartyId)) return null;
+    const r = await this.d.db.query<{ side: 'member' | 'funder' }>(
+      `select case when member_party_id = $2 then 'member' else 'funder' end as side from billing.funding_link where id = $1 and $2 in (member_party_id, funder_party_id)`,
+      [linkId, callerPartyId],
+    );
+    return r.rows[0]?.side ?? null;
+  }
+
+  /** 404 FEATURE_OFF unless `wallet.funderLink` is on. */
+  async requireOn(): Promise<void> {
+    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available yet');
+  }
+
   /** The caller's active links in both directions, newest first, at most 100 each. */
   async listFor(partyId: string): Promise<{ asMember: LinkView[]; asFunder: LinkView[] }> {
     if (!isUuidShape(partyId)) return { asMember: [], asFunder: [] };
@@ -97,4 +115,33 @@ export class FundingLinks {
     };
     return { asMember: await side('member_party_id', 'funder_party_id'), asFunder: await side('funder_party_id', 'member_party_id') };
   }
+}
+
+/** /funding-links: each side sees and ends its links (T-1371, REQ-WAL-015). Ending never touches a per-diem view already confirmed (Q7). */
+export function fundingLinkHandlers(links: FundingLinks, displayNames: Pick<DisplayNameService, 'getMany'>, audit: Pick<AuditService, 'record'>): Record<string, Handler> {
+  return {
+    listFundingLinks: route(async (req) => {
+      const p = requirePrincipal(req);
+      await links.requireOn();
+      const mine = await links.listFor(p.partyId);
+      const names = await displayNames.getMany([...mine.asMember, ...mine.asFunder].map((l) => l.otherPartyId));
+      const view = (l: LinkView) => {
+        const name = names.get(l.otherPartyId)?.displayName;
+        return { linkId: l.linkId, ...(name ? { name } : {}), since: l.createdAt };
+      };
+      return ok({ funders: mine.asMember.map(view), funded: mine.asFunder.map(view) });
+    }),
+    endFundingLink: route(async (req) => {
+      const p = requirePrincipal(req);
+      await links.requireOn();
+      const id = req.params['id'] ?? '';
+      const r = await links.end(id, p.partyId, req.now);
+      if (r === 'not_found') throw new DomainError('NOT_FOUND', 'Funding link not found');
+      if (r === 'ended') {
+        const by = (await links.sideOf(id, p.partyId)) ?? 'funder';
+        await audit.record({ actorId: p.partyId, actorRole: 'member', action: 'funding_link.ended', subject: id, reason: 'a funding link was ended (REQ-WAL-015)', payload: { by } }, req.now);
+      }
+      return noContent();
+    }),
+  };
 }
