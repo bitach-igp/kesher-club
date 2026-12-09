@@ -1,5 +1,5 @@
 // TST-FX-001 (T-1236, REQ-FX-001): the partial index that serves the FX sweep and repair scans exists, is valid, and the sweep's
-// query can use it. The realistic plan on Postgres 16 with data comes from handoff/desktop/T-1236-fx-sweep-index.md.
+// query can use it. The realistic plan on Postgres 16 with data comes from handoff/done/T-1236-fx-sweep-index.md.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 
