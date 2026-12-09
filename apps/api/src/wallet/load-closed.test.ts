@@ -5,7 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, Secret } from '@zuz/domain';
+import { DomainError, money, Secret } from '@zuz/domain';
 import { FundingError, FundingSimulator, fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createPiiCipher } from '../crypto/pii.ts';
@@ -222,6 +222,96 @@ describe('TST-WAL-005, TST-WAL-002: a load that settles after the closure is ref
     expect((await app.services.transfers.get(m.transfer.id))!).toMatchObject({ state: 'failed', failureCode: MEMBER_CLOSED });
     expect(await journals(closedKey(m.key))).toBe(1);
     expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(1);
+  });
+});
+
+describe('TST-WAL-005: a refund that has started keeps the suspense booking', () => {
+  /** The run crashes at the final `fail(MEMBER_CLOSED)`: the load stays `submitted` with its suspense journal and its refund transfer. */
+  const crashAtFail = async (phone: string, pm: string) => {
+    const m = await closedWithPulled(phone, { pm });
+    const failLoad = vi.spyOn(LoadService.prototype, 'fail').mockRejectedValueOnce(new Error('crash'));
+    await expect(app.services.loads.applyVendorLoad(m.vendorLoadId, NOW)).rejects.toThrow('crash');
+    failLoad.mockRestore();
+    expect((await app.services.transfers.get(m.transfer.id))!.state).toBe('submitted');
+    return m;
+  };
+  /** The run dies after the vendor ref is linked and before the release journal posts. */
+  const crashBeforeRelease = async (phone: string) => {
+    const m = await closedWithPulled(phone);
+    const rkey = closedRefundKey(m.transfer.id);
+    const realPost = app.services.ledger.post.bind(app.services.ledger);
+    const post = vi.spyOn(app.services.ledger, 'post').mockImplementation(async (...a: Parameters<typeof realPost>) => {
+      if (a[0].idempotencyKey === settleKey(rkey)) throw new Error('crash before release journal');
+      return realPost(...a);
+    });
+    await expect(app.services.loads.applyVendorLoad(m.vendorLoadId, NOW)).rejects.toThrow('crash before release journal');
+    post.mockRestore();
+    const rt = (await app.services.transfers.byKey(rkey))!;
+    expect(rt.state).toBe('submitted');
+    expect(await count(`select count(*)::int as n from ops.external_ref where entity_type = 'refund' and entity_id = $1`, [rt.id])).toBe(1);
+    return { ...m, rkey, rt };
+  };
+
+  it('a crash after the release journal, then a vendor return: no reversal of :closed, suspense nets 0, failed with the vendor code, a case', async () => {
+    const m = await crashAtFail('+12125550731', 'pm_ok');
+    const rt = (await app.services.transfers.byKey(closedRefundKey(m.transfer.id)))!;
+    expect(rt.state).toBe('settled');
+    expect(await hook(host.simulators.funding.webhookFor(m.vendorLoadId, 'failed'))).toMatchObject({ status: 200 });
+    const t = (await app.services.transfers.get(m.transfer.id))!;
+    expect(t.state).toBe('failed');
+    expect(t.failureCode).not.toBe(MEMBER_CLOSED);
+    expect(t.failureCode).toBeTruthy();
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
+    expect(await suspenseNet(m.transfer.id, rt.id)).toBe(0n);
+    const cs = (await cases('load_member_closed_returned')).filter((c) => c.dedupe_key === `load-member-closed-returned:${m.transfer.id}`);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'high', payload: { transferId: m.transfer.id, refundTransferId: rt.id, failureCode: t.failureCode } });
+  });
+
+  it('a pending refund, then a vendor return: :closed is not reversed, the load fails with the vendor code, a case', async () => {
+    const m = await crashAtFail('+12125550732', 'pm_slowrefund');
+    const rt = (await app.services.transfers.byKey(closedRefundKey(m.transfer.id)))!;
+    expect(rt.state).toBe('submitted');
+    await hook(host.simulators.funding.webhookFor(m.vendorLoadId, 'failed'));
+    const t = (await app.services.transfers.get(m.transfer.id))!;
+    expect(t.state).toBe('failed');
+    expect(t.failureCode).not.toBe(MEMBER_CLOSED);
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
+    expect(await suspenseNet(m.transfer.id, rt.id)).toBe(-5_000n);
+    expect((await cases('load_member_closed_returned')).filter((c) => c.dedupe_key === `load-member-closed-returned:${m.transfer.id}`)).toHaveLength(1);
+  });
+
+  it('a failed refund, then a vendor return: the refund-failed case is opened, :closed is not reversed', async () => {
+    const m = await crashAtFail('+12125550733', 'pm_norefund');
+    await hook(host.simulators.funding.webhookFor(m.vendorLoadId, 'failed'));
+    expect((await app.services.transfers.get(m.transfer.id))!.failureCode).not.toBe(MEMBER_CLOSED);
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
+    expect((await cases('load_member_closed_refund_failed')).filter((c) => c.dedupe_key === `load-member-closed-refund:${m.transfer.id}`)).toHaveLength(1);
+  });
+
+  it('a crash between the vendor ref and the release journal: the rerun reads the refund (getRefund), never refunds again, posts the journal once and settles', async () => {
+    const m = await crashBeforeRelease('+12125550734');
+    const refund = vi.spyOn(host.simulators.funding, 'refund');
+    const getRefund = vi.spyOn(host.simulators.funding, 'getRefund');
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(getRefund).toHaveBeenCalledTimes(1);
+    expect(refund).not.toHaveBeenCalled();
+    expect((await app.services.transfers.byKey(m.rkey))!.state).toBe('settled');
+    expect(await journals(settleKey(m.rkey))).toBe(1);
+    expect(await journals(closedKey(m.key))).toBe(1);
+    expect((await app.services.transfers.get(m.transfer.id))!).toMatchObject({ state: 'failed', failureCode: MEMBER_CLOSED });
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(0n);
+  });
+
+  it('an outage on getRefund is a DomainError PROVIDER_UNAVAILABLE, like the refund call, and the next run finishes', async () => {
+    const m = await crashBeforeRelease('+12125550735');
+    vi.spyOn(host.simulators.funding, 'getRefund').mockRejectedValueOnce(new FundingError('PROVIDER_UNAVAILABLE', 'down'));
+    const out = app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    await expect(out).rejects.toBeInstanceOf(DomainError);
+    await expect(out).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect((await app.services.transfers.byKey(m.rkey))!.state).toBe('settled');
+    expect(await journals(settleKey(m.rkey))).toBe(1);
   });
 });
 

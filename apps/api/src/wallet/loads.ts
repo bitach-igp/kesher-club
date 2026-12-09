@@ -37,7 +37,7 @@ import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
 import { anyClosed, MEMBER_CLOSED } from './member-closed.ts';
-import { closedGuard, closedKey, isClosedLoad, MemberClosedError, refuseClosed, type ClosedVendor } from './load-closed.ts';
+import { closedGuard, closedKey, closedRefundKey, isClosedLoad, MemberClosedError, openClosedReturnedCase, refuseClosed, type ClosedVendor } from './load-closed.ts';
 import { contactRef, ensureFundingAccount, fundingAccountKey, type FundingDetails } from './load-accounts.ts';
 import { openReturnedCase, openUnknownLoadCase, unknownLoadOpen } from './load-cases.ts';
 import { creditAttemptState, creditKey, creditMayHaveMoved, creditStep, recordCreditBegan, recordCreditOutcome, type CreditOutcome } from './load-credit.ts';
@@ -316,7 +316,11 @@ export class LoadService implements LoadActivities {
     if (held || current.state === 'submitted') {
       // A vendor return reverses the suspense journal of a load refused while the vendor held it; the refusal's own failure (MEMBER_CLOSED) never does:
       // its amount stays in `suspense` until the refund's release journal (or people) move it (T-1351).
-      const keys = [holdKey(workflowId), releaseKey(workflowId), ...(code === MEMBER_CLOSED ? [] : [closedKey(workflowId)])];
+      // Once branch 3 has started a refund (a transfer keyed `closedRefundKey`), the release journal or finance owns that money, so a vendor return
+      // keeps the suspense booking too and opens a case instead; only branch 2 (no refund transfer) is reversed.
+      const refund = code === MEMBER_CLOSED ? undefined : await this.d.transfers.byKey(closedRefundKey(transfer.id));
+      const keys = [holdKey(workflowId), releaseKey(workflowId), ...(code === MEMBER_CLOSED || refund ? [] : [closedKey(workflowId)])];
+      if (refund) await openClosedReturnedCase(this.d.db, current, refund, code, now);
       for (const key of keys) {
         const posted = await this.d.db.query<{ id: string }>(`select id from ledger.journal where idempotency_key = $1`, [key]);
         if (posted.rows[0]) reversals.push(await this.d.ledger.reverse(posted.rows[0].id, `${key}:reversal`));

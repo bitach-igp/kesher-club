@@ -35,6 +35,9 @@ export const closedRefundKey = (loadTransferId: string): string => `closed-load:
 export const CLOSED_JOURNAL_KIND = 'load_member_closed';
 export const CLOSED_CASE = 'load_member_closed';
 export const CLOSED_REFUND_FAILED_CASE = 'load_member_closed_refund_failed';
+/** A vendor return that reached a load whose closed-load refund had already started: nothing is reversed, people decide (not `load_returned_after_release`: no wallet was credited). */
+export const CLOSED_RETURNED_CASE = 'load_member_closed_returned';
+export const closedReturnedCaseKey = (transferId: string): string => `load-member-closed-returned:${transferId}`;
 const REFUND_JOURNAL_KIND = 'refund';
 export const closedCaseKey = (transferId: string): string => `load-member-closed:${transferId}`;
 export const closedRefundCaseKey = (loadTransferId: string): string => `load-member-closed-refund:${loadTransferId}`;
@@ -154,12 +157,17 @@ async function refundClosed(d: ClosedDeps, load: Transfer, loadId: string, now: 
   const known = await refOf(d.db, 'refund', t.id, d.provider);
   let refund: Refund;
   if (known) {
-    refund = await d.port.getRefund(known);
+    try {
+      refund = await d.port.getRefund(known);
+    } catch (e) {
+      if (e instanceof FundingError && e.code === 'PROVIDER_UNAVAILABLE') throw unavailable();
+      throw e;
+    }
   } else {
     try {
       refund = await d.port.refund({ loadId, amount: load.amount }, key);
     } catch (e) {
-      if (e instanceof FundingError && e.code === 'PROVIDER_UNAVAILABLE') throw new DomainError('PROVIDER_UNAVAILABLE', 'Funding is temporarily unavailable; try again');
+      if (e instanceof FundingError && e.code === 'PROVIDER_UNAVAILABLE') throw unavailable();
       if (e instanceof FundingError) return d.transfers.apply(t.id, 'fail', now, { failureCode: e.code, reason: e.message.slice(0, 200) });
       throw e;
     }
@@ -183,6 +191,20 @@ async function refundClosed(d: ClosedDeps, load: Transfer, loadId: string, now: 
       return d.transfers.apply(t.id, 'settle', now, { journalId: journal.id });
     }
   }
+}
+
+const unavailable = (): DomainError => new DomainError('PROVIDER_UNAVAILABLE', 'Funding is temporarily unavailable; try again');
+
+/**
+ * A vendor return (`fail` with a vendor code) on a load whose closed-load refund transfer exists: `:closed` is left in place (the release journal or
+ * finance owns that money). A failed refund opens the refund-failed case; otherwise `load_member_closed_returned`. Ids and the code only.
+ */
+export async function openClosedReturnedCase(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer, failureCode: string, now: Date): Promise<void> {
+  if (refund.state === 'failed') return escalate({ db }, load, refund, now);
+  await reopenableCase(db, {
+    kind: CLOSED_RETURNED_CASE, dedupeKey: closedReturnedCaseKey(load.id), severity: 'high', now,
+    payload: { transferId: load.id, partyId: load.toPartyId, refundTransferId: refund.id, refundState: refund.state, failureCode },
+  });
 }
 
 /** The release journal's postings: suspense +amount, partner_settlement -amount (the side the closure's refund journal credits). */
