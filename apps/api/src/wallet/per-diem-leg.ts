@@ -9,6 +9,14 @@
 //    `sent` too (a crash before the settle is recovered by `moveStatus`), and a bank rejection is recorded in the same transaction
 //    (`perdiem_rejection` workflow marker) so a waiter or a replay never asks the bank again. PGlite runs one transaction at a time, so the lock
 //    is proven only on real Postgres (desktop apply);
+//  - ADMIT (T-1336, REQ-WAL-012): a caller may pass `admit(tx)`, run under the claim immediately before this leg's FIRST `port.move` (the leg is
+//    `submitted` and no payment ref and no rejection marker is stored). False makes no port call: the leg is failed `MEMBER_CLOSED` directly
+//    (neither `refine` nor `holdOnRejection`, both of which can ask the bank) and a replay reads that failed row through `classify`. With a
+//    payment ref or a rejection marker stored `admit` is never asked: a leg already at the bank always resumes. Why failing is safe: `admit`
+//    holds `for share` on the members' user rows until the outcome is written. A bank call for this key could only have been made under an
+//    earlier claim whose `admit` passed, and T-1335's closure (`for update` on the same rows) then saw this leg `submitted` (or its ref) and blocked.
+//    So `closed` read here means no bank call for this key ever happened. Lock order: the leg's advisory lock, then the user rows `for share`,
+//    taken last; nothing is taken while they are held. PGlite cannot run two transactions at once, so the lock is proven only on real Postgres.
 //  - `advance`: one transfer event, tolerant of a concurrent move;
 //  - the stuck case: `pending`, or PROVIDER_UNAVAILABLE, for `stuckAfterMs` calls the caller's `stuck` callback; so does any port error a retry cannot cure.
 // The port key is the leg key, and the memo is supplied by the caller (80 characters at most; `legMemo` makes one). No name, mobile, email,
@@ -19,6 +27,7 @@ import { MemberAccountError, type MemberAccountPort, type MoveRejection } from '
 import type { Database, SqlClient } from '../db.ts';
 import { linkRef, refOf } from '../ops/external-ref.ts';
 import { getMarker, putMarker } from '../ops/workflow-marker.ts';
+import { MEMBER_CLOSED } from './member-closed.ts';
 import type { Transfer, TransferService } from '../transfers/service.ts';
 import type { TransferEvent } from '../transfers/state-machine.ts';
 
@@ -80,6 +89,8 @@ export interface PerDiemLegSpec {
   toPartyId?: string;
   /** Resolved only when a port call is needed (no payment ref and no rejection marker stored yet). */
   refs: () => Promise<{ fromRef: string; toRef: string }>;
+  /** T-1336: run under the claim before this leg's first `port.move` (see ADMIT above); false refuses the leg `MEMBER_CLOSED` with no bank call. */
+  admit?: (tx: SqlClient) => Promise<boolean>;
   /** Turns a first rejection into the failure code stored with the transfer. */
   refine?: (reason: MoveRejection) => Promise<string>;
   /** A rejection puts the transfer on hold for staff instead of failing it. */
@@ -118,7 +129,7 @@ export class PerDiemLeg {
       const refs = answered ? undefined : await this.s.refs();
       const port = await this.s.port();
       const memo = this.s.memo;
-      const answer = await db.transaction(async (tx) => {
+      const answer = await db.transaction(async (tx): Promise<{ done: true } | { refused: true } | { done: false; status: 'sent' | 'pending' | 'rejected'; reason: MoveRejection | undefined }> => {
         await lockLeg(tx, key);
         // Re-read under the claim: a run that waited for the lock finds the first run's work and calls nobody.
         const cur = (await tx.query<{ state: string }>('select state from ops.transfer where id = $1', [t.id])).rows[0];
@@ -131,6 +142,8 @@ export class PerDiemLeg {
         const rejected = await getMarker(tx, REJECTION_MARKER, t.id);
         if (rejected) return { done: false as const, status: 'rejected' as const, reason: rejected as MoveRejection };
         if (!refs) throw new MemberAccountError('UNKNOWN_ACCOUNT', 'The payment ref is gone');
+        // The last lock of this transaction (T-1336): nothing is taken between here and the bank call.
+        if (this.s.admit && !(await this.s.admit(tx))) return { refused: true as const };
         const r = await port.move({ fromRef: refs.fromRef, toRef: refs.toRef, amount, memo }, key);
         if (r.status === 'rejected') {
           // Recorded in the same transaction, so a waiter (or a replay after a crash before `fail`) never asks the bank again.
@@ -140,6 +153,7 @@ export class PerDiemLeg {
         await linkRef(tx, { entityType: PAYMENT_REF, entityId: t.id, provider, externalId: r.paymentRef });
         return { done: false as const, status: r.status, reason: undefined };
       });
+      if ('refused' in answer) return { state: 'rejected', transfer: await this.advance(t, 'fail', { failureCode: MEMBER_CLOSED, reason: 'member closed' }), reason: MEMBER_CLOSED };
       if (answer.done) {
         const fresh = await transfers.get(t.id);
         const r = fresh ? classify(fresh) : undefined;
