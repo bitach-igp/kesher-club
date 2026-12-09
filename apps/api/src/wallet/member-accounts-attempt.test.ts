@@ -16,10 +16,12 @@ import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey } from './closure.ts';
-import { MemberAccountService, OPEN_OUTCOMES, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_ATTEMPT, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemKey, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
+import { MemberAccountService, OPEN_OUTCOMES, OPEN_SETTLE_MS, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_ATTEMPT, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemKey, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
 import type { OwnerDetailsReader } from './sub-accounts.ts';
 
 const NOW = new Date('2026-12-08T09:00:00Z');
+/** T-1338: after the attempt's settle bound, when the closure opens the unconfirmed case itself. */
+const LATER = new Date(NOW.getTime() + OPEN_SETTLE_MS + 1_000);
 const PROVIDER = 'simulator';
 const HOME = 'h:chap1';
 
@@ -162,6 +164,8 @@ async function register(phone: string): Promise<Member> {
 }
 const member = () => register(`+1212555${String(3000 + seq++)}`);
 const close = (m: Member) => dispatch(app, { method: 'POST', url: '/v1/me/closure', headers: { authorization: `Bearer ${m.access}`, 'idempotency-key': `closure-${uuidv7()}`, 'x-step-up': m.stepUp }, rawBody: '', now: NOW });
+/** The service directly, at another time: the step-up token would have expired by then. */
+const closeAt = async (m: Member, at: Date) => ({ body: await app.services.closure.close(m.partyId, at) });
 
 /** An enrolment of the member with owner details of its own (the bank keeps one mobile per home). */
 async function enrol(m: Member): Promise<string> {
@@ -347,12 +351,17 @@ describe('TST-WAL-010: an open whose bank answer was lost blocks the closure', (
     expect(await attempts(e)).toEqual([1]);
     expect(await outcomes(e)).toEqual([]);
     expect(await unconfirmed(e)).toEqual([]);
+    // T-1338: a young attempt blocks the closure but opens no case; once it is past OPEN_SETTLE_MS the closure opens it.
     expect((await close(m)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await unconfirmed(e)).toEqual([]);
+    expect((await closeAt(m, new Date(NOW.getTime() + OPEN_SETTLE_MS))).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await unconfirmed(e)).toEqual([]);
+    expect((await closeAt(m, LATER)).body).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
     const c = await unconfirmed(e);
     expect(c).toHaveLength(1);
     expect(c[0]!.dedupe_key).toBe(perDiemOpenUnconfirmedKey(e, 1));
     // The closure's own retry opens nothing twice.
-    expect((await close(m)).body).toMatchObject({ state: 'blocked' });
+    expect((await closeAt(m, LATER)).body).toMatchObject({ state: 'blocked' });
     expect(await unconfirmed(e)).toHaveLength(1);
   });
 
@@ -511,9 +520,9 @@ describe('TST-WAL-012: the re-check under the closure lock reads an attempt', ()
     bank.setStatus(opened.accountRef, 'closed');
     await db.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ('perdiem_account', $1, $2, $3)`, [e1, PROVIDER, opened.accountRef]);
     const e2 = await enrol(m);
-    bank.armOnRead(2, async () => void (await putMarker(db, { kind: PERDIEM_OPEN_ATTEMPT, subjectId: e2, seq: 1, value: 'attempt' })));
+    bank.armOnRead(2, async () => void (await db.query(`insert into ops.workflow_marker (kind, subject_id, seq, value, created_at) values ($1, $2, 1, 'attempt', $3)`, [PERDIEM_OPEN_ATTEMPT, e2, NOW])));
     rec.reset();
-    expect(await recorded.services.closure.close(m.partyId, NOW)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(await recorded.services.closure.close(m.partyId, LATER)).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
     expect(await userStatus(m)).toBe('active');
     const id = rec.closureTx();
     expect(id).toBeDefined();
