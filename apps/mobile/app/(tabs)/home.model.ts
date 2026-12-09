@@ -306,7 +306,7 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         // And the referral code: its Settings row shows only while the read answers (flag on).
         const referralAvailable = deps.referral ? await deps.referral.mine().then(() => true, () => false) : false;
         // And the per-diem accounts: FEATURE_OFF, any other problem or a network failure leave no rows, never an error.
-        const perDiems = deps.perDiem ? await deps.perDiem.list().then((r) => r.items.map((i) => ({ enrolmentId: i.enrolmentId, institutionName: i.institutionName })), () => []) : [];
+        const perDiems = deps.perDiem ? await deps.perDiem.list().then((r) => r.items.map((i) => ({ enrolmentId: i.enrolmentId, institutionName: i.institutionName }))).catch(() => []) : [];
         // And the funder surface: its rows show only while the billing flag reads on; an unknown or failed read hides them.
         const funderAvailable = deps.capabilities ? await deps.capabilities().then((c) => c.features['billing.stripe'] === true, () => false) : false;
         const rows = purseRows(accounts.items);
