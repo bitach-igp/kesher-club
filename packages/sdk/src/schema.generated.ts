@@ -2331,6 +2331,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/institutions/{id}/members/{memberId}/funder-link": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Send the roster's parent email one sealed sign-up link for a student
+         * @description REQ-INS-030, REQ-WAL-015 (T-1370), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only; anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed enrolment get 404 alike and nothing is sent. `memberId` is the roster row. Requires an Idempotency-Key, scoped to the sending staff member (the same key for another student is 409); no step-up and no body: the address is the roster's and is never accepted, returned or logged. The email carries a link open for 7 days; the parent signs up, passes the T1 identity check and accepts (T-1369), which only makes them someone the student may confirm as funder. 422 VALIDATION_FAILED with `reason`: `not_joined` (the student has not joined) or `no_parent_email`. 409 IDEMPOTENCY_CONFLICT with `reason`: `has_funder` (a recorded funder, a membership funder or an active funding link) or `link_open` (with `expiresAt`: one open link per enrolment; a new one can be sent after it expires).
+         */
+        readonly post: operations["sendMemberFunderLink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/institutions/{id}/members/{memberId}/per-diem": {
         readonly parameters: {
             readonly query?: never;
@@ -10230,6 +10250,41 @@ export interface operations {
                     readonly "application/json": components["schemas"]["InstitutionStudent"];
                 };
             };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly sendMemberFunderLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+                readonly memberId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The link was sent (a replay of the same key answers the same body and sends nothing) */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        /** Format: date-time */
+                        readonly expiresAt: string;
+                        /** @enum {string} */
+                        readonly status: "sent";
+                    };
+                };
+            };
+            readonly 404: components["responses"]["Problem"];
+            readonly 409: components["responses"]["Problem"];
+            readonly 422: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };
