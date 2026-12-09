@@ -9,13 +9,15 @@
 locals {
   spf = "v=spf1 ${join(" ", [for h in var.spf_includes : "include:${h}"])} ~all"
   rua = "mailto:${var.dmarc_report_address}"
-  # Route 53 takes a TXT value as quoted strings of at most 255 characters each; a 2048-bit DKIM key is longer than one.
+  # Route 53 takes a TXT value as quoted strings of at most 255 characters each; a 2048-bit DKIM key is longer than one. The AWS
+  # provider wraps every `records` value in quotes itself, so a long value is written as chunk\"\"chunk (inner \"\" only, no outer
+  # quotes): the provider's quotes make "chunk""chunk", two strings. A value of 255 characters or fewer stays plain (T-1382).
   dkim_value = var.dkim == null ? null : local.dkim_quoted[""]
   # The same form for the other senders' keys (T-1381), keyed by selector so two selectors may share a key (or one equal Postmark's).
   # The "" entry is Postmark's: no selector is empty.
   dkim_quoted = merge(
-    { for k, v in var.extra_dkim : k => "\"${join("\" \"", regexall(".{1,255}", v))}\"" },
-    var.dkim == null ? {} : { "" = "\"${join("\" \"", regexall(".{1,255}", var.dkim.value))}\"" },
+    { for k, v in var.extra_dkim : k => join("\"\"", regexall(".{1,255}", v)) },
+    var.dkim == null ? {} : { "" = join("\"\"", regexall(".{1,255}", var.dkim.value)) },
   )
 
   # One apex TXT record set: the SPF string and any site verifications (T-1381). Route 53 allows one TXT RRset per name.
