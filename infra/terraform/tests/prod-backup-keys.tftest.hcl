@@ -137,12 +137,12 @@ run "prod_shares_only_kms_rds_with_club_shared" {
   assert {
     condition = length(local.kms_cross_account_ids) == 5 && alltrue([
       for k in keys(local.kms_cross_account_ids) :
-      can(regex("module \"kms_${k}\" \\{[^}]*\\n  cross_account_ids += *local\\.kms_cross_account_ids\\.${k}\\n", file("envs/prod/main.tf")))
+      can(regex("module \"kms_${k}\" \\{[^}]*\\n  cross_account_ids += *local\\.kms_cross_account_ids\\.${k}\\n", replace(file("envs/prod/main.tf"), "/(?m)^[ \\t]*#[^\\n]*/", "")))
     ])
     error_message = "each module \"kms_*\" in envs/prod passes cross_account_ids = local.kms_cross_account_ids.<its own key>"
   }
   assert {
-    condition     = local.kms_cross_account_ids.rds == [var.shared_account_id] && can(regex("kms_cross_account_ids = \\{[^}]*\\n    rds +  = \\[var\\.shared_account_id\\]\\n", file("envs/prod/main.tf")))
+    condition     = local.kms_cross_account_ids.rds == [var.shared_account_id] && can(regex("kms_cross_account_ids = \\{[^}]*\\n    rds +  = \\[var\\.shared_account_id\\]\\n", replace(file("envs/prod/main.tf"), "/(?m)^[ \\t]*#[^\\n]*/", "")))
     error_message = "the rds entry is [var.shared_account_id]"
   }
   assert {
@@ -161,4 +161,84 @@ run "shared_account_id_equal_to_account_id_is_refused" {
   variables { shared_account_id = "111111111111" }
   plan_options { target = [terraform_data.shared_account_differs] }
   expect_failures = [terraform_data.shared_account_differs]
+}
+
+# T-1343: kms_rds's narrowing toggle. A targeted plan leaves module outputs unknown, so the local the module receives is read here and
+# the module's own output (empty unless narrowed) in kms.tftest.hcl. Off by default (T-1331's broad statement); on, the kms:ViaService values are backup and rds in the
+# key's region (var.region) and in the copy destination's region (read from locked_backup_vault_arn, eu-central-1 in the fixture).
+run "kms_rds_is_not_narrowed_by_default" {
+  command = plan
+  module { source = "./envs/prod" }
+  plan_options { target = [module.kms_rds] }
+  assert {
+    condition     = var.kms_cross_account_narrow == false && can(regex("\\n  cross_account_narrow +\\= var\\.kms_cross_account_narrow\\n", replace(file("envs/prod/main.tf"), "/(?m)^[ \\t]*#[^\\n]*/", "")))
+    error_message = "kms_cross_account_narrow defaults to false and is what module.kms_rds gets, so its cross_account_via_services output is [] (modules/kms: kms.tftest.hcl)"
+  }
+}
+
+run "kms_rds_narrowed_names_backup_and_rds_in_both_regions" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables { kms_cross_account_narrow = true }
+  plan_options { target = [module.kms_rds] }
+  assert {
+    condition = toset(local.kms_cross_account_via_services) == toset([
+      "backup.eu-west-1.amazonaws.com", "rds.eu-west-1.amazonaws.com", "backup.eu-central-1.amazonaws.com", "rds.eu-central-1.amazonaws.com"
+    ]) && length(local.kms_cross_account_via_services) == 4
+    error_message = "narrowed: exactly backup and rds in eu-west-1 (var.region) and eu-central-1 (the vault's region)"
+  }
+}
+
+# Same region for the key and the destination: no duplicate values (the module's statement would still be valid, but a duplicate is noise).
+run "kms_rds_narrowed_in_one_region_lists_two_values" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables {
+    kms_cross_account_narrow = true
+    locked_backup_vault_arn  = "arn:aws:backup:eu-west-1:222222222222:backup-vault:zuz-locked"
+  }
+  plan_options { target = [module.kms_rds] }
+  assert {
+    condition     = toset(local.kms_cross_account_via_services) == toset(["backup.eu-west-1.amazonaws.com", "rds.eu-west-1.amazonaws.com"]) && length(local.kms_cross_account_via_services) == 2
+    error_message = "one region: backup and rds once each"
+  }
+}
+
+# A malformed locked_backup_vault_arn (empty, too few fields, a non-numeric account) is refused on the variable, toggle on or off, so the
+# region read from it (field four) can never be a wrapped-around or missing value.
+run "malformed_locked_vault_arn_is_refused" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables { locked_backup_vault_arn = "arn:aws:backup:eu-central-1" }
+  plan_options { target = [module.kms_rds] }
+  expect_failures = [var.locked_backup_vault_arn]
+}
+
+run "empty_locked_vault_arn_is_refused_with_the_toggle_off" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables { locked_backup_vault_arn = "" }
+  plan_options { target = [module.kms_rds] }
+  expect_failures = [var.locked_backup_vault_arn]
+}
+
+# Wiring read from the source (targeted plans leave some module outputs unknown, see above). Comments are stripped first, so a
+# commented-out block can neither satisfy nor spoil a check; cross_account_ids appears once per module "kms_*" (five), once in the
+# local map's name and in its uses (one definition, five reads), and only kms_rds takes the narrowing inputs.
+run "kms_wiring_in_the_prod_root_source" {
+  command = plan
+  module { source = "./envs/prod" }
+  plan_options { target = [module.kms_rds] }
+  assert {
+    condition     = local.kms_cross_account_ids != null && length(regexall("\\n  cross_account_ids +=", replace(file("envs/prod/main.tf"), "/(?m)^[ \\t]*#[^\\n]*/", ""))) == 5
+    error_message = "envs/prod/main.tf passes cross_account_ids exactly five times (one per module \"kms_*\"), comments ignored"
+  }
+  assert {
+    condition     = local.kms_cross_account_ids != null && length(regexall("cross_account_ids", replace(file("envs/prod/main.tf"), "/(?m)^[ \\t]*#[^\\n]*/", ""))) == 11
+    error_message = "cross_account_ids appears exactly 11 times in envs/prod/main.tf (five arguments, five local.kms_cross_account_ids.<key> reads, one local), comments ignored"
+  }
+  assert {
+    condition     = local.kms_cross_account_ids != null && can(regex("module \"kms_rds\" \\{[^}]*\\n  cross_account_narrow +\\= var\\.kms_cross_account_narrow\\n  cross_account_via_services += local\\.kms_cross_account_via_services\\n", replace(file("envs/prod/main.tf"), "/(?m)^[ \\t]*#[^\\n]*/", ""))) && length(regexall("cross_account_narrow", replace(file("envs/prod/main.tf"), "/(?m)^[ \\t]*#[^\\n]*/", ""))) == 2
+    error_message = "only module.kms_rds takes cross_account_narrow = var.kms_cross_account_narrow and the via-services local"
+  }
 }
