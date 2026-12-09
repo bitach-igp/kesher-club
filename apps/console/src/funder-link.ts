@@ -1,7 +1,7 @@
 // I06's "Parent's sign-up link" card (T-1376, REQ-INS-030): one button that asks the API (T-1370) to email the roster's parent one sign-up
 // link. The console never sees or sends the address. Finance and admins see the card while wallet.funderLink is on; every answer is one line.
 import type { ApiError } from '@zuz/sdk';
-import type { MyInstitution } from './api.ts';
+import type { MyInstitution, Result } from './api.ts';
 import { t, type CopyKey, type Locale } from './i18n.ts';
 
 export type FunderLinkAnswer =
@@ -67,3 +67,13 @@ export const pressFor = (last: Press | undefined, memberId: string, newKey: () =
 
 /** A press is settled once the API answered; only a failure to answer (`error`) keeps its key for the retry. */
 export const settled = (a: FunderLinkAnswer): boolean => a.kind !== 'error';
+
+/** One press's answer. A refusal or a thrown call (network failure, timeout) is `error`, so the button re-enables and the press keeps its key. */
+export async function answerOfSend(send: () => Promise<Result<FunderLinkAnswer>>): Promise<FunderLinkAnswer> {
+  try {
+    const r = await send();
+    return r.ok ? r.value : { kind: 'error' };
+  } catch {
+    return { kind: 'error' };
+  }
+}

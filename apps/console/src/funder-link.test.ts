@@ -3,7 +3,7 @@
 import { ApiError } from '@zuz/sdk';
 import { describe, expect, it } from 'vitest';
 import { institutionApi } from './api.ts';
-import { answerOfError, canSend, lineOf, pressFor, settled, showCard, type FunderLinkAnswer } from './funder-link.ts';
+import { answerOfError, answerOfSend, canSend, lineOf, pressFor, settled, showCard, type FunderLinkAnswer } from './funder-link.ts';
 import { COPY } from './i18n.ts';
 
 const INST = '01990a52-0000-7000-8000-0000000000a1';
@@ -76,5 +76,13 @@ describe('T-1376 I06 parent sign-up link', () => {
     expect(settled({ kind: 'sent', expiresAt: NEXT })).toBe(true);
     expect(pressFor(undefined, MEMBER, newKey).key).toBe('key-2');
     expect(pressFor(first, 'other-member', newKey).key).toBe('key-3');
+  });
+
+  it('a send that throws (no answer) reads as error, so the button re-enables and the press keeps its key', async () => {
+    const thrown = await answerOfSend(() => Promise.reject(new Error('network down')));
+    expect(thrown).toEqual({ kind: 'error' });
+    expect(settled(thrown)).toBe(false);
+    expect(await answerOfSend(() => Promise.resolve({ ok: false, code: 'FORBIDDEN' }))).toEqual({ kind: 'error' });
+    expect(await answerOfSend(() => Promise.resolve({ ok: true, value: { kind: 'sent', expiresAt: NEXT } }))).toEqual({ kind: 'sent', expiresAt: NEXT });
   });
 });

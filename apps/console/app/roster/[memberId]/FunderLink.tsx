@@ -1,7 +1,7 @@
 'use client';
 // I06's "Parent's sign-up link" card (T-1376): one button, one line for the answer. The decisions live in src/funder-link.ts.
 import { useState } from 'react';
-import { lineOf, pressFor, settled, type FunderLinkAnswer, type Press } from '../../../src/funder-link.ts';
+import { answerOfSend, lineOf, pressFor, settled, type FunderLinkAnswer, type Press } from '../../../src/funder-link.ts';
 import { t, type Locale } from '../../../src/i18n.ts';
 import { sendFunderLink } from './actions.ts';
 
@@ -15,9 +15,8 @@ export function FunderLink({ locale, memberId }: { locale: Locale; memberId: str
     const p = pressFor(press, memberId, () => crypto.randomUUID());
     setPress(p);
     setBusy(true);
-    const r = await sendFunderLink(memberId, p.key);
+    const a = await answerOfSend(() => sendFunderLink(memberId, p.key));
     setBusy(false);
-    const a: FunderLinkAnswer = r.ok ? r.value : { kind: 'error' };
     setAnswer(a);
     if (settled(a)) setPress(undefined);
   };
