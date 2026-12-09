@@ -311,3 +311,50 @@ run "refuses_an_mx_host_that_is_not_a_fqdn" {
 
   expect_failures = [var.mx_records]
 }
+
+run "two_selectors_may_share_one_key_and_one_may_equal_the_postmark_key" {
+  command = plan
+
+  module {
+    source = "./modules/mail-records"
+  }
+
+  variables {
+    dkim       = { selector = "pm1", value = "k=rsa;p=SAME" }
+    extra_dkim = { a = "k=rsa;p=SAME", b = "k=rsa;p=SAME" }
+  }
+
+  assert {
+    condition     = one(aws_route53_record.extra_dkim["a"].records) == "\"k=rsa;p=SAME\"" && one(aws_route53_record.extra_dkim["b"].records) == "\"k=rsa;p=SAME\"" && one(one(aws_route53_record.dkim).records) == "\"k=rsa;p=SAME\""
+    error_message = "identical keys under different selectors each get their own record"
+  }
+}
+
+run "refuses_a_selector_that_is_not_a_dns_label" {
+  command = plan
+
+  module {
+    source = "./modules/mail-records"
+  }
+
+  variables {
+    extra_dkim = { "a.b" = "k=rsa;p=X", "bad sel" = "k=rsa;p=X" }
+  }
+
+  expect_failures = [var.extra_dkim]
+}
+
+run "refuses_an_extra_selector_equal_to_the_postmark_selector" {
+  command = plan
+
+  module {
+    source = "./modules/mail-records"
+  }
+
+  variables {
+    dkim       = { selector = "pm1", value = "k=rsa;p=X" }
+    extra_dkim = { pm1 = "k=rsa;p=Y" }
+  }
+
+  expect_failures = [aws_route53_record.extra_dkim]
+}

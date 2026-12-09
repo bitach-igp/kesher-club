@@ -37,6 +37,7 @@ What to copy from GoDaddy's DNS page (or `dig` against the live name servers):
 
 ```hcl
 # owner.auto.tfvars (not committed)
+# dmarc_policy must be "quarantine" to match today: the default "none" would lower it.
 dmarc_policy           = "quarantine"
 dmarc_report_address   = "<the owner's DMARC mailbox>"
 spf_includes           = ["_spf.google.com", "spf.mtasv.net"]
@@ -60,9 +61,11 @@ Verify, then switch:
    dig @<aws ns> _dmarc.zuzime.com TXT +short
    ```
    MX must be `1 smtp.google.com.`; the apex TXT must hold the verification string and one SPF string whose includes cover Google;
-   the DKIM answer must equal the live key (the strings are joined by the resolver). The extra Postmark and CAA records in the zone are expected additions.
-3. Only when they match, change the name servers at GoDaddy to the four from step 1. Keep the old DNS zone at GoDaddy until the TTLs have passed.
-4. Send a test mail to and from a Workspace mailbox and check the Workspace admin console's DNS status.
+   the DKIM answer must equal the live key: `dig +short` prints a long key as several quoted strings, so join them (drop the `" "` between them) before comparing. The extra Postmark and CAA records in the zone are expected additions.
+3. Compare the whole zone, not only these names: export GoDaddy's full zone file and check it record by record against the Route 53 zone, including the SPF ending (`~all`). Only the records listed above as intentionally dropped may be missing.
+4. Check DNSSEC is off at GoDaddy and no DS record exists for the domain: `dig zuzime.com DS +short` must print nothing. A DS record left at the registry makes every resolver reject the new zone, which breaks the whole domain, mail included.
+5. Only when they match and both checks pass, change the name servers at GoDaddy to the four from step 1. Keep the old DNS zone at GoDaddy until the TTLs have passed.
+6. Send a test mail to and from a Workspace mailbox and check the Workspace admin console's DNS status.
 
 ## What each record does
 

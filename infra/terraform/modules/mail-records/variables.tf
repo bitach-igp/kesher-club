@@ -122,4 +122,9 @@ variable "extra_dkim" {
     condition     = alltrue([for k, v in var.extra_dkim : trimspace(k) != "" && trimspace(v) != "" && !strcontains(v, "\"")])
     error_message = "Each extra DKIM selector and value must be non-empty, and a value must not contain a double quote."
   }
+
+  validation {
+    condition     = alltrue([for k in keys(var.extra_dkim) : can(regex("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", k))])
+    error_message = "Each extra DKIM selector must be one DNS label: letters, digits and hyphens, no dots or spaces."
+  }
 }
