@@ -567,12 +567,15 @@ resource "terraform_data" "ses_region_required" {
 }
 
 module "ses" {
-  source            = "../../modules/ses"
-  count             = var.ses_enabled ? 1 : 0
-  providers         = { aws = aws.ses }
-  name              = local.name
-  domain            = var.domain
-  sms_resource_arns = var.eum_send_resource_arns
+  source    = "../../modules/ses"
+  count     = var.ses_enabled ? 1 : 0
+  providers = { aws = aws.ses }
+  name      = local.name
+  # T-1318: with a shared identity the module creates none and takes no domain, so it plans no identity, DKIM or MAIL FROM resource and
+  # nothing here can destroy the legacy one. Without it, behaviour is as before.
+  domain                = var.shared_ses_identity_arn == null ? var.domain : null
+  existing_identity_arn = var.shared_ses_identity_arn
+  sms_resource_arns     = var.eum_send_resource_arns
 }
 
 output "ses_identity" {
@@ -1771,7 +1774,17 @@ variable "ses_enabled" {
 }
 
 variable "eum_send_resource_arns" {
-  description = "ARNs that sms-voice:SendTextMessage is granted on for the api and worker task roles: the origination identity (phone number, sender ID or pool) and, when used, the configuration set and opt-out list. Full ARNs, no wildcard. Takes effect with ses_enabled, which builds the policy."
+  description = "ARNs that sms-voice:SendTextMessage is granted on for the api and worker task roles. Full ARNs, no wildcard: the origination identity the adapter sends from (a phone number, sender ID or pool, at least one), and every other SMS resource the call is authorised against when it names one: the configuration set (EUM_CONFIGURATION_SET), and a protect configuration or opt-out list if used. In prod the number may be shared with legacy systems: it is named here by ARN and never created, imported or managed by this root. Phone numbers have generated ids (phone-number/phone-0123abcd...), so name the number's real ARN. Takes effect with ses_enabled, which builds the policy."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for a in var.eum_send_resource_arns : can(regex("^arn:[a-z-]+:sms-voice:[a-z0-9-]+:[0-9]{12}:(phone-number|sender-id|pool|configuration-set|protect-configuration|opt-out-list)/[^*?]+$", a))])
+    error_message = "eum_send_resource_arns must be full sms-voice ARNs of a phone-number, sender-id, pool, configuration-set, protect-configuration or opt-out-list, with no wildcard."
+  }
+
+  validation {
+    condition     = length(var.eum_send_resource_arns) == 0 || anytrue([for a in var.eum_send_resource_arns : can(regex(":(phone-number|sender-id|pool)/", a))])
+    error_message = "eum_send_resource_arns must name the origination identity (a phone-number, sender-id or pool ARN): SendTextMessage is authorised on it."
+  }
 }

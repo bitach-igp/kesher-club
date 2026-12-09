@@ -24,7 +24,7 @@ authorisation service (`jit`) is given none: it runs notify on `sim`.
 
 | Action | Resources |
 |---|---|
-| `ses:SendEmail` | the domain identity ARN and the configuration set ARN of that environment, nothing else |
+| `ses:SendEmail` | the domain identity ARN (or prod's `shared_ses_identity_arn`) and the configuration set ARN of that environment, nothing else |
 | `sms-voice:SendTextMessage` | only the ARNs listed in `eum_send_resource_arns` (the origination identity: phone number, sender ID or pool; and the configuration set or opt-out list if used). No ARN, no statement |
 
 No wildcard resource and no secret: the adapters sign with the task role. `eum_send_resource_arns` takes full ARNs and refuses `*`.
@@ -54,10 +54,29 @@ The SMS statement is built by the same module, so it takes effect with `ses_enab
 
 ## Prod's shared identity and number
 
-In prod the SES identity and the toll-free SMS number that the legacy system and ZuZ share must not be managed by `envs/prod`. Today
-`eum_send_resource_arns` covers the SMS number only, and `envs/prod` has no variable for an existing SES identity (T-1318 adds
-`shared_ses_identity_arn` and the send-only carve-out). Until T-1318 lands, do not set `ses_enabled` in prod: `module.ses` would create
-an identity that collides with the shared one.
+In prod the SES identity (`bpaybitach.com`) and the toll-free SMS number already exist and serve the legacy systems as well as ZuZ.
+`envs/prod` never creates, imports or manages either: they come in by ARN in tfvars, and nothing in ZuZ's state can change or destroy
+them (T-1318).
+
+1. **Email.** Set `shared_ses_identity_arn = "arn:<partition>:ses:<ses_region>:<account>:identity/<domain>"` (the ARN must be in
+   `ses_region`; the plan refuses another region). `module.ses` then plans no identity, DKIM or MAIL FROM resource and publishes no
+   `ses_identity` output (there is nothing for the zone owner to copy); it still creates ZuZ's own configuration set `zuz-prod`, and
+   the task roles get `ses:SendEmail` on the shared ARN and that configuration set only. Set `ses_configuration_set = "zuz-prod"` so
+   every send names it: the shared identity's own default configuration set is not ZuZ's, and the policy does not cover it.
+2. **SMS.** `eum_send_resource_arns` lists the number's real ARN (`phone-number/phone-0123abcd...`: the id is generated, not a name)
+   and, when the adapter names them, the configuration set (`EUM_CONFIGURATION_SET`) and any protect configuration or opt-out list.
+   AWS authorises `SendTextMessage` against the phone number, sender ID, pool, configuration set and protect configuration, none of
+   them marked required (Service Authorization Reference, AWS End User Messaging SMS and voice v2; the card also lists the opt-out
+   list, which that page does not). The variable refuses a wildcard, an ARN of another type, and a list without an origination
+   identity. The adapter's call passes the origination identity and, if set, the configuration set, so those are the two to list.
+3. **Rotation and changes.** Rotating the identity's DKIM keys, its DNS records, the number's registration or opt-out list is the
+   owner's process, outside Terraform. Do not `terraform import` either resource into `envs/prod`.
+4. **Open owner question** (T-1318): who owns the number and the identity: legacy (ZuZ only sends, as built here), ZuZ (a later card
+   imports them and moves the manage rights), or a split (ZuZ gets its own, and this goes away). Until it is answered, treat both as
+   legacy's.
+5. **Still to come** (T-1318's remaining half, after T-1312 and T-1313 land): the fence on `zuz-deploy` and the prod boundary deny
+   every send and manage action on these ARNs except ZuZ's own send. Until they do, `zuz-deploy` is not fenced from them: keep the
+   first prod apply to `shared_ses_identity_arn` as above, and do not set `ses_enabled` in prod without it.
 
 ## Not here
 
