@@ -82,7 +82,7 @@ export interface ControlsModel {
 
 export function createControlsModel(deps: ControlsDeps, cardId: string): ControlsModel {
   const store = createStore<ControlsState>({ mode: 'loading', busy: false, needsStepUp: false });
-  // One key per distinct change, kept until it succeeds: a retry is the same request to the server.
+  // One key per distinct change, kept until any call succeeds (then all go): a retry is the same request to the server.
   const pending = new Map<string, string>();
   const keyFor = (change: string) => {
     let k = pending.get(change);
@@ -95,10 +95,13 @@ export function createControlsModel(deps: ControlsDeps, cardId: string): Control
     store.patch({ busy: true, error: undefined, notice: undefined });
     try {
       const card = await call(keyFor(change));
-      pending.delete(change);
+      // Any success settles the card: a key that timed out but landed must not be replayed after a later change.
+      pending.clear();
       store.patch({ card, busy: false, notice });
     } catch (e) {
       if (errorIs(e, { code: 'STEP_UP_REQUIRED' })) return store.patch({ busy: false, needsStepUp: true });
+      // A definite refusal is final for that change: its key is spent, a retry is a new request.
+      if (errorIs(e, { code: 'NOT_FOUND' }) || errorIs(e, { code: 'VALIDATION_FAILED' }) || errorIs(e, { code: 'FORBIDDEN' })) pending.delete(change);
       store.patch({ busy: false, error: refusal(e) });
     }
   };
