@@ -36,7 +36,8 @@ import type { Transfer, TransferConversion, TransferService } from '../transfers
 import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
-import { anyClosed } from './member-closed.ts';
+import { anyClosed, MEMBER_CLOSED } from './member-closed.ts';
+import { closedGuard, closedKey, isClosedLoad, MemberClosedError, refuseClosed, type ClosedVendor } from './load-closed.ts';
 import { contactRef, ensureFundingAccount, fundingAccountKey, type FundingDetails } from './load-accounts.ts';
 import { openReturnedCase, openUnknownLoadCase, unknownLoadOpen } from './load-cases.ts';
 import { creditAttemptState, creditKey, creditMayHaveMoved, creditStep, recordCreditBegan, recordCreditOutcome, type CreditOutcome } from './load-credit.ts';
@@ -175,29 +176,45 @@ export class LoadService implements LoadActivities {
   async settle(transfer: Transfer, load: VendorLoad, workflowId: string, now: Date): Promise<Transfer> {
     // A held load, or a release that began and did not finish, settles through the release: its own journal, never a second credit.
     if (transfer.state === 'pending_hold' || transfer.state === 'pending') return this.release(transfer, now);
+    // A closed member is refused before the vendor credits anything (T-1351); the journal's guard below catches a closure that commits after this read.
+    if (await this.closedMember(transfer)) return this.refuseClosed(transfer, load, now);
     // The vendor moves the money into the member's wallet account first; the journal follows only once it says `credited` (T-0705).
     if (!(await this.creditStep(transfer, load, now))) return transfer;
-    const journal = await this.d.ledger.post({
-      idempotencyKey: settleKey(workflowId),
-      kind: journalKind(transfer, LOAD_JOURNAL_KIND),
-      transferId: transfer.id,
-      effectiveAt: now,
-      postings: await this.legs(transfer, 'wallet'),
-      metadata: { workflowId, method: load.method, provider: this.d.provider, loadId: load.loadId, ...conversionMetadata(transfer), ...institutionMetadata(transfer) },
-    });
+    let journal: PostedJournal;
+    try {
+      journal = await this.d.ledger.post({
+        idempotencyKey: settleKey(workflowId),
+        kind: journalKind(transfer, LOAD_JOURNAL_KIND),
+        transferId: transfer.id,
+        effectiveAt: now,
+        postings: await this.legs(transfer, 'wallet'),
+        metadata: { workflowId, method: load.method, provider: this.d.provider, loadId: load.loadId, ...conversionMetadata(transfer), ...institutionMetadata(transfer) },
+      }, closedGuard(transfer));
+    } catch (e) {
+      if (e instanceof MemberClosedError) return this.refuseClosed(transfer, load, now);
+      throw e;
+    }
     return this.d.transfers.apply(transfer.id, 'settle', now, { journalId: journal.id });
   }
 
   async hold(transfer: Transfer, holdUntil: string, now: Date): Promise<Transfer> {
     const workflowId = transfer.idempotencyKey;
-    const journal = await this.d.ledger.post({
-      idempotencyKey: holdKey(workflowId),
-      kind: HOLD_JOURNAL_KIND,
-      transferId: transfer.id,
-      effectiveAt: now,
-      postings: await this.legs(transfer, 'pending'),
-      metadata: { workflowId, provider: this.d.provider, holdUntil, ...conversionMetadata(transfer), ...institutionMetadata(transfer) },
-    });
+    // The vendor holds the money (it is `on_hold` at the vendor): a closed member's hold is booked to suspense, not their pending purse (T-1351).
+    if (await this.closedMember(transfer)) return this.refuseClosed(transfer, { status: 'on_hold' }, now);
+    let journal: PostedJournal;
+    try {
+      journal = await this.d.ledger.post({
+        idempotencyKey: holdKey(workflowId),
+        kind: HOLD_JOURNAL_KIND,
+        transferId: transfer.id,
+        effectiveAt: now,
+        postings: await this.legs(transfer, 'pending'),
+        metadata: { workflowId, provider: this.d.provider, holdUntil, ...conversionMetadata(transfer), ...institutionMetadata(transfer) },
+      }, closedGuard(transfer));
+    } catch (e) {
+      if (e instanceof MemberClosedError) return this.refuseClosed(transfer, { status: 'on_hold' }, now);
+      throw e;
+    }
     try {
       return await this.d.transfers.apply(transfer.id, 'hold', now, { journalId: journal.id, holdReleasesAt: new Date(holdUntil), reason: 'bank hold' });
     } catch (e) {
@@ -243,21 +260,30 @@ export class LoadService implements LoadActivities {
     if ((await this.d.db.query(`select 1 from ledger.journal where idempotency_key = $1`, [`${holdKey(workflowId)}:reversal`])).rows[0]) throw new DomainError('IDEMPOTENCY_CONFLICT', 'The hold was already reversed');
     // The hold already converted: the release moves the credited amount within the purse currency.
     // The credit comes before the journal; a `pending` release (its journal already posted) was credited then and is only finished.
+    // A closed member is refused before the vendor credits anything (T-1351); a `pending` release was credited and posted already and is only finished.
+    const closedVendor: ClosedVendor = { ...(loadId ? { loadId } : {}), status: vendor?.status ?? 'succeeded' };
+    if (fresh.state === 'pending_hold' && (await this.closedMember(transfer))) return this.refuseClosed(transfer, closedVendor, now);
     if (fresh.state === 'pending_hold' && !(await this.creditStep(transfer, vendor, now))) return transfer;
     const { minor, currency } = credited(transfer);
     const pending = await this.destination(transfer, 'pending', currency);
     const wallet = await this.destination(transfer, 'wallet', currency);
-    const journal = await this.d.ledger.post({
-      idempotencyKey: releaseKey(workflowId),
-      kind: journalKind(transfer, RELEASE_JOURNAL_KIND),
-      transferId: transfer.id,
-      effectiveAt: now,
-      postings: [
-        { accountId: pending, currency, amountMinor: minor },
-        { accountId: wallet, currency, amountMinor: -minor },
-      ],
-      metadata: { workflowId, provider: this.d.provider, heldUntil: transfer.holdReleasesAt, ...institutionMetadata(transfer) },
-    });
+    let journal: PostedJournal;
+    try {
+      journal = await this.d.ledger.post({
+        idempotencyKey: releaseKey(workflowId),
+        kind: journalKind(transfer, RELEASE_JOURNAL_KIND),
+        transferId: transfer.id,
+        effectiveAt: now,
+        postings: [
+          { accountId: pending, currency, amountMinor: minor },
+          { accountId: wallet, currency, amountMinor: -minor },
+        ],
+        metadata: { workflowId, provider: this.d.provider, heldUntil: transfer.holdReleasesAt, ...institutionMetadata(transfer) },
+      }, closedGuard(transfer));
+    } catch (e) {
+      if (e instanceof MemberClosedError) return this.refuseClosed(transfer, closedVendor, now);
+      throw e;
+    }
     try {
       const released = fresh.state === 'pending' ? fresh : await this.d.transfers.apply(transfer.id, 'release_hold', now, { reason: 'hold days passed' });
       return await this.d.transfers.apply(released.id, 'settle', now, { journalId: journal.id });
@@ -288,7 +314,10 @@ export class LoadService implements LoadActivities {
     const mayHaveMoved = (held || current.state === 'submitted') && this.d.credit ? await this.creditMayHaveMoved(current) : undefined;
     // A load still `submitted` may have a hold journal posted a moment before its row moved (T-0547): the journal decides, not the state.
     if (held || current.state === 'submitted') {
-      for (const key of [holdKey(workflowId), releaseKey(workflowId)]) {
+      // A vendor return reverses the suspense journal of a load refused while the vendor held it; the refusal's own failure (MEMBER_CLOSED) never does:
+      // its amount stays in `suspense` until the refund's release journal (or people) move it (T-1351).
+      const keys = [holdKey(workflowId), releaseKey(workflowId), ...(code === MEMBER_CLOSED ? [] : [closedKey(workflowId)])];
+      for (const key of keys) {
         const posted = await this.d.db.query<{ id: string }>(`select id from ledger.journal where idempotency_key = $1`, [key]);
         if (posted.rows[0]) reversals.push(await this.d.ledger.reverse(posted.rows[0].id, `${key}:reversal`));
       }
@@ -408,6 +437,22 @@ export class LoadService implements LoadActivities {
     return r.proceed;
   }
 
+  /** The plain read before a vendor credit: the load's member has closed (T-1351). */
+  private async closedMember(transfer: Transfer): Promise<boolean> {
+    return isClosedLoad(this.d.db, transfer);
+  }
+
+  /** The load is refused for a closed member: suspense journal, then one of the three branches in `refuseClosed` (load-closed.ts). */
+  private refuseClosed(transfer: Transfer, vendor: ClosedVendor, now: Date): Promise<Transfer> {
+    const { db, port, ledger, accounts, transfers, provider } = this.d;
+    return refuseClosed({ db, port, ledger, accounts, transfers, provider }, {
+      creditMayHaveMoved: (t) => this.creditMayHaveMoved(t),
+      fail: (t, code, at) => this.fail(t, code, at),
+      recordAsked: (id, at) => this.recordAsked(id, at),
+      vendorLoadOf: (id) => this.vendorLoadOf(id),
+    }, transfer, vendor, now);
+  }
+
   /**
    * The vendor load id when the vendor may already hold this load's money in the member's wallet without our journal, else undefined. Reads
    * only our own records and calls no vendor: attempt `n` (the next after the credit case's) has a `began` marker, written before the call,
@@ -433,7 +478,8 @@ export class LoadService implements LoadActivities {
   /**
    * Loads the vendor has not finished, idle longer than `olderThanMs`: submitted, pending, or held for the bank's hold days (a return can
    * come during it). The worker asks the vendor about them. A held load is returned only when it was never asked, was last asked
-   * HELD_RECHECK_MS ago or more, or its hold is due; `submitted` and `pending` loads are always returned.
+   * HELD_RECHECK_MS ago or more, or its hold is due; `submitted` and `pending` loads are always returned, except a `submitted` load refused for a closed
+   * member while the vendor holds its money (its suspense journal `{workflowId}:closed` exists, T-1351): that one waits HELD_RECHECK_MS too, on our own records and not on its case.
    */
   async stale(now: Date, olderThanMs: number, limit = 100): Promise<Transfer[]> {
     // This market's loads only: another market's worker asks its own provider about its own (T-0028). An
@@ -442,6 +488,9 @@ export class LoadService implements LoadActivities {
         where (t.kind = 'load' or (t.kind = 'deposit' and exists (select 1 from ops.external_ref r where r.entity_type = 'transfer' and r.entity_id = t.id and r.provider = $4)))
           and t.state in ('submitted', 'pending_hold', 'pending') and t.updated_at <= $1 and t.market = $3
           and (t.state <> 'pending_hold' or t.hold_releases_at is null or t.hold_releases_at <= $5
+            or not exists (select 1 from ops.load_check c where c.transfer_id = t.id and c.last_asked_at > $6))
+          and (t.state <> 'submitted'
+            or not exists (select 1 from ledger.journal z where z.idempotency_key = t.idempotency_key || ':closed')
             or not exists (select 1 from ops.load_check c where c.transfer_id = t.id and c.last_asked_at > $6))
         order by (t.state = 'pending_hold'), t.updated_at limit $2`,
       [new Date(now.getTime() - olderThanMs), limit, this.d.transfers.market, this.d.provider, now, new Date(now.getTime() - HELD_RECHECK_MS)]);
