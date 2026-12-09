@@ -159,7 +159,7 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
   const waiting = async (like: string, n: number): Promise<void> => {
     const until = Date.now() + WAIT_MS;
     while (Date.now() < until) {
-      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, [like]);
+      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and usename = 'club_app' and pid <> pg_backend_pid() and query like $1`, [like]);
       if (r.rows[0]!.n >= n) return;
       await sleep(25);
     }
