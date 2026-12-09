@@ -140,6 +140,13 @@ data "aws_iam_policy_document" "pipeline" {
     sid       = "Connection"
     actions   = ["codeconnections:UseConnection"]
     resources = [var.codeconnections_connection_arn]
+
+    # The connection's GitHub App may reach more repositories than this one (T-1328).
+    condition {
+      test     = "StringEquals"
+      variable = "codeconnections:FullRepositoryId"
+      values   = [var.github_repository]
+    }
   }
 
   statement {
@@ -222,6 +229,13 @@ data "aws_iam_policy_document" "verify" {
     sid       = "Connection"
     actions   = ["codeconnections:UseConnection"]
     resources = [var.codeconnections_connection_arn]
+
+    # The connection's GitHub App may reach more repositories than this one (T-1328).
+    condition {
+      test     = "StringEquals"
+      variable = "codeconnections:FullRepositoryId"
+      values   = [var.github_repository]
+    }
   }
 }
 
@@ -266,6 +280,13 @@ data "aws_iam_policy_document" "deploy" {
     sid       = "Connection"
     actions   = ["codeconnections:UseConnection"]
     resources = [var.codeconnections_connection_arn]
+
+    # The connection's GitHub App may reach more repositories than this one (T-1328).
+    condition {
+      test     = "StringEquals"
+      variable = "codeconnections:FullRepositoryId"
+      values   = [var.github_repository]
+    }
   }
 }
 
