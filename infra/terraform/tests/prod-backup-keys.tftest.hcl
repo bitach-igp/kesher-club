@@ -1,0 +1,150 @@
+# T-1331: prod shares its RDS key (module.kms_rds, the key of the DB and of its AWS Backup recovery points) with club-shared, so the
+# cross-account copy into zuz-locked works; no other key is shared. Providers are mocked as in env-regions.tftest.hcl: nothing reaches AWS.
+
+mock_provider "aws" {
+  mock_resource "aws_acm_certificate" { defaults = { arn = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-00000000000a" } }
+  mock_resource "aws_acm_certificate_validation" { defaults = { certificate_arn = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-00000000000a" } }
+  mock_resource "aws_wafv2_web_acl" { defaults = { arn = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/w/00000000-0000-0000-0000-00000000000a" } }
+  mock_resource "aws_s3_bucket" { defaults = { region = "eu-west-1" } }
+  mock_data "aws_iam_policy_document" { defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" } }
+  mock_data "aws_partition" { defaults = { partition = "aws", dns_suffix = "amazonaws.com" } }
+  mock_data "aws_caller_identity" { defaults = { account_id = "111111111111" } }
+  mock_data "aws_region" { defaults = { name = "eu-west-1" } }
+}
+
+mock_provider "aws" {
+  alias = "edge"
+  mock_resource "aws_acm_certificate" { defaults = { arn = "arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-00000000000e" } }
+  mock_resource "aws_acm_certificate_validation" { defaults = { certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-00000000000e" } }
+  mock_resource "aws_wafv2_web_acl" { defaults = { arn = "arn:aws:wafv2:us-east-1:111111111111:global/webacl/e/00000000-0000-0000-0000-00000000000e" } }
+  mock_resource "aws_s3_bucket" { defaults = { region = "us-east-1" } }
+  mock_data "aws_region" { defaults = { name = "us-east-1" } }
+}
+
+mock_provider "aws" {
+  alias = "dr"
+  mock_data "aws_iam_policy_document" { defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" } }
+  mock_data "aws_partition" { defaults = { partition = "aws", dns_suffix = "amazonaws.com" } }
+  mock_data "aws_caller_identity" { defaults = { account_id = "111111111111" } }
+  mock_data "aws_region" { defaults = { name = "eu-central-1" } }
+}
+
+mock_provider "aws" {
+  alias = "ses"
+  mock_data "aws_iam_policy_document" { defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" } }
+  mock_data "aws_region" { defaults = { name = "eu-west-1" } }
+}
+
+mock_provider "aws" {
+  alias = "dns"
+  mock_data "aws_region" { defaults = { name = "us-east-1" } }
+}
+
+# As in markets.tftest.hcl: a mocked plan has to be told what the database and alarms modules return.
+override_module {
+  target = module.rds
+  outputs = {
+    address                = "zuz.cluster-0000.eu-west-1.rds.amazonaws.com", port = 5432, database_name = "club", security_group_id = "sg-0000000000000000d"
+    instance_arn           = "arn:aws:rds:eu-west-1:111111111111:db:zuz", instance_identifier = "zuz", replica_address = null
+    master_user_secret_arn = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:rds-master-AbCdEf"
+  }
+}
+
+override_module {
+  target = module.alarms
+  outputs = {
+    pages_topic_arn = "arn:aws:sns:eu-west-1:111111111111:zuz-pages", tickets_topic_arn = "arn:aws:sns:eu-west-1:111111111111:zuz-tickets"
+    kms_key_arn     = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+    dashboard_names = ["zuz-money-path", "zuz-infrastructure"], alarm_descriptions = []
+  }
+}
+
+# The backup vaults validate their key ARNs at plan time, so the two backup keys (one per region) are told what the kms module returns.
+override_module {
+  target  = module.kms_backup
+  outputs = { key_arn = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-00000000000b", key_id = "00000000-0000-0000-0000-00000000000b", alias_name = "alias/zuz-backup" }
+}
+
+override_module {
+  target  = module.kms_backup_dr
+  outputs = { key_arn = "arn:aws:kms:eu-central-1:111111111111:key/00000000-0000-0000-0000-00000000000d", key_id = "00000000-0000-0000-0000-00000000000d", alias_name = "alias/zuz-backup-dr" }
+}
+
+variables {
+  account_id              = "111111111111"
+  shared_account_id       = "222222222222"
+  hosted_zone_id          = "Z0000000000000000000"
+  ecr_registry            = "222222222222.dkr.ecr.eu-west-1.amazonaws.com"
+  preview_ecr_registry    = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
+  image_tag               = "abc1234"
+  locked_backup_vault_arn = "arn:aws:backup:us-east-1:222222222222:backup-vault:zuz-locked"
+  temporal_address        = "temporal.zuz.internal:7233"
+  temporal_namespace      = "zuz"
+  webhook_provider_cidrs  = ["198.51.100.0/24"]
+  admin_oidc_issuer       = "https://identitycenter.example/oidc"
+  admin_oidc_client_id    = "zuz-admin"
+  admin_oidc_jwks_url     = "https://identitycenter.example/oidc/keys"
+  pager_endpoint          = "https://events.pager.example/integration/test/enqueue"
+  image_digests = {
+    api     = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    worker  = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    admin   = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  }
+}
+
+
+# The kms module's statement is read from the module itself (its policy document is mocked, so statements are read, not JSON).
+run "kms_module_grants_only_the_listed_roots" {
+  command = plan
+  module { source = "./modules/kms" }
+  variables {
+    name              = "zuz-test"
+    description       = "test"
+    cross_account_ids = ["222222222222"]
+  }
+  assert {
+    condition     = [for st in data.aws_iam_policy_document.key.statement : st.sid if st.sid == "CrossAccountBackupCopy"] == ["CrossAccountBackupCopy"]
+    error_message = "the kms module adds exactly one CrossAccountBackupCopy statement when cross_account_ids is set"
+  }
+  assert {
+    condition     = flatten([for st in data.aws_iam_policy_document.key.statement : [for p in st.principals : p.identifiers] if st.sid == "CrossAccountBackupCopy"]) == ["arn:aws:iam::222222222222:root"]
+    error_message = "the statement names the listed account's root and nothing else"
+  }
+}
+
+run "kms_module_without_ids_has_no_cross_account_statement" {
+  command = plan
+  module { source = "./modules/kms" }
+  variables {
+    name        = "zuz-test"
+    description = "test"
+  }
+  assert {
+    condition     = length([for st in data.aws_iam_policy_document.key.statement : st.sid if st.sid == "CrossAccountBackupCopy"]) == 0
+    error_message = "no cross_account_ids, no CrossAccountBackupCopy statement"
+  }
+}
+
+run "prod_shares_only_kms_rds_with_club_shared" {
+  command = plan
+  module { source = "./envs/prod" }
+  plan_options { target = [terraform_data.shared_account_differs, module.kms_rds, module.kms_secrets, module.kms_logs, module.kms_backup, module.kms_backup_dr] }
+  assert {
+    condition     = local.kms_cross_account_ids == { rds = ["222222222222"], backup = [], backup_dr = [], logs = [], secrets = [] }
+    error_message = "only module.kms_rds is shared, and only with shared_account_id; kms_backup, kms_backup_dr, kms_logs and kms_secrets are not"
+  }
+  assert {
+    condition     = alltrue([for k, ids in local.kms_cross_account_ids : !contains(ids, var.account_id) && !contains(ids, "*")])
+    error_message = "no key names prod itself, or *, as a cross-account principal"
+  }
+}
+
+run "shared_account_id_equal_to_account_id_is_refused" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables { shared_account_id = "111111111111" }
+  plan_options { target = [terraform_data.shared_account_differs] }
+  expect_failures = [terraform_data.shared_account_differs]
+}

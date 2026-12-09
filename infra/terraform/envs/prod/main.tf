@@ -16,6 +16,17 @@ locals {
     ManagedBy   = "terraform"
   }
 
+  # T-1331: the accounts each key's CrossAccountBackupCopy statement names. Only the RDS key (the DB's and its recovery points' key) is
+  # shared, with club-shared for the copy into zuz-locked; the other keys are used inside this account (the backup keys' vault copies
+  # are same-account), so they stay empty and get no statement.
+  kms_cross_account_ids = {
+    rds       = [var.shared_account_id]
+    backup    = []
+    backup_dr = []
+    logs      = []
+    secrets   = []
+  }
+
   hosts = {
     # T-1174: the public API host of the apps and the member token issuer. Phase 1 fronts the IL API with it (see the api rule below).
     api   = "api.${var.domain}"
@@ -286,15 +297,17 @@ resource "aws_s3_account_public_access_block" "this" {
 # footnote 3) does not change that. Pages: docs.aws.amazon.com/aws-backup/latest/devguide/{create-cross-account-backup,
 # backup-feature-availability,encryption}.html
 module "kms_rds" {
-  source      = "../../modules/kms"
-  name        = "${local.name}-rds"
-  description = "RDS storage, Performance Insights and the managed master secret"
+  source            = "../../modules/kms"
+  cross_account_ids = local.kms_cross_account_ids.rds
+  name              = "${local.name}-rds"
+  description       = "RDS storage, Performance Insights and the managed master secret"
 }
 
 module "kms_secrets" {
-  source      = "../../modules/kms"
-  name        = "${local.name}-secrets"
-  description = "Secrets Manager"
+  source            = "../../modules/kms"
+  cross_account_ids = local.kms_cross_account_ids.secrets
+  name              = "${local.name}-secrets"
+  description       = "Secrets Manager"
 }
 
 module "kms_s3" {
@@ -309,21 +322,24 @@ module "kms_s3" {
 
 module "kms_logs" {
   source             = "../../modules/kms"
+  cross_account_ids  = local.kms_cross_account_ids.logs
   name               = "${local.name}-logs"
   description        = "CloudWatch log groups"
   service_principals = [local.logs_service_principal, "delivery.logs.amazonaws.com"]
 }
 
 module "kms_backup" {
-  source      = "../../modules/kms"
-  name        = "${local.name}-backup"
-  description = "AWS Backup vault"
+  source            = "../../modules/kms"
+  cross_account_ids = local.kms_cross_account_ids.backup
+  name              = "${local.name}-backup"
+  description       = "AWS Backup vault"
 }
 
 module "kms_backup_dr" {
-  source      = "../../modules/kms"
-  name        = "${local.name}-backup-dr"
-  description = "AWS Backup vault in the DR region"
+  source            = "../../modules/kms"
+  cross_account_ids = local.kms_cross_account_ids.backup_dr
+  name              = "${local.name}-backup-dr"
+  description       = "AWS Backup vault in the DR region"
   providers = {
     aws = aws.dr
   }
@@ -1031,6 +1047,17 @@ resource "terraform_data" "dr_region_differs" {
     precondition {
       condition     = var.dr_region != var.region
       error_message = "dr_region must differ from region: the daily backup copy would land in the region it protects."
+    }
+  }
+}
+
+# T-1331: prod's own root already administers every key here (AccountAdministration), so shared_account_id equal to account_id would only
+# add a duplicate statement that hides a typo. Terraform 1.7 has no cross-variable validation: a precondition.
+resource "terraform_data" "shared_account_differs" {
+  lifecycle {
+    precondition {
+      condition     = var.shared_account_id != var.account_id
+      error_message = "shared_account_id must be club-shared's account, not prod's own: kms_rds is shared with it for the cross-account backup copy."
     }
   }
 }
