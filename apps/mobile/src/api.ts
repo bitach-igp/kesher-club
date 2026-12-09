@@ -334,6 +334,12 @@ export interface FundedPerDiem {
   memberName?: string | undefined;
 }
 
+/** One enrolment's funder choice (T-1362, REQ-WAL-014): who can see it now, and who the member may confirm. */
+export interface PerDiemFunderView {
+  candidates: readonly { funderId: string; name?: string | undefined; source: 'membership' | 'funder_invite' | 'institution_link'; verified: boolean }[];
+  current?: { funderId: string; name?: string | undefined; verified: boolean } | undefined;
+}
+
 /** The member's own per-diem accounts (T-1355, REQ-WAL-013, REQ-CRD-004). FEATURE_OFF 404 while `wallet.perDiem` is off; PROVIDER_UNAVAILABLE 503 while the bank is unreadable. */
 export interface PerDiemApi {
   list(): Promise<{ items: readonly MyPerDiem[] }>;
@@ -344,6 +350,12 @@ export interface PerDiemApi {
   funded(cursor?: string): Promise<{ items: readonly FundedPerDiem[]; nextCursor?: string }>;
   /** frozen: no step-up. active: a passkey step-up is taken for this request. */
   setCardStatus(enrolmentId: string, status: 'frozen' | 'active', idempotencyKey: string): Promise<PerDiemCard>;
+  /** T-1363 (REQ-WAL-014, REQ-WAL-015): the funder now set and the candidates; a read, no key, no step-up. */
+  funder(enrolmentId: string): Promise<PerDiemFunderView>;
+  /** Confirms one candidate: a key and a passkey step-up (the SDK takes it). A different funder already set answers 409 `funder_set`. */
+  setFunder(enrolmentId: string, funderId: string, idempotencyKey: string): Promise<PerDiemFunderView>;
+  /** Removes the funder at any time: 204, no key, no step-up. */
+  removeFunder(enrolmentId: string): Promise<void>;
 }
 
 /**
@@ -563,6 +575,9 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
       funded: (cursor) => client.get('/funded-per-diems', cursor ? { query: { cursor } } : {}),
       setCardStatus: (id, status, idempotencyKey) =>
         client.post('/per-diem/{id}/card/status', { path: { id }, body: { status }, idempotencyKey, ...(status === 'active' ? { stepUp: true as const } : {}) }),
+      funder: (id) => client.get('/per-diem/{id}/funder', { path: { id } }),
+      setFunder: (id, funderId, idempotencyKey) => client.post('/per-diem/{id}/funder', { path: { id }, body: { funderId }, idempotencyKey }),
+      removeFunder: (id) => client.delete('/per-diem/{id}/funder', { path: { id } }),
     },
     invites: {
       preview: (token) => client.get('/invites/{token}', { path: { token } }),

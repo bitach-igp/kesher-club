@@ -1,7 +1,7 @@
 // T-1356 TST-WAL-013: the per-diem view model over a fake PerDiemApi: bigint amounts in the API's order, UTC months that
 // never pass the current one, no amount while the bank is unreadable, and one pending idempotency key per intent.
 import { describe, expect, it } from 'vitest';
-import type { FundedPerDiem, MyPerDiem, PerDiemApi, PerDiemCard, PerDiemReport } from '../../src/api.ts';
+import type { FundedPerDiem, MyPerDiem, PerDiemApi, PerDiemCard, PerDiemFunderView, PerDiemReport } from '../../src/api.ts';
 import { memoryRouter } from '../../src/navigation.ts';
 import { createPerDiemModel } from './per-diem.model.ts';
 
@@ -21,13 +21,24 @@ const REPORT: PerDiemReport = {
   ],
 };
 
+const F1 = '0190aaaa-0000-7000-8000-000000000001';
+const F2 = '0190aaaa-0000-7000-8000-000000000002';
+const FUNDERS: PerDiemFunderView = {
+  candidates: [
+    { funderId: F1, name: 'Avi Levi', source: 'membership', verified: true },
+    { funderId: F2, source: 'institution_link', verified: false },
+  ],
+};
+
 /** A fake bank that, like the member-card contract, replays a key's first answer and applies nothing again. */
 function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
   const calls: string[] = [];
   const keys: string[] = [];
   let card: PerDiemCard['status'] = 'active';
   const answers = new Map<string, PerDiemCard>();
-  const f: { list?: Error; report?: Error; card?: Error; set?: { applies: boolean; err: Error } } = {};
+  const f: { list?: Error; report?: Error; card?: Error; set?: { applies: boolean; err: Error }; funderRead?: Error; funderSet?: Error; funderRemove?: Error } = {};
+  const fd: { view: PerDiemFunderView } = { view: FUNDERS };
+  const funderKeys: string[] = [];
   let hold: (() => void) | undefined;
   let cardHold: (() => void) | undefined;
   let reportHold: (() => void) | undefined;
@@ -62,6 +73,24 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
     async funded() {
       throw new Error('funded used in member mode');
     },
+    async funder(id) {
+      calls.push(`funder:${id}`);
+      if (f.funderRead) throw f.funderRead;
+      return fd.view;
+    },
+    async setFunder(id, funderId, key) {
+      calls.push(`setFunder:${id}:${funderId}`);
+      funderKeys.push(key);
+      if (f.funderSet) throw f.funderSet;
+      const c = fd.view.candidates.find((x) => x.funderId === funderId)!;
+      fd.view = { ...fd.view, current: { funderId, ...(c.name ? { name: c.name } : {}), verified: c.verified } };
+      return fd.view;
+    },
+    async removeFunder(id) {
+      calls.push(`removeFunder:${id}`);
+      if (f.funderRemove) throw f.funderRemove;
+      fd.view = { candidates: fd.view.candidates };
+    },
     async setCardStatus(id, status, key) {
       calls.push(`set:${id}:${status}`);
       keys.push(key);
@@ -80,7 +109,7 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
     const router = memoryRouter('/per-diem');
     return { router, model: createPerDiemModel({ perDiem: api, router, now: () => now, newKey: () => `key-${++n}-00000`, enrolmentId }) };
   };
-  return { api, calls, keys, f, make, fakeCard: () => card, hold: () => (hold = () => {}), release: () => hold?.(),
+  return { api, calls, keys, f, fd, funderKeys, make, fakeCard: () => card, hold: () => (hold = () => {}), release: () => hold?.(),
     armCard: () => (armCard = true), releaseCard: () => cardHold?.(), armReport: () => (armReport = true), releaseReport: () => reportHold?.() };
 }
 
@@ -398,7 +427,7 @@ describe('TST-WAL-013 per-diem view model (T-1356)', () => {
     expect(s.needsStepUp).toBe(false);
     expect(s.notice).toBeUndefined();
     expect(s.error).toBeUndefined();
-    expect(t.calls).toHaveLength(3);
+    expect(t.calls).toHaveLength(4);
   });
 
   it('retry reloads and goHome replaces to the home route', async () => {
@@ -440,6 +469,9 @@ describe('TST-WAL-014 per-diem funder mode (T-1360)', () => {
       },
       card: boom,
       setCardStatus: boom,
+      funder: boom,
+      setFunder: boom,
+      removeFunder: boom,
     };
     const router = memoryRouter('/per-diem');
     const make = (enrolmentId: string | undefined = ID) =>
@@ -500,3 +532,155 @@ describe('TST-WAL-014 per-diem funder mode (T-1360)', () => {
     expect(t.calls.at(-1)).toBe(`report:${ID}:2026-11`);
   });
 });
+
+describe('TST-WAL-014, TST-WAL-015 per-diem funder choice (T-1363)', () => {
+  const loaded = async (setupOpts?: Parameters<typeof setup>[0]) => {
+    const t = setup(setupOpts);
+    const { model } = t.make();
+    await model.load();
+    return { t, model };
+  };
+
+  it('reads funder(id) with the rest of load(): each candidate carries its source and verified', async () => {
+    const { t, model } = await loaded();
+    expect(t.calls).toContain(`funder:${ID}`);
+    const f = model.store.get().funder;
+    expect(f?.current).toBeUndefined();
+    expect(f?.candidates).toEqual([
+      { funderId: F1, name: 'Avi Levi', source: 'membership', verified: true },
+      { funderId: F2, source: 'institution_link', verified: false },
+    ]);
+  });
+
+  it('a failed funder read hides the section and keeps the account shown', async () => {
+    const t = setup();
+    t.f.funderRead = problem('PROVIDER_UNAVAILABLE', 503);
+    const { model } = t.make();
+    await model.load();
+    const s = model.store.get();
+    expect(s.mode).toBe('ready');
+    expect(s.account?.balance.minor).toBe(4250n);
+    expect(s.funder).toBeUndefined();
+  });
+
+  it('an unverified candidate cannot be offered or confirmed: no call', async () => {
+    const { t, model } = await loaded();
+    const before = t.calls.length;
+    model.offerFunder(F2);
+    await model.confirmFunder(F2);
+    expect(t.calls.length).toBe(before);
+    expect(model.store.get().confirming).toBeUndefined();
+  });
+
+  it('a candidate confirmed shows as current only after the answer', async () => {
+    const { t, model } = await loaded();
+    model.offerFunder(F1);
+    expect(model.store.get().confirming?.funderId).toBe(F1);
+    let release: (() => void) | undefined;
+    const real = t.api.setFunder;
+    t.api.setFunder = async (...a) => {
+      await new Promise<void>((r) => (release = r));
+      return real(...a);
+    };
+    const p = model.confirmFunder(F1);
+    await Promise.resolve();
+    expect(model.store.get().funder?.current).toBeUndefined();
+    expect(model.store.get().funderBusy).toBe(true);
+    release?.();
+    await p;
+    const s = model.store.get();
+    expect(s.funder?.current).toEqual({ funderId: F1, name: 'Avi Levi', verified: true });
+    expect(s.confirming).toBeUndefined();
+    expect(s.funderBusy).toBe(false);
+  });
+
+  it('a network failure then retry sends the same key; a success drops it', async () => {
+    const { t, model } = await loaded();
+    t.f.funderSet = new Error('network down');
+    await model.confirmFunder(F1);
+    expect(model.store.get().funder?.current).toBeUndefined();
+    expect(model.store.get().funderError).toBe('common.error.generic');
+    delete t.f.funderSet;
+    await model.confirmFunder(F1);
+    expect(t.funderKeys).toHaveLength(2);
+    expect(t.funderKeys[1]).toBe(t.funderKeys[0]);
+    expect(model.store.get().funder?.current?.funderId).toBe(F1);
+    await model.removeFunder();
+    await model.confirmFunder(F1);
+    expect(t.funderKeys[2]).not.toBe(t.funderKeys[0]);
+  });
+
+  it('STEP_UP_REQUIRED keeps the confirm step; after stepUpDone the retry reuses the key', async () => {
+    const { t, model } = await loaded();
+    model.offerFunder(F1);
+    t.f.funderSet = problem('STEP_UP_REQUIRED', 401);
+    await model.confirmFunder(F1);
+    expect(model.store.get()).toMatchObject({ funderNeedsStepUp: true, funderBusy: false });
+    expect(model.store.get().confirming?.funderId).toBe(F1);
+    delete t.f.funderSet;
+    model.stepUpDone();
+    await model.confirmFunder(F1);
+    expect(t.funderKeys[1]).toBe(t.funderKeys[0]);
+    expect(model.store.get().funder?.current?.funderId).toBe(F1);
+  });
+
+  it('a 409 funder_set reloads the section', async () => {
+    const { t, model } = await loaded();
+    t.fd.view = { ...FUNDERS, current: { funderId: F2, verified: true } };
+    t.f.funderSet = Object.assign(problem('IDEMPOTENCY_CONFLICT', 409), { problem: { reason: 'funder_set' } });
+    t.calls.length = 0;
+    await model.confirmFunder(F1);
+    expect(t.calls).toEqual([`setFunder:${ID}:${F1}`, `funder:${ID}`]);
+    expect(model.store.get().funder?.current?.funderId).toBe(F2);
+    expect(model.store.get().funderBusy).toBe(false);
+  });
+
+  it('remove clears the funder after the 204 and sends no key', async () => {
+    const { t, model } = await loaded();
+    await model.confirmFunder(F1);
+    expect(model.store.get().funder?.current).toBeDefined();
+    t.f.funderRemove = new Error('network down');
+    await model.removeFunder();
+    expect(model.store.get().funder?.current?.funderId).toBe(F1);
+    expect(model.store.get().funderError).toBe('common.error.generic');
+    delete t.f.funderRemove;
+    await model.removeFunder();
+    expect(model.store.get().funder?.current).toBeUndefined();
+    expect(model.store.get().funder?.candidates).toHaveLength(2);
+    expect(t.funderKeys).toHaveLength(1);
+  });
+
+  it('funder mode makes no funder call', async () => {
+    const t = funderSetupForCalls();
+    const m = t.make();
+    await m.load();
+    await m.confirmFunder(F1);
+    await m.removeFunder();
+    m.offerFunder(F1);
+    expect(t.calls.some((c) => /funder:|setFunder|removeFunder/.test(c))).toBe(false);
+    expect(m.store.get().funder).toBeUndefined();
+  });
+});
+
+function funderSetupForCalls() {
+  const calls: string[] = [];
+  const rec = (n: string) => async () => {
+    calls.push(n);
+    throw new Error(`${n} used in funder mode`);
+  };
+  const api: PerDiemApi = {
+    list: rec('list'),
+    card: rec('card'),
+    setCardStatus: rec('setCardStatus'),
+    funder: rec('funder:'),
+    setFunder: rec('setFunder'),
+    removeFunder: rec('removeFunder'),
+    async funded() {
+      return { items: [{ enrolmentId: ID, institutionName: 'Yeshiva' }] };
+    },
+    async report(_id, month) {
+      return { ...REPORT, month };
+    },
+  };
+  return { calls, make: () => createPerDiemModel({ perDiem: api, router: memoryRouter('/per-diem'), now: () => NOW, newKey: () => 'key-0123456789', enrolmentId: ID, viewer: 'funder' }) };
+}
