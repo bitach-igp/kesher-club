@@ -225,7 +225,7 @@ A federated session never carries `aws:MultiFactorAuthPresent`, so the trust doe
 - **Set names that share a prefix collide.** The trailing `_*` matches any id, and `AWSReservedSSO_ZuzAdmin_*` also matches a set called `ZuzAdmin_ReadOnly` (its role is `AWSReservedSSO_ZuzAdmin_ReadOnly_<id>`). Give break-glass a dedicated set name that no other set's name starts with up to an underscore, or pin the id (16 hex) instead of `*`. The set name itself may not contain `_` or `*`: the plan refuses it.
 - **Session name.** `sts:RoleSessionName` must match `break-glass-*`. The caller chooses the session name, so the IdP does not verify it: it labels the CloudTrail record and the page, it does not prove who the caller is.
 - **One hour.** `max_session_duration` is 3600; a chained session is capped at one hour anyway.
-- **It pages.** An EventBridge rule in `envs/prod` matches every `AssumeRole` of `zuz-break-glass` (`eventSource sts.amazonaws.com`, `requestParameters.roleArn` the role's ARN) and targets the alarms module's pages topic. `sts:AssumeRole` is a read-only CloudTrail management event, which EventBridge delivers only to a rule in state `ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS`; the rule has it. It sees only STS calls logged in the prod region; an assume through another region's STS endpoint is not seen (follow-up in T-1297). The rule and its target are in `guard.sh`'s guarded set, and `zuz-deploy` is denied changing them (`DenyBreakGlassAlarm`).
+- **It pages.** An EventBridge rule in `envs/prod` matches every `AssumeRole` of `zuz-break-glass` (`eventSource sts.amazonaws.com`, `requestParameters.roleArn` the role's ARN) and targets the alarms module's pages topic. `sts:AssumeRole` is a read-only CloudTrail management event, which EventBridge delivers only to a rule in state `ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS`; the rule has it. It sees only STS calls logged in the prod region; an assume through another region's STS endpoint is not seen (follow-up in T-1297). The rule and its target are in `guard.sh`'s guarded set, and `zuz-deploy` is denied changing them (`DenyBreakGlassAlarm`). T-1311 adds the same alarm for `OrganizationAccountAccessRole` (`access_role_assumed`, rule and target, same guarded set and deny).
 - **Open question.** Whether a cross-account `AssumeRole` is delivered to the prod account's event bus (the call is logged in both accounts' trails, but delivery to the target account's default bus is what the rule needs) is not settled by documentation we hold. The rehearsal settles it.
 
 Rehearse after the owner applies: sign in to club-shared through Identity Center with the permission set, then
@@ -283,6 +283,9 @@ revert `deploy_iam` and the boundary, and `guard.sh` refuses that plan: roll bac
 IAM refuses a trust policy that names a role that does not exist yet, and the two roots name each other's roles (docs/setup/release.md,
 T-0078's apply order). In order:
 
+0. `envs/prod-access` (T-1311, `docs/setup/prod-access.md`): creates `OrganizationAccountAccessRole` in prod, which prod (an invited
+   account) does not have, so the first `envs/prod` apply has a role to assume. Every reference to that role on this page (the guard's
+   `ExemptRoles`, `admin_role_names`, `AdministrationRoles`) keeps its name and stays true; staging's is the Organizations-created one.
 1. `envs/shared` with the default `prod_pipeline_cutover=false` (T-0078): it creates `zuz-github-prod-handoff`, leaves the prod CI role on its
    closed trust, and outputs `ecr_replica_registry`. Set `AWS_PROD_HANDOFF_ROLE_ARN`.
 2. `envs/prod-pipeline` (T-0081, T-0084, T-0085, T-0096, T-1302): the starter's trust names `zuz-github-prod-handoff`, which must exist
