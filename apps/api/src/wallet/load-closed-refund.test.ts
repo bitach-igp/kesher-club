@@ -13,6 +13,10 @@ import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
+import { uuidv7 } from '@zuz/domain';
+import { TransferService } from '../transfers/service.ts';
+import type { Database, SqlClient } from '../db.ts';
+import { linkRef } from '../ops/external-ref.ts';
 import { settleKey, type LoadInput, type LoadService } from './loads.ts';
 import { applyClosedRefund, closedRefundKey, openUnconfirmedRefundCase, pendingClosedRefunds, REFUND_UNCONFIRMED_AFTER_MS } from './load-closed.ts';
 import { MEMBER_CLOSED } from './member-closed.ts';
@@ -80,7 +84,7 @@ async function pendingRefund(phone: string, o: { minor?: bigint } = {}) {
   const rt = (await app.services.transfers.byKey(closedRefundKey(p.transfer.id)))!;
   expect(rt.state).toBe('submitted');
   const refundId = (await db.query<{ external_id: string }>(`select external_id from ops.external_ref where entity_type = 'refund' and entity_id = $1`, [rt.id])).rows[0]!.external_id;
-  const deps = { db, ledger: app.services.ledger, accounts: app.services.accounts, transfers: app.services.transfers, provider: app.services.loads['d'].provider };
+  const deps = { db, ledger: app.services.ledger, accounts: app.services.accounts, transfers: app.services.transfers, provider: app.services.loads.closedRefundDeps.provider };
   return { partyId, ...p, rt, refundId, deps };
 }
 const later = (ms: number) => new Date(NOW.getTime() + ms);
@@ -111,7 +115,7 @@ describe('TST-WAL-005: a pending refund of a closed member\'s load is followed t
     expect(again.state).toBe('settled');
     expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(1);
     expect((await app.services.transfers.history(m.rt.id)).filter((e) => e.to === 'settled')).toHaveLength(1);
-    expect((await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50)).map((t) => t.id)).not.toContain(m.rt.id);
+    expect((await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50, m.deps.provider)).map((t) => t.id)).not.toContain(m.rt.id);
   });
 
   it('pending, then failed: the refund transfer fails with the vendor code, one refund-failed case, the amount stays in suspense, and it is not read again', async () => {
@@ -125,7 +129,7 @@ describe('TST-WAL-005: a pending refund of a closed member\'s load is followed t
     expect(cs[0]).toMatchObject({ status: 'open', severity: 'high', payload: { loadTransferId: m.transfer.id, refundTransferId: m.rt.id, failureCode: 'REFUND_REFUSED' } });
     expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(-7_000n);
     expect(await journals(settleKey(closedRefundKey(m.transfer.id)))).toBe(0);
-    expect((await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50)).map((t) => t.id)).not.toContain(m.rt.id);
+    expect((await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50, m.deps.provider)).map((t) => t.id)).not.toContain(m.rt.id);
     // A replay with the same answer changes nothing.
     expect((await applyClosedRefund(m.deps, m.rt, vendor, later(13 * 60_000))).state).toBe('failed');
     expect(await refundCases(m.transfer.id)).toHaveLength(1);
@@ -164,7 +168,7 @@ describe('TST-WAL-005: a pending refund of a closed member\'s load is followed t
 
   it('selection: the closed-load refund with a ref, older than the cutoff; never a closure refund, one without a ref, or one younger', async () => {
     const m = await pendingRefund('+12125550805');
-    const ids = async (at: Date, olderThanMs = 10 * 60_000, limit = 50) => (await pendingClosedRefunds(db, app.services.transfers, at, olderThanMs, limit)).map((t) => t.id);
+    const ids = async (at: Date, olderThanMs = 10 * 60_000, limit = 50) => (await pendingClosedRefunds(db, app.services.transfers, at, olderThanMs, limit, m.deps.provider)).map((t) => t.id);
     expect(await ids(later(9 * 60_000))).not.toContain(m.rt.id);
     expect(await ids(later(10 * 60_000))).toContain(m.rt.id);
     expect(await ids(later(HOUR), 10 * 60_000, 1)).toHaveLength(1);
@@ -181,8 +185,8 @@ describe('TST-WAL-005: a pending refund of a closed member\'s load is followed t
     expect(picked).not.toContain(closure.id);
     expect(picked).not.toContain(noRef.id);
     // Oldest first.
-    const all = await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50);
-    expect(all.map((t) => t.updatedAt)).toEqual([...all.map((t) => t.updatedAt)].sort());
+    const all = await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50, m.deps.provider);
+    expect(all.map((t) => t.createdAt)).toEqual([...all.map((t) => t.createdAt)].sort());
   });
 
   it('REFUND_UNCONFIRMED: none at 23 hours, one at 24 hours from the refund transfer\'s creation, and a decision on it is not reopened every cycle', async () => {
@@ -199,5 +203,60 @@ describe('TST-WAL-005: a pending refund of a closed member\'s load is followed t
     await db.query(`update ops.case set status = 'resolved' where dedupe_key = $1`, [`load-member-closed-refund:${m.transfer.id}`]);
     expect(await openUnconfirmedRefundCase(m.deps, m.rt, later(25 * HOUR))).toBe(false);
     expect((await refundCases(m.transfer.id))[0]!.status).toBe('resolved');
+  });
+  it('a crash while the refund-failed case is written rolls the failure back with it: still submitted, no case, and the next poll ends with the failure and exactly one case', async () => {
+    const m = await pendingRefund('+12125550808');
+    host.simulators.funding.settleRefund(m.refundId, 'failed');
+    const vendor = await host.simulators.funding.getRefund(m.refundId);
+    // The same database, except that the insert of the case throws: the case is written inside the transition's transaction.
+    const breaking: Database = Object.assign(Object.create(db) as Database, {
+      transaction: <T>(fn: (tx: SqlClient) => Promise<T>) => db.transaction((tx) => fn(Object.assign(Object.create(tx) as SqlClient, {
+        query: (sql: string, args?: unknown[]) => (sql.includes('insert into ops.case') ? Promise.reject(new Error('crash writing the case')) : tx.query(sql, args)),
+      }))),
+    });
+    const crashing = { ...m.deps, transfers: new TransferService(breaking, app.services.transfers.market) };
+    await expect(applyClosedRefund(crashing, m.rt, vendor, later(12 * 60_000))).rejects.toThrow('crash writing the case');
+    expect((await app.services.transfers.get(m.rt.id))!.state).toBe('submitted');
+    expect((await app.services.transfers.history(m.rt.id)).filter((e) => e.to === 'failed')).toHaveLength(0);
+    expect(await refundCases(m.transfer.id)).toHaveLength(0);
+    expect((await pendingClosedRefunds(db, app.services.transfers, later(HOUR), 10 * 60_000, 50, m.deps.provider)).map((t) => t.id)).toContain(m.rt.id);
+
+    expect((await applyClosedRefund(m.deps, m.rt, vendor, later(13 * 60_000))).state).toBe('failed');
+    expect(await refundCases(m.transfer.id)).toHaveLength(1);
+    expect((await app.services.transfers.history(m.rt.id)).filter((e) => e.to === 'failed')).toHaveLength(1);
+  });
+
+  it('a refund that was unconfirmed and is then refused: the open case now carries the vendor\'s code (the old one kept as `was`), still one case', async () => {
+    const m = await pendingRefund('+12125550809');
+    expect(await openUnconfirmedRefundCase(m.deps, m.rt, later(24 * HOUR))).toBe(true);
+    expect((await refundCases(m.transfer.id))[0]!.payload).toMatchObject({ failureCode: 'REFUND_UNCONFIRMED' });
+    host.simulators.funding.settleRefund(m.refundId, 'failed');
+    expect((await applyClosedRefund(m.deps, m.rt, await host.simulators.funding.getRefund(m.refundId), later(25 * HOUR))).state).toBe('failed');
+    const cs = await refundCases(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', payload: { loadTransferId: m.transfer.id, refundTransferId: m.rt.id, failureCode: 'REFUND_REFUSED', was: 'REFUND_UNCONFIRMED' } });
+  });
+
+  it('starvation: with 50 escalated refunds older than the newest, the newest is still selected within the limit of 50', async () => {
+    const party = await register('+12125550810');
+    const make = async (i: number, escalated: boolean) => {
+      const loadId = uuidv7(later(i * 1_000));
+      const t = await app.services.transfers.create({ idempotencyKey: `closed-load:${loadId}`, kind: 'refund', fromPartyId: party, amount: money(100n, 'USD') }, later(i * 1_000));
+      await app.services.transfers.apply(t.id, 'submit', later(i * 1_000));
+      await linkRef(db, { entityType: 'refund', entityId: t.id, provider: app.services.loads.closedRefundDeps.provider, externalId: `re_starve_${i}_${party.slice(-6)}` });
+      if (escalated) await db.query(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at) values ($1, 'load_member_closed_refund_failed', $2, 'high', $3, $4, $5)`, [uuidv7(NOW), `load-member-closed-refund:${loadId}`, i % 2 ? 'open' : 'resolved', { failureCode: 'REFUND_UNCONFIRMED' }, NOW]);
+      return t.id;
+    };
+    const old: string[] = [];
+    for (let i = 1; i <= 50; i += 1) old.push(await make(i, true));
+    const newest = await make(51, false);
+    const got = (await pendingClosedRefunds(db, app.services.transfers, later(2 * HOUR), 10 * 60_000, 50, app.services.loads.closedRefundDeps.provider)).map((t) => t.id);
+    expect(got).toHaveLength(50);
+    expect(got).toContain(newest);
+    // Everything not escalated comes before the first escalated refund.
+    const firstEscalated = got.findIndex((id) => old.includes(id));
+    expect(got.indexOf(newest)).toBeLessThan(firstEscalated);
+    // A refund of another funding provider is never selected.
+    expect(await pendingClosedRefunds(db, app.services.transfers, later(2 * HOUR), 10 * 60_000, 50, 'another-provider')).toEqual([]);
   });
 });

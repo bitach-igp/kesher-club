@@ -78,9 +78,9 @@ export class LoadWorkflow {
    */
   private async followClosedRefunds(now: Date, olderThanMs: number, report: SweepReport): Promise<void> {
     // The same dependencies the load service posts with: one set of ledger, accounts and transfers, never a second wiring that could drift.
-    const { db, ledger, accounts, transfers, provider } = this.loads['d'];
-    const deps = { db, ledger, accounts, transfers, provider };
-    for (const t of await pendingClosedRefunds(db, transfers, now, olderThanMs, 50)) {
+    const deps = this.loads.closedRefundDeps;
+    const { db, transfers, provider } = deps;
+    for (const t of await pendingClosedRefunds(db, transfers, now, olderThanMs, 50, provider)) {
       try {
         const refundId = await refOf(db, 'refund', t.id, provider);
         if (!refundId) continue;

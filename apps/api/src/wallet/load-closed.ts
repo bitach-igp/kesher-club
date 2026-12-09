@@ -282,9 +282,16 @@ export async function applyClosedRefund(d: ClosedRefundDeps, refundTransfer: Tra
   const guard = refundOpenGuard(refundTransfer.id);
   try {
     if (refund.status === 'failed') {
-      const failed = await d.transfers.apply(refundTransfer.id, 'fail', now, { failureCode: refund.failureCode ?? 'REFUND_FAILED', reason: 'vendor refused the refund', guard });
-      await escalate(d, await loadOfRefund(d.transfers, refundTransfer), failed, now);
-      return failed;
+      const code = refund.failureCode ?? 'REFUND_FAILED';
+      // The refund-failed case is written in the transition's own transaction (after the lock, before the state change): both commit or neither does,
+      // so a crash can never leave a failed refund nobody was told about, and the poll that reads it again redoes both.
+      return await d.transfers.apply(refundTransfer.id, 'fail', now, {
+        failureCode: code, reason: 'vendor refused the refund',
+        guard: async (tx, current) => {
+          await guard(tx);
+          await escalateOn(tx, loadIdOf(current), current.id, code, now);
+        },
+      });
     }
     const { minor, currency } = refundTransfer.amount;
     const journal = await d.ledger.post({
@@ -308,8 +315,9 @@ const refundOpenGuard = (refundId: string) => async (tx: SqlClient): Promise<voi
   if (row?.state !== 'submitted') throw new ClosedRaceLost('stale');
 };
 
+const loadIdOf = (refund: Transfer): string => refund.idempotencyKey.slice(CLOSED_REFUND_PREFIX.length);
 const loadOfRefund = async (transfers: TransferService, refund: Transfer): Promise<Transfer> => {
-  const load = await transfers.get(refund.idempotencyKey.slice(CLOSED_REFUND_PREFIX.length));
+  const load = await transfers.get(loadIdOf(refund));
   if (!load) throw new Error(`Closed-load refund ${refund.id} has no load`);
   return load;
 };
@@ -321,16 +329,18 @@ export const REFUND_UNCONFIRMED = 'REFUND_UNCONFIRMED';
 
 /**
  * The closed-load refunds to follow (T-1352): this market's `closed-load:` refund transfers left `submitted` for `olderThanMs` or more, with a
- * vendor refund ref, oldest first. A closure's own refund (`closure:{partyId}:`) never matches, and a refund with no ref (the outage case) is the
+ * vendor refund ref of this funding provider, those without a `REFUND_UNCONFIRMED` case first, then oldest first by `created_at`. A closure's own refund (`closure:{partyId}:`) never matches, and a refund with no ref (the outage case) is the
  * load's rerun to make.
  */
-export async function pendingClosedRefunds(db: Pick<SqlClient, 'query'>, transfers: TransferService, now: Date, olderThanMs: number, limit: number): Promise<Transfer[]> {
+export async function pendingClosedRefunds(db: Pick<SqlClient, 'query'>, transfers: TransferService, now: Date, olderThanMs: number, limit: number, provider: string): Promise<Transfer[]> {
+  // Refunds a person was already told about (a `REFUND_UNCONFIRMED` case, open or decided) go last, so a run of stuck refunds cannot fill the limit and starve newer ones.
   const rows = (await db.query<{ id: string }>(
     `select t.id from ops.transfer t
+       left join ops.case c on c.dedupe_key = $5 || substr(t.idempotency_key, $6)
       where t.kind = 'refund' and t.idempotency_key like $1 and t.state = 'submitted' and t.market = $2 and t.updated_at <= $3
-        and exists (select 1 from ops.external_ref r where r.entity_type = 'refund' and r.entity_id::text = t.id::text)
-      order by t.updated_at, t.id limit $4`,
-    [`${CLOSED_REFUND_PREFIX}%`, transfers.market, new Date(now.getTime() - olderThanMs), limit])).rows;
+        and exists (select 1 from ops.external_ref r where r.entity_type = 'refund' and r.entity_id = t.id and r.provider = $7)
+      order by coalesce(c.payload->>'failureCode', '') = $8, t.created_at, t.id limit $4`,
+    [`${CLOSED_REFUND_PREFIX}%`, transfers.market, new Date(now.getTime() - olderThanMs), limit, closedRefundCaseKey(''), CLOSED_REFUND_PREFIX.length + 1, provider, REFUND_UNCONFIRMED])).rows;
   return transfers.getMany(rows.map((r) => r.id));
 }
 
@@ -370,10 +380,23 @@ async function releasePostings(d: Pick<ClosedDeps, 'accounts'>, minor: bigint, c
 
 /** A refund the vendor will not make: the money is at the vendor and no refund is on its way. A second case, never relying on the first to change. T-1352 opens the same one. */
 export async function escalate(d: Pick<ClosedDeps, 'db'>, load: Transfer, refund: Transfer, now: Date): Promise<void> {
-  await reopenableCase(d.db, {
-    kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(load.id), severity: 'high', now,
-    payload: { loadTransferId: load.id, refundTransferId: refund.id, failureCode: refund.failureCode ?? 'REFUND_FAILED' },
-  });
+  await escalateOn(d.db, load.id, refund.id, refund.failureCode ?? 'REFUND_FAILED', now);
+}
+
+/**
+ * The refund-failed case on `db` (a transaction when the caller has one). One case per load: a resolved or dismissed one is reopened; an open one is
+ * left alone EXCEPT one T-1352 opened as `REFUND_UNCONFIRMED`, whose payload is brought to the vendor's refusal (the old code is kept as `was`), since
+ * the refund is no longer unconfirmed.
+ */
+async function escalateOn(db: SqlClient, loadId: string, refundId: string, failureCode: string, now: Date): Promise<void> {
+  const dedupeKey = closedRefundCaseKey(loadId);
+  const payload = { loadTransferId: loadId, refundTransferId: refundId, failureCode };
+  if (failureCode !== REFUND_UNCONFIRMED) {
+    await db.query(
+      `update ops.case set payload = $2::jsonb || jsonb_build_object('was', payload->>'failureCode')
+        where dedupe_key = $1 and status in ('open', 'investigating') and payload->>'failureCode' = $3`, [dedupeKey, JSON.stringify(payload), REFUND_UNCONFIRMED]);
+  }
+  await reopenableCase(db, { kind: CLOSED_REFUND_FAILED_CASE, dedupeKey, severity: 'high', now, payload });
 }
 
 /** The one case per load for people (`openCase` leaves an existing one alone); payload ids only, the amount is in the suspense journal. */
