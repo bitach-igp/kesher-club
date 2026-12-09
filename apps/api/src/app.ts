@@ -107,7 +107,6 @@ import { walletHandlers } from './wallet/handlers.ts';
 import { memberAccountHandlers } from './wallet/member-account-handlers.ts';
 import { MemberAccountService } from './wallet/member-accounts.ts';
 import type { OwnerDetailsReader } from './wallet/sub-accounts.ts';
-import { FundingLinks } from './billing/funding-links.ts';
 import { perDiemHome } from './wallet/per-diem-home.ts';
 import { perDiemReportHandlers } from './wallet/per-diem-report-handlers.ts';
 import { PerDiemFunderService, perDiemFunderHandlers } from './wallet/per-diem-funder.ts';
