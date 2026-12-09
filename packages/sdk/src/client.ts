@@ -97,6 +97,7 @@ const HEADER_OPS: Record<string, { idempotency: boolean; stepUp: boolean | 'when
   'post /funder-invites': { idempotency: true, stepUp: false },
   'post /funder-invites/{token}/accept': { idempotency: true, stepUp: false },
   'post /funding-link-invites': { idempotency: true, stepUp: false },
+  'post /funding-link-invites/{token}/accept': { idempotency: true, stepUp: false },
   'post /kyc/sessions': { idempotency: true, stepUp: false },
   'post /loads': { idempotency: true, stepUp: true },
   'post /accounts/{id}/auto-reload': { idempotency: true, stepUp: true },

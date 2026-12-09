@@ -1852,6 +1852,46 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/funding-link-invites/{token}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * What a funding link says before it is accepted, either kind
+         * @description REQ-WAL-015, REQ-INS-030 (T-1369). Any signed-in caller holding the link; behind wallet.funderLink (404 FEATURE_OFF). A token not of the form [\w-]{16,64}, or unknown or rotated, answers 404 NOT_FOUND. Cancelled reads expired, and so does an institution link whose enrolment is no longer verified or active, or no longer belongs to the invited member. A funder's invite carries `funderName` and `memberName` (the funder's own words: untrusted text); an institution's carries `institutionName`, `memberName` (first name and last initial, never the roster's name) and `needsVerification` (true until the caller has passed T1). Never a party id, an address, a phone or the token.
+         */
+        readonly get: operations["getFundingLinkInvitePreview"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/funding-link-invites/{token}/accept": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Accept a funding link, either kind; the one active link is recorded
+         * @description REQ-WAL-015, REQ-INS-030 (T-1369). Behind wallet.funderLink (404 FEATURE_OFF). A funder's invite is accepted by the member (role member); an institution's link by the funder (role funder), who needs T1 (owner Q8). Checked in this order: the sender or the link's own member accepting 422 VALIDATION_FAILED; a retry by the party who accepted answers 200 with the same link and writes nothing, another party's 409 "already used", an expired, cancelled or no longer valid link 409; an institution link accepted without T1 403 FORBIDDEN, leaving the invite open. Needs no step-up: a link grants no load, card control or money view by itself; the member confirms the funder on a per-diem enrolment separately. No body.
+         */
+        readonly post: operations["acceptFundingLinkInvite"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/fx/conversions": {
         readonly parameters: {
             readonly query?: never;
@@ -4119,6 +4159,17 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        readonly AcceptedFundingLink: {
+            /** Format: uuid */
+            readonly linkId: string;
+            /** @description The other party's display name */
+            readonly otherName?: string;
+            /**
+             * @description The caller's side of the link
+             * @enum {string}
+             */
+            readonly role: "member" | "funder";
+        };
         readonly Account: {
             readonly available: components["schemas"]["Money"];
             /** @enum {string} */
@@ -4888,6 +4939,24 @@ export interface components {
             readonly memberName: string;
             /** @enum {string} */
             readonly status: "open" | "accepted" | "expired" | "cancelled";
+        };
+        readonly FundingLinkInvitePreview: {
+            /** Format: date-time */
+            readonly expiresAt: string;
+            /** @description A funder's invite; the sender's display name */
+            readonly funderName?: string;
+            readonly institutionName?: string;
+            /** @enum {string} */
+            readonly kind: "from_funder" | "from_institution";
+            /** @description A funder's invite - as the funder typed it (untrusted text); an institution's - the member's first name and last initial */
+            readonly memberName?: string;
+            /** @description An institution's link; true while the caller has not passed T1 */
+            readonly needsVerification?: boolean;
+            /**
+             * @description Cancelled reads expired
+             * @enum {string}
+             */
+            readonly status: "open" | "accepted" | "expired";
         };
         readonly FxConversion: {
             readonly conversionId: string;
@@ -9370,6 +9439,60 @@ export interface operations {
             };
             readonly 404: components["responses"]["Problem"];
             readonly 409: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getFundingLinkInvitePreview: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly token: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The link */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["FundingLinkInvitePreview"];
+                };
+            };
+            readonly 404: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly acceptFundingLinkInvite: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            readonly path: {
+                readonly token: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The link, recorded or already recorded */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["AcceptedFundingLink"];
+                };
+            };
+            readonly 403: components["responses"]["Problem"];
+            readonly 404: components["responses"]["Problem"];
+            readonly 409: components["responses"]["Problem"];
+            readonly 422: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };

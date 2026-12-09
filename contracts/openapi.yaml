@@ -1180,6 +1180,54 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
+  /funding-link-invites/{token}:
+    get:
+      operationId: getFundingLinkInvitePreview
+      summary: What a funding link says before it is accepted, either kind
+      description: >-
+        REQ-WAL-015, REQ-INS-030 (T-1369). Any signed-in caller holding the link; behind wallet.funderLink (404 FEATURE_OFF). A token
+        not of the form [\w-]{16,64}, or unknown or rotated, answers 404 NOT_FOUND. Cancelled reads expired, and so does an
+        institution link whose enrolment is no longer verified or active, or no longer belongs to the invited member. A funder's
+        invite carries `funderName` and `memberName` (the funder's own words: untrusted text); an institution's carries
+        `institutionName`, `memberName` (first name and last initial, never the roster's name) and `needsVerification` (true until the
+        caller has passed T1). Never a party id, an address, a phone or the token.
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string, minLength: 16, maxLength: 64 } }
+      responses:
+        "200":
+          description: The link
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundingLinkInvitePreview" }
+        "404": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
+  /funding-link-invites/{token}/accept:
+    post:
+      operationId: acceptFundingLinkInvite
+      summary: Accept a funding link, either kind; the one active link is recorded
+      description: >-
+        REQ-WAL-015, REQ-INS-030 (T-1369). Behind wallet.funderLink (404 FEATURE_OFF). A funder's invite is accepted by the member
+        (role member); an institution's link by the funder (role funder), who needs T1 (owner Q8). Checked in this order: the sender
+        or the link's own member accepting 422 VALIDATION_FAILED; a retry by the party who accepted answers 200 with the same link
+        and writes nothing, another party's 409 "already used", an expired, cancelled or no longer valid link 409; an institution link
+        accepted without T1 403 FORBIDDEN, leaving the invite open. Needs no step-up: a link grants no load, card control or money
+        view by itself; the member confirms the funder on a per-diem enrolment separately. No body.
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string, minLength: 16, maxLength: 64 } }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200":
+          description: The link, recorded or already recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AcceptedFundingLink" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
   /funder-invites/{id}/resend:
     post:
       operationId: resendFunderInvite
@@ -5294,6 +5342,24 @@ components:
         status: { type: string, enum: [open, accepted, expired, cancelled] }
         expiresAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
+    FundingLinkInvitePreview:
+      type: object
+      required: [kind, status, expiresAt]
+      properties:
+        kind: { type: string, enum: [from_funder, from_institution] }
+        status: { type: string, enum: [open, accepted, expired], description: Cancelled reads expired }
+        expiresAt: { type: string, format: date-time }
+        funderName: { type: string, description: A funder's invite; the sender's display name, absent when unset }
+        memberName: { type: string, description: A funder's invite - as the funder typed it (untrusted text); an institution's - the member's first name and last initial, absent when unset }
+        institutionName: { type: string }
+        needsVerification: { type: boolean, description: An institution's link; true while the caller has not passed T1 }
+    AcceptedFundingLink:
+      type: object
+      required: [linkId, role]
+      properties:
+        linkId: { type: string, format: uuid }
+        role: { type: string, enum: [member, funder], description: The caller's side of the link }
+        otherName: { type: string, description: The other party's display name, absent when unset }
     FunderInvitePreview:
       type: object
       required: [funderName, memberName, planCode, planName, price, termMonths, status]

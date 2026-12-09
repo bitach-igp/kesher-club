@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
 import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import type { NotifyPort } from '@zuz/ports';
+import type { AuditService } from '../audit/service.ts';
 import type { CeremonyRateLimiter } from '../auth/rate-limit.ts';
 import { iso } from '../dates.ts';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
@@ -48,7 +49,12 @@ interface Row {
   id: string;
   idempotency_key: string;
   kind: string;
+  funder_party_id: string | null;
+  member_party_id: string | null;
+  org_member_id: string | null;
+  link_id: string | null;
   sent_by: string;
+  institution_id: string | null;
   member_name: string;
   contact_kind: 'phone' | 'email';
   contact: string;
@@ -76,6 +82,26 @@ export interface FundingLinkInviteDeps {
   links: FundingLinks;
   kyc: Pick<KycService, 'isApproved'>;
   rate: Pick<CeremonyRateLimiter, 'checkKey'>;
+  audit: Pick<AuditService, 'record'>;
+}
+
+const TOKEN = /^[\w-]{16,64}$/;
+const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
+
+export interface FundingLinkInvitePreview {
+  kind: 'from_funder' | 'from_institution';
+  status: 'open' | 'accepted' | 'expired';
+  expiresAt: string;
+  funderName?: string;
+  memberName?: string;
+  institutionName?: string;
+  needsVerification?: boolean;
+}
+
+export interface AcceptedFundingLink {
+  linkId: string;
+  role: 'member' | 'funder';
+  otherName?: string;
 }
 
 export class FundingLinkInvites {
@@ -128,6 +154,94 @@ export class FundingLinkInvites {
     const r = (await this.d.db.query<Row>('select * from billing.funding_link_invite where id = $1', [id])).rows[0];
     if (!r || r.kind !== 'from_funder' || r.sent_by !== senderPartyId) throw notFound();
     throw new DomainError('IDEMPOTENCY_CONFLICT', `This invite is ${statusAt(r, now)}`);
+  }
+
+  /**
+   * What the link says before it is accepted (T-1369). Any signed-in caller holding the token; an unknown, rotated or malformed token
+   * answers 404 alike. Cancelled reads expired, as does an institution link whose enrolment no longer stands. No party id, address,
+   * phone or token is returned; `memberName` of a funder's invite is the funder's own untrusted text.
+   */
+  async preview(token: string, callerPartyId: string, now: Date): Promise<FundingLinkInvitePreview> {
+    await this.requireOn();
+    const r = await this.byToken(this.d.db, token);
+    const status = await this.previewStatus(this.d.db, r, now);
+    const base = { kind: r.kind as FundingLinkInvitePreview['kind'], status, expiresAt: iso(r.expires_at) };
+    if (r.kind === 'from_funder') {
+      const funder = await this.d.displayNames.get(r.funder_party_id!);
+      return { ...base, ...(funder.displayName ? { funderName: funder.displayName } : {}), memberName: r.member_name };
+    }
+    const inst = await this.d.db.query<{ name: string }>('select name from org.institution where id = $1', [r.institution_id]);
+    const member = await this.d.displayNames.get(r.member_party_id!);
+    return {
+      ...base,
+      ...(inst.rows[0] ? { institutionName: inst.rows[0].name } : {}),
+      ...(member.displayName ? { memberName: member.displayName } : {}),
+      needsVerification: !(await this.d.kyc.isApproved(callerPartyId, 'T1')),
+    };
+  }
+
+  /**
+   * Accepting (T-1369): the invite locked `for update`, then in the pinned order: self-accept 422; replay 200 / used or expired 409;
+   * T1 for an institution's link 403; then the link recorded and the invite set accepted by one update that needs it open and unexpired.
+   */
+  async accept(token: string, caller: string, now: Date): Promise<AcceptedFundingLink> {
+    await this.requireOn();
+    // The T1 state is read on the KYC service's own connection, so it is read here, before the transaction (a test database runs one
+    // connection, and a read from inside would wait on it forever). It reads KYC state only, never this invite; the DECISION below is
+    // still taken in the pinned order, after the self-accept and replay checks.
+    const isInstitution = TOKEN.test(token) && (await this.d.db.query<{ kind: string }>('select kind from billing.funding_link_invite where token_hash = $1', [sha256Url(token)])).rows[0]?.kind === 'from_institution';
+    const verified = isInstitution ? await this.d.kyc.isApproved(caller, 'T1') : undefined;
+    const done = await this.d.db.transaction(async (tx): Promise<{ linkId: string; role: 'member' | 'funder'; other: string }> => {
+      const locked = TOKEN.test(token) ? (await tx.query<Row>('select * from billing.funding_link_invite where token_hash = $1 for update', [sha256Url(token)])).rows[0] : undefined;
+      if (!locked) throw notFound();
+      const fromFunder = locked.kind === 'from_funder';
+      const sender = fromFunder ? locked.funder_party_id! : locked.member_party_id!; // the party who already sits in the link
+      if (sender === caller) throw new DomainError('VALIDATION_FAILED', fromFunder ? 'You sent this link: the person it was sent to accepts it' : 'This link is for your funder');
+      const role = fromFunder ? 'member' : 'funder';
+      if (locked.status === 'accepted') {
+        const acceptor = fromFunder ? locked.member_party_id : locked.funder_party_id;
+        if (acceptor !== caller || !locked.link_id) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This link was already used');
+        return { linkId: locked.link_id, role, other: sender };
+      }
+      if ((await this.previewStatus(tx, locked, now)) !== 'open') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This link has expired');
+      if (!fromFunder && verified !== true) throw new DomainError('FORBIDDEN', 'Linking yourself as a funder needs your identity verified first (T1)');
+      const member = fromFunder ? caller : sender;
+      const funder = fromFunder ? sender : caller;
+      const rec = await this.d.links.record(tx, { inviteId: locked.id, memberPartyId: member, funderPartyId: funder, source: fromFunder ? 'funder_invite' : 'institution_link' }, now);
+      const set = await tx.query(
+        `update billing.funding_link_invite set status = 'accepted', ${fromFunder ? 'member_party_id' : 'funder_party_id'} = $2, link_id = $3, decided_at = $4 where id = $1 and status = 'open' and expires_at > $4`,
+        [locked.id, caller, rec.linkId, now],
+      );
+      if (!set.rowCount) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This link has expired');
+      if (rec.created) {
+        await this.d.audit.record(
+          { actorId: caller, actorRole: 'member', action: 'funding_link.created', subject: rec.linkId, reason: 'a funding link was accepted (REQ-WAL-015)', payload: { kind: locked.kind } },
+          now,
+          inTx(tx),
+        );
+      }
+      return { linkId: rec.linkId, role, other: sender };
+    });
+    const other = await this.d.displayNames.get(done.other);
+    return { linkId: done.linkId, role: done.role, ...(other.displayName ? { otherName: other.displayName } : {}) };
+  }
+
+  /** open, accepted or expired as the caller may see it: cancelled and past-days read expired, and so does an institution link whose enrolment fails. */
+  private async previewStatus(q: Pick<SqlClient, 'query'>, r: Row, now: Date): Promise<'open' | 'accepted' | 'expired'> {
+    const s = statusAt(r, now);
+    if (s === 'accepted') return 'accepted';
+    if (s !== 'open') return 'expired';
+    if (r.kind === 'from_institution') {
+      const m = await q.query(`select 1 from org.member where id = $1 and status in ('verified', 'active') and member_party_id = $2`, [r.org_member_id, r.member_party_id]);
+      if (!m.rows[0]) return 'expired';
+    }
+    return 'open';
+  }
+
+  private async byToken(q: Pick<SqlClient, 'query'>, token: string): Promise<Row> {
+    const r = TOKEN.test(token) ? (await q.query<Row>('select * from billing.funding_link_invite where token_hash = $1', [sha256Url(token)])).rows[0] : undefined;
+    if (!r) throw notFound();
+    return r;
   }
 
   /** The sender's lock, then the replay re-check, the daily caps, the open-invite check and the insert, in one READ COMMITTED transaction. */
@@ -210,6 +324,12 @@ export function fundingLinkInviteHandlers(invites: FundingLinkInvites): Record<s
   return {
     createFundingLinkInvite: route(async (req) => created(await invites.create(requirePrincipal(req).partyId, req.body, requireIdempotencyKey(req), req.now))),
     cancelFundingLinkInvite: route(async (req) => ok(await invites.cancel(requirePrincipal(req).partyId, req.params['id'] ?? '', req.now))),
+    getFundingLinkInvitePreview: route(async (req) => ok(await invites.preview(req.params['token'] ?? '', requirePrincipal(req).partyId, req.now))),
+    acceptFundingLinkInvite: route(async (req) => {
+      const p = requirePrincipal(req);
+      requireIdempotencyKey(req);
+      return ok(await invites.accept(req.params['token'] ?? '', p.partyId, req.now));
+    }),
     listFundingLinkInvites: route(async (req) => ok({ items: await invites.list(requirePrincipal(req).partyId, req.now) })),
   };
 }
