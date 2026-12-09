@@ -1,0 +1,288 @@
+// T-1348 (REQ-WAL-012, REQ-WAL-010, REQ-WAL-011): the closure / per-diem lock pair of T-1335 and T-1336, on two real Postgres connections as `club_app`.
+// PGlite runs one transaction at a time, so `closure-per-diem-race.test.ts` and `member-closed.test.ts` can only drive the two sides one after the
+// other; here the row lock on `identity.user_account` orders them. The closure takes `for update`; the leg claim and `open` take `for share`.
+// Runs only when TEST_PG_URL (owner: seeds, `pg_stat_activity`) and TEST_PG_URL_APP (`club_app`: every service under test) name a migrated Postgres 16;
+// CI's `postgres` job runs it. A probe whose expected outcome does not hold is a FINDING (see `phase1-races.pg.test.ts`): report it, fix it in a card.
+// The closure runs through its OWN app on its own wrapped `Database` (same pool), so a barrier pauses only the closure's transaction. "Waiting" is
+// observed in `pg_stat_activity` (bounded 5 s), never slept for. Every transaction sets a 15 s `lock_timeout`, so a hang fails instead of stalling CI.
+import { randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DomainError, money, Secret, uuidv7 } from '@zuz/domain';
+import { fixedClock, MemberAccountSimulator, type AdvanceableClock, type MoveInput, type MoveResult, type OpenedMemberAccount, type OpenMemberAccountInput } from '@zuz/ports';
+import { SimulatorHost } from '@zuz/simulators';
+import { createApp, type App } from '../app.ts';
+import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
+import { generateSigningKey } from '../auth/tokens.ts';
+import { StaticFlags } from '../billing/capabilities.ts';
+import { createPiiCipher } from '../crypto/pii.ts';
+import type { Database, SqlClient } from '../db.ts';
+import { linkRef } from '../ops/external-ref.ts';
+import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { TransferService } from '../transfers/service.ts';
+import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey } from './closure.ts';
+import { MemberAccountService, PERDIEM_ACCOUNT_REF, PER_DIEM_FLAG } from './member-accounts.ts';
+import { MEMBER_CLOSED } from './member-closed.ts';
+import { creditPerDiem, type PerDiemCreditOutcome } from './per-diem-credit.ts';
+import { PAYMENT_REF } from './per-diem-leg.ts';
+
+const url = process.env['TEST_PG_URL'];
+/** CI's `postgres` job sets both: the owner URL and `club_app`'s. */
+const appUrl = process.env['TEST_PG_URL_APP'];
+const run = url && appUrl ? describe : describe.skip;
+
+const NOW = new Date('2026-12-09T09:00:00Z');
+const PROVIDER = 'simulator';
+const HOME = 'h:chap1';
+const ROUNDS = 10;
+const WAIT_MS = 5_000;
+const ROUND_MS = 20_000;
+
+const deferred = () => {
+  let release!: () => void;
+  const p = new Promise<void>((r) => (release = r));
+  return { p, release };
+};
+/** A barrier: `hold()` signals `entered` and waits until `release()`. Every probe releases its barriers in a `finally`, so nothing stays blocked. */
+const barrier = () => {
+  const entered = deferred();
+  const gate = deferred();
+  return { entered: entered.p, release: gate.release, hold: async (): Promise<void> => (entered.release(), gate.p) };
+};
+type Barrier = ReturnType<typeof barrier>;
+const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([p, new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error(`${what}: no answer in ${ms} ms`)), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/** The simulator with a call log (moves by key, opens by enrolment) and an optional gate that holds one key's `move` before it answers `pending`. */
+class Bank extends MemberAccountSimulator {
+  moves: string[] = [];
+  opens: string[] = [];
+  gates = new Map<string, () => Promise<void>>();
+  override async openAccount(input: OpenMemberAccountInput, key: string): Promise<OpenedMemberAccount> {
+    this.opens.push(input.subjectId);
+    return super.openAccount(input, key);
+  }
+  override async move(_input: MoveInput, key: string): Promise<MoveResult> {
+    this.moves.push(key);
+    await this.gates.get(key)?.();
+    return { paymentRef: `pay-${key}`, status: 'pending' };
+  }
+  movesOf(key: string): number {
+    return this.moves.filter((k) => k === key).length;
+  }
+}
+
+interface Hooks {
+  /** Held before the closure's `for update` statement runs: its transaction has begun and holds no lock. */
+  beforeLock?: Barrier;
+  /** Held after `status = 'closed'` and before the commit: the closure holds `for update`. */
+  afterClose?: Barrier;
+}
+const FOR_UPDATE = /identity\.user_account[\s\S]*for update/i;
+const SET_CLOSED = /update identity\.user_account set status = 'closed'/;
+/** The pool with a session-style 15 s `lock_timeout` on every transaction and, optionally, the closure's barriers. */
+const wrap = (base: Database, hooks: Hooks = {}): Database => ({
+  query: (t, p) => base.query(t, p),
+  transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> =>
+    base.transaction(async (raw) => {
+      await raw.query(`set local lock_timeout = '15s'`);
+      return fn({
+        query: async <R,>(t: string, p?: readonly unknown[]) => {
+          if (hooks.beforeLock && FOR_UPDATE.test(t)) await hooks.beforeLock.hold();
+          const r = await raw.query<R>(t, p);
+          if (hooks.afterClose && SET_CLOSED.test(t)) await hooks.afterClose.hold();
+          return r;
+        },
+      });
+    }),
+});
+
+interface Member {
+  partyId: string;
+  enrolmentId: string;
+}
+
+run('T-1348 closure / per-diem lock pair on real Postgres (two connections as club_app)', () => {
+  let app: PgDatabase;
+  let admin: PgDatabase;
+  let host: SimulatorHost;
+  let signing: Awaited<ReturnType<typeof generateSigningKey>>;
+  let institutionId: string;
+  let seq = 0;
+  let closedFirst = 0;
+  let claimFirst = 0;
+  const bank = new Bank(fixedClock('2026-12-01T00:00:00Z'));
+  const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
+  const flags = new StaticFlags(undefined, { [PER_DIEM_FLAG]: true, 'wallet.enabled': true });
+
+  const closureApp = (hooks: Hooks = {}): App => {
+    const db = wrap(app, hooks);
+    return createApp({ db, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', clock: () => NOW, flags, pii, identity: new PostgresIdentityRepository(db, pii) });
+  };
+  const owners = { read: async (p: string) => ({ owner: { firstName: 'Noa', lastName: 'Example', email: `lock-${p}@example.test`, mobile: `+97250127${String(1000 + (seq % 8999))}` } }) };
+  const opener = (db: Database): MemberAccountService => new MemberAccountService({ db, flags, port: bank, provider: PROVIDER, homeOf: async () => HOME, owners, eligible: async () => true });
+  const creditKey = (m: Member): string => `allowance:t1348:${uuidv7()}:${m.partyId}`;
+  const credit = (db: Database, enrolmentId: string, key: string): Promise<PerDiemCreditOutcome> =>
+    creditPerDiem({ db, flags, transfers: new TransferService(db), port: bank, provider: PROVIDER, homeOf: async () => HOME }, { key, enrolmentId, amount: money(2_500n, 'USD') }, NOW);
+
+  // ---- fixtures: seeded as the owner, so club_app is only ever the service under test ----
+  async function enrol(partyId: string): Promise<string> {
+    const id = uuidv7(NOW);
+    await admin.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Noa Example', $3, 'active')`, [id, institutionId, partyId]);
+    return id;
+  }
+  /** A fresh active member whose one enrolment has a per-diem account CLOSED at the bank (so the closure's gate passes) and no other money. */
+  async function member(): Promise<Member> {
+    seq += 1;
+    const partyId = uuidv7(NOW);
+    await admin.query(`insert into identity.user_account (party_id, phone_index, phone_sealed, status, created_at) values ($1, $2, $3, 'active', $4)`, [partyId, randomBytes(32), randomBytes(40), NOW]);
+    const enrolmentId = await enrol(partyId);
+    const opened = await bank.openAccount({ subjectId: enrolmentId, homeRef: HOME, owner: { firstName: 'Noa', lastName: 'Example', email: `lock${seq}@example.test`, mobile: `+97250126${String(1000 + (seq % 8999))}` } }, `open-${enrolmentId}`);
+    if (!('accountRef' in opened)) throw new Error('owner rejected');
+    bank.setStatus(opened.accountRef, 'closed');
+    await linkRef(admin, { entityType: PERDIEM_ACCOUNT_REF, entityId: enrolmentId, provider: PROVIDER, externalId: opened.accountRef });
+    return { partyId, enrolmentId };
+  }
+  const one = async <T,>(sql: string, p: unknown[]): Promise<T | undefined> => (await admin.query<T>(sql, p)).rows[0];
+  const userStatus = async (m: Member): Promise<string | undefined> => (await one<{ s: string }>('select status::text as s from identity.user_account where party_id = $1', [m.partyId]))?.s;
+  const legOf = (key: string) => one<{ id: string; state: string; failure_code: string | null }>('select id, state::text as state, failure_code from ops.transfer where idempotency_key = $1', [key]);
+  const refCount = async (entityId: string, type?: string): Promise<number> => (await one<{ n: number }>(`select count(*)::int as n from ops.external_ref where entity_id = $1 and ($2::text is null or entity_type = $2)`, [entityId, type ?? null]))!.n;
+  const closureCase = (m: Member) => one<{ status: string; payload: { why?: string } }>('select status::text, payload from ops.case where kind = $1 and dedupe_key = $2', [PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey(m.partyId)]);
+  /** Waits until `n` backends are blocked on a lock in a statement that matches `like` (always naming identity.user_account). */
+  const waiting = async (like: string, n: number): Promise<void> => {
+    const until = Date.now() + WAIT_MS;
+    while (Date.now() < until) {
+      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query like $1`, [like]);
+      if (r.rows[0]!.n >= n) return;
+      await sleep(25);
+    }
+    throw new Error(`fewer than ${n} backend(s) waiting on a lock for ${like}`);
+  };
+
+  beforeAll(async () => {
+    app = createPgDatabase(appUrl!, { max: 8 });
+    admin = createPgDatabase(url!, { max: 2 });
+    expect((await app.query<{ u: string }>('select current_user as u')).rows[0]!.u).toBe('club_app');
+    signing = await generateSigningKey();
+    host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
+    host.registry.register('member-account', PROVIDER, () => bank);
+    host.registry.bind({ capability: 'member-account', market: 'US', provider: PROVIDER, mode: 'sandbox' });
+    institutionId = uuidv7(NOW);
+    await admin.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Example', 'IL')`, [institutionId]);
+  }, 60_000);
+  afterAll(async () => {
+    console.log(`T-1348 rounds: ${closedFirst} closed-first, ${claimFirst} claim-first`);
+    await app.close();
+    await admin.close();
+  });
+
+  it('(a) the claim first: a credit holding `for share` across the bank call makes the closure wait, and the closure then blocks on the leg', async () => {
+    const m = await member();
+    const key = creditKey(m);
+    const hooks: Hooks = { beforeLock: barrier() };
+    const b1 = barrier();
+    bank.gates.set(key, b1.hold);
+    let closing: Promise<unknown> | undefined;
+    let crediting: Promise<PerDiemCreditOutcome> | undefined;
+    try {
+      closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+      await within(Promise.race([hooks.beforeLock!.entered, closing]), WAIT_MS, 'closure at its barrier');
+      crediting = quiet(credit(wrap(app), m.enrolmentId, key));
+      await within(Promise.race([b1.entered, crediting]), WAIT_MS, 'claim inside the bank call');
+      hooks.beforeLock!.release();
+      await waiting('%identity.user_account%for update%', 1);
+    } finally {
+      hooks.beforeLock!.release();
+      b1.release();
+    }
+    const [view, out] = await within(Promise.all([closing!, crediting!]), ROUND_MS, 'closure and credit');
+    expect(view).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(out).toMatchObject({ status: 'pending' });
+    expect(await userStatus(m)).toBe('active');
+    const leg = await legOf(key);
+    expect(leg?.state).toBe('submitted');
+    expect(await refCount(leg!.id, PAYMENT_REF)).toBe(1);
+    expect((await closureCase(m))?.payload.why).toBe('money_in_flight');
+    expect(bank.movesOf(key)).toBe(1);
+  }, 60_000);
+
+  it('(b) the closure first: a closure holding `for update` makes `open` and the claim wait; then `open` answers 404 and the claim MEMBER_CLOSED', async () => {
+    const m = await member();
+    const second = await enrol(m.partyId);
+    const key = creditKey(m);
+    const hooks: Hooks = { afterClose: barrier() };
+    const plain = wrap(app);
+    let closing: Promise<unknown> | undefined;
+    let opening: Promise<unknown> | undefined;
+    let crediting: Promise<PerDiemCreditOutcome> | undefined;
+    try {
+      closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+      await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, 'closure at its barrier');
+      opening = quiet(opener(plain).open({ enrolmentId: second }, NOW));
+      await waiting('%identity.user_account%for share%', 1);
+      // The credit's plain admission read sees `active` (the closure has not committed), so it reaches the claim.
+      crediting = quiet(credit(plain, m.enrolmentId, key));
+      await waiting('%identity.user_account%for share%', 2);
+    } finally {
+      hooks.afterClose!.release();
+    }
+    const [view, openAnswer, out] = await within(Promise.allSettled([closing!, opening!, crediting!]), ROUND_MS, 'closure, open and credit');
+    expect(view).toMatchObject({ status: 'fulfilled', value: { state: 'closed' } });
+    expect(await userStatus(m)).toBe('closed');
+    expect(openAnswer.status).toBe('rejected');
+    expect((openAnswer as PromiseRejectedResult).reason).toBeInstanceOf(DomainError);
+    expect((openAnswer as PromiseRejectedResult).reason).toMatchObject({ code: 'NOT_FOUND', message: 'Enrolment not found' });
+    expect(bank.opens).not.toContain(second);
+    expect(await refCount(second)).toBe(0);
+    expect(out).toMatchObject({ status: 'fulfilled', value: { status: 'rejected', reason: MEMBER_CLOSED } });
+    expect(bank.movesOf(key)).toBe(0);
+    expect(await legOf(key)).toMatchObject({ state: 'failed', failure_code: MEMBER_CLOSED });
+  }, 60_000);
+
+  describe('(c) no deadlock', () => {
+    const race = async (order: 'closure-first' | 'credit-first'): Promise<void> => {
+      for (let i = 0; i < ROUNDS; i += 1) {
+        const m = await member();
+        const key = creditKey(m);
+        const plain = wrap(app);
+        const closer = closureApp();
+        const startClosure = () => closer.services.closure.close(m.partyId, NOW);
+        const startCredit = () => credit(plain, m.enrolmentId, key);
+        const skew = Math.floor(Math.random() * 6);
+        const first = order === 'closure-first' ? quiet(startClosure()) : quiet(startCredit());
+        await sleep(skew);
+        const second = order === 'closure-first' ? quiet(startCredit()) : quiet(startClosure());
+        const [a, b] = await within(Promise.allSettled([first, second]), ROUND_MS, `round ${i} (${order})`);
+        const [closure, credited] = order === 'closure-first' ? [a, b] : [b, a];
+        for (const s of [closure, credited]) {
+          if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
+        }
+        expect(closure.status).toBe('fulfilled');
+        expect(credited.status).toBe('fulfilled');
+        const view = (closure as PromiseFulfilledResult<{ state: string; blockedReason?: string }>).value;
+        const out = (credited as PromiseFulfilledResult<PerDiemCreditOutcome>).value;
+        if (view.state === 'closed') {
+          expect(out).toMatchObject({ status: 'rejected', reason: MEMBER_CLOSED });
+          expect(bank.movesOf(key)).toBe(0);
+          expect(await userStatus(m)).toBe('closed');
+          closedFirst += 1;
+        } else {
+          expect(view).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+          expect(['pending', 'settled']).toContain(out.status);
+          expect(bank.movesOf(key)).toBe(1);
+          expect(await userStatus(m)).toBe('active');
+          claimFirst += 1;
+        }
+      }
+    };
+    it(`${ROUNDS} rounds, closure started first (0 to 5 ms skew)`, () => race('closure-first'), ROUNDS * ROUND_MS);
+    it(`${ROUNDS} rounds, credit started first (0 to 5 ms skew)`, () => race('credit-first'), ROUNDS * ROUND_MS);
+  });
+});
