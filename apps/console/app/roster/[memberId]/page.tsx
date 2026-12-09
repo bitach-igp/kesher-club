@@ -2,11 +2,13 @@
 // shared it with the institution. Names and merchant names are text people or networks wrote, rendered as text.
 import { redirect } from 'next/navigation';
 import { fmt } from '../../../src/allowances.ts';
-import { codeOf, institutionApi } from '../../../src/api.ts';
+import { codeOf, institutionApi, memberApi } from '../../../src/api.ts';
 import { getConfig } from '../../../src/config.ts';
+import { showCard } from '../../../src/funder-link.ts';
 import { t } from '../../../src/i18n.ts';
 import { requestContext } from '../../../src/request.ts';
 import { owed, spendView } from '../../../src/student.ts';
+import { FunderLink } from './FunderLink.tsx';
 
 export default async function StudentPage({ params }: { params: Promise<{ memberId: string }> }) {
   const { landing, access, locale } = await requestContext();
@@ -19,6 +21,13 @@ export default async function StudentPage({ params }: { params: Promise<{ member
     const code = codeOf(e);
     if (!code) throw e;
     return <div className="card" role="status" data-testid="student-unavailable">{t(code === 'NOT_FOUND' ? 'student.notFound' : 'dash.unavailable', locale)}</div>;
+  }
+  // A card for finance and admins while wallet.funderLink is on; a capabilities answer that fails leaves it off.
+  let features: Record<string, boolean> = {};
+  try {
+    features = (await memberApi(getConfig().CONSOLE_API_URL, access).capabilities()).features;
+  } catch (e) {
+    if (!codeOf(e)) throw e;
   }
   const spend = spendView(s);
   const due = owed(s);
@@ -51,6 +60,7 @@ export default async function StudentPage({ params }: { params: Promise<{ member
           spend.rows.map((x) => <p key={`${x.at}-${x.merchant}`}>{x.at.slice(0, 10)} · {x.merchant} · {fmt(x.amount, locale)}</p>)
         )}
       </div>
+      {showCard(landing.role, features) ? <FunderLink locale={locale} memberId={memberId} /> : null}
     </>
   );
 }
