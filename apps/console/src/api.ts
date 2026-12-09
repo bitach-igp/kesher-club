@@ -101,6 +101,8 @@ export function institutionApi(baseUrl: string, accessToken: string, stepUpToken
       c.post('/institutions/{id}/staff-invites', { path: { id }, body, idempotencyKey }),
     changeStaff: (id: string, partyId: string, body: { role?: 'staff' | 'finance' | 'admin'; active?: false }, idempotencyKey: string) =>
       c.patch('/institutions/{id}/team/{partyId}', { path: { id, partyId }, body, idempotencyKey }),
+    /** T-1376: no body and no address; the API reads the roster's parent email itself. */
+    sendMemberFunderLink: (id: string, memberId: string, idempotencyKey: string) => c.post('/institutions/{id}/members/{memberId}/funder-link', { path: { id, memberId }, idempotencyKey }),
     approveStaffGrant: (id: string, grantId: string) => c.post('/institutions/{id}/staff-grants/{grantId}/approve', { path: { id, grantId } }),
   };
 }
