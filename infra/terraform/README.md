@@ -78,8 +78,10 @@ through the same DNS records (T-1307).
    T-0079 has merged. The prod pipeline's handoff also needs `AWS_PROD_PIPELINE_STARTER_ROLE_ARN` (`envs/prod-pipeline` output
    `starter_role_arn`, T-0084) and `PROD_PIPELINE_NAME` (T-0096's pipeline). Keep `prod_pipeline_cutover` false until
    `envs/prod-pipeline` with T-1302 is applied (`docs/setup/release.md`, "Prod pipeline roles").
-4. `envs/staging`, then `envs/prod`. The first apply in each member account assumes the
-   Organizations-created role, because the `zuz-deploy` role is created by that apply:
+4. `envs/staging`, then `envs/prod`. The first apply in each member account assumes `OrganizationAccountAccessRole`, because the
+   `zuz-deploy` role is created by that apply. Staging's is the one Organizations created; prod joined by invitation and has none, so
+   `envs/prod-access` (T-1311, `docs/setup/prod-access.md`: local state, applied once with the owner's local administrator credentials
+   in prod, before this step) creates it there first:
    ```
    terraform init -backend-config=backend.hcl
    terraform apply -var assume_role_name=OrganizationAccountAccessRole \

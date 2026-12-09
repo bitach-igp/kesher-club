@@ -1284,7 +1284,7 @@ data "aws_iam_policy_document" "deploy_iam" {
     actions = [
       "events:DeleteRule", "events:DisableRule", "events:PutRule", "events:RemoveTargets", "events:PutTargets",
     ]
-    resources = ["arn:${data.aws_partition.current.partition}:events:${var.region}:${var.account_id}:rule/${local.break_glass_rule_name}"]
+    resources = [for n in [local.break_glass_rule_name, local.access_role_rule_name] : "arn:${data.aws_partition.current.partition}:events:${var.region}:${var.account_id}:rule/${n}"]
   }
 
   # zuz-deploy may not chain into itself to refresh a session around a revoked one. Break-glass is also in the pipeline guard's
@@ -1470,6 +1470,9 @@ locals {
   break_glass_session_name_pattern = "break-glass-*"
   break_glass_sso_prefix           = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/aws-reserved/sso.amazonaws.com/"
   break_glass_rule_name            = "${local.name}-break-glass-assumed"
+  # T-1311: the access role (envs/prod-access) is administration too; its alarm is guarded by the same statement (DenyBreakGlassAlarm).
+  access_role_name      = "OrganizationAccountAccessRole"
+  access_role_rule_name = "${local.name}-access-role-assumed"
 }
 
 # A principal inside prod would let prod's own roles walk into break-glass (the pin below refuses it too; this says why).
@@ -1553,6 +1556,33 @@ resource "aws_cloudwatch_event_target" "break_glass_assumed" {
   count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
 
   rule      = aws_cloudwatch_event_rule.break_glass_assumed[0].name
+  target_id = "pages"
+  arn       = module.alarms.pages_topic_arn
+}
+
+# T-1311 (owner decision 2026-12-09: Identity Center MFA + 1h sessions + a session-name condition + this alarm in place of MFA in the
+# trust): every AssumeRole of OrganizationAccountAccessRole (created by envs/prod-access, not here) pages, as break-glass does. The rule
+# lives in this stack because the pages topic does; it sees STS calls logged in this stack's region only (other regions: a follow-up).
+# Applying envs/prod-access itself as the role pages too: expected, and it is how a later apply is noticed. Guarded like break-glass's.
+resource "aws_cloudwatch_event_rule" "access_role_assumed" {
+  name        = local.access_role_rule_name
+  description = "OrganizationAccountAccessRole (prod's administration role, envs/prod-access) was assumed: confirm who and why."
+  state       = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
+  tags        = local.tags
+
+  event_pattern = jsonencode({
+    source        = ["aws.sts"]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventSource       = ["sts.amazonaws.com"]
+      eventName         = ["AssumeRole"]
+      requestParameters = { roleArn = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${local.access_role_name}"] }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "access_role_assumed" {
+  rule      = aws_cloudwatch_event_rule.access_role_assumed.name
   target_id = "pages"
   arn       = module.alarms.pages_topic_arn
 }

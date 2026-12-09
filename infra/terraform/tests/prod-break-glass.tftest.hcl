@@ -80,7 +80,8 @@ run "trust_names_the_shared_root_and_the_permission_set_patterns" {
   plan_options {
     target = [
       terraform_data.shared_account_differs, terraform_data.break_glass_principals_not_in_prod, terraform_data.break_glass_principals_are_sso_roles, aws_iam_role.break_glass, aws_cloudwatch_event_rule.break_glass_assumed,
-      aws_cloudwatch_event_target.break_glass_assumed, data.aws_iam_policy_document.deploy_iam,
+      aws_cloudwatch_event_target.break_glass_assumed, aws_cloudwatch_event_rule.access_role_assumed, aws_cloudwatch_event_target.access_role_assumed,
+      data.aws_iam_policy_document.deploy_iam,
     ]
   }
 
@@ -129,6 +130,20 @@ run "trust_names_the_shared_root_and_the_permission_set_patterns" {
     error_message = "the rule matches every sts.amazonaws.com AssumeRole of zuz-break-glass's ARN"
   }
 
+  # T-1311: OrganizationAccountAccessRole (created by envs/prod-access) pages the same way, to the same pages topic.
+  assert {
+    condition = (
+      aws_cloudwatch_event_rule.access_role_assumed.state == "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS" &&
+      jsondecode(aws_cloudwatch_event_rule.access_role_assumed.event_pattern).source == ["aws.sts"] &&
+      jsondecode(aws_cloudwatch_event_rule.access_role_assumed.event_pattern).detail.eventSource == ["sts.amazonaws.com"] &&
+      jsondecode(aws_cloudwatch_event_rule.access_role_assumed.event_pattern).detail.eventName == ["AssumeRole"] &&
+      jsondecode(aws_cloudwatch_event_rule.access_role_assumed.event_pattern).detail.requestParameters.roleArn == ["arn:aws:iam::${var.account_id}:role/OrganizationAccountAccessRole"] &&
+      can(regex("resource \"aws_cloudwatch_event_target\" \"access_role_assumed\" \\{[^}]*\\n[ \\t]*arn[ \\t]*=[ \\t]*module\\.alarms\\.pages_topic_arn\\n", file("envs/prod/main.tf"))) &&
+      aws_cloudwatch_event_target.access_role_assumed.target_id == "pages"
+    )
+    error_message = "every AssumeRole of OrganizationAccountAccessRole pages through the alarms module's pages topic (rule in the CloudTrail-management-events state)"
+  }
+
   # The target's ARN is a module output unknown at plan: read it from the source with comment lines out, inside the target's own block.
   assert {
     condition     = can(regex("resource \"aws_cloudwatch_event_target\" \"break_glass_assumed\" \\{[^}]*\\n[ \\t]*arn[ \\t]*=[ \\t]*module\\.alarms\\.pages_topic_arn\\n", file("envs/prod/main.tf"))) && aws_cloudwatch_event_target.break_glass_assumed[0].target_id == "pages"
@@ -139,9 +154,9 @@ run "trust_names_the_shared_root_and_the_permission_set_patterns" {
     condition = (
       one([for s in data.aws_iam_policy_document.deploy_iam.statement : s if s.sid == "DenyBreakGlassAlarm"]).effect == "Deny" &&
       toset(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.actions if s.sid == "DenyBreakGlassAlarm"])) == toset(["events:DeleteRule", "events:DisableRule", "events:PutRule", "events:RemoveTargets", "events:PutTargets"]) &&
-      toset(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.resources if s.sid == "DenyBreakGlassAlarm"])) == toset(["arn:aws:events:${var.region}:${var.account_id}:rule/${aws_cloudwatch_event_rule.break_glass_assumed[0].name}"])
+      toset(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.resources if s.sid == "DenyBreakGlassAlarm"])) == toset(["arn:aws:events:${var.region}:${var.account_id}:rule/${aws_cloudwatch_event_rule.break_glass_assumed[0].name}", "arn:aws:events:${var.region}:${var.account_id}:rule/${aws_cloudwatch_event_rule.access_role_assumed.name}"])
     )
-    error_message = "zuz-deploy is denied changing the break-glass alarm rule and its target"
+    error_message = "zuz-deploy is denied changing the break-glass and access-role alarm rules and their targets"
   }
 }
 
