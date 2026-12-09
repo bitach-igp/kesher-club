@@ -203,7 +203,9 @@ describe('the funder free invite (TST-WAL-015, T-1368)', () => {
     expect((await invite('carol', { phone: phone(301) }, 'carol-key-0301', at, wide)).status).toBe(201);
   });
 
-  it('two concurrent sends from one sender at the cap serialise: only one passes', async () => {
+  // PGlite runs transactions one at a time, so this pins the outcome, not the per-sender advisory lock itself; the lock is
+  // read-committed-only by construction and its real two-connection proof belongs to a Postgres probe.
+  it('two sends from one sender at the cap: only one passes', async () => {
     const f0 = new Date(NOW.getTime() + 4 * DAY);
     for (let n = 0; n < 19; n++) await seed('frank', { key: `frank-seed-${String(n).padStart(3, '0')}`, contact: phone(400 + n), status: 'cancelled', at: new Date(f0.getTime() + n * MIN) });
     const at = new Date(f0.getTime() + HOUR);
