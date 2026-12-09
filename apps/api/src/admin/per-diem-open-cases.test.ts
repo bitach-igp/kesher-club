@@ -71,6 +71,8 @@ const owners: OwnerDetailsReader = {
 };
 /** Every statement the staff app runs inside a transaction, in order, while `log` is on. */
 const statements: string[] = [];
+/** When set, a statement matching it throws this error (as the driver would for a lock another transaction holds). */
+const failing: { re?: RegExp | undefined; error?: Error | undefined } = {};
 
 interface Member {
   partyId: string;
@@ -139,7 +141,11 @@ beforeAll(async () => {
   // The app's database records each statement a transaction runs, so a test can see the lock order of a decision.
   const recording: Database = {
     query: (t, p) => db.query(t, p),
-    transaction: (fn) => db.transaction((tx) => fn({ query: ((t: string, p?: readonly unknown[]) => (statements.push(t), tx.query(t, p))) as SqlClient['query'] })),
+    transaction: (fn) => db.transaction((tx) => fn({ query: ((t: string, p?: readonly unknown[]) => {
+      statements.push(t);
+      if (failing.re?.test(t)) throw failing.error;
+      return tx.query(t, p);
+    }) as SqlClient['query'] })),
   };
   app = createApp({ db: recording, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', staffJwks: [jwk], clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), pii, identity: new PostgresIdentityRepository(db, pii) });
   service = new MemberAccountService({ db, flags: new StaticFlags(undefined, { 'wallet.perDiem': true }), port: bank, provider: PROVIDER, homeOf: async () => HOME, owners, eligible: async () => true });
@@ -270,13 +276,41 @@ describe('TST-WAL-010: resolving an unconfirmed per-diem open', () => {
     expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
     const at = (re: RegExp) => statements.findIndex((s) => re.test(s));
     const caseRow = at(/update ops\.case set status/i);
-    const lock = at(/from org\.member where id = \$1 for update/i);
+    const lock = at(/from org\.member where id = \$1 for update nowait/i);
     const read = at(/from ops\.workflow_marker/i);
     const put = at(/insert into ops\.workflow_marker/i);
     expect(caseRow).toBeGreaterThanOrEqual(0);
     expect(lock).toBeGreaterThan(caseRow);
     expect(read).toBeGreaterThan(lock);
     expect(put).toBeGreaterThan(read);
+  });
+
+  it('a bank call holding the org.member lock (55P03): 409 open_in_progress, no outcome, no audit row, the case still open; any other error is not mapped', async () => {
+    const { e, caseId } = await stuck();
+    failing.re = /org\.member where id = \$1 for update nowait/i;
+    failing.error = Object.assign(new Error('could not obtain lock on row in relation "member"'), { code: '55P03' });
+    try {
+      const r = await decide(OPS, caseId, 'resolved');
+      expect(r.status).toBe(409);
+      expect(r.body).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', reason: 'open_in_progress' });
+    } finally {
+      failing.re = undefined;
+    }
+    expect(await caseStatus(caseId)).toBe('open');
+    expect(await outcomes(e)).toEqual([]);
+    expect(await audits(caseId)).toEqual([]);
+    failing.re = /org\.member where id = \$1 for update nowait/i;
+    failing.error = Object.assign(new Error('boom'), { code: '57014' });
+    try {
+      expect((await decide(OPS, caseId, 'resolved')).status).toBeGreaterThanOrEqual(500);
+    } finally {
+      failing.re = undefined;
+    }
+    expect(await caseStatus(caseId)).toBe('open');
+    expect(await outcomes(e)).toEqual([]);
+    // Once the lock is free the same decision goes through.
+    expect((await decide(OPS, caseId, 'resolved')).status).toBe(200);
+    expect(await outcomes(e)).toEqual(['1:absent']);
   });
 
   it('a case whose payload is not an enrolment id and a positive seq is refused 422 and nothing is written', async () => {

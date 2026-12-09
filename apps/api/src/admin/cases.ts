@@ -37,6 +37,8 @@ export const DECISIONS = ['resolved', 'dismissed'] as const;
 export type CaseDecision = (typeof DECISIONS)[number];
 /** Who may assign and decide; support reads. */
 export const CASE_WORKERS = ['ops', 'finance'] as const;
+/** Postgres SQLSTATE lock_not_available, raised by `for update nowait`. */
+const LOCK_NOT_AVAILABLE = '55P03';
 const MAX_NOTE = 500;
 const PAGE = 50;
 
@@ -217,7 +219,15 @@ export class OpsCases {
     if (typeof enrolmentId !== 'string' || !isUuidShape(enrolmentId) || typeof seq !== 'number' || !Number.isInteger(seq) || seq < 1) {
       throw new DomainError('VALIDATION_FAILED', 'This case does not name an enrolment and an attempt', { reason: 'case_payload_invalid' });
     }
-    const member = await tx.query('select 1 from org.member where id = $1 for update', [enrolmentId]);
+    // NOWAIT: `open`'s bank call holds this lock. Waiting behind it and then finding no marker (the call lost its answer and rolled back) would let
+    // `absent` be written while an account may exist at the bank, so a held lock refuses the decision instead.
+    let member: { rows: unknown[] };
+    try {
+      member = await tx.query('select 1 from org.member where id = $1 for update nowait', [enrolmentId]);
+    } catch (e) {
+      if ((e as { code?: unknown } | null)?.code === LOCK_NOT_AVAILABLE) throw new DomainError('IDEMPOTENCY_CONFLICT', 'A bank call for this per-diem is in flight; try again shortly', { reason: 'open_in_progress' });
+      throw e;
+    }
     if (member.rows.length === 0) throw new DomainError('NOT_FOUND', 'Enrolment not found');
     const ref = await tx.query('select 1 from ops.external_ref where entity_type = $1 and entity_id = $2 limit 1', [PERDIEM_ACCOUNT_REF, enrolmentId]);
     if (ref.rows.length > 0) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This open was confirmed by the bank; dismiss the case', { reason: 'account_exists' });
