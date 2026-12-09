@@ -285,6 +285,8 @@ provider "aws" {
 
 data "aws_partition" "current" {}
 
+data "aws_caller_identity" "current" {}
+
 # ---- account guard rails -----------------------------------------------------------------------
 
 resource "aws_s3_account_public_access_block" "this" {
@@ -1275,6 +1277,16 @@ data "aws_iam_policy_document" "deploy_iam" {
     resources = [for n in ["zuz-deploy", "zuz-break-glass"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
   }
 
+  # T-1297: the break-glass alarm. The pipeline could otherwise delete, disable or retarget the rule that pages on an assume.
+  statement {
+    sid    = "DenyBreakGlassAlarm"
+    effect = "Deny"
+    actions = [
+      "events:DeleteRule", "events:DisableRule", "events:PutRule", "events:RemoveTargets", "events:PutTargets",
+    ]
+    resources = ["arn:${data.aws_partition.current.partition}:events:${var.region}:${var.account_id}:rule/${local.break_glass_rule_name}"]
+  }
+
   # zuz-deploy may not chain into itself to refresh a session around a revoked one. Break-glass is also in the pipeline guard's
   # AdministrationRoles (T-0085); kept there.
   statement {
@@ -1448,6 +1460,40 @@ resource "aws_iam_role_policy" "deploy_pipeline_guard" {
 
 # ---- break-glass -------------------------------------------------------------------------------
 
+# T-1297 (owner decision 2026-12-09): an Identity Center session never carries aws:MultiFactorAuthPresent (AWS: the key is absent for
+# federated identities), so the old MFA condition made the role impossible to assume. MFA is enforced by Identity Center itself (a
+# precondition, docs/setup/prod-pipeline.md). The trust names club-shared's account root as principal and narrows it with ArnLike
+# aws:PrincipalArn on the patterns of var.break_glass_principal_arns (a re-provisioned permission set gets a new role id, so a pattern on
+# the name keeps working where a principal ARN, resolved to an id, would not), and requires a session name with the break-glass prefix.
+# The caller chooses the session name, so the IdP does not verify it; it is an audit aid, not an identity proof.
+locals {
+  break_glass_session_name_pattern = "break-glass-*"
+  break_glass_sso_prefix           = "arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:role/aws-reserved/sso.amazonaws.com/"
+  break_glass_rule_name            = "${local.name}-break-glass-assumed"
+}
+
+# A principal inside prod would let prod's own roles walk into break-glass (the pin below refuses it too; this says why).
+resource "terraform_data" "break_glass_principals_not_in_prod" {
+  lifecycle {
+    precondition {
+      condition     = alltrue([for a in var.break_glass_principal_arns : !contains([var.account_id, data.aws_caller_identity.current.account_id], try(regex("^arn:[^:]+:iam::([0-9]{12}):", a)[0], ""))])
+      error_message = "break_glass_principal_arns names a principal inside the prod account; only club-shared Identity Center roles may assume zuz-break-glass."
+    }
+  }
+}
+
+# Each element is one anchored club-shared Identity Center permission-set role pattern: club-shared's account, the
+# aws-reserved/sso.amazonaws.com/ path (an optional region segment, or a * for it), AWSReservedSSO_<set name>_ and then a * or the 16 hex
+# of the provisioning id. The set name holds no *, so a pattern cannot name every permission set. Anything else is refused.
+resource "terraform_data" "break_glass_principals_are_sso_roles" {
+  lifecycle {
+    precondition {
+      condition     = alltrue([for a in var.break_glass_principal_arns : can(regex("^arn:[a-z-]+:iam::${var.shared_account_id}:role/aws-reserved/sso\\.amazonaws\\.com/(\\*|\\*/|[a-z0-9-]+/)?AWSReservedSSO_[A-Za-z0-9+=,.@-]+_(\\*|[0-9a-f]{16})$", a))])
+      error_message = "break_glass_principal_arns must each be arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/<optional region>/AWSReservedSSO_<set>_<id> (a * may stand for the region segment or the id; the set name may not contain _ or *): an Identity Center permission-set role of club-shared."
+    }
+  }
+}
+
 data "aws_iam_policy_document" "break_glass_trust" {
   count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
 
@@ -1455,23 +1501,60 @@ data "aws_iam_policy_document" "break_glass_trust" {
     actions = ["sts:AssumeRole"]
     principals {
       type        = "AWS"
-      identifiers = var.break_glass_principal_arns
+      identifiers = ["arn:${data.aws_partition.current.partition}:iam::${var.shared_account_id}:root"]
     }
     condition {
-      test     = "Bool"
-      variable = "aws:MultiFactorAuthPresent"
-      values   = ["true"]
+      test     = "ArnLike"
+      variable = "aws:PrincipalArn"
+      values   = var.break_glass_principal_arns
+    }
+    condition {
+      test     = "StringLike"
+      variable = "sts:RoleSessionName"
+      values   = [local.break_glass_session_name_pattern]
     }
   }
 }
 
-# One-hour sessions, every call lands in the org CloudTrail; use is an incident by definition.
+# One-hour sessions (role chaining is capped at one hour anyway), every call lands in the org CloudTrail; use is an incident by definition.
 resource "aws_iam_role" "break_glass" {
   count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
 
   name                 = "zuz-break-glass"
   assume_role_policy   = data.aws_iam_policy_document.break_glass_trust[0].json
   max_session_duration = 3600
+
+  depends_on = [terraform_data.break_glass_principals_not_in_prod, terraform_data.break_glass_principals_are_sso_roles]
+}
+
+# Every AssumeRole of zuz-break-glass pages. sts:AssumeRole is a read-only CloudTrail management event, which EventBridge delivers only
+# to a rule in the state below. It sees only STS calls logged in this stack's region; other regions are a follow-up in the card. Both
+# the rule and its target are in guard.sh's guarded set and zuz-deploy may not change them (DenyBreakGlassAlarm).
+resource "aws_cloudwatch_event_rule" "break_glass_assumed" {
+  count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
+
+  name        = local.break_glass_rule_name
+  description = "zuz-break-glass was assumed. It is an incident by definition: confirm who and why."
+  state       = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
+  tags        = local.tags
+
+  event_pattern = jsonencode({
+    source        = ["aws.sts"]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventSource       = ["sts.amazonaws.com"]
+      eventName         = ["AssumeRole"]
+      requestParameters = { roleArn = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${aws_iam_role.break_glass[0].name}"] }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "break_glass_assumed" {
+  count = length(var.break_glass_principal_arns) == 0 ? 0 : 1
+
+  rule      = aws_cloudwatch_event_rule.break_glass_assumed[0].name
+  target_id = "pages"
+  arn       = module.alarms.pages_topic_arn
 }
 
 resource "aws_iam_role_policy_attachment" "break_glass" {
