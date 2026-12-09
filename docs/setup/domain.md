@@ -32,7 +32,7 @@ What to copy from GoDaddy's DNS page (or `dig` against the live name servers):
 | MX `1 smtp.google.com.` | `mx_records` |
 | apex TXT `google-site-verification=<token>` | `apex_txt_verifications` (same TXT record set as the SPF string: Route 53 allows one per name) |
 | apex TXT SPF (GoDaddy's `include:dc-...._spfm.zuzime.com` resolves to `include:_spf.google.com`) | `spf_includes`: write the real includes, `["_spf.google.com", "spf.mtasv.net"]` (Google and Postmark) |
-| `google._domainkey` TXT (`v=DKIM1;k=rsa;p=...`, over 255 characters) | `extra_dkim`; the module splits it into quoted strings |
+| `google._domainkey` TXT (`v=DKIM1;k=rsa;p=...`, over 255 characters) | `extra_dkim`; the module splits it into chunks of at most 255 characters joined by `""` (the AWS provider adds the outer quotes) |
 | `_dmarc` TXT `p=quarantine` | `dmarc_policy = "quarantine"` to match today |
 
 ```hcl
@@ -77,7 +77,7 @@ Verify, then switch:
 | Return path (`pm-bounces`) | bounces come back to Postmark; DMARC alignment is relaxed because this is a subdomain of the From domain |
 | CAA (apex) | only the listed authorities may issue certificates for the domain and its subdomains |
 
-A DKIM key longer than 255 characters (a 2048-bit key) is split into quoted strings automatically. Until step 4 is done, mail sent through Postmark fails DMARC (harmless at `p=none`; do not raise the policy before the sender is verified).
+A DKIM key longer than 255 characters (a 2048-bit key) is split into chunks of at most 255 characters automatically (T-1382). Until step 4 is done, mail sent through Postmark fails DMARC (harmless at `p=none`; do not raise the policy before the sender is verified).
 The apex of each environment is an alias of that environment's static web distribution (T-1178, see below), written by the environment root.
 Records for a second sender (a support desk, a newsletter) are added by extending `spf_includes` in `modules/mail-records` through a card.
 

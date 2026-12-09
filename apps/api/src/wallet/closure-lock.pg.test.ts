@@ -1,10 +1,15 @@
 // T-1348 (REQ-WAL-012, REQ-WAL-010, REQ-WAL-011): the closure / per-diem lock pair of T-1335 and T-1336, on two real Postgres connections as `club_app`.
+// T-1353 (REQ-WAL-012, REQ-WAL-005) grows it to the rest of the closure's locks: (a') a per-diem move's first leg (the `out` leg, the member the
+// recipient) holds `for share` like the credit's claim; (c') `open` for a second enrolment races the closure in 10 rounds each order; (d) T-1345's
+// `for share` on the member's `ops.account_balance` row waits for a posting that has written its upsert; (e) T-1351's load journal guard
+// (`for share` on the user row) orders a load's credit against the closure in both orders. Test and handoff only: a probe that fails is a FINDING.
 // PGlite runs one transaction at a time, so `closure-per-diem-race.test.ts` and `member-closed.test.ts` can only drive the two sides one after the
 // other; here the row lock on `identity.user_account` orders them. The closure takes `for update`; the leg claim and `open` take `for share`.
 // Runs only when TEST_PG_URL (owner: seeds, `pg_stat_activity`) and TEST_PG_URL_APP (`club_app`: every service under test) name a migrated Postgres 16;
 // CI's `postgres` job runs it. A probe whose expected outcome does not hold is a FINDING (see `phase1-races.pg.test.ts`): report it, fix it in a card.
 // The closure runs through its OWN app on its own wrapped `Database` (same pool), so a barrier pauses only the closure's transaction. "Waiting" is
 // observed in `pg_stat_activity` (bounded 5 s), never slept for. Every transaction sets a 15 s `lock_timeout`, so a hang fails instead of stalling CI.
+// Run it on a fresh database each time: the simulator's account ids repeat, so stale `ops.external_ref` rows from an earlier run fail it.
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DomainError, money, Secret, uuidv7 } from '@zuz/domain';
@@ -17,13 +22,17 @@ import { StaticFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { linkRef } from '../ops/external-ref.ts';
+import { PostgresLedger } from '../ledger/post.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 import { TransferService } from '../transfers/service.ts';
 import { PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey } from './closure.ts';
+import { closedKey, closedRefundKey } from './load-closed.ts';
+import { settleKey, type LoadInput } from './loads.ts';
 import { MemberAccountService, PERDIEM_ACCOUNT_REF, PER_DIEM_FLAG } from './member-accounts.ts';
 import { MEMBER_CLOSED } from './member-closed.ts';
 import { creditPerDiem, type PerDiemCreditOutcome } from './per-diem-credit.ts';
 import { PAYMENT_REF } from './per-diem-leg.ts';
+import { legKey, MOVE_FLAG, runPerDiemMove, type PerDiemMoveOutcome } from './per-diem-move.ts';
 
 const url = process.env['TEST_PG_URL'];
 /** CI's `postgres` job sets both: the owner URL and `club_app`'s. */
@@ -84,9 +93,13 @@ interface Hooks {
   beforeLock?: Barrier;
   /** Held after `status = 'closed'` and before the commit: the closure holds `for update`. */
   afterClose?: Barrier;
+  /** Runs after every statement of the transaction with its text and parameters (T-1353: a barrier after one statement of a posting). */
+  afterQuery?: (text: string, params: readonly unknown[] | undefined) => Promise<void>;
 }
 const FOR_UPDATE = /identity\.user_account[\s\S]*for update/i;
 const SET_CLOSED = /update identity\.user_account set status = 'closed'/;
+/** `noneClosed`: the credit journal guard's read of the member's user row (T-1351). */
+const FOR_SHARE_USER = /identity\.user_account[\s\S]*for share/i;
 /** The pool with a session-style 15 s `lock_timeout` on every transaction and, optionally, the closure's barriers. */
 const wrap = (base: Database, hooks: Hooks = {}): Database => ({
   query: (t, p) => base.query(t, p),
@@ -98,6 +111,7 @@ const wrap = (base: Database, hooks: Hooks = {}): Database => ({
           if (hooks.beforeLock && FOR_UPDATE.test(t)) await hooks.beforeLock.hold();
           const r = await raw.query<R>(t, p);
           if (hooks.afterClose && SET_CLOSED.test(t)) await hooks.afterClose.hold();
+          if (hooks.afterQuery) await hooks.afterQuery(t, p);
           return r;
         },
       });
@@ -109,18 +123,22 @@ interface Member {
   enrolmentId: string;
 }
 
-run('T-1348 closure / per-diem lock pair on real Postgres (two connections as club_app)', () => {
+run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)', () => {
   let app: PgDatabase;
   let admin: PgDatabase;
   let host: SimulatorHost;
   let signing: Awaited<ReturnType<typeof generateSigningKey>>;
   let institutionId: string;
   let seq = 0;
+  let phones = 0;
   let closedFirst = 0;
   let claimFirst = 0;
+  let openClosed = 0;
+  let openFirst = 0;
+  const openWhy: Record<string, number> = {};
   const bank = new Bank(fixedClock('2026-12-01T00:00:00Z'));
   const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
-  const flags = new StaticFlags(undefined, { [PER_DIEM_FLAG]: true, 'wallet.enabled': true });
+  const flags = new StaticFlags(undefined, { [PER_DIEM_FLAG]: true, [MOVE_FLAG]: true, 'wallet.enabled': true });
 
   const closureApp = (hooks: Hooks = {}): App => {
     const db = wrap(app, hooks);
@@ -128,11 +146,17 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
   };
   const owners = { read: async (p: string) => ({ owner: { firstName: 'Noa', lastName: 'Example', email: `lock-${p}@example.test`, mobile: `+97250127${String(1000 + (seq % 8999))}` } }) };
   const opener = (db: Database): MemberAccountService => new MemberAccountService({ db, flags, port: bank, provider: PROVIDER, homeOf: async () => HOME, owners, eligible: async () => true });
+  const mover = (db: Database) => ({ db, flags, transfers: new TransferService(db), port: bank, provider: PROVIDER, homeOf: async () => HOME });
   const creditKey = (m: Member): string => `allowance:t1348:${uuidv7()}:${m.partyId}`;
   const credit = (db: Database, enrolmentId: string, key: string): Promise<PerDiemCreditOutcome> =>
     creditPerDiem({ db, flags, transfers: new TransferService(db), port: bank, provider: PROVIDER, homeOf: async () => HOME }, { key, enrolmentId, amount: money(2_500n, 'USD') }, NOW);
 
   // ---- fixtures: seeded as the owner, so club_app is only ever the service under test ----
+  /** The user row through the repository (as the owner): the phone is really sealed, because the closure's `findUser` opens it. */
+  async function seedUser(partyId: string): Promise<void> {
+    phones += 1;
+    await new PostgresIdentityRepository(admin, pii).createUser({ partyId, phone: `+97250125${String(1000 + phones)}`, status: 'active', roles: [], createdAt: NOW.toISOString() });
+  }
   async function enrol(partyId: string): Promise<string> {
     const id = uuidv7(NOW);
     await admin.query(`insert into org.member (id, institution_id, member_name, member_party_id, status) values ($1, $2, 'Noa Example', $3, 'active')`, [id, institutionId, partyId]);
@@ -142,7 +166,7 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
   async function member(): Promise<Member> {
     seq += 1;
     const partyId = uuidv7(NOW);
-    await admin.query(`insert into identity.user_account (party_id, phone_index, phone_sealed, status, created_at) values ($1, $2, $3, 'active', $4)`, [partyId, randomBytes(32), randomBytes(40), NOW]);
+    await seedUser(partyId);
     const enrolmentId = await enrol(partyId);
     const opened = await bank.openAccount({ subjectId: enrolmentId, homeRef: HOME, owner: { firstName: 'Noa', lastName: 'Example', email: `lock${seq}@example.test`, mobile: `+97250126${String(1000 + (seq % 8999))}` } }, `open-${enrolmentId}`);
     if (!('accountRef' in opened)) throw new Error('owner rejected');
@@ -151,6 +175,24 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
     return { partyId, enrolmentId };
   }
   const one = async <T,>(sql: string, p: unknown[]): Promise<T | undefined> => (await admin.query<T>(sql, p)).rows[0];
+  const journalCount = async (key: string): Promise<number> => (await one<{ n: number }>('select count(*)::int as n from ledger.journal where idempotency_key = $1', [key]))!.n;
+  const transferOf = (id: string) => one<{ state: string; failure_code: string | null }>('select state::text as state, failure_code from ops.transfer where id = $1', [id]);
+  /** A fresh active member with no enrolment and no money: the purse the closure races a posting or a load over (T-1353 (d), (e)). */
+  async function plainMember(): Promise<Member> {
+    const partyId = uuidv7(NOW);
+    await seedUser(partyId);
+    return { partyId, enrolmentId: '' };
+  }
+  /** A card load as `runLoad` leaves it before the vendor's answer is applied: pulled, linked, `submitted`. No funding credit port is wired, so branch 3 of `refuseClosed` applies. */
+  async function pulledLoad(partyId: string): Promise<{ id: string; workflowId: string; vendorLoadId: string }> {
+    const svc = closureApp().services.loads;
+    const workflowId = `t1353-load-${uuidv7()}`;
+    const input: LoadInput = { payerPartyId: partyId, memberPartyId: partyId, method: 'card', amount: money(5_000n, 'USD'), paymentMethodId: 'pm_ok' };
+    const transfer = await svc.submit(await svc.begin(input, workflowId, NOW), NOW);
+    const vendor = await svc.pull(input, workflowId);
+    await svc.link(transfer, vendor);
+    return { id: transfer.id, workflowId, vendorLoadId: vendor.loadId };
+  }
   const userStatus = async (m: Member): Promise<string | undefined> => (await one<{ s: string }>('select status::text as s from identity.user_account where party_id = $1', [m.partyId]))?.s;
   const legOf = (key: string) => one<{ id: string; state: string; failure_code: string | null }>('select id, state::text as state, failure_code from ops.transfer where idempotency_key = $1', [key]);
   const refCount = async (entityId: string, type?: string): Promise<number> => (await one<{ n: number }>(`select count(*)::int as n from ops.external_ref where entity_id = $1 and ($2::text is null or entity_type = $2)`, [entityId, type ?? null]))!.n;
@@ -179,6 +221,7 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
   }, 60_000);
   afterAll(async () => {
     console.log(`T-1348 rounds: ${closedFirst} closed-first, ${claimFirst} claim-first`);
+    console.log(`T-1353 rounds: ${openClosed} closed-first, ${openFirst} open-first (${Object.entries(openWhy).map(([k, v]) => `${k} ${v}`).join(', ')})`);
     await app.close();
     await admin.close();
   });
@@ -246,6 +289,38 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
     expect(await legOf(key)).toMatchObject({ state: 'failed', failure_code: MEMBER_CLOSED });
   }, 60_000);
 
+  it("(a') a per-diem move's first leg to the member: a move holding `for share` across the bank call makes the closure wait, then the closure blocks on the leg", async () => {
+    const m = await member();
+    const sender = await member();
+    const workflowId = `t1353-move-${uuidv7()}`;
+    const key = legKey(workflowId, 'out');
+    const hooks: Hooks = { beforeLock: barrier() };
+    const b1 = barrier();
+    bank.gates.set(key, b1.hold);
+    let closing: Promise<unknown> | undefined;
+    let moving: Promise<PerDiemMoveOutcome> | undefined;
+    try {
+      closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+      await within(Promise.race([hooks.beforeLock!.entered, closing]), WAIT_MS, 'closure at its barrier');
+      moving = quiet(runPerDiemMove(mover(wrap(app)), { workflowId, senderEnrolmentId: sender.enrolmentId, recipientEnrolmentId: m.enrolmentId, amount: money(2_500n, 'USD') }, NOW));
+      await within(Promise.race([b1.entered, moving]), WAIT_MS, 'first leg inside the bank call');
+      hooks.beforeLock!.release();
+      await waiting('%identity.user_account%for update%', 1);
+    } finally {
+      hooks.beforeLock!.release();
+      b1.release();
+    }
+    const [view, out] = await within(Promise.all([closing!, moving!]), ROUND_MS, 'closure and move');
+    expect(view).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+    expect(out).toMatchObject({ status: 'pending', waitingOn: 'out' });
+    expect(await userStatus(m)).toBe('active');
+    const leg = await legOf(key);
+    expect(leg?.state).toBe('submitted');
+    expect(await refCount(leg!.id, PAYMENT_REF)).toBe(1);
+    expect((await closureCase(m))?.payload.why).toBe('money_in_flight');
+    expect(bank.movesOf(key)).toBe(1);
+  }, 60_000);
+
   describe('(c) no deadlock', () => {
     const race = async (order: 'closure-first' | 'credit-first'): Promise<void> => {
       for (let i = 0; i < ROUNDS; i += 1) {
@@ -284,5 +359,132 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
     };
     it(`${ROUNDS} rounds, closure started first (0 to 5 ms skew)`, () => race('closure-first'), ROUNDS * ROUND_MS);
     it(`${ROUNDS} rounds, credit started first (0 to 5 ms skew)`, () => race('credit-first'), ROUNDS * ROUND_MS);
+  });
+
+  describe("(c') no deadlock: the closure and `open` for a second enrolment", () => {
+    const race = async (order: 'closure-first' | 'open-first'): Promise<void> => {
+      for (let i = 0; i < ROUNDS; i += 1) {
+        const m = await member();
+        const second = await enrol(m.partyId);
+        const plain = wrap(app);
+        const closer = closureApp();
+        const startClosure = () => closer.services.closure.close(m.partyId, NOW);
+        const startOpen = () => opener(plain).open({ enrolmentId: second }, NOW);
+        const skew = Math.floor(Math.random() * 6);
+        const first = order === 'closure-first' ? quiet(startClosure()) : quiet(startOpen());
+        await sleep(skew);
+        const next = order === 'closure-first' ? quiet(startOpen()) : quiet(startClosure());
+        const [a, b] = await within(Promise.allSettled([first, next]), ROUND_MS, `round ${i} (${order})`);
+        const [closure, opened] = order === 'closure-first' ? [a, b] : [b, a];
+        for (const s of [closure, opened]) {
+          if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
+        }
+        expect(closure.status).toBe('fulfilled');
+        const view = (closure as PromiseFulfilledResult<{ state: string; blockedReason?: string }>).value;
+        if (view.state === 'closed') {
+          expect(opened.status).toBe('rejected');
+          expect((opened as PromiseRejectedResult).reason).toBeInstanceOf(DomainError);
+          expect((opened as PromiseRejectedResult).reason).toMatchObject({ code: 'NOT_FOUND', message: 'Enrolment not found' });
+          expect(bank.opens).not.toContain(second);
+          expect(await refCount(second)).toBe(0);
+          expect(await userStatus(m)).toBe('closed');
+          openClosed += 1;
+        } else {
+          expect(view).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
+          expect(opened.status).toBe('fulfilled');
+          expect(bank.opens.filter((s) => s === second)).toHaveLength(1);
+          expect(await refCount(second, PERDIEM_ACCOUNT_REF)).toBe(1);
+          expect(await userStatus(m)).toBe('active');
+          // `account_open`: the ref was written before the closure's lock or read under it. `open_unconfirmed`: the closure's gate read the attempt
+          // marker (committed before the bank call) first; the same block, seen earlier.
+          const why = (await closureCase(m))?.payload.why ?? 'none';
+          expect(['account_open', 'open_unconfirmed']).toContain(why);
+          openWhy[why] = (openWhy[why] ?? 0) + 1;
+          openFirst += 1;
+        }
+      }
+    };
+    it(`${ROUNDS} rounds, closure started first (0 to 5 ms skew)`, () => race('closure-first'), ROUNDS * ROUND_MS);
+    it(`${ROUNDS} rounds, open started first (0 to 5 ms skew)`, () => race('open-first'), ROUNDS * ROUND_MS);
+  });
+
+  it('(d) T-1345: a posting that has written its balance upsert makes the closure wait on its `for share` of the balance row; released, the closure re-reads the credit and answers open', async () => {
+    const m = await plainMember();
+    const accounts = closureApp().services.accounts;
+    const wallet = await accounts.memberAccount(m.partyId, 'wallet', 'USD');
+    const suspense = await accounts.systemAccount('suspense', 'USD');
+    const k = `t1353-d-${uuidv7()}`;
+    // The row must exist (a row not yet inserted cannot be locked): one credit and its debit leave the wallet's row at zero, so the purse reads empty.
+    const seed = new PostgresLedger(wrap(app));
+    await seed.post({ idempotencyKey: `${k}:in`, kind: 'adjustment', effectiveAt: NOW, postings: [{ accountId: suspense, currency: 'USD', amountMinor: 1_000n }, { accountId: wallet, currency: 'USD', amountMinor: -1_000n }] });
+    await seed.post({ idempotencyKey: `${k}:out`, kind: 'adjustment', effectiveAt: NOW, postings: [{ accountId: suspense, currency: 'USD', amountMinor: -1_000n }, { accountId: wallet, currency: 'USD', amountMinor: 1_000n }] });
+    const afterUpsert = barrier();
+    const posting = new PostgresLedger(wrap(app, { afterQuery: async (t, p) => (/insert into ops\.account_balance/.test(t) && p?.[0] === wallet ? afterUpsert.hold() : undefined) }));
+    let posted: Promise<unknown> | undefined;
+    let closing: Promise<unknown> | undefined;
+    try {
+      posted = quiet(posting.post({ idempotencyKey: `${k}:credit`, kind: 'adjustment', effectiveAt: NOW, postings: [{ accountId: suspense, currency: 'USD', amountMinor: 2_500n }, { accountId: wallet, currency: 'USD', amountMinor: -2_500n }] }));
+      await within(Promise.race([afterUpsert.entered, posted]), WAIT_MS, 'posting after its upsert');
+      closing = quiet(closureApp().services.closure.close(m.partyId, NOW));
+      await waiting('%ops.account_balance%for share%', 1);
+    } finally {
+      afterUpsert.release();
+    }
+    const [view] = await within(Promise.all([closing!, posted!]), ROUND_MS, 'closure and posting');
+    expect(view).toMatchObject({ state: 'open' });
+    expect(await userStatus(m)).toBe('active');
+    expect(await journalCount(`${k}:credit`)).toBe(1);
+    expect((await accounts.purses(m.partyId)).find((p) => p.currency === 'USD')!.available.minor).toBe(2_500n);
+  }, 60_000);
+
+  describe('(e) T-1351: the load credit journal guard against the closure', () => {
+    it('the load first: a journal paused after its guard makes the closure wait on `for update`; released, the load posts and the closure answers open with the credit', async () => {
+      const m = await plainMember();
+      const load = await pulledLoad(m.partyId);
+      const afterGuard = barrier();
+      const loading = closureApp({ afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? afterGuard.hold() : undefined) });
+      let applying: Promise<unknown> | undefined;
+      let closing: Promise<unknown> | undefined;
+      try {
+        applying = quiet(loading.services.loads.applyVendorLoad(load.vendorLoadId, NOW));
+        await within(Promise.race([afterGuard.entered, applying]), WAIT_MS, 'load journal after its guard');
+        closing = quiet(closureApp().services.closure.close(m.partyId, NOW));
+        await waiting('%identity.user_account%for update%', 1);
+      } finally {
+        afterGuard.release();
+      }
+      const [view] = await within(Promise.all([closing!, applying!]), ROUND_MS, 'closure and load');
+      expect(view).toMatchObject({ state: 'open' });
+      expect(await userStatus(m)).toBe('active');
+      expect(await transferOf(load.id)).toMatchObject({ state: 'settled', failure_code: null });
+      expect(await journalCount(settleKey(load.workflowId))).toBe(1);
+      expect(await journalCount(closedKey(load.workflowId))).toBe(0);
+      expect((await closureApp().services.accounts.purses(m.partyId)).find((p) => p.currency === 'USD')!.available.minor).toBe(5_000n);
+    }, 60_000);
+
+    it('the closure first: a closure holding `for update` makes the guard wait; then it reads `closed`, no load journal, the suspense journal, the load failed MEMBER_CLOSED, a refund transfer', async () => {
+      const m = await plainMember();
+      const load = await pulledLoad(m.partyId);
+      const hooks: Hooks = { afterClose: barrier() };
+      let closing: Promise<unknown> | undefined;
+      let applying: Promise<unknown> | undefined;
+      try {
+        closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+        await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, 'closure at its barrier');
+        // The load's plain read sees `active` (the closure has not committed), so it reaches the journal's guard.
+        applying = quiet(closureApp().services.loads.applyVendorLoad(load.vendorLoadId, NOW));
+        await waiting('%identity.user_account%for share%', 1);
+      } finally {
+        hooks.afterClose!.release();
+      }
+      const [view] = await within(Promise.all([closing!, applying!]), ROUND_MS, 'closure and load');
+      expect(view).toMatchObject({ state: 'closed' });
+      expect(await userStatus(m)).toBe('closed');
+      expect(await journalCount(settleKey(load.workflowId))).toBe(0);
+      expect(await journalCount(closedKey(load.workflowId))).toBe(1);
+      expect(await transferOf(load.id)).toMatchObject({ state: 'failed', failure_code: MEMBER_CLOSED });
+      expect(await one('select id from ops.transfer where idempotency_key = $1 and kind = $2', [closedRefundKey(load.id), 'refund'])).toBeDefined();
+      expect((await closureApp().services.accounts.purses(m.partyId)).find((p) => p.currency === 'USD')!.available.minor).toBe(0n);
+    }, 60_000);
   });
 });
