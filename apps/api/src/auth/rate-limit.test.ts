@@ -92,3 +92,38 @@ describe('CeremonyRateLimiter (T-1229)', () => {
     }
   });
 });
+
+// T-1377 (TST-WAL-015): checkKey counts any subject under a context in the same one-minute buckets.
+describe('CeremonyRateLimiter.checkKey (T-1377)', () => {
+  const now = new Date(T0);
+
+  it('passes the limit and refuses the next with the given detail and 1..60 seconds; the next minute passes again', async () => {
+    const { limiter } = build();
+    for (let i = 0; i < 5; i++) await limiter.checkKey('p1', 'ctx.a', now, 'x');
+    const err = await limiter.checkKey('p1', 'ctx.a', now, 'x').catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'RATE_LIMITED', message: 'x' });
+    const seconds = (err as { extra: { retryAfterSeconds: number } }).extra.retryAfterSeconds;
+    expect(seconds).toBeGreaterThanOrEqual(1);
+    expect(seconds).toBeLessThanOrEqual(60);
+    await limiter.checkKey('p1', 'ctx.a', new Date(Date.parse('2026-12-07T10:01:00.000Z')), 'x');
+  });
+
+  it('counts contexts and subjects apart, and a subject equal to an address does not share the address bucket', async () => {
+    const { limiter } = build();
+    for (let i = 0; i < 5; i++) await limiter.checkKey('p1', 'ctx.a', now, 'x');
+    await expect(limiter.checkKey('p1', 'ctx.a', now, 'x')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    for (let i = 0; i < 5; i++) await limiter.checkKey('p1', 'ctx.b', now, 'x');
+    for (let i = 0; i < 5; i++) await limiter.checkKey('p2', 'ctx.a', now, 'x');
+    for (let i = 0; i < 5; i++) await limiter.checkKey('203.0.113.7', 'ctx.a', now, 'x');
+    for (let i = 0; i < 5; i++) await limiter.check(from('203.0.113.7'));
+    await expect(limiter.check(from('203.0.113.7'))).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  });
+
+  it('a ceremony check that opens a new minute does not drop a keyed bucket of the current minute', async () => {
+    const { limiter } = build();
+    const next = Date.parse('2026-12-07T10:01:10.000Z');
+    for (let i = 0; i < 5; i++) await limiter.checkKey('p1', 'ctx.a', new Date(next), 'x');
+    await limiter.check(from('203.0.113.7', next + 1000));
+    await expect(limiter.checkKey('p1', 'ctx.a', new Date(next), 'x')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  });
+});
