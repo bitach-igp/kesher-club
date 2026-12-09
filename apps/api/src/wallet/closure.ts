@@ -25,7 +25,8 @@ import { linkRef } from '../ops/external-ref.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
 import { reopenableCase } from './load-cases.ts';
-import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
+import { openCase } from '../ops/cases.ts';
+import { PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_UNCONFIRMED_CASE, perDiemOpenUnconfirmedKey, unresolvedOpenAttempt } from './member-accounts.ts';
 import { RAIL_CASE, railCaseKey as creditRailCaseKey, STUCK_CASE as CREDIT_STUCK_CASE, stuckCaseKey as creditStuckCaseKey } from './per-diem-credit.ts';
 import { NOTE_PREFIX, legKey, parseMoveNote, STUCK_CASE as MOVE_STUCK_CASE, stuckCaseKey as moveStuckCaseKey } from './per-diem-move.ts';
 import { RESUME_BLOCKED_CASE, resumeBlockedKey } from './per-diem-move-resume.ts';
@@ -34,7 +35,7 @@ export const REFUND_JOURNAL_KIND = 'refund';
 export type ClosureState = 'open' | 'refunding' | 'blocked' | 'closed';
 export type BlockedReason = 'HOLDS_OUTSTANDING' | 'OVERDRAWN' | 'NO_REFUND_SOURCE' | 'REFUND_FAILED' | 'PER_DIEM_OPEN';
 /** T-1332 (REQ-WAL-010): why a per-diem account stops the closure. */
-export type PerDiemBlockWhy = 'account_open' | 'unreadable' | 'unknown_account' | 'money_in_flight';
+export type PerDiemBlockWhy = 'account_open' | 'unreadable' | 'unknown_account' | 'money_in_flight' | 'open_unconfirmed';
 export const PER_DIEM_CLOSURE_CASE = 'per_diem_closure_blocked';
 export const perDiemClosureCaseKey = (partyId: string): string => `per-diem-closure:${partyId}`;
 
@@ -48,6 +49,13 @@ export interface PerDiemRef {
 export interface PerDiemBlock {
   why: PerDiemBlockWhy;
   enrolmentIds: string[];
+  /** T-1337, `open_unconfirmed` only: the enrolment and attempt number of each open whose bank answer is not accounted for. */
+  attempts?: OpenAttempt[];
+}
+/** An unresolved per-diem open attempt (T-1337). */
+export interface OpenAttempt {
+  enrolmentId: string;
+  seq: number;
 }
 
 /**
@@ -159,6 +167,7 @@ interface Deps {
   perDiem?: { port: unknown; provider: string };
 }
 
+const openUnconfirmed = (attempts: OpenAttempt[]): PerDiemBlock => ({ why: 'open_unconfirmed', enrolmentIds: [...new Set(attempts.map((a) => a.enrolmentId))], attempts });
 const refKey = (r: PerDiemRef): string => `${r.enrolmentId}|${r.provider}|${r.externalId}`;
 export const refundKey = (partyId: string, loadTransferId: string): string => `closure:${partyId}:${loadTransferId}`;
 export const refundSettleKey = settleKey;
@@ -333,6 +342,8 @@ export class ClosureService {
         const late = now2.refs.filter((r) => !known.has(refKey(r)));
         if (late.length > 0) return { block: { why: 'account_open', enrolmentIds: [...new Set(late.map((r) => r.enrolmentId))] } };
         if (await unresolvedPerDiemMoney(tx, partyId, now2.enrolmentIds)) return { block: { why: 'money_in_flight', enrolmentIds: now2.enrolmentIds } };
+        const unconfirmed = await this.unresolvedOpens(tx, now2.enrolmentIds);
+        if (unconfirmed.length > 0) return { block: openUnconfirmed(unconfirmed) };
         // This is `identity.setUserStatus(partyId, 'closed')` inside the lock: the repository writes through the pool, and PGlite runs one
         // transaction at a time, so a pool write here would wait on this transaction forever.
         await tx.query(`update identity.user_account set status = 'closed' where party_id = $1`, [partyId]);
@@ -361,13 +372,33 @@ export class ClosureService {
   /** What the gate found: Zuz's own money first (T-1333, before any port call, so an outage cannot hide it), then the bank. Writes nothing. */
   private async perDiemRead(partyId: string): Promise<{ block: PerDiemBlock | undefined; enrolmentIds: string[]; refs: PerDiemRef[] }> {
     const { enrolmentIds, refs } = await this.perDiemRefs(partyId, this.d.db);
-    const block: PerDiemBlock | undefined = (await unresolvedPerDiemMoney(this.d.db, partyId, enrolmentIds)) ? { why: 'money_in_flight', enrolmentIds } : await this.perDiemGate(refs);
+    let block: PerDiemBlock | undefined;
+    if (await unresolvedPerDiemMoney(this.d.db, partyId, enrolmentIds)) block = { why: 'money_in_flight', enrolmentIds };
+    else {
+      // T-1337: an open attempt with no ref and no outcome is Zuz's own row too, read before the bank so an outage cannot hide it.
+      const unconfirmed = await this.unresolvedOpens(this.d.db, enrolmentIds);
+      block = unconfirmed.length > 0 ? openUnconfirmed(unconfirmed) : await this.perDiemGate(refs);
+    }
     return { block, enrolmentIds, refs };
+  }
+
+  /** T-1337: the member's enrolments whose latest open attempt is unresolved (no ref, no outcome). Reads Zuz's own rows, takes no lock, calls no port. */
+  private async unresolvedOpens(db: Pick<SqlClient, 'query'>, enrolmentIds: readonly string[]): Promise<OpenAttempt[]> {
+    const found: OpenAttempt[] = [];
+    for (const enrolmentId of enrolmentIds) {
+      const seq = await unresolvedOpenAttempt(db, enrolmentId);
+      if (seq !== undefined) found.push({ enrolmentId, seq });
+    }
+    return found;
   }
 
   /** The reopenable case for a block, written on the pool and never inside the closure transaction, then the blocked view. */
   private async perDiemBlockedView(partyId: string, block: PerDiemBlock, enrolmentIds: readonly string[], now: Date): Promise<ClosureView> {
-    await reopenableCase(this.d.db, { kind: PER_DIEM_CLOSURE_CASE, dedupeKey: perDiemClosureCaseKey(partyId), severity: 'medium', payload: { partyId, enrolmentIds: block.enrolmentIds.length > 0 ? block.enrolmentIds : enrolmentIds, why: block.why }, now });
+    await reopenableCase(this.d.db, { kind: PER_DIEM_CLOSURE_CASE, dedupeKey: perDiemClosureCaseKey(partyId), severity: 'medium', payload: { partyId, enrolmentIds: block.enrolmentIds.length > 0 ? block.enrolmentIds : enrolmentIds, why: block.why, ...(block.attempts ? { attempts: block.attempts } : {}) }, now });
+    // A crash between the bank answer and the refs opened no case in `open`: the closure opens it, once per attempt (idempotent).
+    for (const a of block.attempts ?? []) {
+      await openCase(this.d.db, { kind: PERDIEM_OPEN_UNCONFIRMED_CASE, dedupeKey: perDiemOpenUnconfirmedKey(a.enrolmentId, a.seq), severity: 'medium', payload: { enrolmentId: a.enrolmentId, seq: a.seq }, now });
+    }
     return this.blocked(partyId, 'PER_DIEM_OPEN', now);
   }
 
