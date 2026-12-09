@@ -79,7 +79,7 @@ export interface PerDiemCreditInput {
 
 export interface PerDiemCreditOutcome {
   status: 'settled' | 'pending' | 'rejected' | 'stuck';
-  /** Empty only for a NEW credit refused at admission for a closed member (T-1336): no transfer row was made. */
+  /** Empty only for a NEW credit refused at admission for a closed member (T-1336) when no row exists under the key; a leftover `created` row's id is returned. */
   transferId: string;
   /** With `rejected`: `INSUFFICIENT_FUNDS`, `ACCOUNT_FROZEN`, `ACCOUNT_CLOSED` or `REJECTED_UNVERIFIED`. */
   reason?: string;
@@ -144,7 +144,7 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
   if (!running) {
     if (!(await deps.flags.isOn(PER_DIEM_FLAG)) || !port) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
     enrolment = (await enrolmentOf(deps, enrolmentId, true))!;
-    if (await anyClosed(deps.db, [enrolment.partyId])) return { status: 'rejected', transferId: '', reason: MEMBER_CLOSED };
+    if (await anyClosed(deps.db, [enrolment.partyId])) return { status: 'rejected', transferId: existing?.id ?? '', reason: MEMBER_CLOSED };
     accountRef = await perDiemAccountOf(deps.db, enrolmentId, deps.provider);
     if (!accountRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this member yet', { reason: 'no_per_diem_account' });
     home = await deps.homeOf(enrolment.institutionId);

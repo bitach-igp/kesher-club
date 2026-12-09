@@ -22,8 +22,8 @@ import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { TransferService } from '../transfers/service.ts';
 import type { TransferEvent } from '../transfers/state-machine.ts';
 import { anyClosed, MEMBER_CLOSED, noneClosed } from './member-closed.ts';
-import { MemberAccountService, PERDIEM_ACCOUNT_REF, PERDIEM_OWNER_REF, PERDIEM_OPEN_ATTEMPT, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_UNCONFIRMED_CASE } from './member-accounts.ts';
-import { creditPerDiem, STUCK_CASE as CREDIT_STUCK, stuckCaseKey as creditStuckKey, type PerDiemCreditDeps } from './per-diem-credit.ts';
+import { MemberAccountService, PERDIEM_ACCOUNT_REF, PERDIEM_OWNER_REF, PERDIEM_OPEN_ATTEMPT, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_UNCONFIRMED_CASE, unresolvedOpenAttempts } from './member-accounts.ts';
+import { creditNote, creditPerDiem, STUCK_CASE as CREDIT_STUCK, stuckCaseKey as creditStuckKey, type PerDiemCreditDeps } from './per-diem-credit.ts';
 import { legKey, runPerDiemMove, stuckCaseKey as moveStuckKey, type PerDiemMoveDeps } from './per-diem-move.ts';
 
 const NOW = new Date('2026-12-09T09:00:00Z');
@@ -171,7 +171,7 @@ describe('TST-WAL-012: the module', () => {
     expect(await anyClosed(db, [a.partyId, b.partyId])).toBe(true);
   });
 
-  it('noneClosed takes `for share` on the user rows (source)', () => {
+  it('source guard: noneClosed takes `for share` on the user rows', () => {
     const src = readFileSync(new URL('./member-closed.ts', import.meta.url), 'utf8');
     expect(src).toMatch(/identity\.user_account where party_id = any\(\$1::uuid\[\]\) order by party_id for share/);
   });
@@ -226,6 +226,28 @@ describe('TST-WAL-012: open', () => {
     expect((await markersOf(s.enrolmentId)).length).toBe(2);
   });
 
+  it('(B) as a REPLAY: closed between (A) and (B), no bank call, NO outcome is written, the attempt stays unresolved and a case opens for staff', async () => {
+    const s = await student();
+    // Written at NOW, as `open` writes it, so it is within the call window: (A) admits a replay of seq 1.
+    await db.query(`insert into ops.workflow_marker (kind, subject_id, seq, value, created_at) values ($1, $2, 1, 'attempt', $3)`, [PERDIEM_OPEN_ATTEMPT, s.enrolmentId, NOW]);
+    let transactions = 0;
+    const hooked: Database = {
+      query: (t, p) => db.query(t, p),
+      transaction: async <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> => {
+        const r = await db.transaction(fn);
+        transactions += 1;
+        if (transactions === 1) await closeUser(s.partyId);
+        return r;
+      },
+    };
+    expect(await codeOf(service(hooked).open({ enrolmentId: s.enrolmentId }, NOW))).toMatchObject({ code: 'NOT_FOUND', message: 'Enrolment not found' });
+    expect(transactions).toBe(2); // it reached (B): (A) admitted the replay
+    expect(bank.opens).toBe(0);
+    expect(await markersOf(s.enrolmentId)).toEqual([{ kind: PERDIEM_OPEN_ATTEMPT, seq: 1 }]);
+    expect(await unresolvedOpenAttempts(db, s.enrolmentId)).toEqual([1]);
+    expect(await casesOf(PERDIEM_OPEN_UNCONFIRMED_CASE, `per-diem-open:${s.enrolmentId}:1`)).toEqual([{ status: 'open' }]);
+  });
+
   it('a REPLAY of an unresolved attempt for a closed member: no bank call and no new attempt, but the attempt is NOT hidden: it stays unresolved and a case opens for staff', async () => {
     const s = await student();
     // An attempt written before the member closed (the bank may or may not have been reached): no refs, no outcome.
@@ -242,7 +264,7 @@ describe('TST-WAL-012: open', () => {
     expect(await casesOf(PERDIEM_OPEN_UNCONFIRMED_CASE, `per-diem-open:${s.enrolmentId}:%`)).toHaveLength(1);
   });
 
-  it('lock order and the transaction shape: `org.member for update`, then `for share` on the user row, before the attempt and before the bank call (source)', () => {
+  it('source guard: lock order and transaction shape: `org.member for update`, then `for share` on the user row, before the attempt and before the bank call', () => {
     const src = readFileSync(new URL('./member-accounts.ts', import.meta.url), 'utf8');
     expect(src.match(/noneClosed\(tx, /g)?.length).toBe(2);
     const a = src.slice(src.indexOf('private async admit'), src.indexOf('private async call'));
@@ -287,6 +309,15 @@ describe('TST-WAL-012: the allowance credit', () => {
     for (const key of keys) expect(await transferRows(key)).toEqual([]);
     expect(bank.moves).toEqual([]);
     expect(bank.accountReads).toBe(0);
+  });
+
+  it('a NEW credit refused at admission while a `created` row exists under the key returns that row\'s id', async () => {
+    const s = await student({ account: true });
+    const key = wfId('allow');
+    const t = await transfers.create({ idempotencyKey: key, kind: 'allowance', toPartyId: s.partyId, amount: usd(2_500n), note: creditNote(s.enrolmentId, HOME) }, NOW);
+    await closeUser(s.partyId);
+    const r = await creditPerDiem(creditDeps(), { key, enrolmentId: s.enrolmentId, amount: usd(2_500n) }, NOW);
+    expect(r).toMatchObject({ status: 'rejected', reason: MEMBER_CLOSED, transferId: t.id });
   });
 
   it('a credit whose leg has a payment ref and whose member closes afterwards resumes: moveStatus is called, never a refusal', async () => {
