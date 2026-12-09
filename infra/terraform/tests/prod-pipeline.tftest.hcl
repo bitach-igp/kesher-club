@@ -225,12 +225,38 @@ run "deploy_buildspec_runs_the_gate_then_the_record_check_then_deploy_sh" {
   assert {
     condition = anytrue([for c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : (
       strcontains(c, "set -euo pipefail") &&
-      strcontains(c, "https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip") &&
+      strcontains(c, "base=\"https://releases.hashicorp.com/terraform/1.9.8\"") && strcontains(c, "zip=\"terraform_1.9.8_linux_amd64.zip\"") &&
       strcontains(c, "186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8  $dir/terraform.zip") &&
       length(split("curl", c)[0]) < length(split("sha256sum -c -", c)[0]) && length(split("sha256sum -c -", c)[0]) < length(split("unzip", c)[0]) &&
       length(split("unzip", c)[0]) < length(split("install -m 0755", c)[0]))
     ])
     error_message = "the zip is downloaded from releases.hashicorp.com at the pinned version, checked with sha256sum -c under set -e, then unzipped and installed"
+  }
+
+  # T-1327 (key: HashiCorp's, fingerprint C874 011F 0AB4 0511 0D02 1055 3436 5D94 72D7 468F, expiry 2030-03-01): the pinned hash is trusted only after HashiCorp's signature on SHA256SUMS verifies against the embedded key (never fetched).
+  assert {
+    condition = anytrue([for c in yamldecode(aws_codebuild_project.deploy.source[0].buildspec).phases.build.commands : (
+      strcontains(c, "set -euo pipefail") &&
+      strcontains(c, "sums=\"terraform_1.9.8_SHA256SUMS\"") && strcontains(c, "$sums.72D7468F.sig\"") &&
+      length(regexall("--proto =https --tlsv1.2", c)) == 3 &&
+      strcontains(c, "GNUPGHOME=\"$(mktemp -d /tmp/zuz-gnupg.XXXXXX)\"") &&
+      strcontains(c, "<<'ZUZ_HASHICORP_KEY'\n${chomp(file("./modules/prod-pipeline/keys/hashicorp-security.asc"))}\nZUZ_HASHICORP_KEY\n") &&
+      startswith(file("./modules/prod-pipeline/keys/hashicorp-security.asc"), "-----BEGIN PGP PUBLIC KEY BLOCK-----") &&
+      length(regexall("BEGIN PGP PUBLIC KEY BLOCK", c)) == 1 &&
+      !strcontains(c, "pgp-key.txt") && !strcontains(c, "--recv-keys") && !strcontains(c, "keyserver") &&
+      strcontains(c, "[ \"$fpr\" = \"C874011F0AB405110D02105534365D9472D7468F\" ] || { echo \"DEPLOY REFUSED:") &&
+      strcontains(c, "gpg --batch --with-colons --fingerprint") &&
+      strcontains(c, "grep -Fxq \"186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8  $zip\" \"$dir/$sums\" || { echo \"DEPLOY REFUSED:") &&
+      length(split("command -v gpg", c)[0]) < length(split("curl", c)[0]) &&
+      length(split("curl", c)[0]) < length(split("--import", c)[0]) &&
+      length(split("--import", c)[0]) < length(split("--with-colons --fingerprint", c)[0]) &&
+      length(split("--with-colons --fingerprint", c)[0]) < length(split("gpg --batch --verify", c)[0]) &&
+      length(split("gpg --batch --verify", c)[0]) < length(split("grep -Fxq", c)[0]) &&
+      length(split("grep -Fxq", c)[0]) < length(split("sha256sum -c -", c)[0]) &&
+      length(split("sha256sum -c -", c)[0]) < length(split("unzip", c)[0]) &&
+      length(split("unzip", c)[0]) < length(split("install -m 0755", c)[0]))
+    ])
+    error_message = "gpg --verify of SHA256SUMS.72D7468F.sig under the embedded key and fingerprint, the pinned line in SHA256SUMS, then sha256sum -c, unzip, install"
   }
 
   assert {
