@@ -19,3 +19,12 @@ Steps (from repo root, PowerShell on Windows unless stated):
 12. docker rm -f kesher-pg
 Expected: step 4 applies the new ledger version with `ok` for every schema and Atlas accepts `atlas.sum` (it would refuse a CONCURRENTLY statement inside its transaction, so success also proves the txmode directive took effect); step 5 applies nothing; step 6 shows one valid (indisvalid = t) partial btree on (created_at, id) with the predicate `WHERE ((kind = 'p2p'::text) AND (to_party_id IS NULL) AND (from_party_id IS NOT NULL) AND (note ~~ 'pdm1:%'::text) AND (state = ANY (ARRAY['submitted'::text, 'settled'::text])))`; steps 9 and 10 each name `transfer_per_diem_move_idx` (an Index Scan, or a Bitmap Index Scan, on `o`) and show no `Seq Scan on transfer o`; step 11 is unchanged by this migration (select, insert, update, as 0003 granted). If a plan in 9 or 10 picks a sequential scan, rerun that step with `set enable_seqscan = off;` prefixed in the same -c, report both plans, and the card's builder decides. The lateral sibling lookups (`t.idempotency_key = ...`) may use the unique key index: that is expected and not a failure.
 Report back: the output of steps 4 to 11 (trimmed), the date, and any difference from the expected. Then step 12.
+
+## Result
+
+Outcome: PASSED (run by the desktop checker on postgres:16 in Docker, runner worktree; the request was already merged to main, so this result is recorded afterwards, from the checker log).
+
+- Run 2026-12-08 on main b662c161. Step 4 applied ledger 0047 ok for all 9 schemas; step 5 applied nothing.
+- Step 6: transfer_per_diem_move_idx valid (btree created_at,id; predicate as expected).
+- Steps 9/10: Index Scan using transfer_per_diem_move_idx on o (0.39 ms / 0.86 ms), no Seq Scan on o.
+- Step 11: grants select/insert/update unchanged. No difference from expected. Container removed.
