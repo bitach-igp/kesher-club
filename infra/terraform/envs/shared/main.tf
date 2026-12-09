@@ -583,14 +583,18 @@ resource "aws_route53_zone" "root" {
 }
 
 module "mail_records" {
-  source               = "../../modules/mail-records"
-  zone_id              = aws_route53_zone.root.zone_id
-  domain               = var.root_domain
-  dmarc_policy         = var.dmarc_policy
-  dmarc_report_address = var.dmarc_report_address
-  dkim                 = var.postmark_dkim
-  ses_identities       = var.ses_identities
-  caa_report_address   = var.caa_report_address
+  source                 = "../../modules/mail-records"
+  zone_id                = aws_route53_zone.root.zone_id
+  domain                 = var.root_domain
+  dmarc_policy           = var.dmarc_policy
+  dmarc_report_address   = var.dmarc_report_address
+  dkim                   = var.postmark_dkim
+  spf_includes           = var.spf_includes
+  mx_records             = var.mx_records
+  apex_txt_verifications = var.apex_txt_verifications
+  extra_dkim             = var.extra_dkim
+  ses_identities         = var.ses_identities
+  caa_report_address     = var.caa_report_address
 }
 
 # T-1153: the Amazon SES identities of the environments; the zone holds their DKIM CNAMEs and MAIL FROM records. Each environment root

@@ -18,6 +18,52 @@ is written by the environment roots; the mail and certificate records below are 
 5. **Raise DMARC** to `quarantine` (`-var dmarc_policy=quarantine`) after two clean weeks of aggregate reports, and to `reject` once no
    legitimate mail fails. Read the reports before each step.
 
+## Moving an existing domain (zuzime.com from GoDaddy) (T-1367)
+
+`zuzime.com` already sends and receives mail through Google Workspace, with its DNS at GoDaddy. Changing the registrar's name servers to
+the Route 53 zone makes the zone the only source of answers, so the zone must carry everything the domain uses **before** the switch.
+The old GoDaddy website (apex and `www` A records) and `_domainconnect` (GoDaddy-only) are intentionally **not** copied; no apex or `www`
+record is written until a card adds them. The values below are the owner's configuration: put them in your own tfvars file, never in the repo.
+
+What to copy from GoDaddy's DNS page (or `dig` against the live name servers):
+
+| Live record | Terraform input |
+|---|---|
+| MX `1 smtp.google.com.` | `mx_records` |
+| apex TXT `google-site-verification=<token>` | `apex_txt_verifications` (same TXT record set as the SPF string: Route 53 allows one per name) |
+| apex TXT SPF (GoDaddy's `include:dc-...._spfm.zuzime.com` resolves to `include:_spf.google.com`) | `spf_includes`: write the real includes, `["_spf.google.com", "spf.mtasv.net"]` (Google and Postmark) |
+| `google._domainkey` TXT (`v=DKIM1;k=rsa;p=...`, over 255 characters) | `extra_dkim`; the module splits it into quoted strings |
+| `_dmarc` TXT `p=quarantine` | `dmarc_policy = "quarantine"` to match today |
+
+```hcl
+# owner.auto.tfvars (not committed)
+dmarc_policy           = "quarantine"
+dmarc_report_address   = "<the owner's DMARC mailbox>"
+spf_includes           = ["_spf.google.com", "spf.mtasv.net"]
+mx_records             = [{ priority = 1, host = "smtp.google.com." }]
+apex_txt_verifications = ["google-site-verification=<token>"]
+extra_dkim             = { google = "v=DKIM1;k=rsa;p=<2048-bit key, as one string>" }
+```
+
+With none of these set the plan is today's: no MX, no extra record, one apex TXT with the Postmark SPF. DMARC's `rua` was GoDaddy's report
+box (`dmarc_rua@onsecureserver.net`); the zone's `rua` is `dmarc_report_address`, the owner's DMARC mailbox, so reports move there at the switch.
+The zone's DMARC record also carries `fo=1` and relaxed alignment (the module's default, as today's `adkim=r; aspf=r`).
+
+Verify, then switch:
+
+1. Apply `envs/shared` and read the zone's name servers: `terraform output hosted_zone_name_servers`.
+2. Ask the Route 53 servers directly (nothing is delegated yet) and compare with the live answers from the current name servers:
+   ```
+   dig @<aws ns> zuzime.com MX +short
+   dig @<aws ns> zuzime.com TXT +short
+   dig @<aws ns> google._domainkey.zuzime.com TXT +short
+   dig @<aws ns> _dmarc.zuzime.com TXT +short
+   ```
+   MX must be `1 smtp.google.com.`; the apex TXT must hold the verification string and one SPF string whose includes cover Google;
+   the DKIM answer must equal the live key (the strings are joined by the resolver). The extra Postmark and CAA records in the zone are expected additions.
+3. Only when they match, change the name servers at GoDaddy to the four from step 1. Keep the old DNS zone at GoDaddy until the TTLs have passed.
+4. Send a test mail to and from a Workspace mailbox and check the Workspace admin console's DNS status.
+
 ## What each record does
 
 | Record | Purpose |
