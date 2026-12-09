@@ -31,7 +31,7 @@ locals {
   # key's own region and in the region of the copy destination, read from the locked vault's ARN (the ARN's fourth field is its region).
   # Step 0: see modules/kms/main.tf; the owner confirms them from a completed copy job's CloudTrail events before turning the toggle on.
   kms_cross_account_via_services = [
-    for pair in setproduct(["backup", "rds"], distinct([var.region, element(split(":", var.locked_backup_vault_arn), 3)])) :
+    for pair in setproduct(["backup", "rds"], distinct([var.region, split(":", var.locked_backup_vault_arn)[3]])) :
     "${pair[0]}.${pair[1]}.amazonaws.com"
   ]
 

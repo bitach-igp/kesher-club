@@ -209,7 +209,7 @@ Rollout (operator, after merge; each step is one variable in one root's apply):
   03:00 UTC scheduled run. It must reach `COMPLETED`.
 - Step 2: set `kms_cross_account_narrow = true` in `envs/prod`, apply, run an on-demand prod copy job into `zuz-locked`; it must reach
   `COMPLETED`. Then watch the next scheduled copy.
-- Rollback, at any step (a `FAILED` copy, a `backup-copy-failed` page, or CloudTrail `AccessDenied` on `kms:Decrypt`, `kms:ReEncrypt*`,
+- Rollback, at any step (a `FAILED` copy, a `backup-copy-failed` page, or CloudTrail `AccessDenied` on `kms:DescribeKey`, `kms:Decrypt`, `kms:ReEncrypt*`,
   `kms:GenerateDataKey*` or `kms:CreateGrant`): set the variable back to `false` in that root and apply; this restores T-1331's broad
   statement. Re-run the copy job, and record the `viaService` value CloudTrail shows so the local can be corrected in a follow-up card.
 

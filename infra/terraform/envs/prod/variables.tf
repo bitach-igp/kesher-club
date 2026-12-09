@@ -80,6 +80,11 @@ variable "image_digests" {
 variable "locked_backup_vault_arn" {
   description = "Vault-locked destination in club-shared (output of envs/shared)."
   type        = string
+
+  validation {
+    condition     = can(regex("^arn:[a-z-]+:backup:[a-z0-9-]+:[0-9]{12}:backup-vault:.+$", var.locked_backup_vault_arn))
+    error_message = "locked_backup_vault_arn must be a backup vault ARN (arn:<partition>:backup:<region>:<12-digit account>:backup-vault:<name>), the output of envs/shared; T-1343 reads the copy destination's region from it."
+  }
 }
 
 variable "kms_cross_account_narrow" {

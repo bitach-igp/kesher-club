@@ -204,6 +204,24 @@ run "kms_rds_narrowed_in_one_region_lists_two_values" {
   }
 }
 
+# A malformed locked_backup_vault_arn (empty, too few fields, a non-numeric account) is refused on the variable, toggle on or off, so the
+# region read from it (field four) can never be a wrapped-around or missing value.
+run "malformed_locked_vault_arn_is_refused" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables { locked_backup_vault_arn = "arn:aws:backup:eu-central-1" }
+  plan_options { target = [module.kms_rds] }
+  expect_failures = [var.locked_backup_vault_arn]
+}
+
+run "empty_locked_vault_arn_is_refused_with_the_toggle_off" {
+  command = plan
+  module { source = "./envs/prod" }
+  variables { locked_backup_vault_arn = "" }
+  plan_options { target = [module.kms_rds] }
+  expect_failures = [var.locked_backup_vault_arn]
+}
+
 # Wiring read from the source (targeted plans leave some module outputs unknown, see above). Comments are stripped first, so a
 # commented-out block can neither satisfy nor spoil a check; cross_account_ids appears once per module "kms_*" (five), once in the
 # local map's name and in its uses (one definition, five reads), and only kms_rds takes the narrowing inputs.
