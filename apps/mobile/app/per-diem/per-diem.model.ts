@@ -95,6 +95,10 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
   const store = createStore<PerDiemState>({ mode: 'loading', month: current(), canNext: false, truncated: false, card: 'none', busy: false, needsStepUp: false });
   const enrolmentId = deps.enrolmentId;
   let seq = 0;
+  // Card reads are ordered apart from reports: a freeze answer, or a newer load, outranks a card read started earlier.
+  let cardSeq = 0;
+  // The enrolment `list()` confirmed for this member; nothing reaches the report or the card without it.
+  let confirmed: MyPerDiem | undefined;
 
   // At most ONE pending key: the intent last attempted (`{id}:frozen` or `{id}:active`). A different intent clears it first,
   // any success clears it, and a definite refusal drops it, so a key whose request may have landed is never replayed over
@@ -134,10 +138,13 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
   };
 
   const readCard = async (id: string): Promise<'off' | undefined> => {
+    const mine = ++cardSeq;
     try {
       const c = await deps.perDiem.card(id);
+      if (mine !== cardSeq) return undefined;
       store.patch({ card: c.status, cardError: undefined });
     } catch (e) {
+      if (mine !== cardSeq) return undefined;
       if (isOff(e)) return 'off';
       // Only NOT_FOUND means no card; any other failure never guesses a status.
       if (errorIs(e, { code: 'NOT_FOUND' })) store.patch({ card: 'none', cardError: undefined });
@@ -149,7 +156,9 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
   const load = async () => {
     const mine = ++seq;
     const month = current();
-    store.set({ mode: 'loading', ...withMonth(month), truncated: false, card: 'none', busy: false, needsStepUp: false });
+    confirmed = undefined;
+    // A freeze or unfreeze still in flight stays in flight: `busy` survives a reload so a second press cannot overlap it.
+    store.set({ mode: 'loading', ...withMonth(month), truncated: false, card: 'none', busy: store.get().busy, needsStepUp: false });
     let item: MyPerDiem | undefined;
     try {
       const { items } = await deps.perDiem.list();
@@ -161,6 +170,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
       return store.patch(isDown(e) ? { mode: 'unavailable' } : { mode: 'error', error: refusal(e) });
     }
     if (!item) return store.patch({ mode: 'missing' });
+    confirmed = item;
     store.patch({ institutionName: item.institutionName });
     const [, cardOff] = await Promise.all([readReport(item.enrolmentId, month), item.hasCard ? readCard(item.enrolmentId) : undefined]);
     if (cardOff === 'off') store.patch({ mode: 'off', ...noAmounts });
@@ -168,23 +178,26 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
 
   const step = async (by: 1 | -1) => {
     const s = store.get();
-    if (!enrolmentId || (s.mode !== 'ready' && s.mode !== 'unavailable' && s.mode !== 'error')) return;
+    if (!confirmed || (s.mode !== 'ready' && s.mode !== 'unavailable' && s.mode !== 'error')) return;
     if (by === 1 && !s.canNext) return;
     const month = stepMonth(s.month, by);
     store.patch({ ...withMonth(month), mode: 'loading' });
-    await readReport(enrolmentId, month);
+    await readReport(confirmed.enrolmentId, month);
   };
 
   const run = async (status: 'frozen' | 'active', notice: CopyKey) => {
     const { mode, busy } = store.get();
-    // Never for an id the list did not return, nor while the screen is off or loading.
-    if (!enrolmentId || busy || (mode !== 'ready' && mode !== 'unavailable' && mode !== 'error')) return;
-    const intent = `${enrolmentId}:${status}`;
+    // Never for an id the list did not confirm, nor while the screen is off or loading.
+    if (!confirmed || busy || (mode !== 'ready' && mode !== 'unavailable' && mode !== 'error')) return;
+    const id = confirmed.enrolmentId;
+    const intent = `${id}:${status}`;
     if (last !== intent) pending.clear();
     last = intent;
     store.patch({ busy: true, error: undefined, notice: undefined });
+    cardSeq++;
     try {
-      const card = await deps.perDiem.setCardStatus(enrolmentId, status, keyFor(intent));
+      const card = await deps.perDiem.setCardStatus(id, status, keyFor(intent));
+      cardSeq++;
       // Any success settles the card: a key that timed out but landed must not be replayed after a later change.
       pending.clear();
       store.patch({ card: card.status, cardError: undefined, busy: false, needsStepUp: false, notice });
@@ -192,6 +205,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
       if (errorIs(e, { code: 'STEP_UP_REQUIRED' }) || isCeremonyRefused(e)) return store.patch({ busy: false, needsStepUp: true });
       // A definite refusal is final for that intent: its key is spent, a retry is a new request.
       if (errorIs(e, { code: 'NOT_FOUND' }) || errorIs(e, { code: 'VALIDATION_FAILED' }) || isOff(e)) pending.delete(intent);
+      if (isOff(e)) return store.patch({ mode: 'off', busy: false, ...noAmounts });
       store.patch({ busy: false, error: refusal(e) });
     }
   };

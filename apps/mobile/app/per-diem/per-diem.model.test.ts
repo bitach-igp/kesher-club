@@ -29,6 +29,10 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
   const answers = new Map<string, PerDiemCard>();
   const f: { list?: Error; report?: Error; card?: Error; set?: { applies: boolean; err: Error } } = {};
   let hold: (() => void) | undefined;
+  let cardHold: (() => void) | undefined;
+  let reportHold: (() => void) | undefined;
+  let armCard = false;
+  let armReport = false;
   const api: PerDiemApi = {
     async list() {
       calls.push('list');
@@ -37,11 +41,21 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
     },
     async card(id) {
       calls.push(`card:${id}`);
+      const seen = card;
+      if (armCard) {
+        armCard = false;
+        await new Promise<void>((r) => (cardHold = r));
+      }
       if (f.card) throw f.card;
-      return { status: card };
+      return { status: seen };
     },
     async report(id, month) {
       calls.push(`report:${id}:${month}`);
+      if (armReport) {
+        armReport = false;
+        await new Promise<void>((r) => (reportHold = r));
+        return { ...REPORT, month, account: { ...REPORT.account, balance: { minor: '1', currency: 'USD' } } };
+      }
       if (f.report) throw f.report;
       return { ...(opts.report ?? REPORT), month };
     },
@@ -63,7 +77,8 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
     const router = memoryRouter('/per-diem');
     return { router, model: createPerDiemModel({ perDiem: api, router, now: () => now, newKey: () => `key-${++n}-00000`, enrolmentId }) };
   };
-  return { api, calls, keys, f, make, fakeCard: () => card, hold: () => (hold = () => {}), release: () => hold?.() };
+  return { api, calls, keys, f, make, fakeCard: () => card, hold: () => (hold = () => {}), release: () => hold?.(),
+    armCard: () => (armCard = true), releaseCard: () => cardHold?.(), armReport: () => (armReport = true), releaseReport: () => reportHold?.() };
 }
 
 describe('TST-WAL-013 per-diem view model (T-1356)', () => {
@@ -279,6 +294,78 @@ describe('TST-WAL-013 per-diem view model (T-1356)', () => {
     expect(k3).not.toBe(k2);
     expect(t.fakeCard()).toBe('frozen');
     expect(model.store.get().card).toBe('frozen');
+  });
+
+  it('a list failure confirms nothing: freeze and prevMonth make no API call', async () => {
+    const t = setup();
+    t.f.list = problem('PROVIDER_UNAVAILABLE', 503);
+    const { model } = t.make();
+    await model.load();
+    expect(model.store.get().mode).toBe('unavailable');
+    t.calls.length = 0;
+    await model.freeze();
+    await model.unfreeze();
+    await model.prevMonth();
+    expect(t.calls).toEqual([]);
+    expect(t.keys).toEqual([]);
+  });
+
+  it('FEATURE_OFF from setCardStatus turns the screen off and clears the amounts', async () => {
+    const t = setup();
+    const { model } = t.make();
+    await model.load();
+    t.f.set = { applies: false, err: problem('FEATURE_OFF', 404) };
+    await model.freeze();
+    const s = model.store.get();
+    expect(s.mode).toBe('off');
+    expect(s.account).toBeUndefined();
+    expect(s.totals).toBeUndefined();
+    expect(s.rows).toBeUndefined();
+    expect(s.busy).toBe(false);
+  });
+
+  it('a reload during a freeze keeps it in flight: a second press makes no second call', async () => {
+    const t = setup();
+    const { model } = t.make();
+    await model.load();
+    t.hold();
+    const first = model.freeze();
+    await model.retry();
+    expect(model.store.get().busy).toBe(true);
+    await model.unfreeze();
+    expect(t.keys).toHaveLength(1);
+    t.release();
+    await first;
+    expect(model.store.get().card).toBe('frozen');
+    expect(model.store.get().busy).toBe(false);
+  });
+
+  it('a card read started before the freeze cannot overwrite the freeze answer', async () => {
+    const t = setup();
+    const { model } = t.make();
+    await model.load();
+    t.armCard();
+    const reload = model.retry();
+    await new Promise((r) => setTimeout(r, 0));
+    await model.freeze();
+    expect(model.store.get().card).toBe('frozen');
+    t.releaseCard();
+    await reload;
+    expect(model.store.get().card).toBe('frozen');
+  });
+
+  it('a report answered after a newer load is ignored', async () => {
+    const t = setup();
+    const { model } = t.make();
+    t.armReport();
+    const stale = model.load();
+    await new Promise((r) => setTimeout(r, 0));
+    await model.retry();
+    expect(model.store.get().account?.balance.minor).toBe(4250n);
+    t.releaseReport();
+    await stale;
+    expect(model.store.get().account?.balance.minor).toBe(4250n);
+    expect(model.store.get().mode).toBe('ready');
   });
 
   it('a memo is kept byte for byte and nothing else changes', async () => {
