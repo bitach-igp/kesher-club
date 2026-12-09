@@ -245,6 +245,13 @@
     "turnOnTrigger": "Crowded confirms the per-diem API in writing; the partner bank i3 approves the structure (T-1114); counsel has answered T-0759"
   },
   {
+    "key": "wallet.funderLink",
+    "defaultProd": false,
+    "owner": "Zvi",
+    "gates": "Free funding links (REQ-WAL-015, REQ-INS-030): a funder's invite with no plan or payment method, and the institution's one sign-up link to the roster's parent email. A link only makes the funder one the member may confirm on a per-diem enrolment (REQ-WAL-014); it grants no load, card control, household or money view, membership or dunning",
+    "turnOnTrigger": "T-1367 to T-1378 merged; the funder.link_invite (SMS and email) and funder.link_signup (email) templates in English and Hebrew are in the deployed notify template sets"
+  },
+  {
     "key": "wallet.pass",
     "defaultProd": false,
     "owner": "Kathleen",
