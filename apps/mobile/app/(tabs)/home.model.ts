@@ -69,6 +69,8 @@ export interface HomeState {
   referralAvailable: boolean;
   /** T-1358: one Home row per per-diem account, in the API's order; empty while `wallet.perDiem` is off, none exist or the read fails. */
   perDiems: { enrolmentId: string; institutionName: string }[];
+  /** T-1361: one Home row per per-diem the member funds, from the first page of the funded listing (at most 50); empty while off, none or the read fails. */
+  fundedPerDiems: { enrolmentId: string; institutionName: string; memberName?: string | undefined }[];
   /** The family and funder rows (T-1173) show only while `billing.stripe` is on in the member's capabilities, the flag the funder writes answer FEATURE_OFF on; off, unknown or any failure hides them. */
   funderAvailable: boolean;
 }
@@ -84,7 +86,7 @@ export interface HomeDeps {
   /** The probe for the referral row: `mine` makes nothing. */
   referral?: Pick<ReferralApi, 'mine'>;
   /** T-1358: the per-diem rows; `list` is the only read (no report or card on Home). */
-  perDiem?: Pick<PerDiemApi, 'list'>;
+  perDiem?: Pick<PerDiemApi, 'list' | 'funded'>;
   /** The probe for the family and funder rows: the capabilities read the app already makes (flags the client may see). */
   capabilities?: () => Promise<Pick<Capabilities, 'features'>>;
   router: Router;
@@ -249,6 +251,7 @@ export interface HomeModel {
   goProfile(): void;
   goReferral(): void;
   goPerDiem(enrolmentId: string): void;
+  goFundedPerDiem(enrolmentId: string): void;
   selectAccount(id: string): Promise<void>;
   setFilter(f: TxFilter): void;
   setQuery(q: string): void;
@@ -275,7 +278,7 @@ export interface HomeModel {
 
 export function createHomeModel(deps: HomeDeps): HomeModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false, referralAvailable: false, perDiems: [], funderAvailable: false });
+  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false, referralAvailable: false, perDiems: [], fundedPerDiems: [], funderAvailable: false });
   const page = async (accountId: string, cursor?: string): Promise<void> => {
     try {
       const p = await deps.wallet.listTransactions(accountId, cursor);
@@ -307,11 +310,13 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         const referralAvailable = deps.referral ? await deps.referral.mine().then(() => true, () => false) : false;
         // And the per-diem accounts: FEATURE_OFF, any other problem or a network failure leave no rows, never an error.
         const perDiems = deps.perDiem ? await deps.perDiem.list().then((r) => r.items.map((i) => ({ enrolmentId: i.enrolmentId, institutionName: i.institutionName }))).catch(() => []) : [];
+        // And the per-diems the member funds: first page only; off, any problem or a network failure leave no rows.
+        const fundedPerDiems = deps.perDiem ? await deps.perDiem.funded().then((r) => r.items.slice(0, 50).map((i) => ({ enrolmentId: i.enrolmentId, institutionName: i.institutionName, ...(i.memberName !== undefined ? { memberName: i.memberName } : {}) }))).catch(() => []) : [];
         // And the funder surface: its rows show only while the billing flag reads on; an unknown or failed read hides them.
         const funderAvailable = deps.capabilities ? await deps.capabilities().then((c) => c.features['billing.stripe'] === true, () => false) : false;
         const rows = purseRows(accounts.items);
         const selected = store.get().selectedAccountId ?? rows[0]?.accountId;
-        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable, perDiems, funderAvailable });
+        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable, perDiems, fundedPerDiems, funderAvailable });
         if (selected) await page(selected);
         // T-1138: the profile step comes before the intent choice (consent, profile, intent, dashboard). Offered once: the flag is set
         // before the replace, and the profile screen sets it too. A store that fails answers no; nothing here ever blocks Home.
@@ -419,6 +424,9 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
     },
     goPerDiem(enrolmentId) {
       deps.router.push(`${deps.perDiemHref ?? '/per-diem'}?enrolment=${encodeURIComponent(enrolmentId)}`);
+    },
+    goFundedPerDiem(enrolmentId) {
+      deps.router.push(`${deps.perDiemHref ?? '/per-diem'}?enrolment=${encodeURIComponent(enrolmentId)}&as=funder`);
     },
     goCard() {
       deps.router.push(deps.cardHref ?? '/card');

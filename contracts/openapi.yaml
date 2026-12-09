@@ -2123,6 +2123,91 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PerDiemCard" }
         default: { $ref: "#/components/responses/Problem" }
+  /per-diem/{id}/funder:
+    get:
+      operationId: getPerDiemFunder
+      summary: Which funder sees my per-diem, and who I could choose
+      description: REQ-WAL-014, REQ-WAL-015. For the caller's own enrolment (verified or active, with a per-diem account). current is the funder who sees it now, if any, and candidates are the funders the caller is linked to (a running membership, or while wallet.funderLink is on an active funding link), minus current, each with its source and whether that funder has passed the T1 identity check. Names are display names (first name and last initial), absent when unset; no phone, email or plan. Another member's enrolment, an unknown id, a removed enrolment and one with no per-diem account all answer NOT_FOUND. Read only. Behind wallet.perDiem (FEATURE_OFF while it is off or no per-diem provider is bound).
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The enrolment's funder choice
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates]
+                properties:
+                  current:
+                    type: object
+                    required: [funderId, verified]
+                    properties:
+                      funderId: { type: string, format: uuid }
+                      name: { type: string }
+                      verified: { type: boolean }
+                  candidates:
+                    type: array
+                    items:
+                      type: object
+                      required: [funderId, source, verified]
+                      properties:
+                        funderId: { type: string, format: uuid }
+                        name: { type: string }
+                        source: { type: string, enum: [membership, funder_invite, institution_link] }
+                        verified: { type: boolean }
+        default: { $ref: "#/components/responses/Problem" }
+    post:
+      operationId: setPerDiemFunder
+      summary: Let one of my funders see my per-diem
+      description: REQ-WAL-014, REQ-WAL-015, REQ-AUTH-006. Confirms funderId for the caller's own enrolment; that funder then lists it in listFundedPerDiems and reads its report (never the memos). The funder must be a candidate at that moment and have passed T1, else VALIDATION_FAILED "Choose one of your funders", the same whatever the reason. The same funder again is 200 with the same body (a replay). A different funder already set is 409 IDEMPOTENCY_CONFLICT with reason funder_set (remove it first; one funder per enrolment). The view ends only when the member removes it or the enrolment is no longer verified or active, not when the funding link or membership ends. Requires a step-up token younger than 5 minutes (REQ-AUTH-006). Idempotent. Behind wallet.perDiem.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/StepUp" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [funderId]
+              properties:
+                funderId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The enrolment's funder choice after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates]
+                properties:
+                  current:
+                    type: object
+                    required: [funderId, verified]
+                    properties:
+                      funderId: { type: string, format: uuid }
+                      name: { type: string }
+                      verified: { type: boolean }
+                  candidates:
+                    type: array
+                    items:
+                      type: object
+                      required: [funderId, source, verified]
+                      properties:
+                        funderId: { type: string, format: uuid }
+                        name: { type: string }
+                        source: { type: string, enum: [membership, funder_invite, institution_link] }
+                        verified: { type: boolean }
+        default: { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: removePerDiemFunder
+      summary: Stop my funder seeing my per-diem
+      description: REQ-WAL-014. Clears the enrolment's funder; 204 whether or not one was set. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Problem" }
   /per-diem/{id}/card/status:
     post:
       operationId: setPerDiemCardStatus

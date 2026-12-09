@@ -105,6 +105,20 @@ export function HomeView({ model }: { model: HomeModel }) {
           ))}
         </Card>
       ) : null}
+      {s.fundedPerDiems.length ? (
+        <Card testID="home-funded-per-diem">
+          {s.fundedPerDiems.map((p, i) => (
+            <ListRow
+              key={p.enrolmentId}
+              title={p.memberName ? t('perDiem.funded.entry', locale, { name: p.memberName, institution: p.institutionName }) : t('perDiem.funded.entryNoName', locale, { institution: p.institutionName })}
+              subtitle={t('perDiem.funded.hint', locale)}
+              onPress={() => model.goFundedPerDiem(p.enrolmentId)}
+              {...(i === s.fundedPerDiems.length - 1 ? { last: true } : {})}
+              testID={`home-funded-per-diem-${i}`}
+            />
+          ))}
+        </Card>
+      ) : null}
       <Card testID="home-settings">
         <ListRow title={t('home.receiveIn', locale)} onPress={model.goReceiveIn} testID="home-receive-in" />
         <ListRow title={t('home.appearance', locale)} onPress={model.goAppearance} testID="home-appearance" />

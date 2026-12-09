@@ -3780,6 +3780,34 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/per-diem/{id}/funder": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Which funder sees my per-diem, and who I could choose
+         * @description REQ-WAL-014, REQ-WAL-015. For the caller's own enrolment (verified or active, with a per-diem account). current is the funder who sees it now, if any, and candidates are the funders the caller is linked to (a running membership, or while wallet.funderLink is on an active funding link), minus current, each with its source and whether that funder has passed the T1 identity check. Names are display names (first name and last initial), absent when unset; no phone, email or plan. Another member's enrolment, an unknown id, a removed enrolment and one with no per-diem account all answer NOT_FOUND. Read only. Behind wallet.perDiem (FEATURE_OFF while it is off or no per-diem provider is bound).
+         */
+        readonly get: operations["getPerDiemFunder"];
+        readonly put?: never;
+        /**
+         * Let one of my funders see my per-diem
+         * @description REQ-WAL-014, REQ-WAL-015, REQ-AUTH-006. Confirms funderId for the caller's own enrolment; that funder then lists it in listFundedPerDiems and reads its report (never the memos). The funder must be a candidate at that moment and have passed T1, else VALIDATION_FAILED "Choose one of your funders", the same whatever the reason. The same funder again is 200 with the same body (a replay). A different funder already set is 409 IDEMPOTENCY_CONFLICT with reason funder_set (remove it first; one funder per enrolment). The view ends only when the member removes it or the enrolment is no longer verified or active, not when the funding link or membership ends. Requires a step-up token younger than 5 minutes (REQ-AUTH-006). Idempotent. Behind wallet.perDiem.
+         */
+        readonly post: operations["setPerDiemFunder"];
+        /**
+         * Stop my funder seeing my per-diem
+         * @description REQ-WAL-014. Clears the enrolment's funder; 204 whether or not one was set. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
+         */
+        readonly delete: operations["removePerDiemFunder"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/per-diem/{id}/report": {
         readonly parameters: {
             readonly query?: never;
@@ -12415,6 +12443,115 @@ export interface operations {
                 content: {
                     readonly "application/json": components["schemas"]["PerDiemCard"];
                 };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getPerDiemFunder: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The enrolment's funder choice */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly candidates: readonly {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            /** @enum {string} */
+                            readonly source: "membership" | "funder_invite" | "institution_link";
+                            readonly verified: boolean;
+                        }[];
+                        readonly current?: {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            readonly verified: boolean;
+                        };
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly setPerDiemFunder: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                /** @description Client-generated key; replays return the original response for 24 h. */
+                readonly "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Step-up token from stepUp, younger than 5 minutes (REQ-AUTH-006). */
+                readonly "X-Step-Up": components["parameters"]["StepUp"];
+            };
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": {
+                    /** Format: uuid */
+                    readonly funderId: string;
+                };
+            };
+        };
+        readonly responses: {
+            /** @description The enrolment's funder choice after the change */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly candidates: readonly {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            /** @enum {string} */
+                            readonly source: "membership" | "funder_invite" | "institution_link";
+                            readonly verified: boolean;
+                        }[];
+                        readonly current?: {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            readonly verified: boolean;
+                        };
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly removePerDiemFunder: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Removed */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
             readonly default: components["responses"]["Problem"];
         };

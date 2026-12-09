@@ -1,4 +1,4 @@
-# Sandbox contract suites (T-0690): nightly, and on demand, runs the adapter suites that can run against a vendor sandbox
+# Sandbox contract suites (T-0690): weekly (Mondays; T-1384 cut it from nightly to save minutes), and on demand, runs the adapter suites that can run against a vendor sandbox
 # (packages/adapters/src/sandbox.contract.test.ts and crowded/sandbox.test.ts). One job per port, so a job sees only its own vendor's
 # secrets. A job runs only when every required secret for its port is set; otherwise it prints a notice and succeeds, so a port with no
 # sandbox key yet is a skip, never a red run. A failing job opens an issue titled "Sandbox contract failing: <port>", or comments on the
@@ -7,7 +7,7 @@
 name: sandbox-contract
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 permissions:
   contents: read
@@ -62,7 +62,7 @@ jobs:
           PORT: stripe
         run: |
           title="Sandbox contract failing: $PORT"
-          body="The nightly sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The scheduled sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
@@ -120,7 +120,7 @@ jobs:
           PORT: twilio
         run: |
           title="Sandbox contract failing: $PORT"
-          body="The nightly sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The scheduled sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
@@ -178,7 +178,7 @@ jobs:
           PORT: postmark
         run: |
           title="Sandbox contract failing: $PORT"
-          body="The nightly sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The scheduled sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
@@ -231,7 +231,7 @@ jobs:
           PORT: expo
         run: |
           title="Sandbox contract failing: $PORT"
-          body="The nightly sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The scheduled sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
@@ -285,7 +285,7 @@ jobs:
           PORT: crowded
         run: |
           title="Sandbox contract failing: $PORT"
-          body="The nightly sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The scheduled sandbox contract run for $PORT failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
