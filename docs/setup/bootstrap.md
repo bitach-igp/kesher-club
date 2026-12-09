@@ -86,10 +86,10 @@ not start a server. A Terraform one-off task definition is not part of this card
 
 ## Verify
 
-1. The log group `/zuz/zuz-<env>-api-il` has one `created` line per account on the first run (eight) and `done` with
-   `created: 8`. The task's stop code is `EssentialContainerExited` with exit code 0.
-2. Run it again: `done` with `created: 0, existing: 8`.
-3. In `psql` as `club_readonly`: `select type, currency from ledger.account where owner_party_id = '00000000-0000-7000-8000-000000000000' order by 1, 2;` shows eight rows.
+1. The log group `/zuz/zuz-<env>-api-il` has one `created` line per account on the first run (ten) and `done` with
+   `created: 10`. The task's stop code is `EssentialContainerExited` with exit code 0.
+2. Run it again: `done` with `created: 0, existing: 10`. A database bootstrapped before T-1351 gets its two `suspense` accounts on a re-run: `created: 2, existing: 8`.
+3. In `psql` as `club_readonly`: `select type, currency from ledger.account where owner_party_id = '00000000-0000-7000-8000-000000000000' order by 1, 2;` shows ten rows.
 4. A refused run (wrong `APP_ENV`, missing `DATABASE_URL`, missing or unknown argument) exits 1 with one `failed` line. A
    database failure prints only the error class and its code (a SQLSTATE such as `28P01`, or `ECONNREFUSED`), never its
    text. Nothing prints the database URL, the password, an argument's value or the unmasked address.
