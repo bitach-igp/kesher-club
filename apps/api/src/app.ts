@@ -409,7 +409,7 @@ function buildServices(o: AppOptions) {
   // The bank feed (T-0618): bound only where a bank is (ADR-006 decides which); the manual record stays the fallback.
   const planCatalogue = new PlanCatalogue(o.db, plans, approvals, audit);
   const funderInvites = new FunderInvites({ db: o.db, plans, memberships, billing: billingPort, kyc, notify: notifyPort, flags, displayNames });
-  const fundingLinkInvites = new FundingLinkInvites({ db: o.db, notify: notifyPort, flags, displayNames, links: new FundingLinks({ db: o.db, flags }), kyc, rate: new CeremonyRateLimiter({ repo: identity, index: (v, c) => pii.index(v, c), limitPerMinute: o.fundingInviteRatePerMinute ?? 5 }) });
+  const fundingLinkInvites = new FundingLinkInvites({ db: o.db, notify: notifyPort, flags, displayNames, links: new FundingLinks({ db: o.db, flags }), kyc, audit, rate: new CeremonyRateLimiter({ repo: identity, index: (v, c) => pii.index(v, c), limitPerMinute: o.fundingInviteRatePerMinute ?? 5 }) });
   const transactions = new TransactionService(o.db, flags);
   const households = new HouseholdService({ db: o.db, accounts, displayNames, invites: funderInvites, flags, transactions, cards });
   const deposits = new InstitutionDeposits({ db: o.db, ledger, accounts, transfers, approvals, audit, flags, kyb: kybGate });
