@@ -1160,6 +1160,26 @@ paths:
         "403": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
+  /funding-link-invites/{id}/cancel:
+    post:
+      operationId: cancelFundingLinkInvite
+      summary: Cancel the caller's own open free funding invite
+      description: >-
+        REQ-WAL-015 (T-1378). The caller's own open invite only: its token stops opening. Another sender's invite, an institution's
+        link and an unknown or malformed id answer 404 alike; a decided one (accepted, expired, cancelled) 409. A cancelled invite
+        still counts toward the rolling 24-hour send caps, so cancel-and-resend cannot flood one contact. Behind wallet.funderLink
+        (404 FEATURE_OFF). Needs no Idempotency-Key and no step-up: cancelling only narrows.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The invite, cancelled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundingLinkInvite" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
   /funder-invites/{id}/resend:
     post:
       operationId: resendFunderInvite

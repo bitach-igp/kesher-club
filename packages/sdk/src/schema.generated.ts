@@ -1832,6 +1832,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/funding-link-invites/{id}/cancel": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Cancel the caller's own open free funding invite
+         * @description REQ-WAL-015 (T-1378). The caller's own open invite only: its token stops opening. Another sender's invite, an institution's link and an unknown or malformed id answer 404 alike; a decided one (accepted, expired, cancelled) 409. A cancelled invite still counts toward the rolling 24-hour send caps, so cancel-and-resend cannot flood one contact. Behind wallet.funderLink (404 FEATURE_OFF). Needs no Idempotency-Key and no step-up: cancelling only narrows.
+         */
+        readonly post: operations["cancelFundingLinkInvite"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/fx/conversions": {
         readonly parameters: {
             readonly query?: never;
@@ -9297,6 +9317,31 @@ export interface operations {
             };
             readonly 403: components["responses"]["Problem"];
             readonly 429: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly cancelFundingLinkInvite: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The invite, cancelled */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["FundingLinkInvite"];
+                };
+            };
+            readonly 404: components["responses"]["Problem"];
+            readonly 409: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };
