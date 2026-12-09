@@ -86,31 +86,30 @@ beforeAll(async () => {
   off = new FundingLinks({ db, flags: new StaticFlags(undefined, {}) });
   await app.services.plans.ensurePlan('club', 'Zuz');
   await app.services.plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: {}, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
-  // One open membership per member is enforced by an index; the candidates predicate is a set over every membership row of the member, so the
-  // seeding below (active, past due, cancelled and incomplete rows for one member, as the card lists them) lifts that index in this test database.
-  await db.query(`drop index billing.membership_one_open_per_member`);
 }, 60_000);
 afterAll(async () => db.close());
 
 describe('funderCandidates (TST-WAL-015, REQ-WAL-014)', () => {
   it('lists running-membership funders and active links, sorted, only while the flag is on', async () => {
-    const m = party();
+    // membership_one_open_per_member allows one open membership per member, so each status sits on its own member.
+    const [m1, m2, m3, m4] = [party(), party(), party(), party()];
     const [f1, f2, f3, f4, f5, f6] = [party(), party(), party(), party(), party(), party()];
-    await membership(m, f1, 'active');
-    await membership(m, f2, 'past_due');
-    await membership(m, f3, 'cancelled');
-    await membership(m, f4, 'incomplete');
-    await link(on, m, f5);
-    const ended = await link(on, m, f6);
-    expect(await on.end(ended, m, NOW)).toBe('ended');
-    const expected = [
-      { partyId: f1, source: 'membership' as const },
-      { partyId: f2, source: 'membership' as const },
-      { partyId: f5, source: 'funder_invite' as const },
-    ].sort((a, b) => (a.partyId < b.partyId ? -1 : 1));
-    expect(await on.funderCandidates(m)).toEqual(expected);
-    expect(await off.funderCandidates(m)).toEqual(expected.filter((c) => c.source === 'membership'));
-    expect((await on.funderCandidates(m)).map((c) => c.partyId)).not.toContain(m);
+    await membership(m1, f1, 'active');
+    await membership(m2, f2, 'past_due');
+    await membership(m3, f3, 'cancelled');
+    await membership(m4, f4, 'incomplete');
+    await link(on, m1, f5);
+    const ended = await link(on, m1, f6);
+    expect(await on.end(ended, m1, NOW)).toBe('ended');
+    const sorted = (cs: { partyId: string; source: 'membership' | 'funder_invite' }[]) => [...cs].sort((a, b) => (a.partyId < b.partyId ? -1 : 1));
+    const m1On = sorted([{ partyId: f1, source: 'membership' }, { partyId: f5, source: 'funder_invite' }]);
+    expect(await on.funderCandidates(m1)).toEqual(m1On);
+    expect(await off.funderCandidates(m1)).toEqual([{ partyId: f1, source: 'membership' }]);
+    expect(await on.funderCandidates(m2)).toEqual([{ partyId: f2, source: 'membership' }]);
+    expect(await off.funderCandidates(m2)).toEqual([{ partyId: f2, source: 'membership' }]);
+    expect(await on.funderCandidates(m3)).toEqual([]);
+    expect(await on.funderCandidates(m4)).toEqual([]);
+    for (const [m, c] of [[m1, await on.funderCandidates(m1)], [m2, await on.funderCandidates(m2)]] as const) expect(c.map((x) => x.partyId)).not.toContain(m);
   });
 
   it('paused counts as a membership funder', async () => {
@@ -129,18 +128,18 @@ describe('funderCandidates (TST-WAL-015, REQ-WAL-014)', () => {
     expect(await on.funderCandidates(m)).toEqual([]);
   });
 
-  it('carries each candidate’s source, and a party with both a membership and a link is listed once, as membership', async () => {
-    const m = party();
+  it('carries each candidate\u2019s source, and a party with both a membership and a link is listed once, as membership', async () => {
+    const [m1, m2] = [party(), party()];
     const [byMembership, byInvite, byInstitution, both] = [party(), party(), party(), party()];
-    await membership(m, byMembership, 'active');
-    await link(on, m, byInvite, 'funder_invite');
-    await link(on, m, byInstitution, 'institution_link');
-    await membership(m, both, 'past_due');
-    await link(on, m, both, 'funder_invite');
-    const got = await on.funderCandidates(m);
-    expect(got).toHaveLength(4);
-    expect(new Map(got.map((c) => [c.partyId, c.source]))).toEqual(new Map([[byMembership, 'membership'], [byInvite, 'funder_invite'], [byInstitution, 'institution_link'], [both, 'membership']]));
+    await membership(m1, byMembership, 'active');
+    await link(on, m1, byInvite, 'funder_invite');
+    await link(on, m1, byInstitution, 'institution_link');
+    const got = await on.funderCandidates(m1);
+    expect(new Map(got.map((c) => [c.partyId, c.source]))).toEqual(new Map([[byMembership, 'membership'], [byInvite, 'funder_invite'], [byInstitution, 'institution_link']]));
     expect(got.map((c) => c.partyId)).toEqual([...got.map((c) => c.partyId)].sort());
+    await membership(m2, both, 'past_due');
+    await link(on, m2, both, 'funder_invite');
+    expect(await on.funderCandidates(m2)).toEqual([{ partyId: both, source: 'membership' }]);
   });
 });
 
@@ -157,6 +156,7 @@ describe('record (TST-WAL-015)', () => {
   });
 
   it('two concurrent records for one pair leave one row', async () => {
+    // PGlite serialises transactions, so this is not a real race; the desktop handoff (real Postgres 16) covers the true concurrency.
     const m = party();
     const f = party();
     const inviteId = await seedInvite('from_funder', f);
@@ -176,14 +176,28 @@ describe('record (TST-WAL-015)', () => {
     expect(await linkRows(m)).toHaveLength(1);
   });
 
-  it('when the retry also comes back empty it is a 409, and the caller’s transaction is still usable', async () => {
+  it('when the retry also comes back empty it is a 409', async () => {
     const m = party();
     const f = party();
     const inviteId = await seedInvite('from_funder', f);
     await db.transaction(async (tx) => {
       await expect(on.record(racing(tx, { inserts: [1, 2], selects: [1, 2] }), { inviteId, memberPartyId: m, funderPartyId: f, source: 'funder_invite' }, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', message: 'The link changed while it was being recorded; try again' });
-      expect((await tx.query(`select 1 as one`)).rows).toEqual([{ one: 1 }]);
     });
+  });
+
+  it('the caller\u2019s transaction is still usable after a real conflicting insert did nothing', async () => {
+    const m = party();
+    const f = party();
+    await link(on, m, f);
+    const inviteId = await seedInvite('from_funder', f);
+    // The real insert conflicts and does nothing; a statement after it in the same transaction must still run and commit.
+    const r = await db.transaction(async (tx) => {
+      const got = await on.record(tx, { inviteId, memberPartyId: m, funderPartyId: f, source: 'funder_invite' }, NOW);
+      await tx.query(`update billing.funding_link_invite set status = 'cancelled', decided_at = $2 where id = $1`, [inviteId, NOW]);
+      return got;
+    });
+    expect(r.created).toBe(false);
+    expect((await db.query(`select status from billing.funding_link_invite where id = $1`, [inviteId])).rows).toEqual([{ status: 'cancelled' }]);
   });
 
   it('finding the pair’s link already there does not abort the transaction: the invite update after it commits', async () => {
@@ -322,7 +336,7 @@ describe('a link alone grants nothing (TST-WAL-015, the money review’s pin)', 
   it('F5 cannot load M’s purse', async () => {
     const r = await call(f5Access, 'POST', '/loads', { memberPartyId: m, amount: { minor: '2000', currency: 'USD' }, method: 'apple_pay', paymentMethodId: 'pm_ok' }, { 'idempotency-key': 'grant-load-0001', 'x-step-up': f5StepUp });
     expect(r.status).toBe(403);
-    expect(r.body).toMatchObject({ code: 'FORBIDDEN' });
+    expect(r.body).toMatchObject({ code: 'FORBIDDEN', detail: 'You can load your own purse or one you fund' });
   });
 
   it('F5 cannot change M’s card controls', async () => {

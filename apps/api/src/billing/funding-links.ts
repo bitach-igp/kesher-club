@@ -57,7 +57,8 @@ export class FundingLinks {
    * If the competing link ended between the two, the insert is retried once, then the select once more; still nothing is a 409.
    */
   async record(tx: Pick<SqlClient, 'query'>, input: { inviteId: string; memberPartyId: string; funderPartyId: string; source: LinkSource }, now: Date): Promise<{ linkId: string; created: boolean }> {
-    if (input.memberPartyId === input.funderPartyId) throw new DomainError('VALIDATION_FAILED', 'A member cannot be their own funder');
+    if (!isUuidShape(input.memberPartyId) || !isUuidShape(input.funderPartyId) || !isUuidShape(input.inviteId)) throw new DomainError('VALIDATION_FAILED', 'The link needs valid ids');
+    if (input.memberPartyId.toLowerCase() === input.funderPartyId.toLowerCase()) throw new DomainError('VALIDATION_FAILED', 'A member cannot be their own funder');
     for (let attempt = 0; attempt < 2; attempt++) {
       const inserted = await tx.query<{ id: string }>(
         `insert into billing.funding_link (id, member_party_id, funder_party_id, source, invite_id, status, created_at) values ($1, $2, $3, $4, $5, 'active', $6)
