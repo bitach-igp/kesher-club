@@ -40,6 +40,17 @@ on:
         description: "Release tag from release.yml: sha-<12 lowercase hex characters>."
         type: string
         required: true
+      # T-1329: only here, never in workflow_call: the order check reads `inputs.allow_rollback`, which is empty in a called workflow.
+      allow_rollback:
+        description: Deploy a commit that is not newer than the deployed one (a rollback on purpose). Needs rollback_reason.
+        type: boolean
+        required: false
+        default: false
+      rollback_reason:
+        description: "Why (10 to 200 printable characters, one line); written to the job summary."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -242,7 +253,10 @@ jobs:
         working-directory: infra/terraform/envs/staging
     steps:
       # First, because the default working directory (the environment's Terraform root) exists only once the repository is checked out.
+      # T-1329: full history, for the order check's ancestor tests.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # The deploy job's OIDC subject is `environment:<name>`, which does not name a branch, so the main-only rule is checked here too.
       # CI_ROLE (the non-prod role) is read only to be compared: neither deploy role may equal it.
@@ -353,6 +367,19 @@ jobs:
       - name: Read the previously deployed tag
         id: previous
         run: bash "$GITHUB_WORKSPACE/tools/release/deploy/deploy.sh" previous
+
+      # T-1329: no older commit over a newer one. Refuses (before the guarded-set check and the mark, so nothing changes) a tag that is an
+      # ancestor of the deployed one, unrelated to it, or older than a deploy that died mid-way; a failed read of deploy-in-progress or an
+      # unresolvable tag is never overridden. Only an operator's dispatch of this file with allow_rollback and a reason overrides the order.
+      # The override reads the called workflow's own `inputs` and nothing else: in a called workflow github.event_name and
+      # github.event.inputs are the CALLER's (release.yml dispatched by hand is a workflow_dispatch), while inputs.allow_rollback is empty
+      # there, because workflow_call does not declare it. The reason is untrusted text: env only.
+      - name: Refuse a deploy that would roll staging back
+        env:
+          ALLOW_ROLLBACK: ${{ inputs.allow_rollback == true && 'true' || 'false' }}
+          ROLLBACK_REASON: ${{ inputs.rollback_reason }}
+          PREVIOUS: ${{ steps.previous.outputs.value }}
+        run: bash "$GITHUB_WORKSPACE/tools/release/deploy/check-order.sh" "$TAG" "$PREVIOUS"
 
       # Changes nothing; before the mark so that the guarded-set check below can plan.
       - name: Terraform init
