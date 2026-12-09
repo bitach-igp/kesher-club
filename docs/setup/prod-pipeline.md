@@ -48,6 +48,8 @@ terraform apply \
   -var approver_iam_group_name=zuz-prod-approvers      # or: -var approver_permission_set_name=<permission set>
 ```
 
+The owner creates the connection (prod has none yet; a new one carries the `codeconnections` ARN prefix): create it in the prod account, eu-west-1, under CodePipeline → Settings → Connections, then authorize it to the GitHub org.
+
 `region` is the pipeline's own region (prod's records and the image replica live there); `shared_region` (T-1310) is club-shared's, where
 its source registry and release record are (`envs/shared`'s region). It is required and has no default, because the two differ and the
 pipeline must never fall back from one to the other: a missing or wrong value fails Verify or the record check, not silently a deploy.

@@ -437,3 +437,41 @@ run "arns_follow_the_name_variables" {
     error_message = "the role ARNs follow the role names"
   }
 }
+
+# T-1328: the three roles may use the source connection only for this repository.
+run "the_three_roles_use_the_connection_only_for_this_repository" {
+  command = apply
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  variables {
+    github_repository = "example-org/example-repo"
+  }
+
+  assert {
+    condition = alltrue([for d in [data.aws_iam_policy_document.pipeline, data.aws_iam_policy_document.verify, data.aws_iam_policy_document.deploy] :
+      jsonencode([for s in d.statement : s.condition if s.sid == "Connection"]) == jsonencode([[
+        { test = "StringEquals", variable = "codeconnections:FullRepositoryId", values = ["example-org/example-repo"] },
+      ]])
+    ])
+    error_message = "each Connection statement carries exactly one condition: StringEquals codeconnections:FullRepositoryId = var.github_repository (a non-default value here, so it is not a literal)"
+  }
+
+  assert {
+    condition = alltrue([for d in [data.aws_iam_policy_document.pipeline, data.aws_iam_policy_document.verify, data.aws_iam_policy_document.deploy] :
+      jsonencode([for s in d.statement : [s.actions, s.resources] if s.sid == "Connection"]) == jsonencode([[
+        ["codeconnections:UseConnection"], [var.codeconnections_connection_arn],
+      ]])
+    ])
+    error_message = "action and resource of the Connection statements are unchanged"
+  }
+
+  assert {
+    condition = alltrue([for d in [data.aws_iam_policy_document.pipeline, data.aws_iam_policy_document.verify, data.aws_iam_policy_document.deploy] :
+      length([for s in d.statement : s if length(s.condition) > 0 && s.sid != "Connection" && s.sid != "PassBuildRolesToBuild"]) == 0
+    ])
+    error_message = "no statement other than Connection (and the existing PassRole one) gained a condition"
+  }
+}
