@@ -92,3 +92,13 @@ GET /admin/cases added the new `perdiem_owner_rejected` enum value to the `items
 GET /admin/cases/{id} added the new `perdiem_owner_rejected` enum value to the `kind` response property for the response status `200`
 POST /admin/cases/{id}/assign added the new `perdiem_owner_rejected` enum value to the `kind` response property for the response status `200`
 POST /admin/cases/{id}/decisions added the new `perdiem_owner_rejected` enum value to the `kind` response property for the response status `200`
+
+# T-1338 (REQ-ADM-005, REQ-WAL-010): the per-diem closure cases join the ops queue, so OpsCaseKind gains `per_diem_open_unconfirmed` and `per_diem_closure_blocked`. OpsCase is read only by the admin console, which is ours (ADR-013), ships with the API and gains the kinds' words in the same change.
+GET /admin/cases added the new `per_diem_open_unconfirmed` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `per_diem_open_unconfirmed` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `per_diem_open_unconfirmed` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `per_diem_open_unconfirmed` enum value to the `kind` response property for the response status `200`
+GET /admin/cases added the new `per_diem_closure_blocked` enum value to the `items/items/kind` response property for the response status `200`
+GET /admin/cases/{id} added the new `per_diem_closure_blocked` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/assign added the new `per_diem_closure_blocked` enum value to the `kind` response property for the response status `200`
+POST /admin/cases/{id}/decisions added the new `per_diem_closure_blocked` enum value to the `kind` response property for the response status `200`
