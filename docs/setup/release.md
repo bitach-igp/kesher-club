@@ -705,13 +705,14 @@ to `preview.yml`), which stops another workflow from borrowing a role but not a 
 tokens to workflows from fork pull requests" off (and fork workflows on approval), so a fork's run gets no OIDC token and no write
 token. The job's `if:` on the head repository only skips such runs tidily; it is not a control, because a pull request can edit it.
 
-Inputs, all optional until you want the plan (without `TF_PLAN_ROLE_ARN`, `AWS_REGION` or `TERRAFORM_VARS_STAGING` the job ends
+Inputs, all optional until you want the plan (without `TF_PLAN_ROLE_ARN`, `AWS_REGION`, `AWS_WORKLOAD_REGION` or `TERRAFORM_VARS_STAGING` the job ends
 green with a `::warning::` and a comment saying no plan was made):
 
 | Name | Kind | Value |
 |---|---|---|
 | `TF_PLAN_ROLE_ARN` | repository variable | `envs/shared` output `plan_role_arn` (never the CI role's ARN: the job refuses it) |
-| `AWS_REGION` | repository variable | staging's region (the `region` Terraform variable) |
+| `AWS_REGION` | repository variable | club-shared's region (the plan role is assumed and the state backend read there) |
+| `AWS_WORKLOAD_REGION` | repository variable | staging's region (the `region` Terraform variable; eu-west-1 by default), where the deployed tag is read; required like `AWS_REGION` |
 | `TERRAFORM_VARS_STAGING` | repository variable | the same HCL as the `staging` environment's `TERRAFORM_VARS` (`docs/setup/deploy.md`), including `account_id`; no secrets. Since T-1319 it must carry `preview_ecr_registry` (club-shared's source registry) and `ecr_registry` as the eu-west-1 replica host, like `TERRAFORM_VARS`, or the job's staging plan fails. A repository variable because the job deliberately has no `environment: staging` (that subject belongs to the read-write CI role) and so cannot read the environment's variables |
 | `STAGING_PAGER_ENDPOINT` | repository secret (optional) | staging's `PAGER_ENDPOINT`; without it the plan uses a placeholder and the comment says so |
 
