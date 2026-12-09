@@ -277,6 +277,14 @@ resource "aws_s3_account_public_access_block" "this" {
 
 # ---- KMS ---------------------------------------------------------------------------------------
 
+# T-1331: this is also the key of the DB's automated snapshots and of the recovery points AWS Backup takes of it. AWS Backup's
+# "Creating backup copies across AWS accounts" says: "In the source account, if your resources are encrypted with a customer managed key,
+# you must share this customer managed key with the destination account." RDS is not fully managed by AWS Backup (feature availability
+# page: no "Full management" mark on the RDS DB instance row), so its recovery points "inherit the encryption settings from their source
+# resource" (encryption page: "Amazon RDS snapshots are automatically encrypted with the same encryption key that was used to encrypt the
+# source Amazon RDS database"): the key to share is this one. The single-action cross-Region, cross-account copy for RDS (feature page,
+# footnote 3) does not change that. Pages: docs.aws.amazon.com/aws-backup/latest/devguide/{create-cross-account-backup,
+# backup-feature-availability,encryption}.html
 module "kms_rds" {
   source      = "../../modules/kms"
   name        = "${local.name}-rds"
