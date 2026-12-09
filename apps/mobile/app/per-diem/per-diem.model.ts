@@ -51,8 +51,7 @@ export interface PerDiemState {
 }
 
 export interface PerDiemDeps {
-  /** `funded` is needed only in funder mode (T-1360). */
-  perDiem: Omit<PerDiemApi, 'funded'> & Partial<Pick<PerDiemApi, 'funded'>>;
+  perDiem: PerDiemApi;
   /** `funder` (T-1360, REQ-WAL-014) is read only: the month as the bank reports it, no memo, no card. Default `member`. */
   viewer?: 'member' | 'funder';
   router: Router;
@@ -165,7 +164,6 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
   /** Funder mode: the enrolment is looked up in the funded listing, page by page. Names come from it, never the URL. */
   const findFunded = async (): Promise<FundedPerDiem | undefined> => {
     if (enrolmentId === undefined) return undefined;
-    if (!deps.perDiem.funded) throw new Error('funded listing not bound');
     let cursor: string | undefined;
     for (let page = 0; page < MAX_FUNDED_PAGES; page++) {
       const r = await deps.perDiem.funded(cursor);
