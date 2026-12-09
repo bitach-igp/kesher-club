@@ -14,8 +14,9 @@ It creates the club's **system ledger accounts**, owned by the system party, one
 | `fee_income` | the same, plus add-on orders |
 | `partner_settlement` | deposits, loads, closure, card settlement, payouts |
 | `addon_payable` | add-on orders |
+| `suspense` | a load to a closed member's purse, held until the payer is refunded (T-1351) |
 
-That is every kind the code asks `systemAccount(` / `findSystemAccount(` for, eight accounts. `suspense` is an ops case kind,
+That is every kind the code asks `systemAccount(` / `findSystemAccount(` for, ten accounts. (`suspense` is also an ops case kind.)
 `payout_reserve` and `institution_master` are per institution (created with the institution), and nothing posts to
 `interchange_income`, so none of those exist as a system account. A test lists the source and fails when the code starts
 asking for a kind this list lacks. The idempotency key of each insert is the table's own key (`ledger.account`: owner, type,

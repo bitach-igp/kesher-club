@@ -87,7 +87,7 @@ export class TransferService {
   }
 
   /** Idempotent by key: a replayed create returns the existing transfer unchanged (REQ-PAY-005). */
-  async create(input: CreateTransferInput, now: Date): Promise<Transfer> {
+  async create(input: CreateTransferInput, now: Date, guard?: (tx: SqlClient) => Promise<void>): Promise<Transfer> {
     if (input.amount.minor <= 0n) throw new DomainError('VALIDATION_FAILED', 'Amount must be positive');
     const c = input.conversion;
     if (c && (c.received.minor <= 0n || c.received.currency === input.amount.currency || c.markupBps < 0n || c.rateScaled <= 0n)) throw new DomainError('VALIDATION_FAILED', 'A conversion receives a positive amount in the other currency');
@@ -96,6 +96,8 @@ export class TransferService {
     const id = uuidv7(now);
     try {
       await this.db.transaction(async (tx) => {
+        // A caller's check that must hold at the insert (T-1351): it runs first in this transaction, and a throw rolls it back.
+        if (guard) await guard(tx);
         await tx.query(
           `insert into ops.transfer (id, idempotency_key, kind, from_party_id, to_party_id, amount_minor, currency, state, note, received_minor, received_currency, fx_rate_id, fx_rate_version, fx_rate_scaled, fx_markup_bps, created_at, updated_at, market)
            values ($1, $2, $3, $4, $5, $6, $7, 'created', $8, $9, $10, $11, $12, $13, $14, $15, $15, $16)`,
