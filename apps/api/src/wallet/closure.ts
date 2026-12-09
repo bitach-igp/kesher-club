@@ -22,6 +22,8 @@ import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
 import { PER_DIEM_NOTE, STORED_NOTE } from '../institutions/allowance/activities.ts';
 import { linkRef } from '../ops/external-ref.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
+import { CLOSED_MARKER, eraseOnce, recordClosedOnce, revokeOnce } from './closure-audit.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
 import { reopenableCase } from './load-cases.ts';
@@ -58,6 +60,34 @@ export interface OpenAttempt {
   seq: number;
 }
 
+const lateral = (leg: string, alias: string): string =>
+  `left join lateral (select t.state, t.kind = 'p2p' and t.from_party_id is null and t.to_party_id is not null and t.note = o.note as ok from ops.transfer t where t.idempotency_key = left(o.idempotency_key, -length($2::text)) || ${leg}::text and right(o.idempotency_key, length($2::text)) = $2::text) ${alias} on true`;
+const TRANSFER_COLUMNS = `o.id, o.idempotency_key as key, o.kind::text as kind, o.state::text as state, o.note`;
+
+/**
+ * The statement `unresolvedPerDiemMoney` runs (T-1333), exported so its plan test and the desktop handoff run the real text (T-1344). Binds: `$1`
+ * the member's enrolment ids, `$2` `:out`, `$3` `:in`, `$4` `:undo`, `$5` the member's party id. The note filters are literals from the owning
+ * modules, never bind parameters, so the partial indexes below apply. Which index serves each arm:
+ *  - sender (`from_party_id = $5`): `(from_party_id, created_at desc)` (0003);
+ *  - recipient (a first leg of someone else's move naming the member's enrolment as recipient, in every state): `transfer_per_diem_recipient_idx`
+ *    (ledger 0048, partial expression index on `split_part(note, ':', 3)`; T-1322's 0047 is limited to submitted and settled legs and cannot
+ *    serve it). The `from_party_id <> $5` stays a filter. Keep this arm's `split_part` condition, `kind`, `to_party_id`, `from_party_id` and
+ *    `note like` predicates spelled as the index has them, or the planner cannot use it (closure-money-index.test.ts pins both sides);
+ *  - credit (`kind = 'allowance'`, `to_party_id = $5`): `(to_party_id, created_at desc)` (0003);
+ *  - the sibling lookups (`in`, `undo`): the unique `idempotency_key`.
+ */
+export const UNRESOLVED_PER_DIEM_SQL = `select ${TRANSFER_COLUMNS}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where o.kind = 'p2p' and o.from_party_id = $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 2) = any($1::text[])
+     union all
+     select ${TRANSFER_COLUMNS}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
+       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
+      where split_part(o.note, ':', 3) = any($1::text[]) and o.kind = 'p2p' and o.to_party_id is null and o.from_party_id is not null and o.note like '${NOTE_PREFIX}%' and o.from_party_id <> $5
+     union all
+     select ${TRANSFER_COLUMNS}, null, false, null, false
+       from ops.transfer o
+      where o.kind = 'allowance' and o.to_party_id = $5`;
+
 /**
  * T-1333 (REQ-WAL-011): true while per-diem money to or from one of the member's enrolments is not proven ended, read from Zuz's own rows
  * (`ops.transfer`, `ops.case`) only, so a bank outage cannot hide it. A SQL client in (T-1335 passes its transaction), a boolean out; no
@@ -75,28 +105,9 @@ export async function unresolvedPerDiemMoney(db: Pick<SqlClient, 'query'>, party
   if (enrolmentIds.length === 0) return false;
   const mine = new Set(enrolmentIds);
   const out = legKey('', 'out');
-  // The note filters are literals from the owning modules. T-1322's partial index (0047) is limited to `state in ('submitted', 'settled')`, so
-  // this query cannot use it: the recipient arm of the moves is a filtered scan of `ops.transfer` (a recipient has no leg to bound by until
-  // `in` exists, and the `out` leg names only the sender's party). The sender arm is bounded by `from_party_id` (index
-  // `(from_party_id, created_at)`), and the credit arms by `to_party_id` (index `(to_party_id, created_at)`). The enrolment ids are read
-  // from the note by `parseMoveNote` / `STORED_NOTE` below; the SQL only narrows to rows naming one of them.
-  const lateral = (leg: string, alias: string): string =>
-    `left join lateral (select t.state, t.kind = 'p2p' and t.from_party_id is null and t.to_party_id is not null and t.note = o.note as ok from ops.transfer t where t.idempotency_key = left(o.idempotency_key, -length($2::text)) || ${leg}::text and right(o.idempotency_key, length($2::text)) = $2::text) ${alias} on true`;
-  const columns = `o.id, o.idempotency_key as key, o.kind::text as kind, o.state::text as state, o.note`;
-  const rows = await db.query<TransferRow>(
-    `select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
-       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
-      where o.kind = 'p2p' and o.from_party_id = $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 2) = any($1::text[])
-     union all
-     select ${columns}, i.state::text as in_state, coalesce(i.ok, false) as in_ok, u.state::text as undo_state, coalesce(u.ok, false) as undo_ok
-       from ops.transfer o ${lateral('$3', 'i')} ${lateral('$4', 'u')}
-      where o.kind = 'p2p' and o.from_party_id is not null and o.from_party_id <> $5 and o.to_party_id is null and o.note like '${NOTE_PREFIX}%' and split_part(o.note, ':', 3) = any($1::text[])
-     union all
-     select ${columns}, null, false, null, false
-       from ops.transfer o
-      where o.kind = 'allowance' and o.to_party_id = $5`,
-    [[...mine], out, legKey('', 'in'), legKey('', 'undo'), partyId],
-  );
+  // The statement is UNRESOLVED_PER_DIEM_SQL; the enrolment ids are read from the note by `parseMoveNote` / `STORED_NOTE` below, the SQL only
+  // narrows to rows naming one of them.
+  const rows = await db.query<TransferRow>(UNRESOLVED_PER_DIEM_SQL, [[...mine], out, legKey('', 'in'), legKey('', 'undo'), partyId]);
   const caseKeys: string[] = [];
   for (const r of rows.rows) {
     if (r.kind === 'allowance') {
@@ -184,8 +195,7 @@ export class ClosureService {
     if (!user) throw new DomainError('NOT_FOUND', 'Account not found');
     if (user.status === 'closed') {
       // A retry mends a closure that stopped between the status and the revoke or the erase (T-0692); with no token left it is a no-op.
-      await this.d.revoker.revokeForClosure(partyId, now);
-      await this.eraseIfOn(partyId, now);
+      await this.mend(partyId, (await this.refundTransfers(partyId)).filter((t) => t.state === 'settled').map((t) => t.id), now);
       return this.status(partyId, now);
     }
     const gated = await this.perDiemBlocked(partyId, now);
@@ -304,12 +314,13 @@ export class ClosureService {
    *
    * The close is ONE transaction under a row lock (T-1335, REQ-WAL-012). The bank gate (T-1332) and Zuz's own money check (T-1333) run first,
    * outside any transaction: the gate calls the bank port, and no port call is ever made while a lock is held. Then, in one transaction:
-   *  1. `select status from identity.user_account ... for update`. Already `closed`: another call closed it first; commit, then revoke and erase
-   *     from here (both idempotent) and answer the closed view. Nothing is written twice.
+   *  1. `select status from identity.user_account ... for update`. Already `closed`: another call closed it first; commit, then `mend()` what is
+   *     missing (with an `account_closed` marker: each step under its own write-once marker; without one, a pre-T-1346 closure: the plain
+   *     idempotent revoke and erase, no audit row) and answer the closed view. Nothing is written twice.
    *  2. Under the lock, re-read the member's enrolments and per-diem refs on `tx`. A ref the gate did not read as `closed` (opened since the bank
    *     read) blocks with `account_open`.
    *  3. Under the lock, `unresolvedPerDiemMoney(tx, ...)`. True blocks with `money_in_flight`.
-   *  4. Otherwise `status = 'closed'` on `tx`.
+   *  4. Otherwise the `account_closed` marker (T-1346), then `status = 'closed'` on `tx`.
    * A block writes NOTHING inside the transaction: it records what it found, commits, and only then, holding no lock, writes the case. If the
    * process dies in between, the member's next try blocks again and writes it. The audit row, the Apple revoke and the erasure also follow the commit.
    *
@@ -318,7 +329,8 @@ export class ClosureService {
    *  - `MemberAccountService.open`: `org.member` `for update`, then `identity.user_account` `for share`.
    *  - the per-diem leg claim: the advisory lock on the leg key, then `identity.user_account` `for share`.
    *  - this closure: `identity.user_account` `for update`, then the member's `ops.account_balance` rows `for share` in account-id order, and
-   *    nothing after them (T-1345). It waits for nothing else, makes no port call and writes no case while holding them.
+   *    nothing after them (T-1345) but one write: the member's `account_closed` marker (T-1346), a key only this path writes, serialised by the
+   *    user lock (T-1335's exception rule). The audit chain lock is never taken inside this transaction. It waits for nothing else, makes no port call and writes no case while holding them.
    *  - a ledger posting (`post`, `postNoOverdraft`, `reverse`): the advisory `wallet:{id}` locks of debited wallets (no-overdraft only), then a
    *    guard's row lock if any (an `ops.transfer` row), then the `ops.account_balance` rows in account-id order. The ledger core NEVER takes
    *    `identity.user_account` (a source guard in closure-balance-race.test.ts fails on it). A caller's guard may take it, but only `for share`
@@ -363,6 +375,9 @@ export class ClosureService {
         if (unconfirmed.length > 0) return { block: openUnconfirmed(unconfirmed) };
         // This is `identity.setUserStatus(partyId, 'closed')` inside the lock: the repository writes through the pool, and PGlite runs one
         // transaction at a time, so a pool write here would wait on this transaction forever.
+        // T-1346: the durable record that this closure owes the audit row, the revoke and the erasure. A write-once row under the user lock, on a
+        // key only this path can touch (serialised by the `for update` above); it commits with `closed` or not at all.
+        await putMarker(tx, { kind: CLOSED_MARKER, subjectId: partyId, value: now.toISOString() });
         await tx.query(`update identity.user_account set status = 'closed' where party_id = $1`, [partyId]);
         return 'closed';
       });
@@ -375,12 +390,10 @@ export class ClosureService {
         return this.view(partyId, 'open', now);
       }
       if (typeof outcome === 'object') return this.perDiemBlockedView(partyId, outcome.block, outcome.block.enrolmentIds, now);
-      if (outcome === 'closed') {
-        await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
-      }
       // Only now that the account is closed: a refund that failed above never reaches here, so it never revokes Apple access.
-      await this.d.revoker.revokeForClosure(partyId, now);
-      await this.eraseIfOn(partyId, now);
+      const settled = refunds.filter((t) => t.state === 'settled').map((t) => t.id);
+      if (outcome === 'closed') await this.afterClosed(partyId, settled, false, now);
+      else await this.mend(partyId, settled, now);
       return this.view(partyId, 'closed', now);
     }
     const lastFailed = refunds.filter((t) => t.state === 'failed').sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
@@ -476,6 +489,24 @@ export class ClosureService {
     }
     const first = blocking[0];
     return first ? { why: first.why, enrolmentIds: [...new Set(blocking.map((b) => b.enrolmentId))] } : undefined;
+  }
+
+  /** T-1346: the three steps a closure owes after its commit, each once (its own marker), in order: the audit row, the revoke, the erasure. */
+  private async afterClosed(partyId: string, refunds: readonly string[], recovered: boolean, now: Date): Promise<void> {
+    await recordClosedOnce(this.d.db, this.d.audit, { partyId, refunds, recovered }, now);
+    await revokeOnce(this.d.revoker, this.d.db, partyId, now);
+    await eraseOnce(this.d.erasure, this.d.flags, this.d.db, partyId, now);
+  }
+
+  /**
+   * A closed member (another call closed it, or a retry): with an `account_closed` marker the three steps run on their markers. Without one the
+   * closure predates T-1346 and may already have its audit row, which `recordClosedOnce` cannot see (T-1350's backfill marks those): only the
+   * idempotent revoke and erasure run, as before, and no audit row or marker is written.
+   */
+  private async mend(partyId: string, refunds: readonly string[], now: Date): Promise<void> {
+    if ((await getMarker(this.d.db, CLOSED_MARKER, partyId)) !== undefined) return this.afterClosed(partyId, refunds, true, now);
+    await this.d.revoker.revokeForClosure(partyId, now);
+    await this.eraseIfOn(partyId, now);
   }
 
   /** T-1261: erases the closed member's contact data, once, while phase1.accountErasure is on. A failure surfaces; the retry path mends it. */

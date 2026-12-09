@@ -135,7 +135,7 @@ variable "deletion_protection" {
 }
 
 variable "break_glass_principal_arns" {
-  description = "Identity Center permission-set role ARNs in club-shared allowed to assume the break-glass role (MFA enforced by Identity Center)."
+  description = "ARN patterns of the Identity Center permission-set roles in club-shared allowed to assume the break-glass role: arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<set>_* (the * covers the optional region segment and the per-provisioning id, so a re-provisioned permission set keeps working). Matched by ArnLike on aws:PrincipalArn, with a break-glass-* session name. MFA is enforced by Identity Center itself (its settings must require it): federated sessions carry no aws:MultiFactorAuthPresent."
   type        = list(string)
   default     = []
 }
