@@ -139,8 +139,8 @@ run "prod_deploy_role_cannot_change_pass_or_assume_itself_or_break_glass" {
   }
 
   assert {
-    condition     = toset([for s in data.aws_iam_policy_document.deploy_iam.statement : s.sid]) == toset(["ManageZuzRoles", "ManageSamlProvider", "ServiceLinkedRoles", "DenyGuardedRoles", "DenyGuardedRoleSessions", "DenyAdminPolicies"]) && toset(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.resources if s.sid == "ManageZuzRoles"])) == toset(["arn:aws:iam::111111111111:role/zuz-*"]) && contains(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.actions if s.sid == "ManageZuzRoles"]), "iam:AttachRolePolicy") && contains(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.actions if s.sid == "ManageZuzRoles"]), "iam:PassRole")
-    error_message = "the three Allow statements stay (ManageZuzRoles still attaches and passes on zuz-*); only the three Denies are new"
+    condition     = toset([for s in data.aws_iam_policy_document.deploy_iam.statement : s.sid]) == toset(["ManageZuzRoles", "ManageSamlProvider", "ServiceLinkedRoles", "DenyGuardedRoles", "DenyGuardedRoleSessions", "DenyBreakGlassAlarm", "DenyAdminPolicies"]) && toset(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.resources if s.sid == "ManageZuzRoles"])) == toset(["arn:aws:iam::111111111111:role/zuz-*"]) && contains(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.actions if s.sid == "ManageZuzRoles"]), "iam:AttachRolePolicy") && contains(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.actions if s.sid == "ManageZuzRoles"]), "iam:PassRole")
+    error_message = "the three Allow statements stay (ManageZuzRoles still attaches and passes on zuz-*); only the Denies are new (T-1297 adds DenyBreakGlassAlarm)"
   }
 
   assert {

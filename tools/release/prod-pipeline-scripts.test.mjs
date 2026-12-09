@@ -1151,6 +1151,7 @@ test('guard.sh: every guarded address exists in envs/prod, and the list holds th
   assert.deepEqual(
     [...listed].sort(),
     [
+      'aws_cloudwatch_event_rule.break_glass_assumed', 'aws_cloudwatch_event_target.break_glass_assumed',
       'aws_iam_role.break_glass', 'aws_iam_role.deploy', 'aws_iam_role_policy.deploy_iam', 'aws_iam_role_policy.deploy_pipeline_guard',
       'aws_iam_role_policy_attachment.break_glass', 'aws_iam_role_policy_attachment.deploy_power_user',
     ],

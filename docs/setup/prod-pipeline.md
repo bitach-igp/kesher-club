@@ -148,12 +148,13 @@ if an action or resource is missing, a statement is anything but `Deny`, or the 
 - Identity Center (`AWSReservedSSO_*`) and service-linked (`AWSServiceRoleFor*`) roles, which IAM does not let you attach to.
 
 **The exempt principals cannot be taken over by a guarded one.** Being exempt would be a way around the guard: a guarded legacy
-administrator could rewrite `zuz-break-glass`'s trust (dropping its MFA condition), assume it and detach the guard, or mint an access key
+administrator could rewrite `zuz-break-glass`'s trust (dropping its session-name or principal conditions), assume it and detach the guard, or mint an access key
 for an approver and approve a release. `ExemptRoles` and `ApproverAndAdminUserCredentials` deny that. Their legitimate users are not
 affected, because none is a guarded principal: `zuz-deploy` is assumed from club-shared's `zuz-github-ci-prod`, `zuz-break-glass` from
 club-shared's Identity Center roles (`break_glass_principal_arns`, MFA enforced by Identity Center itself: see "The break-glass trust"), `OrganizationAccountAccessRole` from
 the management account, and the Identity Center administrators sign in through SAML. The guard is attached only to principals of this
-account. If you ever trust a principal of this account to assume `zuz-break-glass`, do not guard it: it would lose break-glass.
+account. `zuz-break-glass` never trusts a principal of this account: the plan refuses one (see "The break-glass trust"), so the guard
+never costs break-glass its users.
 The approver list is read when the root is planned, so **re-apply after adding an approver**; each one adds about 50 characters, and the
 plan fails if the guard passes the 6,144 characters of a managed policy (about eleven approvers more than one, with 574 characters of headroom at one approver after T-1300; past that, move the
 approvers to a permission set).
@@ -213,14 +214,17 @@ and the exempt administrators are not guarded at all: the guard narrows who can 
 A federated session never carries `aws:MultiFactorAuthPresent`, so the trust does not ask for it. What it requires instead:
 
 - **Precondition: MFA must be required in the Identity Center settings** (Settings, Authentication, Multi-factor authentication: "Every time they sign in", or at least for the permission sets named here). The trust cannot see it; if it is off, break-glass is one password away from an administrator.
-- **Principals.** Only the roles in `break_glass_principal_arns`, matched by `aws:PrincipalArn` (and named as principals). They are the `AWSReservedSSO_<set>_<id>` roles under `role/aws-reserved/sso.amazonaws.com/` in club-shared; no id is hardcoded in code. The plan refuses (a `terraform_data` precondition) any element that is not a role ARN or that names the prod account, so prod's own roles cannot walk into break-glass.
+- **Principals.** The trust's principal is club-shared's account root (`arn:<partition>:iam::<shared_account_id>:root`), narrowed by `ArnLike` on `aws:PrincipalArn` to each pattern in `break_glass_principal_arns`. Write each as `arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<set>_*`: the `*` before the name covers the optional region segment of the path and the trailing one covers the per-provisioning id, so a re-provisioned permission set (a new role with a new id) keeps working, which a principal ARN, resolved to a role id when the trust is saved, would not. No account id is hardcoded in code. The plan refuses (two `terraform_data` preconditions) any element that is not pinned to `shared_account_id`, the `aws-reserved/sso.amazonaws.com/` path and an `AWSReservedSSO_` name, and any element naming the prod account, so prod's own roles cannot walk into break-glass.
 - **Session name.** `sts:RoleSessionName` must match `break-glass-*`. The caller chooses the session name, so the IdP does not verify it: it labels the CloudTrail record and the page, it does not prove who the caller is.
 - **One hour.** `max_session_duration` is 3600; a chained session is capped at one hour anyway.
-- **It pages.** An EventBridge rule in `envs/prod` matches every `AssumeRole` of `zuz-break-glass` and targets the alarms module's pages topic. It sees only STS calls logged in the prod region; an assume through another region's STS endpoint is not seen (follow-up in T-1297).
+- **It pages.** An EventBridge rule in `envs/prod` matches every `AssumeRole` of `zuz-break-glass` (`eventSource sts.amazonaws.com`, `requestParameters.roleArn` the role's ARN) and targets the alarms module's pages topic. `sts:AssumeRole` is a read-only CloudTrail management event, which EventBridge delivers only to a rule in state `ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS`; the rule has it. It sees only STS calls logged in the prod region; an assume through another region's STS endpoint is not seen (follow-up in T-1297). The rule and its target are in `guard.sh`'s guarded set, and `zuz-deploy` is denied changing them (`DenyBreakGlassAlarm`).
+- **Open question.** Whether a cross-account `AssumeRole` is delivered to the prod account's event bus (the call is logged in both accounts' trails, but delivery to the target account's default bus is what the rule needs) is not settled by documentation we hold. The rehearsal settles it.
 
 Rehearse after the owner applies: sign in to club-shared through Identity Center with the permission set, then
-`aws sts assume-role --role-arn <break_glass_role_arn output> --role-session-name break-glass-rehearsal --duration-seconds 3600`.
-The page must fire; resolve it as a rehearsal. A session name without the prefix must be refused with `AccessDenied`.
+`aws sts assume-role --region <prod region> --role-arn <break_glass_role_arn output> --role-session-name break-glass-rehearsal --duration-seconds 3600`.
+**Required gate: the page fired** (the pages topic's subscriber received it). If it did not, break-glass is not accepted as ready: record it
+in T-1297 and fix delivery (for example a rule on the shared account's bus forwarded to prod) before relying on the role. Resolve the page as a
+rehearsal. A session name without the prefix must be refused with `AccessDenied`.
 
 ## Design and threat model (T-0096)
 
