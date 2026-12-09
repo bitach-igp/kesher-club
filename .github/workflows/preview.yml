@@ -1,7 +1,8 @@
-# Preview environment per PR (T-0010, Tab 3 §9). On open/synchronize: build the api, worker and
+# Preview environment per PR (T-0010, Tab 3 §9). T-1384: only a pull request that carries the `preview` label gets one (CI minutes and
+# AWS cost); without the label every event is skipped. On open/synchronize/reopen/label: build the api, worker and
 # admin images, apply infra/preview with -var pr_number, post the URL on the PR, then run the
 # Schemathesis contract job against it, then the OWASP ZAP baseline scan (T-0014), which fails on any
-# High alert. On close: destroy. Credentials come from GitHub OIDC
+# High alert. On close of a labelled PR, or when the label is removed: destroy. Credentials come from GitHub OIDC
 # through aws-actions/configure-aws-credentials; there are no static keys anywhere. T-0070: this workflow runs on `pull_request`, so it
 # holds the NON-PROD CI role only (vars.AWS_CI_ROLE_ARN): ECR push to the preview repositories, the previews' state and staging's deploy
 # role. That role is not trusted by, and cannot assume, any prod role; prod has its own CI role, which this file never names.
@@ -11,18 +12,21 @@
 name: preview
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, closed, labeled, unlabeled]
 
 permissions:
   contents: read
   id-token: write
   pull-requests: write
 
-# One group per PR: a second push waits for the running apply instead of cancelling it, because
-# a cancelled apply would leave the state lock held and the preview half-built.
+# T-1384: one group per PR and kind. A newer deploy cancels the deploy still running for the same PR (a superseded build is wasted
+# minutes; terraform stops gracefully and releases the state lock). A teardown (closed, or the preview label removed) is never
+# cancelled: it has its own group and cancel-in-progress is false for it, so a half-done destroy cannot be abandoned. A label event
+# for another label gets a group of its own (the run id), so it cannot cancel a running deploy. A teardown that meets a deploy still
+# holding the state lock waits for it (-lock-timeout) instead of failing.
 concurrency:
-  group: preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  group: preview-${{ github.event.pull_request.number }}-${{ (github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) && 'teardown' || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'preview') && format('ignore-{0}', github.run_id) || 'deploy' }}
+  cancel-in-progress: ${{ !(github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) }}
 
 env:
   AWS_REGION: ${{ vars.AWS_REGION }}
@@ -39,7 +43,8 @@ jobs:
     name: build · apply · comment
     # Fork PRs cannot mint an OIDC token for this repository's role, and until infra/terraform/envs/shared
     # is applied and its outputs are stored as repository variables there is nothing to deploy to.
-    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
+    # T-1384: and only with the `preview` label; a labeled event counts only for that label (another label would rebuild for nothing).
+    if: github.event.action != 'closed' && github.event.action != 'unlabeled' && (github.event.action != 'labeled' || github.event.label.name == 'preview') && contains(github.event.pull_request.labels.*.name, 'preview') && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
     runs-on: ubuntu-latest
     outputs:
       url: ${{ steps.url.outputs.url }}
@@ -145,7 +150,7 @@ jobs:
       - name: Terraform apply
         working-directory: infra/preview
         run: |
-          terraform apply -auto-approve \
+          terraform apply -auto-approve -lock-timeout=10m \
             -var "pr_number=${PR_NUMBER}" \
             -var "image_tag=${IMAGE_TAG}" \
             -var "staging_account_id=${{ vars.AWS_STAGING_ACCOUNT_ID }}" \
@@ -180,7 +185,7 @@ jobs:
               `API: ${process.env.PREVIEW_URL}/v1`,
               `Health: ${process.env.PREVIEW_URL}/healthz`,
               '',
-              'Providers run in simulator mode (`PROVIDER_MODE_DEFAULT=sim`). The environment is destroyed when this PR closes.',
+              'Providers run in simulator mode (`PROVIDER_MODE_DEFAULT=sim`). The environment is destroyed when this PR closes or the `preview` label is removed.',
             ].join('\n');
             const { owner, repo } = context.repo;
             const issue_number = context.payload.pull_request.number;
@@ -259,7 +264,9 @@ jobs:
 
   destroy:
     name: destroy
-    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
+    # T-1384: a closed pull request is torn down only if it carries the label (it had a preview); removing the label tears down too. A pull
+    # request that never had one is skipped, so nothing is destroyed, no state object is touched and no comment is posted for it.
+    if: ((github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'preview')) || (github.event.action == 'unlabeled' && github.event.label.name == 'preview')) && github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_CI_ROLE_ARN != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -300,7 +307,7 @@ jobs:
       - name: Terraform destroy
         working-directory: infra/preview
         run: |
-          terraform destroy -auto-approve \
+          terraform destroy -auto-approve -lock-timeout=10m \
             -var "pr_number=${PR_NUMBER}" \
             -var "image_tag=${IMAGE_TAG}" \
             -var "staging_account_id=${{ vars.AWS_STAGING_ACCOUNT_ID }}" \

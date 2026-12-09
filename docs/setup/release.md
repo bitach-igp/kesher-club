@@ -482,7 +482,7 @@ repo:<owner>/<repo>:<context>:ref:<ref>:job_workflow_ref:<owner>/<repo>/.github/
 | `zuz-github-ci` | `deploy.yml` (`verify`), `workflow_dispatch` from `main`, no environment | the same with `deploy.yml` (inferred) | exact |
 | `zuz-github-ci` | `deploy-web.yml` on `environment: staging`, run from `main` | `environment:staging:ref:refs/heads/main:job_workflow_ref:<owner>/<repo>/.github/workflows/deploy-web.yml@refs/heads/main` | exact |
 | `zuz-github-staging-deploy` (T-0076) | `deploy.yml` on `environment: staging`, run from `main` | the same with `deploy.yml` | exact, and the role's only subject |
-| `zuz-github-ci` | `preview.yml` on a pull request (opened, synchronize, reopened, closed) | `pull_request:ref:refs/pull/*/merge:job_workflow_ref:<owner>/<repo>/.github/workflows/preview.yml@refs/pull/*/merge` (inferred) | `StringLike`, the PR number the only wildcard |
+| `zuz-github-ci` | `preview.yml` on a pull request that carries the `preview` label (opened, synchronize, reopened, closed, labeled, unlabeled; T-1384) | `pull_request:ref:refs/pull/*/merge:job_workflow_ref:<owner>/<repo>/.github/workflows/preview.yml@refs/pull/*/merge` (inferred) | `StringLike`, the PR number the only wildcard |
 | `zuz-github-plan` | `terraform-plan.yml` on a pull request | the same pattern with `terraform-plan.yml` (inferred) | `StringLike`, as above |
 | `zuz-github-ci-prod` | none | **no GitHub subject in any shape**: before T-0078's cut-over an `Allow` for the account root alone, overridden by a `Deny` of every principal; after it one `Allow` for the prod pipeline's deploy build role alone | none |
 | `zuz-github-prod-handoff` (T-0078) | `release.yml`, push on `main`, no environment | the same subject as `zuz-github-release` (a different role) | exact, and the role's only subject |
@@ -570,7 +570,7 @@ window with no workflow running, back to back; the throwaway workflow of step 3 
 
    Collect six subjects, from two throwaway pull requests that both carry the probe:
    - **a pull request**: open pull request A (`plain` on `opened`);
-   - **a closed pull request**: close A **unmerged** (`plain` on `closed`, the event `preview.yml` destroys on);
+   - **a closed pull request**: close A **unmerged** (`plain` on `closed`, the event `preview.yml` destroys on when the PR carries the `preview` label);
    - **a merged-then-closed pull request**: open pull request B and **merge** it (`plain` on `closed` with `merged: true`);
    - **a push on `main`**: B's merge pushes the probe to `main` (`plain` on the push);
    - **a staging environment job**: the `staging` job of that push;
