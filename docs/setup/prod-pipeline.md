@@ -174,8 +174,8 @@ terraform apply ... -var 'guarded_role_names=["legacy-ci"]' -var 'guarded_user_n
 `PowerUserAccess` and IAM on `zuz-*` roles. It carries the same statements inline (`zuz-prod-pipeline-guard`), without
 `DeployedRecord`, so a reviewed `envs/prod` change cannot rewrite the gate it passed through. Since `envs/prod` cannot know the key and
 secret ids, its copy matches the key by its alias (which `ArtifactKeyAlias` holds in place), the secret by its name, and any connection
-in the account. It also denies `zuz-deploy` assuming `zuz-break-glass` or `OrganizationAccountAccessRole` (`AdministrationRoles`). It is applied by
-the next prod deploy, like any `envs/prod` change.
+in the account. It also denies `zuz-deploy` assuming `zuz-break-glass` or `OrganizationAccountAccessRole` (`AdministrationRoles`). `deploy_pipeline_guard` is in `guard.sh`'s guarded set, so
+changing it is an operator's hand apply of `envs/prod` (see "Applying `envs/prod` by hand"), not something a pipeline deploy does.
 
 **What `zuz-deploy` can and cannot do to itself (T-1326, T-1314).** Its `ManageZuzRoles` statement lets it create, trust and attach
 policies to any `zuz-*` role. T-1326 adds Deny statements to its `zuz-iam-scope` policy, so `zuz-deploy` can no longer change, pass or
@@ -184,13 +184,23 @@ assume itself or `zuz-break-glass` (trust, inline and attached policies, boundar
 That is not yet a full self-deny: until T-1314 is applied, `zuz-deploy` can still write an inline `"Action": "*"` policy on another
 `zuz-*` role, create a new unguarded `zuz-*` role, and then retrust or assume it. T-1314's `zuz-prod-boundary` on every role `envs/prod`
 creates, with `DenyUnboundedRoles`, closes that retrust and assume route. **T-1326 and T-1314 must both be applied by an operator before the
-first prod pipeline deploy.** Until T-1314 lands, the approver's reading of the `infra/` diff (Verify flags it in `SENSITIVE_PATHS`) and
+first prod pipeline deploy.** T-1314 is not built yet, so the first prod deploy waits for it. Until it is applied, the approver's reading of the `infra/` diff (Verify flags it in `SENSITIVE_PATHS`) and
 of the plan the deploy prints is the only control on inline grants.
 
-**A prod deploy that creates any new IAM is refused.** `guard.sh` (T-1302) refuses a plan that changes the guarded set or any `aws_iam_*`
-resource that names a guarded role, or whose target role is unknown until apply (and a new IAM role, policy or attachment has an unknown
-ARN or role at plan time). So a release that adds IAM to `envs/prod` stops at Deploy with `DEPLOY REFUSED`, before any mark or apply. The
-operator applies `envs/prod` by hand after reviewing the diff, then starts the pipeline again; never retry around the gate.
+**What `guard.sh` refuses, and what it passes.** It refuses a plan that changes a guarded address (`zuz-deploy`, `zuz-break-glass`, their
+attachments, `zuz-iam-scope` and the pipeline guard), any `aws_iam_*` change that names a guarded role (`role`, `roles`, `name`,
+`role_name` or an `arn` ending in the role), and any `aws_iam_*` change whose `role`, `roles`, `name`, `role_name` or `arn` is unknown until
+apply. A new IAM role or policy has an unknown `arn`, so it is refused; a release that adds one stops at Deploy with `DEPLOY REFUSED`, before
+any mark or apply. It does **not** refuse a new `aws_iam_role_policy` or attachment on an existing, non-guarded `zuz-*` role, whose target
+is known: that passes. Approvers must still read every IAM diff in a release (Verify lists it under `SENSITIVE_PATHS`) and in the plan the
+deploy prints; the guard is a tripwire, not the control. When it refuses, the operator applies `envs/prod` by hand (next section), then
+starts the pipeline again; never retry around the gate.
+
+**Applying `envs/prod` by hand.** Do not run a full apply at a new release commit: that skips the deploy's migrate-first order and the
+soak. Either (a) apply at prod's currently deployed tag and digests: read `/zuz/prod/deployed-image-tag` and that tag's release record
+(`/zuz/release/images/<tag>`) and pass them as `image_tag` and `image_digests`, with the rest of prod's `TERRAFORM_VARS` (including
+`ecr_registry` from `envs/shared`'s `ecr_replica_registry` output); or (b) apply only the guarded IAM resources with `-target`. Review
+the plan first; it should show only the IAM change.
 
 **What the guard does not stop.** A guarded principal that keeps IAM write rights (`iam:CreateRole`, `CreateUser`, `AttachRolePolicy`
 on others) can create a new, unguarded principal and act through it. Only an Organizations service control policy (the account layout,
@@ -202,9 +212,9 @@ and the exempt administrators are not guarded at all: the guard narrows who can 
 The pipeline is Source, Verify, Approve, Deploy, started only by hand or by `release.yml`'s handoff (no trigger). Source pins one commit of
 `main`. Verify (build role `zuz-prod-pipeline-verify`) runs `verify.sh` embedded in the project, never read from the revision: it checks the
 commit is on `main` and every commit since prod's last release came through a reviewed pull request, resolves the five image digests from
-the release record (waiting for the replica in the pipeline's region), and exports `PROD_COMMIT`, `COMPARE_URL`, `SENSITIVE_PATHS`,
+ECR (`describe-images` by tag in club-shared's registry, then waits for the replica in the pipeline's region), and exports `PROD_COMMIT`, `COMPARE_URL`, `SENSITIVE_PATHS`,
 `PROVENANCE` and `IMAGE_DIGESTS`. Approve carries the compare link and the Verify log link. Deploy (`zuz-prod-pipeline-deploy`) runs the soak
-gate, then the record check (the digests Verify resolved must equal the release record), then installs the pinned Terraform and runs
+gate, then the record check (`record.sh` compares the release record to Verify's digests: two independent sources, ECR and the record, which must agree), then installs the pinned Terraform and runs
 `tools/release/deploy/deploy.sh` as `zuz-deploy`. The threat is a compromised or careless change reaching prod: so the gate and the record
 check are embedded, nothing of the revision runs before them, the approval is a separate principal group, and the roles cannot write
 this root's own state.
@@ -221,8 +231,9 @@ this root's own state.
 
 `GATE REFUSED` (the soak: staging has not run the tag long enough, or staging's marker or record is unsettled; or prod moved since Verify, so
 `PROD_COMMIT` is stale) and `DEPLOY REFUSED` (the release record does not equal Verify's digests, the guard.sh check above, or an account
-check) are the controls working. Read the reason, fix its cause (wait for the soak, apply `envs/prod` by hand, restore the record), and start
-a new execution. A refusal is never retried by hand around the gate: no re-running a command from the build in a shell, no editing the
+check) are the controls working. Read the reason, fix its cause (wait for the soak, or apply `envs/prod` by hand), and start
+a new execution. A mismatch between the release record and the ECR digests may mean tampering: stop, investigate and escalate; do not
+rewrite the record to make it agree. A refusal is never retried by hand around the gate: no re-running a command from the build in a shell, no editing the
 parameters it reads.
 
 ## Rolling back
@@ -230,16 +241,23 @@ parameters it reads.
 Start the pipeline with the earlier tag's commit (`start-pipeline-execution` with `--source-revisions` for that commit, as `release.yml`
 does). The gate lets a tag from prod's own deployed-image-tag history through without a soak; Verify finds an empty or reversed range
 (the proposed commit is an ancestor of prod's); the approval still applies, so an approver still reads and approves it. A rollback does not
-undo a migration: migrations are expand-only, so the older images tolerate the newer schema.
+undo a migration: migrations are expand-only, so the older images tolerate the newer schema. Rolling back to a commit from before T-1326 or T-1314 would
+revert `deploy_iam` and the boundary, and `guard.sh` refuses that plan: roll back to such a commit only by an operator's hand apply.
 
 ## Apply order
 
-1. T-0081 (this root's base), T-0084 (roles), T-0085 (guard), T-0096 and T-1302 (the pipeline and its deploy body): all in
-   `envs/prod-pipeline`, applied by the owner; apply it again after T-1302.
-2. T-1326 and T-1314, then any other guarded `envs/prod` change, as operator applies of `envs/prod` (T-1314 after T-1326), before the first
-   prod pipeline deploy.
-3. T-0078's `envs/shared`: the handoff role and prod's CI trust. **Applying it before T-1302 is applied leaves prod with no deploy path.**
-4. T-0079's repository variables (`PROD_PIPELINE_NAME` from this root's `pipeline_name`).
+IAM refuses a trust policy that names a role that does not exist yet, and the two roots name each other's roles (docs/setup/release.md,
+T-0078's apply order). In order:
+
+1. `envs/shared` with the default `prod_pipeline_cutover=false` (T-0078): it creates `zuz-github-prod-handoff`, leaves the prod CI role on its
+   closed trust, and outputs `ecr_replica_registry`. Set `AWS_PROD_HANDOFF_ROLE_ARN`.
+2. `envs/prod-pipeline` (T-0081, T-0084, T-0085, T-0096, T-1302): the starter's trust names `zuz-github-prod-handoff`, which must exist
+   already. Apply it again whenever a later card changes it (T-1302's deploy body first).
+3. Operator hand applies of `envs/prod` (these need `ecr_replica_registry` from step 1): T-1326, then T-1314, then any other guarded
+   change, each as in "Applying `envs/prod` by hand". All before the first prod pipeline deploy.
+4. **Only once T-1302 is applied** to `envs/prod-pipeline`: `envs/shared` with `-var prod_pipeline_cutover=true`. Expect one in-place
+   change, `zuz-github-ci-prod`'s trust. **Applying it before T-1302 leaves prod with no deploy path.** Back-out: apply with `false`.
+5. T-0079's repository variables (`PROD_PIPELINE_NAME` from this root's `pipeline_name`).
 
 ## First prod deploy: checks
 
@@ -251,8 +269,8 @@ stays refused (nothing is retried by hand around the gate) and the fix is a new 
   aws providers follow that chain in CodeBuild is not confirmed. Look for: the `sts get-caller-identity --profile deploy` check passing,
   then `init` reaching the state bucket and the plan running as `zuz-deploy` in the prod account. If not: `deploy.sh` must re-assume
   between phases in this mode (a new card).
-- **Node >= 22 on `aws/codebuild/standard:7.0`.** The smoke phase needs the repository's `engines` (Node >= 22). Look for `node --version`
-  in the log before `smoke`. If the image's default is older, the buildspec must select a runtime (`runtime-versions`) or the module's
+- **Node >= 22 on `aws/codebuild/standard:7.0`.** The smoke phase needs the repository's `engines` (Node >= 22). Nothing in the build prints `node --version`: check it before the first deploy (a
+  one-off CodeBuild run of the image, or the image's documentation). If the image's default is older, the buildspec must select a runtime (`runtime-versions`) or the module's
   `codebuild_image` must change (a new card).
 - **The 1-hour chained-session limit.** AWS caps a role-chained session at one hour whatever the role's `max_session_duration`; `zuz-deploy`
   is reached by chaining from the CodeBuild role. The CLI refreshes chained profiles itself; a single Terraform apply or migration that
@@ -265,7 +283,9 @@ stays refused (nothing is retried by hand around the gate) and the fix is a new 
      (`backend.hcl`: the state key `envs/prod.tfstate`, and the DynamoDB lock table it names); `force-unlock` removes the lock item, and
      the item is never deleted by hand while a build may still hold it;
   4. run a plan before any new pipeline execution, because the interrupted apply may have changed resources;
-  5. clear `/zuz/prod/deploy-in-progress` only after that plan is clean or reviewed (the record phase never ran).
+  5. leave `/zuz/prod/deploy-in-progress` alone: `deploy.sh` keeps it until a deploy succeeds, and it is evidence of the interrupted apply.
+     It clears on the next successful deploy. If you must clear it by hand, only after that plan is clean or reviewed and the
+     investigation is written up.
 - **GPG verification of HashiCorp's `SHA256SUMS`** in the deploy build is T-1327. Until it lands the build trusts the pinned hash alone.
   Once it has: look for `gpg` present on `aws/codebuild/standard:7.0` and the signature check passing before the zip is unpacked.
 - **The `codeconnections:FullRepositoryId` condition** on `UseConnection` for the three pipeline roles is T-1328 (T-1304 does not cover
