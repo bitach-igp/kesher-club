@@ -22,6 +22,8 @@ import type { AccountService } from '../ledger/accounts.ts';
 import type { PostgresLedger } from '../ledger/post.ts';
 import { PER_DIEM_NOTE, STORED_NOTE } from '../institutions/allowance/activities.ts';
 import { linkRef } from '../ops/external-ref.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
+import { CLOSED_MARKER, eraseOnce, recordClosedOnce, revokeOnce } from './closure-audit.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
 import { reopenableCase } from './load-cases.ts';
@@ -193,8 +195,7 @@ export class ClosureService {
     if (!user) throw new DomainError('NOT_FOUND', 'Account not found');
     if (user.status === 'closed') {
       // A retry mends a closure that stopped between the status and the revoke or the erase (T-0692); with no token left it is a no-op.
-      await this.d.revoker.revokeForClosure(partyId, now);
-      await this.eraseIfOn(partyId, now);
+      await this.mend(partyId, (await this.refundTransfers(partyId)).filter((t) => t.state === 'settled').map((t) => t.id), now);
       return this.status(partyId, now);
     }
     const gated = await this.perDiemBlocked(partyId, now);
@@ -318,7 +319,7 @@ export class ClosureService {
    *  2. Under the lock, re-read the member's enrolments and per-diem refs on `tx`. A ref the gate did not read as `closed` (opened since the bank
    *     read) blocks with `account_open`.
    *  3. Under the lock, `unresolvedPerDiemMoney(tx, ...)`. True blocks with `money_in_flight`.
-   *  4. Otherwise `status = 'closed'` on `tx`.
+   *  4. Otherwise the `account_closed` marker (T-1346), then `status = 'closed'` on `tx`.
    * A block writes NOTHING inside the transaction: it records what it found, commits, and only then, holding no lock, writes the case. If the
    * process dies in between, the member's next try blocks again and writes it. The audit row, the Apple revoke and the erasure also follow the commit.
    *
@@ -327,7 +328,8 @@ export class ClosureService {
    *  - `MemberAccountService.open`: `org.member` `for update`, then `identity.user_account` `for share`.
    *  - the per-diem leg claim: the advisory lock on the leg key, then `identity.user_account` `for share`.
    *  - this closure: `identity.user_account` `for update`, then the member's `ops.account_balance` rows `for share` in account-id order, and
-   *    nothing after them (T-1345). It waits for nothing else, makes no port call and writes no case while holding them.
+   *    nothing after them (T-1345) but one write: the member's `account_closed` marker (T-1346), a key only this path writes, serialised by the
+   *    user lock (T-1335's exception rule). The audit chain lock is never taken inside this transaction. It waits for nothing else, makes no port call and writes no case while holding them.
    *  - a ledger posting (`post`, `postNoOverdraft`, `reverse`): the advisory `wallet:{id}` locks of debited wallets (no-overdraft only), then a
    *    guard's row lock if any (an `ops.transfer` row), then the `ops.account_balance` rows in account-id order. The ledger core NEVER takes
    *    `identity.user_account` (a source guard in closure-balance-race.test.ts fails on it). A caller's guard may take it, but only `for share`
@@ -372,6 +374,9 @@ export class ClosureService {
         if (unconfirmed.length > 0) return { block: openUnconfirmed(unconfirmed) };
         // This is `identity.setUserStatus(partyId, 'closed')` inside the lock: the repository writes through the pool, and PGlite runs one
         // transaction at a time, so a pool write here would wait on this transaction forever.
+        // T-1346: the durable record that this closure owes the audit row, the revoke and the erasure. A write-once row under the user lock, on a
+        // key only this path can touch (serialised by the `for update` above); it commits with `closed` or not at all.
+        await putMarker(tx, { kind: CLOSED_MARKER, subjectId: partyId, value: now.toISOString() });
         await tx.query(`update identity.user_account set status = 'closed' where party_id = $1`, [partyId]);
         return 'closed';
       });
@@ -384,12 +389,10 @@ export class ClosureService {
         return this.view(partyId, 'open', now);
       }
       if (typeof outcome === 'object') return this.perDiemBlockedView(partyId, outcome.block, outcome.block.enrolmentIds, now);
-      if (outcome === 'closed') {
-        await this.d.audit.record({ actorId: partyId, actorRole: 'member', action: 'account.closed', subject: partyId, reason: 'member closed the account (REQ-WAL-005)', payload: { refunds: refunds.filter((t) => t.state === 'settled').map((t) => t.id) } }, now);
-      }
       // Only now that the account is closed: a refund that failed above never reaches here, so it never revokes Apple access.
-      await this.d.revoker.revokeForClosure(partyId, now);
-      await this.eraseIfOn(partyId, now);
+      const settled = refunds.filter((t) => t.state === 'settled').map((t) => t.id);
+      if (outcome === 'closed') await this.afterClosed(partyId, settled, false, now);
+      else await this.mend(partyId, settled, now);
       return this.view(partyId, 'closed', now);
     }
     const lastFailed = refunds.filter((t) => t.state === 'failed').sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
@@ -485,6 +488,24 @@ export class ClosureService {
     }
     const first = blocking[0];
     return first ? { why: first.why, enrolmentIds: [...new Set(blocking.map((b) => b.enrolmentId))] } : undefined;
+  }
+
+  /** T-1346: the three steps a closure owes after its commit, each once (its own marker), in order: the audit row, the revoke, the erasure. */
+  private async afterClosed(partyId: string, refunds: readonly string[], recovered: boolean, now: Date): Promise<void> {
+    await recordClosedOnce(this.d.db, this.d.audit, { partyId, refunds, recovered }, now);
+    await revokeOnce(this.d.revoker, this.d.db, partyId, now);
+    await eraseOnce(this.d.erasure, this.d.flags, this.d.db, partyId, now);
+  }
+
+  /**
+   * A closed member (another call closed it, or a retry): with an `account_closed` marker the three steps run on their markers. Without one the
+   * closure predates T-1346 and may already have its audit row, which `recordClosedOnce` cannot see (T-1350's backfill marks those): only the
+   * idempotent revoke and erasure run, as before, and no audit row or marker is written.
+   */
+  private async mend(partyId: string, refunds: readonly string[], now: Date): Promise<void> {
+    if ((await getMarker(this.d.db, CLOSED_MARKER, partyId)) !== undefined) return this.afterClosed(partyId, refunds, true, now);
+    await this.d.revoker.revokeForClosure(partyId, now);
+    await this.eraseIfOn(partyId, now);
   }
 
   /** T-1261: erases the closed member's contact data, once, while phase1.accountErasure is on. A failure surfaces; the retry path mends it. */
