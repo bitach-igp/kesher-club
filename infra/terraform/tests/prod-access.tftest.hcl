@@ -58,8 +58,8 @@ run "one_role_with_administrator_access_and_a_composed_trust" {
     condition = (
       one([for c in one(data.aws_iam_policy_document.trust.statement).condition : c if c.variable == "aws:PrincipalArn"]).test == "ArnLike" &&
       toset(one([for c in one(data.aws_iam_policy_document.trust.statement).condition : c if c.variable == "aws:PrincipalArn"]).values) == toset([
-        "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_ZuzAdmin_*",
-        "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_ZuzOwner_*",
+        "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_ZuzAdmin_????????????????",
+        "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_ZuzOwner_????????????????",
       ])
     )
     error_message = "aws:PrincipalArn is ArnLike on one anchored pattern per permission-set name"
@@ -71,8 +71,8 @@ run "one_role_with_administrator_access_and_a_composed_trust" {
   }
 
   assert {
-    condition     = aws_iam_role.access.name != "" && !can(regex("[0-9]{12}", file("envs/prod-access/main.tf")))
-    error_message = "no literal account id in main.tf: compose from the variables"
+    condition     = aws_iam_role.access.name != "" && !can(regex("[0-9]{12}", join("\n", [for f in fileset("envs/prod-access", "*.tf") : file("envs/prod-access/${f}")])))
+    error_message = "no literal account id in any .tf of the root: compose from the variables"
   }
 }
 

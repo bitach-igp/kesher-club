@@ -110,16 +110,9 @@ aws iam get-role --role-name OrganizationAccountAccessRole
   aws iam list-role-policies --role-name OrganizationAccountAccessRole
   ```
 
-  The import is a one-time command (not an `import` block: Terraform allows those only in a root module, and this root's tests load
-  it as a module). Run it after step 4's `init`, with the `VARS` list from step 4:
-
-  ```sh
-  terraform import "${VARS[@]}" aws_iam_role.access OrganizationAccountAccessRole
-  terraform state show aws_iam_role.access >/dev/null || { echo "role not in state: stop"; }
-  ```
-
-  The saved-plan checks in step 5 then run as usual, and accept only a plan that changes the role's trust policy, session length and
-  description (and creates the `AdministratorAccess` attachment if it is missing).
+  The import itself (it needs step 4's `init` and `VARS` first) is in step 4. After it, the plan in step 5 may change only the role's
+  trust policy, session length, description and tags; the check there stops on anything else (for example a permissions boundary the
+  old role had, which this root would remove).
 
 ## 4. Set the values and start Terraform
 
@@ -139,24 +132,42 @@ terraform init
 Terraform keeps its notebook in a file `terraform.tfstate` here, on your computer, on purpose: prod's sign-in must not write club-shared's
 shared state bucket, and club-shared's roles must not be needed to create the way in.
 
-(If step 0 found an existing role, run its import commands now.)
+**Only if step 0 found an existing role**, import it now (a one-time command; not an `import` block, because Terraform allows those
+only in a root module and this root's tests load it as a module). Paste it as one block; it stops by itself if the role is not in state
+afterwards:
+
+```sh
+(
+  terraform import "${VARS[@]}" aws_iam_role.access OrganizationAccountAccessRole || exit 1
+  terraform state show aws_iam_role.access >/dev/null || { echo "role not in state: stop"; exit 1; }
+)
+```
+
+Success: "Import successful!". If the role did not exist, skip this.
 
 ## 5. Plan, check, apply
 
 ```sh
 (
   terraform plan -out prod-access.tfplan "${VARS[@]}" || exit 1
-  terraform show -json prod-access.tfplan | jq -e '[.resource_changes[] | select(.address=="aws_iam_role.access") | .change.actions] | . == [["create"]] or . == [["update"]]' || { echo "unexpected plan for the role: stop"; exit 1; }
-  terraform show -json prod-access.tfplan | jq -e '[.resource_changes[] | select(.change.actions | index("delete"))] | length == 0' || { echo "plan would delete something: stop"; exit 1; }
+  terraform show -json prod-access.tfplan | jq -e '
+    def allowed: ["assume_role_policy","max_session_duration","description","tags","tags_all"];
+    [.resource_changes[] | select(.address=="aws_iam_role.access")] as $r
+    | ($r | length) == 1 and ($r[0].change | (.actions == ["create"]) or (.actions == ["no-op"])
+        or (.actions == ["update"] and ((.before | del(.[allowed[]])) as $b | (.after | del(.[allowed[]])) as $a | ($a | keys) | all(. as $k | $b[$k] == $a[$k]))))' >/dev/null || { echo "unexpected plan for the role: stop"; exit 1; }
+  terraform show -json prod-access.tfplan | jq -e '[.resource_changes[] | select(.change.actions | index("delete"))] | length == 0' >/dev/null || { echo "plan would delete something: stop"; exit 1; }
 )
 ```
 
 What you see: a list of resources with `+` (to create). For a fresh account the last line reads **"Plan: 6 to add, 0 to change, 0 to destroy."**:
 the role, its `AdministratorAccess` attachment, and four small checks (`terraform_data`) that stop the plan if an account id or a
-permission-set name is wrong. After an import (step 0) the role is `update` (trust, session length, description), not `create`. The
-two `jq` lines are the mechanical checks: they print `true` and the block ends quietly. If one prints "stop", do not apply; read the
-plan or ask. Read the role's trust once with your own eyes: it must name `...:root` of **club-shared**, with an `ArnLike` condition on your
-permission set and a session name `prod-access-*`.
+permission-set name is wrong. After an import (step 0) the role is shown as `~` (update: trust, session length, description, tags)
+instead of `+`, so the plan reads "Plan: 5 to add, 1 to change, 0 to destroy." (the attachment and the four checks are new). On a later
+run with nothing to change it reads "No changes." and the check passes. The two `jq` commands are the mechanical checks: they print
+nothing when they pass. They stop (the word "stop" is printed and the block ends) if the role is anything but a create, a no-change or
+an update of only those listed fields (so a permissions boundary the old role had, which this root would remove, stops you), or if
+anything would be deleted. If one stops you, do not apply; read the plan or ask. Read the role's trust once with your own eyes: it must
+name `...:root` of **club-shared**, with an `ArnLike` condition on your permission set and a session name `prod-access-*`.
 
 Now apply **that saved plan** (never a fresh `terraform apply`):
 
@@ -164,7 +175,7 @@ Now apply **that saved plan** (never a fresh `terraform apply`):
 terraform apply prod-access.tfplan
 ```
 
-Success: **"Apply complete! Resources: 6 added, 0 changed, 0 destroyed."** followed by `access_role_arn`, `access_role_name` and
+Success: **"Apply complete! Resources: 6 added, 0 changed, 0 destroyed."** (after an import: "5 added, 1 changed, 0 destroyed") followed by `access_role_arn`, `access_role_name` and
 `session_name_pattern`. Confirm from the command line:
 
 ```sh
@@ -220,15 +231,16 @@ Keep `terraform.tfstate` in the folder you ran it from (copy it back from the pa
 ## What the trust allows, in plain terms
 
 - Who: sign-ins to **club-shared**, through Identity Center, on the permission sets in `admin_permission_set_names` (or the patterns in
-  `admin_role_arns`). The pattern is `...:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<set>_*`, matched on the sign-in's role
+  `admin_role_arns`). The pattern is `...:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<set>_????????????????`, matched on the sign-in's role
   name, not its ARN id, because Identity Center gives the role a new suffix whenever the permission set is re-provisioned. The leading `*`
-  also covers the region part, so a session with no region still matches (a pattern with `/*/` would not).
+  also covers the region part, so a session with no region still matches (a pattern with `/*/` would not), and the 16 `?` are exactly
+  the length of the id, so a permission set named `<set>_X` does not match `<set>`.
 - How: only a session named `prod-access-...` (an audit aid you choose, not proof of identity).
 - How long: one hour at most.
 - No MFA condition in the trust: Identity Center sessions never carry the `aws:MultiFactorAuthPresent` flag. Identity Center
   must itself require MFA (its settings; the same precondition as for break-glass, `docs/setup/prod-pipeline.md`).
 - Nothing in prod itself can assume it: a role ARN inside prod in `admin_role_arns` is refused at plan time.
-- Follow-up, not in this card: an alarm when the role is assumed (as break-glass has one).
+- It pages: every assume of this role raises the same alert break-glass does (an EventBridge rule in `envs/prod`, to the alarms module's pages topic, applied with `envs/prod`; `zuz-deploy` may not change it). Until `envs/prod` is applied there is no alert, so the first prod apply is the moment it starts. Applying this root as the role pages too: expected.
 
 ## The alternative: create the same role by hand
 
@@ -236,7 +248,7 @@ If you prefer not to use Terraform for this, in the prod console (IAM -> Roles -
 
 - **Name:** `OrganizationAccountAccessRole` (exactly).
 - **Trust policy:** principal `arn:aws:iam::<club-shared id>:root`, action `sts:AssumeRole`, condition `ArnLike` on `aws:PrincipalArn` with
-  `arn:aws:iam::<club-shared id>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<your permission set>_*`, and condition
+  `arn:aws:iam::<club-shared id>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<your permission set>_????????????????`, and condition
   `StringLike` on `sts:RoleSessionName` with `prod-access-*`.
 - **Permissions:** the AWS managed policy `AdministratorAccess`.
 - **Maximum session duration:** 1 hour.

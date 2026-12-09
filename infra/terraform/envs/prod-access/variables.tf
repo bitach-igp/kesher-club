@@ -15,7 +15,7 @@ variable "shared_account_id" {
 }
 
 variable "admin_permission_set_names" {
-  description = "Names of the club-shared Identity Center permission sets whose sessions may assume the role, for example the one the owner signs in with. Each becomes the pattern arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<set>_* (the * covers the optional region segment and the per-provisioning id, so a re-provisioned permission set keeps working). No _, * or / in a name."
+  description = "Names of the club-shared Identity Center permission sets whose sessions may assume the role, for example the one the owner signs in with. Each becomes the pattern arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_<set>_???????????????? (the leading * covers the optional region segment and the 16 ? the per-provisioning id, so a re-provisioned permission set keeps working and a set named <set>_X does not match). No _, * or / in a name."
   type        = list(string)
   default     = []
 

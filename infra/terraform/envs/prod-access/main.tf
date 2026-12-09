@@ -28,8 +28,10 @@ locals {
   sso_prefix = "arn:${local.partition}:iam::${var.shared_account_id}:role/aws-reserved/sso.amazonaws.com/"
 
   # One anchored pattern per permission set: club-shared's account, the aws-reserved/sso.amazonaws.com/ path, an optional region
-  # segment (the leading *), AWSReservedSSO_<set>_ and the provisioning id (the trailing *).
-  permission_set_patterns = [for n in var.admin_permission_set_names : "${local.sso_prefix}*AWSReservedSSO_${n}_*"]
+  # segment (the leading *), AWSReservedSSO_<set>_ and the 16-character provisioning id.
+  # Exactly 16 characters after the set name, as a provisioning id is, so a set called ZuzAdmin_X does not match ZuzAdmin (? is one character in ArnLike).
+  provisioning_id_pattern = "????????????????"
+  permission_set_patterns = [for n in var.admin_permission_set_names : "${local.sso_prefix}*AWSReservedSSO_${n}_${local.provisioning_id_pattern}"]
   principal_patterns      = concat(local.permission_set_patterns, var.admin_role_arns)
 
   tags = {
