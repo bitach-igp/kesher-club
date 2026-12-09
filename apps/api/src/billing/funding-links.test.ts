@@ -128,6 +128,18 @@ describe('funderCandidates (TST-WAL-015, REQ-WAL-014)', () => {
     expect(await on.funderCandidates(m)).toEqual([]);
   });
 
+  it('refuses an upper-cased copy of the same id and a non-uuid id, writing no row', async () => {
+    const m = party();
+    const inviteId = await seedInvite('from_funder', m);
+    const before = (await db.query<{ n: number }>(`select count(*)::int as n from billing.funding_link`)).rows[0]!.n;
+    const attempt = (memberPartyId: string, funderPartyId: string) => db.transaction((tx) => on.record(tx, { inviteId, memberPartyId, funderPartyId, source: 'funder_invite' }, NOW));
+    await expect(attempt(m, m.toUpperCase())).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(attempt(m.toUpperCase(), m)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(attempt(m, 'not-a-uuid')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(attempt('not-a-uuid', party())).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect((await db.query<{ n: number }>(`select count(*)::int as n from billing.funding_link`)).rows[0]!.n).toBe(before);
+  });
+
   it('carries each candidate\u2019s source, and a party with both a membership and a link is listed once, as membership', async () => {
     const [m1, m2] = [party(), party()];
     const [byMembership, byInvite, byInstitution, both] = [party(), party(), party(), party()];
@@ -156,7 +168,7 @@ describe('record (TST-WAL-015)', () => {
   });
 
   it('two concurrent records for one pair leave one row', async () => {
-    // PGlite serialises transactions, so this is not a real race; the desktop handoff (real Postgres 16) covers the true concurrency.
+    // PGlite serialises transactions, so this is not a real race. On real Postgres the desktop handoff checks only that the partial unique index refuses a duplicate, one insert at a time.
     const m = party();
     const f = party();
     const inviteId = await seedInvite('from_funder', f);
@@ -176,13 +188,18 @@ describe('record (TST-WAL-015)', () => {
     expect(await linkRows(m)).toHaveLength(1);
   });
 
-  it('when the retry also comes back empty it is a 409', async () => {
+  it('when the retry also comes back empty it is a 409, and the caller\u2019s transaction is still usable and commits', async () => {
     const m = party();
     const f = party();
+    await link(on, m, f);
     const inviteId = await seedInvite('from_funder', f);
+    // Both real inserts conflict and do nothing; the wrapper hides only the two selects, so the pair's link reads as gone.
     await db.transaction(async (tx) => {
-      await expect(on.record(racing(tx, { inserts: [1, 2], selects: [1, 2] }), { inviteId, memberPartyId: m, funderPartyId: f, source: 'funder_invite' }, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', message: 'The link changed while it was being recorded; try again' });
+      await expect(on.record(racing(tx, { inserts: [], selects: [1, 2] }), { inviteId, memberPartyId: m, funderPartyId: f, source: 'funder_invite' }, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', message: 'The link changed while it was being recorded; try again' });
+      await tx.query(`update billing.funding_link_invite set status = 'cancelled', decided_at = $2 where id = $1`, [inviteId, NOW]);
     });
+    expect((await db.query(`select status from billing.funding_link_invite where id = $1`, [inviteId])).rows).toEqual([{ status: 'cancelled' }]);
+    expect(await linkRows(m)).toHaveLength(1);
   });
 
   it('the caller\u2019s transaction is still usable after a real conflicting insert did nothing', async () => {
