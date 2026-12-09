@@ -69,6 +69,32 @@ export function closedGuard(transfer: Transfer): ((tx: SqlClient) => Promise<voi
   };
 }
 
+/** Thrown inside a lock-holding transaction when the other side (the refund, or the return's reversal of `:closed`) got there first. */
+export class ClosedRaceLost extends Error {
+  readonly reason: 'refund_started' | 'load_moved';
+  constructor(reason: 'refund_started' | 'load_moved') {
+    super(`closed-load race lost: ${reason}`);
+    this.name = 'ClosedRaceLost';
+    this.reason = reason;
+  }
+}
+
+/**
+ * The turn-taking of a closed-load refund and a vendor return (T-1351): both lock the load's `ops.transfer` row `for update`, then look.
+ * `refundGuard` (before the refund transfer is created): the load must still be `submitted` and `:closed` not reversed. `returnGuard` (before
+ * `:closed` is reversed): no refund transfer exists. Whoever locks second sees the first's work, so the money goes back once.
+ */
+const lockLoad = (tx: SqlClient, loadId: string) => tx.query<{ state: string }>('select state from ops.transfer where id = $1 for update', [loadId]);
+export const refundGuard = (load: Transfer) => async (tx: SqlClient): Promise<void> => {
+  const row = (await lockLoad(tx, load.id)).rows[0];
+  if (row?.state !== 'submitted') throw new ClosedRaceLost('load_moved');
+  if ((await tx.query('select 1 from ledger.journal where idempotency_key = $1', [`${closedKey(load.idempotencyKey)}:reversal`])).rows[0]) throw new ClosedRaceLost('load_moved');
+};
+export const returnGuard = (load: Transfer) => async (tx: SqlClient): Promise<void> => {
+  await lockLoad(tx, load.id);
+  if ((await tx.query('select 1 from ops.transfer where idempotency_key = $1', [closedRefundKey(load.id)])).rows[0]) throw new ClosedRaceLost('refund_started');
+};
+
 export interface ClosedDeps {
   db: Database;
   port: FundingPort;
@@ -120,7 +146,14 @@ export async function refuseClosed(d: ClosedDeps, steps: ClosedSteps, transfer: 
   }
   if (!loadId) throw new Error(`Load ${transfer.id} has no vendor id to refund`);
   await postSuspense(d, transfer, loadId, now);
-  const refund = await refundClosed(d, transfer, loadId, now);
+  let refund: Transfer;
+  try {
+    refund = await refundClosed(d, transfer, loadId, now);
+  } catch (e) {
+    // A vendor return got to the load first and reversed `:closed`: it owns the money, nothing is refunded.
+    if (e instanceof ClosedRaceLost) return (await d.transfers.get(transfer.id)) ?? transfer;
+    throw e;
+  }
   if (refund.state === 'failed') await escalate(d, transfer, refund, now);
   await openClosedCase(d, transfer, partyId, 'refund', refund.id, now);
   return steps.fail(transfer, MEMBER_CLOSED, now);
@@ -151,7 +184,7 @@ async function postSuspense(d: ClosedDeps, transfer: Transfer, loadId: string | 
  */
 async function refundClosed(d: ClosedDeps, load: Transfer, loadId: string, now: Date): Promise<Transfer> {
   const key = closedRefundKey(load.id);
-  let t = (await d.transfers.byKey(key)) ?? (await d.transfers.create({ idempotencyKey: key, kind: 'refund', fromPartyId: load.toPartyId!, amount: load.amount }, now));
+  let t = (await d.transfers.byKey(key)) ?? (await d.transfers.create({ idempotencyKey: key, kind: 'refund', fromPartyId: load.toPartyId!, amount: load.amount }, now, refundGuard(load)));
   if (t.state === 'created') t = await d.transfers.apply(t.id, 'submit', now, { reason: 'closed member load refund' });
   if (t.state !== 'submitted') return t;
   const known = await refOf(d.db, 'refund', t.id, d.provider);
@@ -161,6 +194,14 @@ async function refundClosed(d: ClosedDeps, load: Transfer, loadId: string, now: 
       refund = await d.port.getRefund(known);
     } catch (e) {
       if (e instanceof FundingError && e.code === 'PROVIDER_UNAVAILABLE') throw unavailable();
+      // Any other vendor answer would be retried by the sweep forever with nobody told: a case makes it visible, the refund stays `submitted`.
+      if (e instanceof FundingError) {
+        await reopenableCase(d.db, {
+          kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(load.id), severity: 'high', now,
+          payload: { loadTransferId: load.id, refundTransferId: t.id, failureCode: e.code },
+        });
+        return t;
+      }
       throw e;
     }
   } else {
