@@ -19,3 +19,8 @@ Steps (from repo root, PowerShell on Windows unless stated):
 14. docker rm -f kesher-pg
 Expected: step 4 applies the new ledger version with `ok` for all nine schemas and Atlas accepts `atlas.sum` (it would refuse a CONCURRENTLY statement inside its transaction, so success also proves the txmode directive took effect); step 5 has nothing to apply; step 6 shows one valid (indisvalid = t) partial btree index on (state, updated_at) with the predicate `WHERE ((kind = 'fx'::text) AND (state = ANY (ARRAY['submitted'::text, 'failed'::text])))`; steps 9, 9a, 10 and 12 each name `transfer_fx_sweep_idx` (an Index Scan or a Bitmap Index Scan on it); step 11 (ordered by id, limit 20, with ops.fx_hedge_attempt empty and unanalysed) may name either `transfer_fx_sweep_idx` or `transfer_pkey`, and both are a pass; none of 9-12 (with 9a) shows `Seq Scan on transfer`; step 13 is unchanged by this migration (select, insert, update, as 0003 granted). If a plan in 9-12 (or 9a) picks a sequential scan, rerun that step with `set enable_seqscan = off;` prefixed in the same -c, report both plans, and the card's builder decides (a Seq Scan at 50 000 rows with this predicate would mean the index is wrong for that scan).
 Report back: the output of steps 4 to 13, with 9a (trimmed), the date, and any difference from the expected. Then step 14.
+
+## Result
+PASS (desktop checker, before 2026-12-08 05:09, throwaway Postgres 16 in Docker; recorded 2026-12-09 from the checker state file `C:\dev\bitach\IGP\06-ops\desktop-checker.md`; the request was already on `main` when it ran, so the result could not be pushed to its branch).
+- Migration 0042 applied; the rerun was a no-op; the partial index is valid.
+- The sweep queries use `transfer_fx_sweep_idx`. All steps matched.

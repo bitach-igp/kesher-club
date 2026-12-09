@@ -1,6 +1,6 @@
 // TST-PAY-012 (T-1322, REQ-PAY-012): the partial index that serves the per-diem move resume scans exists, is valid, and the real SQL of
 // both scans (T-1321's MOVE_RESUME_SQL and MOVE_PAST_HORIZON_SQL, imported) can use it. The realistic plan on Postgres 16 with data
-// comes from handoff/desktop/T-1322-per-diem-move-index.md.
+// comes from handoff/done/T-1322-per-diem-move-index.md.
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
@@ -68,7 +68,7 @@ describe('transfer_per_diem_move_idx (TST-PAY-012)', () => {
 // The handoff pastes both statements whole, with the binds as literals. Rebuild each from the exported constant and require the pasted line
 // to be exactly it, so a change to T-1321's SQL fails here until the handoff is regenerated.
 describe('desktop handoff T-1322 (TST-PAY-012)', () => {
-  const handoff = readFileSync(new URL('../../../../handoff/desktop/T-1322-per-diem-move-index.md', import.meta.url), 'utf8');
+  const handoff = readFileSync(new URL('../../../../handoff/done/T-1322-per-diem-move-index.md', import.meta.url), 'utf8');
   const fill = (sql: string, binds: string[]): string =>
     sql
       .replace(/\$(\d)/g, (_m, n: string) => binds[Number(n) - 1] ?? '')

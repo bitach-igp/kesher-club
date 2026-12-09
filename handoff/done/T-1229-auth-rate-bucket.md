@@ -13,3 +13,7 @@ Steps (from repo root, PowerShell on Windows unless stated; `$PG` is the desktop
 10. psql $PG -c "set role club_app; create table identity.t1229_probe (x int)"
 Expected: step 1 applies cleanly. Step 3 inserts one row. Step 4 returns hits = 2. Step 5 updates 1 row. Step 6 fails (check constraint: address_index must be 32 bytes) and step 7 fails (check constraint: hits must be positive). Step 8 deletes 1 row. Step 9 lists exactly DELETE, INSERT, SELECT, UPDATE (and nothing else). Step 10 fails with permission denied, so club_app has no more than row access. Each step is its own `psql -c` so a deliberately failing statement does not roll back another.
 Report back: the psql output of steps 1 to 10, trimmed.
+
+## Result
+PASS, adapted (desktop checker, before 2026-12-08 05:09, throwaway Postgres 16 in Docker; recorded 2026-12-09 from the checker state file `C:\dev\bitach\IGP\06-ops\desktop-checker.md`; the request was already on `main` when it ran, so the result could not be pushed to its branch).
+- `$PG` was undefined in the request, so the checker ran the steps against its throwaway database in adapted form. The results matched; T-1214 was merged on that basis.
