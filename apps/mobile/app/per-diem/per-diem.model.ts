@@ -3,7 +3,7 @@
 // rows keep the API's order, and the bank's memo is untrusted text kept as it came (never parsed, never in a key or link).
 // While the bank is unreadable the state holds no amount at all. The card changes only from a server answer.
 import { fromWire, type Money } from '@zuz/domain';
-import { errorIs, type MyPerDiem, type PerDiemApi, type PerDiemCard, type PerDiemReport } from '../../src/api.ts';
+import { errorIs, type FundedPerDiem, type MyPerDiem, type PerDiemApi, type PerDiemCard, type PerDiemReport } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import type { Router } from '../../src/navigation.ts';
@@ -35,6 +35,8 @@ export interface PerDiemState {
   month: string;
   canNext: boolean;
   institutionName?: string | undefined;
+  /** Funder mode only: the member's display name from the listing, when they set one. */
+  memberName?: string | undefined;
   account?: PerDiemAccount | undefined;
   totals?: PerDiemTotals | undefined;
   rows?: PerDiemRow[] | undefined;
@@ -50,6 +52,8 @@ export interface PerDiemState {
 
 export interface PerDiemDeps {
   perDiem: PerDiemApi;
+  /** `funder` (T-1360, REQ-WAL-014) is read only: the month as the bank reports it, no memo, no card. Default `member`. */
+  viewer?: 'member' | 'funder';
   router: Router;
   now: () => Date;
   newKey: () => string;
@@ -69,6 +73,9 @@ export interface PerDiemModel {
   retry(): Promise<void>;
   goHome(): void;
 }
+
+/** Most listing pages followed while looking for one funded enrolment. */
+const MAX_FUNDED_PAGES = 20;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -94,11 +101,12 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
   const current = () => monthOf(deps.now());
   const store = createStore<PerDiemState>({ mode: 'loading', month: current(), canNext: false, truncated: false, card: 'none', busy: false, needsStepUp: false });
   const enrolmentId = deps.enrolmentId;
+  const funder = deps.viewer === 'funder';
   let seq = 0;
   // Card reads are ordered apart from reports: a freeze answer, or a newer load, outranks a card read started earlier.
   let cardSeq = 0;
   // The enrolment `list()` confirmed for this member; nothing reaches the report or the card without it.
-  let confirmed: MyPerDiem | undefined;
+  let confirmed: Pick<MyPerDiem, 'enrolmentId'> | undefined;
 
   // At most ONE pending key: the intent last attempted (`{id}:frozen` or `{id}:active`). A different intent clears it first,
   // any success clears it, and a definite refusal drops it, so a key whose request may have landed is never replayed over
@@ -126,7 +134,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
         error: undefined,
         account: { status: r.account.status, balance: fromWire(r.account.balance), available: fromWire(r.account.available) },
         totals: { in: fromWire(r.totals.in), out: fromWire(r.totals.out), count: r.totals.count },
-        rows: r.rows.map((x) => ({ kind: x.kind, amount: fromWire(x.amount), postedAt: x.postedAt, ...(x.memo !== undefined ? { memo: x.memo } : {}) })),
+        rows: r.rows.map((x) => ({ kind: x.kind, amount: fromWire(x.amount), postedAt: x.postedAt, ...(!funder && x.memo !== undefined ? { memo: x.memo } : {}) })),
         truncated: r.truncated === true,
       });
     } catch (e) {
@@ -153,17 +161,37 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     return undefined;
   };
 
+  /** Funder mode: the enrolment is looked up in the funded listing, page by page. Names come from it, never the URL. */
+  const findFunded = async (): Promise<FundedPerDiem | undefined> => {
+    if (enrolmentId === undefined) return undefined;
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_FUNDED_PAGES; page++) {
+      const r = await deps.perDiem.funded(cursor);
+      const hit = r.items.find((i) => i.enrolmentId === enrolmentId);
+      if (hit) return hit;
+      if (!r.nextCursor) return undefined;
+      cursor = r.nextCursor;
+    }
+    return undefined;
+  };
+
   const load = async () => {
     const mine = ++seq;
     const month = current();
     confirmed = undefined;
     // A freeze or unfreeze still in flight stays in flight: `busy` survives a reload so a second press cannot overlap it.
     store.set({ mode: 'loading', ...withMonth(month), truncated: false, card: 'none', busy: store.get().busy, needsStepUp: false });
-    let item: MyPerDiem | undefined;
+    let item: Pick<MyPerDiem, 'enrolmentId'> & { institutionName: string; hasCard: boolean; memberName?: string | undefined } | undefined;
     try {
-      const { items } = await deps.perDiem.list();
-      if (mine !== seq) return;
-      item = enrolmentId === undefined ? undefined : items.find((i) => i.enrolmentId === enrolmentId);
+      if (funder) {
+        const f = await findFunded();
+        if (mine !== seq) return;
+        item = f && { enrolmentId: f.enrolmentId, institutionName: f.institutionName, hasCard: false, memberName: f.memberName };
+      } else {
+        const { items } = await deps.perDiem.list();
+        if (mine !== seq) return;
+        item = enrolmentId === undefined ? undefined : items.find((i) => i.enrolmentId === enrolmentId);
+      }
     } catch (e) {
       if (mine !== seq) return;
       if (isOff(e)) return store.patch({ mode: 'off' });
@@ -171,7 +199,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     }
     if (!item) return store.patch({ mode: 'missing' });
     confirmed = item;
-    store.patch({ institutionName: item.institutionName });
+    store.patch({ institutionName: item.institutionName, ...(funder ? { memberName: item.memberName } : {}) });
     const [, cardOff] = await Promise.all([readReport(item.enrolmentId, month), item.hasCard ? readCard(item.enrolmentId) : undefined]);
     if (cardOff === 'off') store.patch({ mode: 'off', ...noAmounts });
   };
@@ -188,7 +216,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
   const run = async (status: 'frozen' | 'active', notice: CopyKey) => {
     const { mode, busy } = store.get();
     // Never for an id the list did not confirm, nor while the screen is off or loading.
-    if (!confirmed || busy || (mode !== 'ready' && mode !== 'unavailable' && mode !== 'error')) return;
+    if (funder || !confirmed || busy || (mode !== 'ready' && mode !== 'unavailable' && mode !== 'error')) return;
     const id = confirmed.enrolmentId;
     const intent = `${id}:${status}`;
     if (last !== intent) pending.clear();
@@ -217,6 +245,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     freeze: () => run('frozen', 'perDiem.card.frozenDone'),
     unfreeze: () => run('active', 'perDiem.card.activeDone'),
     stepUpDone() {
+      if (funder) return;
       store.patch({ needsStepUp: false });
     },
     retry: load,
