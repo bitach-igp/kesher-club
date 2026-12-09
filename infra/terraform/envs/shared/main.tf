@@ -442,6 +442,11 @@ module "kms_backup" {
   description       = "Cross-account backup copies in the locked vault"
   cross_account_ids = local.member_ids
 
+  # T-1343: off by default (T-1331's broad statement). backup and rds in the key's own region, which is the copy destination's region
+  # (var.locked_vault_region); Step 0 in modules/kms/main.tf. The owner confirms them from a completed copy job's CloudTrail events.
+  cross_account_narrow       = var.kms_backup_cross_account_narrow
+  cross_account_via_services = [for svc in ["backup", "rds"] : "${svc}.${var.locked_vault_region}.amazonaws.com"]
+
   # T-1317: in the locked vault's region, so a copy made in that region can be encrypted with it. The key policy names the member
   # accounts (the same set as the vault policy); the AWS docs do not say whether the source's backup role or its root is needed (T-1317 PR).
   providers = { aws = aws.vault }

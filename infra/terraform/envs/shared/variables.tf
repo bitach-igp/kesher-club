@@ -134,6 +134,12 @@ variable "locked_vault_region" {
   default     = "eu-central-1"
 }
 
+variable "kms_backup_cross_account_narrow" {
+  description = "T-1343: narrow module.kms_backup's cross-account statement (CreateGrant only for AWS resources, the decrypt family only through backup and rds endpoints in locked_vault_region). First step of the rollout (README, DR): turn on only after a copy into zuz-locked has completed with the broad statement, then run an on-demand copy job. Rollback: set false and apply, which restores T-1331's broad statement."
+  type        = bool
+  default     = false
+}
+
 variable "ecr_replica_region" {
   description = "Region the release repositories (zuz/*) replicate to, and staging and prod pull them from (T-1319, owner decision 2026-12-08). Must be in allowed_regions and not club-shared's own region."
   type        = string

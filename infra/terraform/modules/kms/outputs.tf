@@ -13,3 +13,7 @@ output "alias_name" {
 output "cross_account_ids" {
   value = var.cross_account_ids
 }
+
+output "cross_account_via_services" {
+  value = var.cross_account_narrow ? var.cross_account_via_services : []
+}
