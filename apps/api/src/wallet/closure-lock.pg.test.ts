@@ -85,6 +85,8 @@ interface Hooks {
   /** Held after `status = 'closed'` and before the commit: the closure holds `for update`. */
   afterClose?: Barrier;
 }
+/** The cipher context the identity repository seals `phone_sealed` under (its COL.userPhone), so a seeded row opens like a real one. */
+const USER_PHONE_CONTEXT = 'identity.user_account.phone';
 const FOR_UPDATE = /identity\.user_account[\s\S]*for update/i;
 const SET_CLOSED = /update identity\.user_account set status = 'closed'/;
 /** The pool with a session-style 15 s `lock_timeout` on every transaction and, optionally, the closure's barriers. */
@@ -142,7 +144,8 @@ run('T-1348 closure / per-diem lock pair on real Postgres (two connections as cl
   async function member(): Promise<Member> {
     seq += 1;
     const partyId = uuidv7(NOW);
-    await admin.query(`insert into identity.user_account (party_id, phone_index, phone_sealed, status, created_at) values ($1, $2, $3, 'active', $4)`, [partyId, randomBytes(32), randomBytes(40), NOW]);
+    const phone = `+97250125${String(1000 + (seq % 8999))}`;
+    await admin.query(`insert into identity.user_account (party_id, phone_index, phone_sealed, status, created_at) values ($1, $2, $3, 'active', $4)`, [partyId, pii.index(phone, USER_PHONE_CONTEXT), pii.seal(phone, USER_PHONE_CONTEXT), NOW]);
     const enrolmentId = await enrol(partyId);
     const opened = await bank.openAccount({ subjectId: enrolmentId, homeRef: HOME, owner: { firstName: 'Noa', lastName: 'Example', email: `lock${seq}@example.test`, mobile: `+97250126${String(1000 + (seq % 8999))}` } }, `open-${enrolmentId}`);
     if (!('accountRef' in opened)) throw new Error('owner rejected');
