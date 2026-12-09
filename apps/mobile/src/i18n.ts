@@ -945,6 +945,12 @@ const en = {
   'perDiem.card.frozenDone': 'Card frozen.',
   'perDiem.card.activeDone': 'Card unfrozen.',
   'perDiem.stepUp': 'Confirm with your passkey to unfreeze.',
+  'perDiem.funded.title': "{name}'s account",
+  'perDiem.funded.titleNoName': 'An account you support',
+  'perDiem.funded.entry': "{name}'s account at {institution}",
+  'perDiem.funded.entryNoName': 'An account you support at {institution}',
+  'perDiem.funded.hint': 'Balance and activity',
+  'perDiem.funded.note': 'You see amounts and dates. Merchant details stay private.',
 } as const;
 
 export type CopyKey = keyof typeof en;
@@ -1891,6 +1897,12 @@ const he: Record<CopyKey, string> = {
   'perDiem.card.frozenDone': 'הכרטיס הוקפא.',
   'perDiem.card.activeDone': 'ההקפאה בוטלה.',
   'perDiem.stepUp': 'אשרו עם מפתח הגישה כדי לבטל את ההקפאה.',
+  'perDiem.funded.title': 'החשבון של {name}',
+  'perDiem.funded.titleNoName': 'חשבון שאתם תומכים בו',
+  'perDiem.funded.entry': 'החשבון של {name} ב{institution}',
+  'perDiem.funded.entryNoName': 'חשבון שאתם תומכים בו ב{institution}',
+  'perDiem.funded.hint': 'יתרה ותנועות',
+  'perDiem.funded.note': 'אתם רואים סכומים ותאריכים. פרטי בתי העסק נשארים פרטיים.',
 };
 
 const maps: Record<Locale, Record<CopyKey, string>> = { en, he };

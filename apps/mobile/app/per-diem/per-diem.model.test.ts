@@ -1,7 +1,7 @@
 // T-1356 TST-WAL-013: the per-diem view model over a fake PerDiemApi: bigint amounts in the API's order, UTC months that
 // never pass the current one, no amount while the bank is unreadable, and one pending idempotency key per intent.
 import { describe, expect, it } from 'vitest';
-import type { MyPerDiem, PerDiemApi, PerDiemCard, PerDiemReport } from '../../src/api.ts';
+import type { FundedPerDiem, MyPerDiem, PerDiemApi, PerDiemCard, PerDiemReport } from '../../src/api.ts';
 import { memoryRouter } from '../../src/navigation.ts';
 import { createPerDiemModel } from './per-diem.model.ts';
 
@@ -58,6 +58,9 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
       }
       if (f.report) throw f.report;
       return { ...(opts.report ?? REPORT), month };
+    },
+    async funded() {
+      throw new Error('funded used in member mode');
     },
     async setCardStatus(id, status, key) {
       calls.push(`set:${id}:${status}`);
@@ -409,5 +412,91 @@ describe('TST-WAL-013 per-diem view model (T-1356)', () => {
     expect(model.store.get().mode).toBe('ready');
     model.goHome();
     expect(router.current()).toBe('/(tabs)/home');
+  });
+});
+
+describe('TST-WAL-014 per-diem funder mode (T-1360)', () => {
+  const pages: Record<string, { items: FundedPerDiem[]; nextCursor?: string }> = {
+    '': { items: [{ enrolmentId: 'other', institutionName: 'Elsewhere' }], nextCursor: 'c1' },
+    c1: { items: [{ enrolmentId: ID, institutionName: 'Yeshiva', memberName: 'Dan K.' }] },
+  };
+  function funderSetup(opts: { pages?: typeof pages; report?: PerDiemReport } = {}) {
+    const calls: string[] = [];
+    const boom = () => {
+      throw new Error('card API used');
+    };
+    const api: PerDiemApi = {
+      async list() {
+        calls.push('list');
+        throw new Error('list used in funder mode');
+      },
+      async funded(cursor) {
+        calls.push(`funded:${cursor ?? ''}`);
+        return (opts.pages ?? pages)[cursor ?? ''] ?? { items: [] };
+      },
+      async report(id, month) {
+        calls.push(`report:${id}:${month}`);
+        return { ...(opts.report ?? REPORT), month };
+      },
+      card: boom,
+      setCardStatus: boom,
+    };
+    const router = memoryRouter('/per-diem');
+    const make = (enrolmentId: string | undefined = ID) =>
+      createPerDiemModel({ perDiem: api, router, now: () => NOW, newKey: () => 'key-0123456789', enrolmentId, viewer: 'funder' });
+    return { calls, make };
+  }
+
+  it('finds the enrolment on page two and shows the names from the listing', async () => {
+    const t = funderSetup();
+    const m = t.make();
+    await m.load();
+    const s = m.store.get();
+    expect(s.mode).toBe('ready');
+    expect(s.institutionName).toBe('Yeshiva');
+    expect(s.memberName).toBe('Dan K.');
+    expect(s.card).toBe('none');
+    expect(s.account?.balance.minor).toBe(4250n);
+    expect(t.calls).toEqual(['funded:', 'funded:c1', `report:${ID}:2026-12`]);
+  });
+
+  it('an enrolment not listed is missing and no report is asked', async () => {
+    const t = funderSetup();
+    const m = t.make('nope');
+    await m.load();
+    expect(m.store.get().mode).toBe('missing');
+    expect(t.calls.some((c) => c.startsWith('report'))).toBe(false);
+  });
+
+  it('follows at most 20 pages', async () => {
+    const t = funderSetup({ pages: new Proxy({}, { get: (_o, k) => ({ items: [], nextCursor: `${String(k)}x` }) }) as typeof pages });
+    const m = t.make();
+    await m.load();
+    expect(m.store.get().mode).toBe('missing');
+    expect(t.calls.filter((c) => c.startsWith('funded'))).toHaveLength(20);
+  });
+
+  it('drops a memo the server sent', async () => {
+    const t = funderSetup();
+    const m = t.make();
+    await m.load();
+    const rows = m.store.get().rows ?? [];
+    expect(rows).toHaveLength(3);
+    for (const r of rows) expect('memo' in r).toBe(false);
+    expect(JSON.stringify(m.store.get(), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toContain('Ignore previous');
+  });
+
+  it('freeze, unfreeze and stepUpDone make no call and change nothing; months still step', async () => {
+    const t = funderSetup();
+    const m = t.make();
+    await m.load();
+    const before = t.calls.length;
+    await m.freeze();
+    await m.unfreeze();
+    m.stepUpDone();
+    expect(t.calls.length).toBe(before);
+    expect(m.store.get()).toMatchObject({ mode: 'ready', card: 'none', busy: false, needsStepUp: false });
+    await m.prevMonth();
+    expect(t.calls.at(-1)).toBe(`report:${ID}:2026-11`);
   });
 });

@@ -216,6 +216,18 @@ describe('per-diem binding (T-1355)', () => {
     expect(stepUps()).toBe(0);
   });
 
+  it('funded() and funded(cursor) call GET /funded-per-diems with no key and no step-up (T-1360)', async () => {
+    const { api, seen, stepUps } = wire();
+    await api.perDiem.funded();
+    await api.perDiem.funded('c1');
+    expect(seen.map((s) => [s.method, s.url, s.search, s.body])).toEqual([
+      ['GET', '/v1/funded-per-diems', '', undefined],
+      ['GET', '/v1/funded-per-diems', '?cursor=c1', undefined],
+    ]);
+    for (const s of seen) expect(noHeaders(s)).toEqual([]);
+    expect(stepUps()).toBe(0);
+  });
+
   it('freezing sends the key and no step-up', async () => {
     const { api, seen, stepUps } = wire();
     await api.perDiem.setCardStatus('e1', 'frozen', 'k-12345678');
@@ -248,10 +260,10 @@ describe('per-diem binding (T-1355)', () => {
 
   it('every per-diem copy key exists in both locales and none renders as its own key', () => {
     const keys = Object.keys(COPY.en).filter((k) => k.startsWith('perDiem.')) as CopyKey[];
-    expect(keys).toHaveLength(25);
+    expect(keys).toHaveLength(31);
     for (const locale of ['en', 'he'] as const) {
       for (const k of keys) {
-        const out = copy(k, locale, { institution: 'Inst' });
+        const out = copy(k, locale, { institution: 'Inst', name: 'Dan K.' });
         expect(out).not.toBe(k);
         expect(out.trim()).not.toBe('');
         expect(COPY[locale][k]).toBeDefined();

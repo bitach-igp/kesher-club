@@ -37,6 +37,9 @@ function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; 
       if (opts.reportErr) throw opts.reportErr;
       return { ...report(opts.currency ?? 'USD', opts.memo), month };
     },
+    async funded() {
+      return { items: [] };
+    },
     async setCardStatus(_id, status) {
       calls.push(`set:${status}`);
       card = status;
