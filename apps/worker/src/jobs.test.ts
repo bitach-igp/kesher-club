@@ -90,6 +90,7 @@ describe('buildJobs (T-0022)', () => {
       'esim-usage': 3600,
       'directory-drift': 600,
       'sso-marker-purge': 900,
+      'closure-mend': 900,
       'card-release-holds': 3600,
       ...Object.fromEntries(Object.keys(NIGHTLY).map((n) => [n, DAILY_TICK_MS / 1000])),
     });
@@ -100,7 +101,7 @@ describe('buildJobs (T-0022)', () => {
   it('gives every job a scope: market jobs sweep their own market\'s rows, club jobs run one at a time in the club (T-0028)', () => {
     const byScope = (scope: string) => jobs.filter((j) => j.scope === scope).map((j) => j.name).sort();
     expect(byScope('market')).toEqual(['ach-release-holds', 'allowance-pending', 'auto-reload', 'billing-events', 'card-token-events', 'catalogue-sync', 'deposit-reconcile', 'directory-drift', 'directory-report', 'esim-usage', 'kyb-rescreen', 'load-sweep', 'metrics-market', 'p2p-release-holds', 'partner-recon', 'payout-sweep', 'per-diem-moves', 'per-diem-notices', 'us-banking-recon', 'us-funding-sweep', 'webhook-replay']);
-    expect(byScope('club')).toEqual(['agent-expire-intents', 'auth-event-deliver', 'balance-proof', 'card-release-holds', 'fx-refresh-rates', 'fx-void-stale', 'kyb-refresh', 'metrics-recon', 'monitoring', 'outbox-publish', 'p2p-expire-invites', 'p2p-expire-requests', 'send-sweep', 'sso-marker-purge']);
+    expect(byScope('club')).toEqual(['agent-expire-intents', 'auth-event-deliver', 'balance-proof', 'card-release-holds', 'closure-mend', 'fx-refresh-rates', 'fx-void-stale', 'kyb-refresh', 'metrics-recon', 'monitoring', 'outbox-publish', 'p2p-expire-invites', 'p2p-expire-requests', 'send-sweep', 'sso-marker-purge']);
     expect(jobs.every((j) => j.scope === 'market' || j.scope === 'club')).toBe(true);
   });
 

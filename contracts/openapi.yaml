@@ -2011,6 +2011,33 @@ paths:
                         institutionName: { type: string }
                         hasCard: { type: boolean }
         default: { $ref: "#/components/responses/Problem" }
+  /funded-per-diems:
+    get:
+      operationId: listFundedPerDiems
+      summary: Per-diem accounts I fund
+      description: REQ-WAL-014, REQ-WAL-009. The per-diem accounts of the enrolments the caller is the recorded funder of (verified or active, with an account), by enrolment id, 50 a page; open one with getPerDiemReport. The same rule getPerDiemReport applies to a funder, so it is never wider. memberName is the member's display name (first name and last initial), absent when they set none. No balance, card, party id, phone, email or vendor id. A malformed cursor is VALIDATION_FAILED. Read only. Behind wallet.perDiem (FEATURE_OFF while it is off or no per-diem provider is bound).
+      parameters:
+        - { name: cursor, in: query, required: false, schema: { type: string, maxLength: 200 } }
+      responses:
+        "200":
+          description: Funded per-diems
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [enrolmentId, institutionName]
+                      properties:
+                        enrolmentId: { type: string, format: uuid }
+                        institutionName: { type: string }
+                        memberName: { type: string }
+                  nextCursor: { type: string }
+        default: { $ref: "#/components/responses/Problem" }
   /per-diem/{id}/card:
     get:
       operationId: getPerDiemCard

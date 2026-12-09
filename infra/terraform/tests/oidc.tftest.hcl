@@ -2171,7 +2171,7 @@ run "shared_first_apply_keeps_the_prod_trust_closed_and_names_no_pipeline_role" 
   assert {
     condition = length(module.oidc.prod_trust_statements) == 2 && alltrue([
       for st in module.oidc.prod_trust_statements : st.effect == "Deny" ? (
-        length(st.principals) == 1 && alltrue([for p in st.principals : p.type == "*" && toset(p.identifiers) == toset(["*"])]) &&
+        length(st.principals) == 1 && alltrue([for p in st.principals : p.type == "AWS" && toset(p.identifiers) == toset(["*"])]) &&
         length(setsubtract(toset(["sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity", "sts:TagSession"]), toset(st.actions))) == 0
         ) : (
         st.effect == "Allow" && toset(st.actions) == toset(["sts:AssumeRole"]) && length(st.principals) == 1 &&
@@ -2657,7 +2657,7 @@ run "before_the_prod_pipeline_cutover_the_prod_role_trusts_nobody" {
   assert {
     condition = length(data.aws_iam_policy_document.trust_prod.statement) == 2 && alltrue([
       for st in data.aws_iam_policy_document.trust_prod.statement : st.effect == "Deny" ? (
-        alltrue([for p in st.principals : p.type == "*" && toset(p.identifiers) == toset(["*"])]) && contains(st.actions, "sts:AssumeRole") && contains(st.actions, "sts:AssumeRoleWithWebIdentity")
+        alltrue([for p in st.principals : p.type == "AWS" && toset(p.identifiers) == toset(["*"])]) && contains(st.actions, "sts:AssumeRole") && contains(st.actions, "sts:AssumeRoleWithWebIdentity")
         ) : (
         toset(st.actions) == toset(["sts:AssumeRole"]) && alltrue([for p in st.principals : p.type == "AWS" && toset(p.identifiers) == toset(["arn:aws:iam::444444444444:root"])])
       )

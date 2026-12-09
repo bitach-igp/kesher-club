@@ -317,6 +317,26 @@ export interface RecipientInvitesApi {
   claim(id: string): Promise<RecipientInviteClaim>;
 }
 
+export type PerDiemCard = Schemas['PerDiemCard'];
+export type PerDiemReport = Schemas['PerDiemReport'];
+/** One item of `GET /per-diem`: no balance and no vendor id. */
+export interface MyPerDiem {
+  enrolmentId: string;
+  institutionId: string;
+  institutionName: string;
+  hasCard: boolean;
+}
+
+/** The member's own per-diem accounts (T-1355, REQ-WAL-013, REQ-CRD-004). FEATURE_OFF 404 while `wallet.perDiem` is off; PROVIDER_UNAVAILABLE 503 while the bank is unreadable. */
+export interface PerDiemApi {
+  list(): Promise<{ items: readonly MyPerDiem[] }>;
+  card(enrolmentId: string): Promise<PerDiemCard>;
+  /** month is YYYY-MM (UTC), never after the current month. */
+  report(enrolmentId: string, month: string): Promise<PerDiemReport>;
+  /** frozen: no step-up. active: a passkey step-up is taken for this request. */
+  setCardStatus(enrolmentId: string, status: 'frozen' | 'active', idempotencyKey: string): Promise<PerDiemCard>;
+}
+
 /**
  * Whether a gated surface is on for this member: true when its read answers, false for FEATURE_OFF and for any other failure (a control
  * stays hidden until the surface is known to answer). Never throws and carries nothing from the answer.
@@ -349,6 +369,7 @@ export interface Api {
   referral: ReferralApi;
   requestLinks: RequestLinkApi;
   recipientInvites: RecipientInvitesApi;
+  perDiem: PerDiemApi;
   /** The push token's server side (T-1258): register with the current access token, remove with the one held before sign-out. */
   push: PushRegistrar;
 }
@@ -525,6 +546,13 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
       create: (input) => client.post('/p2p/recipient-invites', { body: input }),
       list: () => client.get('/p2p/recipient-invites'),
       claim: (id) => client.post('/p2p/recipient-invites/{id}/claim', { path: { id } }),
+    },
+    perDiem: {
+      list: () => client.get('/per-diem'),
+      card: (id) => client.get('/per-diem/{id}/card', { path: { id } }),
+      report: (id, month) => client.get('/per-diem/{id}/report', { path: { id }, query: { month } }),
+      setCardStatus: (id, status, idempotencyKey) =>
+        client.post('/per-diem/{id}/card/status', { path: { id }, body: { status }, idempotencyKey, ...(status === 'active' ? { stepUp: true as const } : {}) }),
     },
     invites: {
       preview: (token) => client.get('/invites/{token}', { path: { token } }),
