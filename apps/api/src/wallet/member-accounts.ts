@@ -45,7 +45,8 @@ export const OPEN_OUTCOMES = ['refused', 'absent'] as const;
 /**
  * T-1338: how long after an attempt was written a bank call may still be started for it. (B) makes no call for an older attempt (it answers
  * `stale`, and `open` starts a new seq under the same key), so after this window no FIRST call for the seq can newly land at the bank.
- * The attempt's `created_at` is written from the service's `now` (see `putAttempt`), and every comparison uses the same clock.
+ * The attempt's `created_at` is the request's `now` (see `putAttempt`); (A) and (B) compare it with the live clock read at the comparison, never
+ * earlier than the request's `now`, so a call held up between (A) and (B) is judged by when it actually starts.
  */
 export const OPEN_CALL_WINDOW_MS = 60_000;
 /**
