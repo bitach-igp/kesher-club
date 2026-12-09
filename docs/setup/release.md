@@ -712,7 +712,7 @@ green with a `::warning::` and a comment saying no plan was made):
 |---|---|---|
 | `TF_PLAN_ROLE_ARN` | repository variable | `envs/shared` output `plan_role_arn` (never the CI role's ARN: the job refuses it) |
 | `AWS_REGION` | repository variable | staging's region (the `region` Terraform variable) |
-| `TERRAFORM_VARS_STAGING` | repository variable | the same HCL as the `staging` environment's `TERRAFORM_VARS` (`docs/setup/deploy.md`), including `account_id`; no secrets Since T-1319 it must carry `preview_ecr_registry` (club-shared's source registry) and `ecr_registry` as the eu-west-1 replica host, like `TERRAFORM_VARS`, or the job's staging plan fails. A repository variable because the job deliberately has no `environment: staging` (that subject belongs to the read-write CI role) and so cannot read the environment's variables |
+| `TERRAFORM_VARS_STAGING` | repository variable | the same HCL as the `staging` environment's `TERRAFORM_VARS` (`docs/setup/deploy.md`), including `account_id`; no secrets. Since T-1319 it must carry `preview_ecr_registry` (club-shared's source registry) and `ecr_registry` as the eu-west-1 replica host, like `TERRAFORM_VARS`, or the job's staging plan fails. A repository variable because the job deliberately has no `environment: staging` (that subject belongs to the read-write CI role) and so cannot read the environment's variables |
 | `STAGING_PAGER_ENDPOINT` | repository secret (optional) | staging's `PAGER_ENDPOINT`; without it the plan uses a placeholder and the comment says so |
 
 Roll-out (a person with AWS admin; the pull request applies nothing):
