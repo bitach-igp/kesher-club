@@ -9,7 +9,7 @@
 // member's tier still lacks: a T1 member is told about the card, never that payments are locked. T-0532: a
 // "Your name" row reads the name others see, or "Not set", and opens the screen that sets it.
 import { format, fromWire, money, type Currency, type Money } from '@zuz/domain';
-import { errorIs, type Account, type Capabilities, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type ProposalsApi, type RecipientProfileApi, type ReferralApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
+import { errorIs, type Account, type Capabilities, type Card, type CardsApi, type DisplayNameApi, type KycApi, type KycStatus, type PerDiemApi, type ProposalsApi, type RecipientProfileApi, type ReferralApi, type ServiceStatus, type StatusApi, type Transaction, type WalletApi } from '../../src/api.ts';
 import { PROFILE_HREF, PROFILE_SETTINGS_HREF } from '../(auth)/profile.model.ts';
 import { safeReturnTo } from '../../src/consent.ts';
 
@@ -67,6 +67,8 @@ export interface HomeState {
   profileAvailable: boolean;
   /** The 'My referral code' row (T-1137) shows only while the referral read answers (`growth.referral` on); FEATURE_OFF or any failure hides it. */
   referralAvailable: boolean;
+  /** T-1358: one Home row per per-diem account, in the API's order; empty while `wallet.perDiem` is off, none exist or the read fails. */
+  perDiems: { enrolmentId: string; institutionName: string }[];
   /** The family and funder rows (T-1173) show only while `billing.stripe` is on in the member's capabilities, the flag the funder writes answer FEATURE_OFF on; off, unknown or any failure hides them. */
   funderAvailable: boolean;
 }
@@ -81,6 +83,8 @@ export interface HomeDeps {
   recipientProfile?: Pick<RecipientProfileApi, 'get'>;
   /** The probe for the referral row: `mine` makes nothing. */
   referral?: Pick<ReferralApi, 'mine'>;
+  /** T-1358: the per-diem rows; `list` is the only read (no report or card on Home). */
+  perDiem?: Pick<PerDiemApi, 'list'>;
   /** The probe for the family and funder rows: the capabilities read the app already makes (flags the client may see). */
   capabilities?: () => Promise<Pick<Capabilities, 'features'>>;
   router: Router;
@@ -97,6 +101,8 @@ export interface HomeDeps {
   closeHref?: string;
   profileHref?: string;
   referralHref?: string;
+  /** T-1358: the per-diem screen; `/per-diem` by default. */
+  perDiemHref?: string;
   /** T-1113: a first-time member goes to the 'What do you want to do today?' choice once, after Home has loaded. Absent: never. */
   intent?: Pick<IntentGate, 'shouldShow'>;
   /** T-1138: a member whose Israel profile is unset (flag on) is offered the profile step once, after consent and before the intent choice. Absent: never. */
@@ -242,6 +248,7 @@ export interface HomeModel {
   load(): Promise<void>;
   goProfile(): void;
   goReferral(): void;
+  goPerDiem(enrolmentId: string): void;
   selectAccount(id: string): Promise<void>;
   setFilter(f: TxFilter): void;
   setQuery(q: string): void;
@@ -268,7 +275,7 @@ export interface HomeModel {
 
 export function createHomeModel(deps: HomeDeps): HomeModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false, referralAvailable: false, funderAvailable: false });
+  const store = createStore<HomeState>({ mode: 'loading', accounts: [], cards: [], transactions: {}, cursors: {}, activityUnavailable: false, filter: 'all', query: '', busy: false, proposalsWaiting: 0, profileAvailable: false, referralAvailable: false, perDiems: [], funderAvailable: false });
   const page = async (accountId: string, cursor?: string): Promise<void> => {
     try {
       const p = await deps.wallet.listTransactions(accountId, cursor);
@@ -298,11 +305,13 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
         const profileAvailable = profileRead.available;
         // And the referral code: its Settings row shows only while the read answers (flag on).
         const referralAvailable = deps.referral ? await deps.referral.mine().then(() => true, () => false) : false;
+        // And the per-diem accounts: FEATURE_OFF, any other problem or a network failure leave no rows, never an error.
+        const perDiems = deps.perDiem ? await deps.perDiem.list().then((r) => r.items.map((i) => ({ enrolmentId: i.enrolmentId, institutionName: i.institutionName }))).catch(() => []) : [];
         // And the funder surface: its rows show only while the billing flag reads on; an unknown or failed read hides them.
         const funderAvailable = deps.capabilities ? await deps.capabilities().then((c) => c.features['billing.stripe'] === true, () => false) : false;
         const rows = purseRows(accounts.items);
         const selected = store.get().selectedAccountId ?? rows[0]?.accountId;
-        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable, funderAvailable });
+        store.patch({ mode: 'ready', accounts: [...accounts.items], kyc, cards: [...cards.items], selectedAccountId: selected, service, proposalsWaiting: waiting, displayName, profileAvailable, referralAvailable, perDiems, funderAvailable });
         if (selected) await page(selected);
         // T-1138: the profile step comes before the intent choice (consent, profile, intent, dashboard). Offered once: the flag is set
         // before the replace, and the profile screen sets it too. A store that fails answers no; nothing here ever blocks Home.
@@ -407,6 +416,9 @@ export function createHomeModel(deps: HomeDeps): HomeModel {
     },
     goReferral() {
       deps.router.push(deps.referralHref ?? REFERRAL_SETTINGS_HREF);
+    },
+    goPerDiem(enrolmentId) {
+      deps.router.push(`${deps.perDiemHref ?? '/per-diem'}?enrolment=${encodeURIComponent(enrolmentId)}`);
     },
     goCard() {
       deps.router.push(deps.cardHref ?? '/card');
