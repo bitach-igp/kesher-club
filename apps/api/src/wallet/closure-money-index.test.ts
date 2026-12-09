@@ -116,8 +116,9 @@ describe('unresolvedPerDiemMoney reads the same rows through the constant (TST-W
     expect(await unresolvedPerDiemMoney(db, mHold, [eHold])).toBe(true);
     expect(await unresolvedPerDiemMoney(db, mFailed, [eFailed])).toBe(false);
     expect(await unresolvedPerDiemMoney(db, mOther, [eOther])).toBe(false);
-    // Naming another member's enrolment finds nothing for this member.
+    // The arm matches on the enrolment named, not on the party asking.
     expect(await unresolvedPerDiemMoney(db, mOther, [eCreated])).toBe(true);
+    // Naming another member's enrolment finds nothing for this member.
     expect(await unresolvedPerDiemMoney(db, mCreated, [eOther])).toBe(false);
   });
 
