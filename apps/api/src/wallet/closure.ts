@@ -334,7 +334,11 @@ export class ClosureService {
    *  - a ledger posting (`post`, `postNoOverdraft`, `reverse`): the advisory `wallet:{id}` locks of debited wallets (no-overdraft only), then a
    *    guard's row lock if any (an `ops.transfer` row), then the `ops.account_balance` rows in account-id order. The ledger core NEVER takes
    *    `identity.user_account` (a source guard in closure-balance-race.test.ts fails on it). A caller's guard may take it, but only `for share`
-   *    and before the balance rows: T-1351 adds exactly that to the load credit journals (user row, then balance rows: the closure's order).
+   *    and before the balance rows: T-1351 adds exactly that to the load credit journals (`load`, `load_hold`, `load_release`; load-closed.ts).
+   *  - a load credit journal takes the member's `identity.user_account` `for share` (its guard), THEN the `ops.account_balance` rows in account-id
+   *    order; this closure takes the user row `for update`, THEN the balance rows `for share` in account-id order. Both take the user row first, so
+   *    they cannot cross. The debit side (`partner_settlement`) is a system account no closure locks. Reversals (`fail`) carry no guard: they only
+   *    take money back.
    * So the user row is taken first by the closure and by nobody after a balance row, and both sides take balance rows in account-id order, so
    * two of them cannot cross; no path waits for a lock while holding the user row or a balance row it is not about to release, and no cycle
    * can form. They are row locks, not advisory locks, so the T-1204 P8 table does not change.
@@ -344,9 +348,10 @@ export class ClosureService {
    * committed is waited for by the `for share`, and only a new statement sees what it committed. Any non-zero balance returns from the
    * transaction having written nothing; after the commit the answer is the one a non-empty purse gets outside it (HOLDS_OUTSTANDING, OVERDRAWN,
    * or the `open` view, whose next Close press refunds it through `close()`). `ledger.account` is never locked (`club_app` has no UPDATE on it).
-   * What this does NOT close: a balance row that does not exist yet cannot be locked, so a first posting in flight on it is not waited for; and a
-   * load that settles AFTER this commit still credits the closed account. Both are money arriving for a closed member, which T-1349 (creation)
-   * and T-1351 (settlement, refund) refuse and refund.
+   * What the balance lock does NOT close: a balance row that does not exist yet cannot be locked, so a first posting in flight on it is not waited
+   * for; and a load that settles AFTER this commit would credit the closed account. T-1349 refuses a new load, and T-1351's guard closes both
+   * for loads: the credit journal takes the user row `for share`, so it either reads `closed` and posts nothing (the load is refused and refunded)
+   * or holds the row until it commits, and this transaction's re-read then sees the credit and does not close.
    *
    * Why the pair is race-free: a start that reaches the bank holds `for share` on the member's row from before its bank call until the call's
    * outcome is written, and its leg row (or ref) is written before that. If it commits first, step 2 or 3 sees its ref or unended leg and blocks.

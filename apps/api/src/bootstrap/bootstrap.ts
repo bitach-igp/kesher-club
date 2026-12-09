@@ -21,11 +21,11 @@ export const BOOTSTRAP_ENVS = ['staging', 'prod'] as const;
 /**
  * Every system account kind the code reads or posts to (`systemAccount(` / `findSystemAccount(` in apps/api/src):
  * fx_position, fee_income (FX, p2p, loads, closure, card authorisation and settlement, add-on orders), partner_settlement
- * (deposits, loads, closure, card settlement, payouts) and addon_payable (add-on orders). suspense is an ops case kind and
- * payout_reserve and institution_master are per institution, so no system account of those kinds exists; interchange_income is
+ * (deposits, loads, closure, card settlement, payouts), addon_payable (add-on orders) and suspense (a load to a closed member's
+ * purse, held until the payer is refunded: T-1351; also an ops case kind). payout_reserve and institution_master are per institution, so no system account of those kinds exists; interchange_income is
  * in the enum but nothing posts to it. A kind added to the code is added here, and the test lists the source to catch it.
  */
-export const BOOTSTRAP_SYSTEM_ACCOUNTS = ['fx_position', 'fee_income', 'partner_settlement', 'addon_payable'] as const satisfies readonly Exclude<AccountType, 'wallet' | 'pending'>[];
+export const BOOTSTRAP_SYSTEM_ACCOUNTS = ['fx_position', 'fee_income', 'partner_settlement', 'addon_payable', 'suspense'] as const satisfies readonly Exclude<AccountType, 'wallet' | 'pending'>[];
 
 export interface BootstrapOptions {
   appEnv: string | undefined;
