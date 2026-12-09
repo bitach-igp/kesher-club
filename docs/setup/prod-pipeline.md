@@ -283,6 +283,9 @@ revert `deploy_iam` and the boundary, and `guard.sh` refuses that plan: roll bac
 IAM refuses a trust policy that names a role that does not exist yet, and the two roots name each other's roles (docs/setup/release.md,
 T-0078's apply order). In order:
 
+0. `envs/prod-access` (T-1311, `docs/setup/prod-access.md`): creates `OrganizationAccountAccessRole` in prod, which prod (an invited
+   account) does not have, so the first `envs/prod` apply has a role to assume. Every reference to that role on this page (the guard's
+   `ExemptRoles`, `admin_role_names`, `AdministrationRoles`) keeps its name and stays true; staging's is the Organizations-created one.
 1. `envs/shared` with the default `prod_pipeline_cutover=false` (T-0078): it creates `zuz-github-prod-handoff`, leaves the prod CI role on its
    closed trust, and outputs `ecr_replica_registry`. Set `AWS_PROD_HANDOFF_ROLE_ARN`.
 2. `envs/prod-pipeline` (T-0081, T-0084, T-0085, T-0096, T-1302): the starter's trust names `zuz-github-prod-handoff`, which must exist
