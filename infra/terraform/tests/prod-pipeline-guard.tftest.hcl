@@ -1296,7 +1296,7 @@ run "prod_deploy_role_carries_the_guard_without_the_deploy_record" {
     ecr_registry            = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
     image_tag               = "sha-abc123abc123"
     image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
-    locked_backup_vault_arn = "arn:aws:backup:us-east-1:222222222222:backup-vault:zuz-locked"
+    locked_backup_vault_arn = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
     temporal_address        = "temporal.zuz.internal:7233"
     temporal_namespace      = "zuz"
     admin_oidc_issuer       = "https://identitycenter.example/oidc"

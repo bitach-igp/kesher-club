@@ -9,3 +9,7 @@ output "key_id" {
 output "alias_name" {
   value = aws_kms_alias.this.name
 }
+
+output "cross_account_ids" {
+  value = var.cross_account_ids
+}

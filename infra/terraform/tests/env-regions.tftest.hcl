@@ -77,7 +77,7 @@ variables {
   ecr_registry            = "222222222222.dkr.ecr.eu-west-1.amazonaws.com"
   preview_ecr_registry    = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
   image_tag               = "abc1234"
-  locked_backup_vault_arn = "arn:aws:backup:us-east-1:222222222222:backup-vault:zuz-locked"
+  locked_backup_vault_arn = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
   temporal_namespace      = "zuz"
   webhook_provider_cidrs  = ["198.51.100.0/24"]
@@ -169,7 +169,7 @@ run "staging_backup_copies_to_the_dr_vault_and_the_locked_vault" {
     error_message = "one daily rule with two copy actions"
   }
   assert {
-    condition     = toset([for c in one(aws_backup_plan.daily.rule).copy_action : c.destination_vault_arn]) == toset([aws_backup_vault.dr.arn, "arn:aws:backup:us-east-1:222222222222:backup-vault:zuz-locked"])
+    condition     = toset([for c in one(aws_backup_plan.daily.rule).copy_action : c.destination_vault_arn]) == toset([aws_backup_vault.dr.arn, "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"])
     error_message = "the daily plan copies to the DR vault and to the locked vault, and nowhere else"
   }
 }
@@ -256,7 +256,7 @@ run "prod_backup_copies_to_the_dr_vault_and_the_locked_vault" {
     error_message = "one daily rule with two copy actions"
   }
   assert {
-    condition     = toset([for c in one(aws_backup_plan.daily.rule).copy_action : c.destination_vault_arn]) == toset([aws_backup_vault.dr.arn, "arn:aws:backup:us-east-1:222222222222:backup-vault:zuz-locked"])
+    condition     = toset([for c in one(aws_backup_plan.daily.rule).copy_action : c.destination_vault_arn]) == toset([aws_backup_vault.dr.arn, "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"])
     error_message = "the daily plan copies to the DR vault and to the locked vault, and nowhere else"
   }
 }

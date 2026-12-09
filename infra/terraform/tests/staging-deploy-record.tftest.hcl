@@ -186,7 +186,7 @@ variables {
   preview_ecr_registry    = "111111111111.dkr.ecr.us-east-1.amazonaws.com"
   image_tag               = "abc1234"
   image_digests           = { api = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", worker = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", admin = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", console = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", migrate = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
-  locked_backup_vault_arn = "arn:aws:backup:il-central-1:111111111111:backup-vault:zuz-locked"
+  locked_backup_vault_arn = "arn:aws:backup:eu-central-1:111111111111:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
   temporal_namespace      = "zuz"
   admin_oidc_issuer       = "https://identitycenter.example/oidc"

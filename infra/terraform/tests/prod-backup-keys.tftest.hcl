@@ -77,7 +77,7 @@ variables {
   ecr_registry            = "222222222222.dkr.ecr.eu-west-1.amazonaws.com"
   preview_ecr_registry    = "222222222222.dkr.ecr.us-east-1.amazonaws.com"
   image_tag               = "abc1234"
-  locked_backup_vault_arn = "arn:aws:backup:us-east-1:222222222222:backup-vault:zuz-locked"
+  locked_backup_vault_arn = "arn:aws:backup:eu-central-1:222222222222:backup-vault:zuz-locked"
   temporal_address        = "temporal.zuz.internal:7233"
   temporal_namespace      = "zuz"
   webhook_provider_cidrs  = ["198.51.100.0/24"]
@@ -131,6 +131,20 @@ run "prod_shares_only_kms_rds_with_club_shared" {
   command = plan
   module { source = "./envs/prod" }
   plan_options { target = [terraform_data.shared_account_differs, module.kms_rds, module.kms_secrets, module.kms_logs, module.kms_backup, module.kms_backup_dr] }
+  # A targeted plan leaves module outputs unknown, so module.kms_*.cross_account_ids cannot be read here (T-1341). The wiring is read from
+  # the source instead: each module "kms_*" block passes its own key of the local map, and the map's rds entry is [var.shared_account_id].
+  # kms_backup and kms_backup_dr are overridden in this file, so they rely on this check and the local-map assert below.
+  assert {
+    condition = length(local.kms_cross_account_ids) == 5 && alltrue([
+      for k in keys(local.kms_cross_account_ids) :
+      can(regex("module \"kms_${k}\" \\{[^}]*\\n  cross_account_ids += *local\\.kms_cross_account_ids\\.${k}\\n", file("envs/prod/main.tf")))
+    ])
+    error_message = "each module \"kms_*\" in envs/prod passes cross_account_ids = local.kms_cross_account_ids.<its own key>"
+  }
+  assert {
+    condition     = local.kms_cross_account_ids.rds == [var.shared_account_id] && can(regex("kms_cross_account_ids = \\{[^}]*\\n    rds +  = \\[var\\.shared_account_id\\]\\n", file("envs/prod/main.tf")))
+    error_message = "the rds entry is [var.shared_account_id]"
+  }
   assert {
     condition     = local.kms_cross_account_ids == { rds = ["222222222222"], backup = [], backup_dr = [], logs = [], secrets = [] }
     error_message = "only module.kms_rds is shared, and only with shared_account_id; kms_backup, kms_backup_dr, kms_logs and kms_secrets are not"
