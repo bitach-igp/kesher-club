@@ -369,6 +369,7 @@ describe('T-1204 static probes (source, everywhere)', () => {
     expect(byPrefix).toEqual({
       'allowance-run': ['institutions/allowance/activities.ts'], // nested: always second, after institution-credit (T-1287)
       'fx-claim': ['fx/service.ts'],
+      'funding-link-invite': ['billing/funding-link-invites.ts'], // one per sender, never nested: the only lock a free invite's send takes (T-1368)
       'institution-credit': ['institutions/credit.ts'],
       'invite-phone': ['p2p/recipient-invite.ts'], // nested: always second, after recipient-invite
       legal: ['legal/service.ts'],
