@@ -33,7 +33,7 @@ variable "shared_account_id" {
 }
 
 variable "assume_role_name" {
-  description = "Role assumed in the prod account. The first apply uses OrganizationAccountAccessRole; afterwards the zuz-deploy role this root creates."
+  description = "Role assumed in the prod account. The first apply uses OrganizationAccountAccessRole, which envs/prod-access creates there (prod joined by invitation, so Organizations never made one); afterwards the zuz-deploy role this root creates."
   type        = string
   default     = "zuz-deploy"
 }
