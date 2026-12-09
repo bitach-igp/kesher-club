@@ -351,6 +351,33 @@ describe('The My referral code row on Home (T-1137)', () => {
   });
 });
 
+describe('The per-diem rows on Home (T-1358, TST-WAL-013)', () => {
+  const item = (enrolmentId: string, institutionName: string) => ({ enrolmentId, institutionId: `i-${enrolmentId}`, institutionName, hasCard: true });
+  it('gives one row per enrolment in the API order', async () => {
+    const m = createHomeModel({ ...fakes(), perDiem: { list: async () => ({ items: [item('e 1', 'Yeshiva A'), item('e2', 'Yeshiva B')] }) }, router: memoryRouter(), now: () => NOW });
+    await m.load();
+    expect(m.store.get().perDiems).toEqual([{ enrolmentId: 'e 1', institutionName: 'Yeshiva A' }, { enrolmentId: 'e2', institutionName: 'Yeshiva B' }]);
+  });
+  it('goPerDiem pushes the encoded link', () => {
+    const router = memoryRouter('/(tabs)/home');
+    createHomeModel({ ...fakes(), router, now: () => NOW }).goPerDiem('e 1');
+    expect(router.current()).toBe('/per-diem?enrolment=e%201');
+  });
+  it('FEATURE_OFF, a 500 and a network error each leave no rows and keep Home ready with its purses', async () => {
+    for (const err of [Object.assign(new Error('off'), { status: 404, code: 'FEATURE_OFF' }), Object.assign(new Error('boom'), { status: 500 }), new TypeError('offline')]) {
+      const m = createHomeModel({ ...fakes(), perDiem: { list: () => Promise.reject(err) }, router: memoryRouter(), now: () => NOW });
+      await m.load();
+      expect(m.store.get()).toMatchObject({ mode: 'ready', perDiems: [] });
+      expect(m.store.get().accounts).toHaveLength(2);
+    }
+  });
+  it('with no perDiem dep nothing is called', async () => {
+    const m = createHomeModel({ ...fakes(), router: memoryRouter(), now: () => NOW });
+    await m.load();
+    expect(m.store.get().perDiems).toEqual([]);
+  });
+});
+
 describe('The family and funder rows on Home (T-1173)', () => {
   const caps = (features: Record<string, boolean>) => async () => ({ features, entitlements: {} });
   const load = async (capabilities?: () => Promise<{ features: Record<string, boolean>; entitlements: Record<string, never> }>) => {

@@ -28,7 +28,7 @@ export function useHomeModel(): HomeModel {
   const locale = useLocale();
   const session = useSession();
   const account = partyIdOf(session.accessToken());
-  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, referral: api.referral, capabilities: () => api.club.getCapabilities(), intent: createIntentGate({ store: seenStore(), accountId: account }), profilePrompt: createProfileGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
+  return useMemo(() => createHomeModel({ wallet: api.wallet, kyc: api.kyc, cards: api.cards, status: api.status, proposals: api.proposals, displayName: api.displayName, recipientProfile: api.recipientProfile, referral: api.referral, perDiem: api.perDiem, capabilities: () => api.club.getCapabilities(), intent: createIntentGate({ store: seenStore(), accountId: account }), profilePrompt: createProfileGate({ store: seenStore(), accountId: account }), router, now, locale }), [api, router, now, locale, account]);
 }
 
 export default function HomeScreen() {
@@ -98,6 +98,13 @@ export function HomeView({ model }: { model: HomeModel }) {
         </Card>
       ) : null}
       {row.length ? <QuickRow items={row.map((q) => ({ key: q.action, label: t(q.label, locale), href: q.href }))} onGo={(href) => router.push(href)} /> : null}
+      {s.perDiems.length ? (
+        <Card testID="home-per-diem">
+          {s.perDiems.map((p, i) => (
+            <ListRow key={p.enrolmentId} title={t('perDiem.entry', locale, { institution: p.institutionName })} subtitle={t('perDiem.entry.hint', locale)} onPress={() => model.goPerDiem(p.enrolmentId)} {...(i === s.perDiems.length - 1 ? { last: true } : {})} testID={`home-per-diem-${i}`} />
+          ))}
+        </Card>
+      ) : null}
       <Card testID="home-settings">
         <ListRow title={t('home.receiveIn', locale)} onPress={model.goReceiveIn} testID="home-receive-in" />
         <ListRow title={t('home.appearance', locale)} onPress={model.goAppearance} testID="home-appearance" />
