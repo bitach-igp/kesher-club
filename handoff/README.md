@@ -25,3 +25,12 @@ The scheduled "Kesher desktop checker" runs the steps on the PC in a separate wo
 (`C:\dev\bitach\IGP\05-code\_runner\kesher-club`), then on the same branch moves the request to
 `handoff/done/` with a `## Result` section (outcome, trimmed output, date) and pushes. If it can't do a
 step safely it writes `## Blocked` with the reason instead, and tells Zvi.
+
+When the request's branch has already merged into `main` (or no longer exists), the result still goes
+into the repo, never only into the checker's state file: the checker branches `handoff/<T-NNNN>-result`
+from the current `main`, makes the same move to `handoff/done/` with the `## Result` (or `## Blocked`)
+section, pushes that branch and opens a pull request to `main` titled
+`chore(handoff): result for T-NNNN`. It never pushes to `main` itself; the autopilot merges the PR.
+
+A test or tool that reads its own request file reads `handoff/done/` first and falls back to
+`handoff/desktop/`, so the move never breaks it.
