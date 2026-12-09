@@ -37,11 +37,16 @@ export class CeremonyRateLimiter {
   async check(req: HttpRequest): Promise<void> {
     const address = clientIp(req);
     if (address === undefined) return;
-    const at = req.now.getTime();
+    await this.checkKey(address, INDEX_CONTEXT, req.now, 'Too many sign-in attempts from this network; try again in a minute');
+  }
+
+  /** Counts `subject` under `context` in the same one-minute window (a party id and an address never share a bucket); throws RATE_LIMITED with `detail` past the limit. */
+  async checkKey(subject: string, context: string, now: Date, detail: string): Promise<void> {
+    const at = now.getTime();
     const start = Math.floor(at / WINDOW_MS) * WINDOW_MS;
-    const hits = await this.o.repo.hitAuthRate(this.o.index(address, INDEX_CONTEXT), new Date(start).toISOString(), new Date(start - 2 * WINDOW_MS).toISOString());
+    const hits = await this.o.repo.hitAuthRate(this.o.index(subject, context), new Date(start).toISOString(), new Date(start - 2 * WINDOW_MS).toISOString());
     if (hits > this.o.limitPerMinute) {
-      throw new DomainError('RATE_LIMITED', 'Too many sign-in attempts from this network; try again in a minute', { retryAfterSeconds: Math.max(1, Math.ceil((start + WINDOW_MS - at) / 1000)) });
+      throw new DomainError('RATE_LIMITED', detail, { retryAfterSeconds: Math.max(1, Math.ceil((start + WINDOW_MS - at) / 1000)) });
     }
   }
 }
