@@ -109,6 +109,7 @@ import { MemberAccountService } from './wallet/member-accounts.ts';
 import type { OwnerDetailsReader } from './wallet/sub-accounts.ts';
 import { perDiemHome } from './wallet/per-diem-home.ts';
 import { perDiemReportHandlers } from './wallet/per-diem-report-handlers.ts';
+import { PerDiemFunderService, perDiemFunderHandlers } from './wallet/per-diem-funder.ts';
 import { PerDiemReportService } from './wallet/per-diem-report.ts';
 import { FUNDING_PROVIDER, LoadService } from './wallet/loads.ts';
 import { AddonOrderService } from './addons/orders.ts';
@@ -466,6 +467,8 @@ export function createApp(o: AppOptions): App {
     ...cardHandlers(s.cards, s.jit, s.provisioning, s.stepUp, s.physical),
     ...perDiemCardHandlers({ db: o.db, flags: s.flags, service: perDiemCard, stepUp: s.stepUp, accountProvider: o.registry.bindingFor('member-account', o.market)?.provider, cardOf: perDiemCardOf }),
     ...perDiemReportHandlers(s.flags, perDiemReport),
+    // T-1362: the member confirms which funder sees a per-diem; candidates come from T-1367's one predicate.
+    ...perDiemFunderHandlers(new PerDiemFunderService({ db: o.db, flags: s.flags, links: new FundingLinks({ db: o.db, flags: s.flags }), kyc: s.kyc, displayNames: s.displayNames, audit: s.audit, provider: accountBinding?.provider }), s.stepUp),
     ...memberAccountHandlers({ db: o.db, service: memberAccounts, stepUp: s.stepUp, staffOf, audit: s.audit }),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
     ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients, o.sendWizardOrganizations),
