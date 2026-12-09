@@ -48,6 +48,17 @@ const postLoad = (payer: Member, body: Record<string, unknown>, key: string) =>
 const transfersTouching = async (partyId: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ops.transfer where from_party_id = $1 or to_party_id = $1`, [partyId])).rows[0]!.n;
 const usd = async (partyId: string) => (await app.services.accounts.purses(partyId)).find((p) => p.currency === 'USD')!;
 
+/** Status and the whole problem body; only the per-request traceId is set aside. */
+const whole = (r: Awaited<ReturnType<typeof postLoad>>) => ({ status: r.status, body: { ...(r.body as Record<string, unknown>), traceId: '-' } });
+
+/** The refusal `parse` gives a payer who does not fund the member: the closed answer must equal it exactly, every key. */
+async function unfundedRefusal(payer: Member, key: string) {
+  const r = await postLoad(payer, { memberPartyId: uuidv7(NOW) }, key);
+  expect(r.status).toBe(403);
+  expect(r.body).toMatchObject({ code: 'FORBIDDEN', detail: 'You can load your own purse or one you fund' });
+  return r;
+}
+
 /** `funder` funds `kid` through an active membership (the closure does not end it). */
 async function fund(funder: Member, kid: Member, tag: string): Promise<void> {
   const m = await app.services.memberships.create({ idempotencyKey: `m-${tag}`, memberPartyId: kid.partyId, funderPartyId: funder.partyId, funderEmail: 'f@example.com', planCode: 'club' }, NOW);
@@ -86,21 +97,42 @@ describe('TST-WAL-002, TST-WAL-005: no new load for a closed member', () => {
 
     const create = vi.spyOn(host.simulators.funding, 'createLoad');
     const r = await postLoad(funder, { memberPartyId: kid.partyId }, 'load-closed-0001');
-    expect(r.status).toBe(403);
-    expect(r.body).toMatchObject({ code: 'FORBIDDEN', detail: 'You can load your own purse or one you fund' });
+    const unfunded = await unfundedRefusal(funder, 'load-unfunded-0001');
+    expect(whole(r)).toEqual(whole(unfunded));
     expect(create).not.toHaveBeenCalled();
     create.mockRestore();
     expect(await app.services.transfers.byKey('load-closed-0001')).toBeUndefined();
     expect(await transfersTouching(kid.partyId)).toBe(0);
   });
 
-  it('a closed payer is refused the same way', async () => {
+  it('a closed payer is refused the same way, for themselves and as a funder of an active member', async () => {
     const closed = await register('+12125550421');
+    const unfunded = await unfundedRefusal(closed, 'load-unfunded-0002');
     await close(closed, 'closure-payer-0001');
+    const create = vi.spyOn(host.simulators.funding, 'createLoad');
     const r = await postLoad(closed, { memberPartyId: closed.partyId }, 'load-closed-payer1');
-    expect(r.status).toBe(403);
-    expect(r.body).toMatchObject({ code: 'FORBIDDEN' });
+    expect(whole(r)).toEqual(whole(unfunded));
     expect(await transfersTouching(closed.partyId)).toBe(0);
+
+    // The payer alone is closed: their member is active. Only the payer half of the check can refuse this.
+    const funder = await register('+12125550422');
+    const kid = await register('+12125550423');
+    await fund(funder, kid, 'closed-funder');
+    await close(funder, 'closure-funder-0001');
+    const input = { payerPartyId: funder.partyId, memberPartyId: kid.partyId, method: 'apple_pay' as const, amount: money(10_000n, 'USD'), paymentMethodId: 'pm_ok' };
+    await expect(runLoad(app.services.loads, input, 'load-closed-funder1', NOW)).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'You can load your own purse or one you fund' });
+    expect(create).not.toHaveBeenCalled();
+    create.mockRestore();
+    expect(await app.services.transfers.byKey('load-closed-funder1')).toBeUndefined();
+    expect(await transfersTouching(kid.partyId)).toBe(0);
+  });
+
+  it('an institution deposit is not refused, whoever its party ids name', async () => {
+    const closed = await register('+12125550424');
+    await close(closed, 'closure-deposit-0001');
+    // `begin` skips the check for kind 'deposit' (the payee is an institution, not a member): a closed id stands in to prove it.
+    const t = await app.services.loads.begin({ payerPartyId: closed.partyId, memberPartyId: closed.partyId, method: 'ach', amount: money(10_000n, 'USD'), kind: 'deposit' }, 'deposit-exempt-0001', NOW);
+    expect(t).toMatchObject({ kind: 'deposit', state: 'created' });
   });
 
   it('a hosted load for a closed member makes no ensureAccount call and no transfer', async () => {
