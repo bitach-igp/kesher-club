@@ -1476,3 +1476,218 @@ maybe('T-1309: an error other than "not found" (access denied, no replica reposi
   assert.match(r.stdout, /AccessDeniedException/);
   assert.equal(r.lookups.length, 1, 'no retry on an error that waiting cannot cure');
 });
+
+// ---- T-1329: staging never rolls back by accident -------------------------------------------------------------------------
+
+const orderStep = deploy.steps[stepIndex(deploy, /Refuse a deploy that would roll staging back/)];
+
+test('T-1329 the order check sits after previous and before the guarded-set check and the mark, with full history', () => {
+  const at = stepIndex(deploy, /Refuse a deploy that would roll staging back/);
+  assert.ok(stepIndex(deploy, /Read the previously deployed tag/) < at);
+  assert.ok(at < stepIndex(deploy, /Refuse a deploy that would change the guarded set/));
+  assert.ok(at < stepIndex(deploy, /Mark the deploy in progress/));
+  assert.match(deploy.steps[stepIndex(deploy, /checkout/)].text, /fetch-depth: 0/);
+  assert.match(orderStep.props['run'], /check-order\.sh" "\$TAG" "\$PREVIOUS"$/);
+  assert.match(text, /^concurrency:\n {2}group: deploy-staging\n {2}cancel-in-progress: false$/m);
+});
+
+test('T-1329 allow_rollback and rollback_reason are workflow_dispatch inputs only', () => {
+  const on = block(lines, 'on:', 0).join('\n');
+  const call = /^ {2}workflow_call:\n((?: {4}.*\n)+)/m.exec(on)[1];
+  assert.doesNotMatch(call, /allow_rollback|rollback_reason/);
+  const dispatch = on.slice(on.indexOf('  workflow_dispatch:'));
+  assert.match(dispatch, /allow_rollback:[\s\S]*?type: boolean[\s\S]*?default: false/);
+  assert.match(dispatch, /rollback_reason:[\s\S]*?type: string[\s\S]*?default: ""/);
+});
+
+const ALLOW_EXPR = /ALLOW_ROLLBACK: \$\{\{ (.*) \}\}$/m.exec(orderStep.text)?.[1] ?? '';
+
+test('T-1329 the override reads only inputs.allow_rollback, never the caller\'s event', () => {
+  assert.equal(ALLOW_EXPR, "inputs.allow_rollback == true && 'true' || 'false'");
+  assert.match(orderStep.text, /^ {10}ROLLBACK_REASON: \$\{\{ inputs\.rollback_reason \}\}$/m);
+  assert.doesNotMatch(orderStep.text, /github\.event_name|github\.event\.inputs|github\.event\b/);
+  assert.doesNotMatch(orderStep.props['run'], /\$\{\{/, 'no expression in the script text');
+  // Nothing else that could feed ALLOW_ROLLBACK: job-level env and the workflow env.
+  assert.doesNotMatch(deploy.lines.join('\n') + text.slice(0, text.indexOf('\njobs:')), /ALLOW_ROLLBACK:[^\n]*github\./);
+});
+
+/** The evaluator the card allows: `inputs.<name> == true && 'true' || 'false'`, over the called workflow's own `inputs`. */
+function evalAllow(expr, inputs) {
+  const m = /^inputs\.([a-z_]+) == true && 'true' \|\| 'false'$/.exec(expr);
+  assert.ok(m, `expression outside the supported form: ${expr}`);
+  return inputs[m[1]] === true ? 'true' : 'false';
+}
+
+test('T-1329 callers: a direct dispatch can override; release.yml (push or dispatched by hand) cannot', () => {
+  assert.equal(evalAllow(ALLOW_EXPR, { image_tag: TAG, allow_rollback: true }), 'true');
+  // (b) release.yml on push calls deploy.yml: workflow_call declares only image_tag.
+  assert.equal(evalAllow(ALLOW_EXPR, { image_tag: TAG }), 'false');
+  // (c) release.yml dispatched by hand: github.event_name is workflow_dispatch and github.event.inputs is { ref }, but `inputs` in the called
+  // workflow holds image_tag only.
+  const ctx = { github: { event_name: 'workflow_dispatch', event: { inputs: { ref: 'main' } } }, inputs: { image_tag: TAG } };
+  assert.equal(evalAllow(ALLOW_EXPR, ctx.inputs), 'false');
+});
+
+test('T-1329 release.yml is unchanged in shape: handoff needs deploy-staging, which passes no rollback input', () => {
+  const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const dep = /^ {2}deploy-staging:\n((?: {4}.*\n|\n)+)/m.exec(release)[1];
+  assert.match(dep, /uses: \.\/\.github\/workflows\/deploy\.yml/);
+  assert.doesNotMatch(dep, /allow_rollback|rollback_reason/);
+  const handoff = /^ {2}handoff:\n((?: {4}.*\n|\n)+)/m.exec(release)[1];
+  assert.match(handoff, /needs: \[resolve, deploy-staging\]/);
+});
+
+const git = (cwd, ...args) =>
+  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' });
+
+/** A temporary repository: A <- B <- C, and a side commit S off A that is not on the line. Returns the tags. */
+function orderRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'order-repo-'));
+  git(dir, 'init', '-q', '-b', 'main');
+  const commit = (name, parent) => {
+    if (parent) git(dir, 'checkout', '-q', '--detach', parent);
+    fs.writeFileSync(path.join(dir, 'f'), name);
+    git(dir, 'add', 'f');
+    git(dir, 'commit', '-q', '-m', name);
+    return git(dir, 'rev-parse', 'HEAD').stdout.trim();
+  };
+  const a = commit('A');
+  const b = commit('B');
+  const c = commit('C');
+  const s = commit('S', a);
+  const tag = (sha) => `sha-${sha.slice(0, 12)}`;
+  return { dir, A: tag(a), B: tag(b), C: tag(c), S: tag(s), NONE: 'sha-000000000000' };
+}
+
+/** Runs check-order.sh in the repo with a stub aws whose deploy-in-progress answer is $STUB/mark (NOTFOUND, DENIED or a tag). */
+function order(repo, newTag, deployed, { mark = 'NOTFOUND', allow, reason, extra = {} } = {}) {
+  return withSandbox(
+    `case "$*" in *deploy-in-progress*) m="$(cat "$STUB/mark")"
+  if [ "$m" = NOTFOUND ]; then echo "An error occurred (ParameterNotFound)" >&2; exit 254; fi
+  if [ "$m" = DENIED ]; then echo "An error occurred (AccessDeniedException)" >&2; exit 254; fi
+  printf '{"Parameter":{"Value":"%s"}}\\n' "$m" ;; esac`,
+    (sb) => {
+      sb.write('mark', mark);
+      const summaryFile = path.join(sb.dir, 'summary');
+      const env = { ...sb.env({ GITHUB_STEP_SUMMARY: summaryFile, GITHUB_ACTOR: 'octo', ...extra }) };
+      if (allow !== undefined) env['ALLOW_ROLLBACK'] = allow;
+      if (reason !== undefined) env['ROLLBACK_REASON'] = reason;
+      const r = spawnSync('bash', [path.join(scriptDir, 'check-order.sh'), newTag, deployed], { cwd: repo.dir, env, encoding: 'utf8' });
+      return { status: r.status, out: r.stdout + r.stderr, summary: fs.existsSync(summaryFile) ? fs.readFileSync(summaryFile, 'utf8') : '' };
+    },
+  );
+}
+
+const REASON = 'rollback after the bad B release';
+
+maybe('T-1329 check-order.sh passes a first deploy, a re-deploy and a descendant', () => {
+  const r = orderRepo();
+  try {
+    assert.equal(order(r, r.A, 'none').status, 0);
+    assert.equal(order(r, r.C, r.C).status, 0);
+    assert.equal(order(r, r.B, r.A).status, 0);
+    assert.equal(order(r, r.C, r.A).status, 0);
+    assert.equal(order(r, r.C, r.A, { mark: r.B }).status, 0, 'a mark older than the new commit is fine');
+    assert.equal(order(r, r.B, r.B, { mark: r.B }).status, 0, 'retry of the deploy that died');
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+maybe('T-1329 check-order.sh refuses an ancestor, an unrelated commit, unknown and a newer mark, naming both tags and the override', () => {
+  const r = orderRepo();
+  try {
+    for (const [n, d, mark] of [[r.A, r.C], [r.S, r.C], [r.C, 'unknown'], [r.A, 'none', r.C], [r.B, r.B, r.C]]) {
+      const res = order(r, n, d, mark ? { mark } : {});
+      assert.equal(res.status, 1, `${n} over ${d} mark ${mark}`);
+      assert.match(res.out, /::error::/);
+      assert.ok(res.out.includes(n));
+      assert.match(res.out, /allow_rollback/);
+    }
+    assert.ok(order(r, r.A, r.C).out.includes(r.C));
+    assert.equal(order(r, r.A, r.C).summary, '');
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+maybe('T-1329 check-order.sh never overrides an unresolvable tag, a bad tag or a failed read of deploy-in-progress', () => {
+  const r = orderRepo();
+  const o = { allow: 'true', reason: REASON };
+  try {
+    assert.equal(order(r, r.A, r.NONE, o).status, 1, 'deployed tag names no commit');
+    assert.equal(order(r, r.NONE, r.A, o).status, 1, 'new tag names no commit');
+    assert.equal(order(r, r.B, 'sha-XYZ', o).status, 1);
+    assert.equal(order(r, r.B, r.A, { ...o, mark: 'DENIED' }).status, 1, 'AccessDenied on the mark');
+    assert.equal(order(r, r.B, r.A, { ...o, mark: r.NONE }).status, 1, 'the mark names no commit');
+    assert.equal(order(r, r.B, r.A, { ...o, mark: 'garbage' }).status, 1);
+    assert.equal(order(r, r.B, r.A, { mark: 'DENIED' }).status, 1);
+    // A ref named like a prefix and pointing elsewhere must not be followed.
+    const cFull = git(r.dir, 'rev-parse', r.C.slice(4)).stdout.trim();
+    git(r.dir, 'tag', r.B.slice(4), cFull);
+    assert.equal(order(r, r.B, r.A, o).status, 1, 'new tag shadowed by a ref');
+    assert.equal(order(r, r.A, r.B, o).status, 1, 'deployed tag shadowed by a ref');
+    git(r.dir, 'tag', '-d', r.B.slice(4));
+    // An ambiguous prefix: a git that cannot pick one commit answers non-zero from rev-parse.
+    const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'git-shim-'));
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(shim, 'git'), `#!/usr/bin/env bash\ncase "$*" in *"${r.C.slice(4)}^{commit}"*) echo "error: short object ID is ambiguous" >&2; exit 128;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    const amb = order(r, r.A, r.C, { ...o, extra: { PATH: `${shim}${path.delimiter}${process.env['PATH']}` } });
+    assert.equal(amb.status, 1);
+    fs.rmSync(shim, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+maybe('T-1329 check-order.sh with ALLOW_ROLLBACK=true and a good reason passes the order refusals and writes the summary line', () => {
+  const r = orderRepo();
+  try {
+    for (const [n, d, mark] of [[r.A, r.C], [r.S, r.C], [r.C, 'unknown'], [r.A, 'none', r.C]]) {
+      const res = order(r, n, d, { allow: 'true', reason: REASON, ...(mark ? { mark } : {}) });
+      assert.equal(res.status, 0, `${n} over ${d}`);
+      assert.equal(res.summary.trim(), `rollback: ${d} -> ${n}, by octo: ${REASON}`);
+      assert.ok(!res.out.includes(REASON), 'the reason is not echoed to the log');
+    }
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+maybe('T-1329 check-order.sh refuses a bad reason and counts any ALLOW_ROLLBACK other than "true" as false', () => {
+  const r = orderRepo();
+  try {
+    for (const reason of ['', 'too short', 'x'.repeat(201), 'two\nlines of text', 'tab\there please', '::error::injected workflow command\u0007']) {
+      assert.equal(order(r, r.A, r.C, { allow: 'true', reason }).status, 1, JSON.stringify(reason));
+    }
+    assert.equal(order(r, r.A, r.C, { allow: 'true', reason: 'x'.repeat(200) }).status, 0);
+    assert.equal(order(r, r.A, r.C, { allow: 'true', reason: 'x'.repeat(10) }).status, 0);
+    for (const allow of ['TRUE', 'True', '1', 'yes', 'false', '', 'true ', ' true']) {
+      assert.equal(order(r, r.A, r.C, { allow, reason: REASON }).status, 1, JSON.stringify(allow));
+    }
+    // The reason is data: shell syntax in it does nothing.
+    const marker = path.join(r.dir, 'pwned');
+    assert.equal(order(r, r.A, r.C, { allow: 'true', reason: `$(touch ${marker}); \`touch ${marker}\`` }).status, 0);
+    assert.equal(fs.existsSync(marker), false);
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+maybe('T-1329 end to end: the step\'s ALLOW_ROLLBACK from each caller context decides A over C', () => {
+  const r = orderRepo();
+  try {
+    const allowIn = (inputs) => evalAllow(ALLOW_EXPR, inputs);
+    assert.equal(order(r, r.A, r.C, { allow: allowIn({ image_tag: r.A, allow_rollback: true }), reason: REASON }).status, 0, '(a) direct dispatch');
+    assert.equal(order(r, r.A, r.C, { allow: allowIn({ image_tag: r.A }), reason: '' }).status, 1, '(b) release.yml on push');
+    assert.equal(order(r, r.A, r.C, { allow: allowIn({ image_tag: r.A }), reason: REASON }).status, 1, '(c) release.yml dispatched by hand');
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test('T-1329 deploy.md documents the step and the override dispatch', () => {
+  const doc = fs.readFileSync(path.join(root, 'docs/setup/deploy.md'), 'utf8');
+  assert.match(doc, /check-order\.sh/);
+  assert.match(doc, /gh workflow run deploy\.yml --ref main -f environment=staging -f image_tag=<tag> -f allow_rollback=true -f rollback_reason="<why>"/);
+});
