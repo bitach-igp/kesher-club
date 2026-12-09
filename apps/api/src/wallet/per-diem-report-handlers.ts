@@ -10,6 +10,12 @@ import type { PerDiemReportService } from './per-diem-report.ts';
 
 export function perDiemReportHandlers(flags: FeatureFlags, service: PerDiemReportService): Record<string, Handler> {
   return {
+    // T-1359 (REQ-WAL-014, REQ-WAL-009): the enrolments the caller is the recorded funder of. Flag first, then the service.
+    listFundedPerDiems: route(async (req) => {
+      const p = requirePrincipal(req);
+      if (!(await flags.isOn(PER_DIEM_FLAG))) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+      return ok(await service.funded(p.partyId, req.query['cursor']));
+    }),
     getPerDiemReport: route(async (req) => {
       const p = requirePrincipal(req);
       if (!(await flags.isOn(PER_DIEM_FLAG))) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');

@@ -22,6 +22,115 @@ function fakeFetch(handler: (c: Call) => { status: number; body?: unknown; probl
 
 const headersOf = (c: Call) => Object.fromEntries(Object.entries((c.init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
 
+interface ParsedOp {
+  idempotency: boolean;
+  stepUp: boolean | 'when-asked';
+  line: number;
+}
+
+/** Reads the header declarations of every operation under `paths:` (stops at the top-level `components:`). */
+function parseContract(): { ops: Map<string, ParsedOp>; componentsLine: number } {
+  const yaml = fs.readFileSync(new URL('../../../contracts/openapi.yaml', import.meta.url), 'utf8');
+  const ops = new Map<string, ParsedOp>();
+  let path = '';
+  let cur: ParsedOp | undefined;
+  let componentsLine = -1;
+  const lines = yaml.split('\n');
+  for (const [i, line] of lines.entries()) {
+    if (/^components:/.test(line)) {
+      componentsLine = i;
+      break;
+    }
+    const p = /^ {2}(\/[^:]+):\s*$/.exec(line);
+    if (p) path = p[1]!;
+    const m = /^ {4}(get|post|patch|delete):\s*$/.exec(line);
+    if (m) {
+      cur = { idempotency: false, stepUp: false, line: i };
+      ops.set(`${m[1]!} ${path}`, cur);
+    }
+    if (!cur) continue;
+    if (line.includes('#/components/parameters/IdempotencyKey')) cur.idempotency = true;
+    if (line.includes('#/components/parameters/StepUp')) cur.stepUp = true;
+    else if (/\{ name: X-Step-Up, in: header/.test(line)) cur.stepUp = 'when-asked';
+  }
+  return { ops, componentsLine };
+}
+
+describe('step-up when asked (TST-AUTH-006)', () => {
+  const ID = '11111111-1111-4111-8111-111111111111';
+  const setup = (opts: { withToken?: boolean; token?: () => Promise<string> | string } = {}) => {
+    const { fetch, calls } = fakeFetch(() => ({ status: 200, body: {} }));
+    let asked = 0;
+    const getStepUpToken = opts.token ?? (() => 'su-secret-1');
+    const api = createClient({
+      baseUrl: 'https://api.zuz.example/v1',
+      fetch,
+      getAccessToken: () => 'tok',
+      newIdempotencyKey: () => 'generated-key',
+      ...(opts.withToken === false ? {} : { getStepUpToken: () => { asked++; return getStepUpToken(); } }),
+    });
+    return { api, calls, asked: () => asked };
+  };
+
+  it('per-diem status with stepUp: true asks once and sends x-step-up and an idempotency key', async () => {
+    const { api, calls, asked } = setup();
+    await api.post('/per-diem/{id}/card/status', { path: { id: ID }, body: { status: 'active' }, stepUp: true });
+    expect(asked()).toBe(1);
+    const h = headersOf(calls[0]!);
+    expect(h['x-step-up']).toBe('su-secret-1');
+    expect(h['idempotency-key']).toBe('generated-key');
+  });
+
+  it('per-diem status without stepUp asks nothing and sends no x-step-up', async () => {
+    const { api, calls, asked } = setup();
+    await api.post('/per-diem/{id}/card/status', { path: { id: ID }, body: { status: 'frozen' } });
+    expect(asked()).toBe(0);
+    const h = headersOf(calls[0]!);
+    expect(h['x-step-up']).toBeUndefined();
+    expect(h['idempotency-key']).toBe('generated-key');
+  });
+
+  it('card status behaves the same way', async () => {
+    const { api, calls, asked } = setup();
+    await api.post('/cards/{id}/status', { path: { id: ID }, body: { status: 'active' }, stepUp: true });
+    await api.post('/cards/{id}/status', { path: { id: ID }, body: { status: 'frozen' } });
+    expect(asked()).toBe(1);
+    expect(headersOf(calls[0]!)['x-step-up']).toBe('su-secret-1');
+    expect(headersOf(calls[0]!)['idempotency-key']).toBe('generated-key');
+    expect(headersOf(calls[1]!)['x-step-up']).toBeUndefined();
+    expect(headersOf(calls[1]!)['idempotency-key']).toBe('generated-key');
+  });
+
+  it('stepUp: true on an operation that always steps up asks once, not twice', async () => {
+    const { api, calls, asked } = setup();
+    await api.post('/me/closure', { stepUp: true } as never);
+    expect(asked()).toBe(1);
+    expect(headersOf(calls[0]!)['x-step-up']).toBe('su-secret-1');
+  });
+
+  it('stepUp: true where the contract has no header rejects before any fetch, naming the operation and not the token', async () => {
+    const { api, calls, asked } = setup();
+    const err = await api.get('/per-diem', { stepUp: true }).catch((e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain('get /per-diem');
+    expect((err as Error).message).not.toContain('su-secret-1');
+    expect(calls).toHaveLength(0);
+    expect(asked()).toBe(0);
+  });
+
+  it('stepUp: true with no getStepUpToken on a when-asked operation rejects before any fetch', async () => {
+    const { api, calls } = setup({ withToken: false });
+    await expect(api.post('/cards/{id}/status', { path: { id: ID }, body: { status: 'active' }, stepUp: true })).rejects.toThrow(/step-up/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a refused passkey (getStepUpToken rejects) sends nothing', async () => {
+    const { api, calls } = setup({ token: () => Promise.reject(new Error('passkey refused')) });
+    await expect(api.post('/per-diem/{id}/card/status', { path: { id: ID }, body: { status: 'active' }, stepUp: true })).rejects.toThrow('passkey refused');
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe('sdk client', () => {
   it('sends the bearer token, JSON body, path and query params', async () => {
     const { fetch, calls } = fakeFetch(() => ({ status: 200, body: { items: [], nextCursor: undefined } }));
@@ -92,23 +201,22 @@ describe('sdk client', () => {
   });
 
   it('the header table matches the contract: every op with Idempotency-Key / X-Step-Up is listed, and nothing else', () => {
-    const yaml = fs.readFileSync(new URL('../../../contracts/openapi.yaml', import.meta.url), 'utf8');
-    const ops = new Map<string, { idempotency: boolean; stepUp: boolean }>();
-    let path = '';
-    let method = '';
-    for (const line of yaml.split('\n')) {
-      const p = /^ {2}(\/[^:]+):\s*$/.exec(line);
-      if (p) path = p[1]!;
-      const m = /^ {4}(get|post|patch|delete):\s*$/.exec(line);
-      if (m) {
-        method = m[1]!;
-        ops.set(`${method} ${path}`, { idempotency: false, stepUp: false });
-      }
-      if (line.includes('#/components/parameters/IdempotencyKey')) ops.get(`${method} ${path}`)!.idempotency = true;
-      if (line.includes('#/components/parameters/StepUp')) ops.get(`${method} ${path}`)!.stepUp = true;
-    }
-    const expected = Object.fromEntries([...ops].filter(([, v]) => v.idempotency || v.stepUp));
+    const { ops } = parseContract();
+    const expected = Object.fromEntries([...ops].filter(([, v]) => v.idempotency || v.stepUp).map(([k, v]) => [k, { idempotency: v.idempotency, stepUp: v.stepUp }]));
     expect(operationHeaders).toEqual(expected);
+  });
+
+  it('exactly two operations take the step-up when asked', () => {
+    const { ops, componentsLine } = parseContract();
+    const ask = ['post /cards/{id}/status', 'post /per-diem/{id}/card/status'];
+    expect([...ops].filter(([, v]) => v.stepUp === 'when-asked').map(([k]) => k).sort()).toEqual(ask);
+    expect(Object.entries(operationHeaders).filter(([, v]) => v.stepUp === 'when-asked').map(([k]) => k).sort()).toEqual(ask);
+    // the shared StepUp component (name: X-Step-Up under components:) marks nothing
+    expect(ops.get('post /admin/alerts/{id}/decisions')?.stepUp).toBe(false);
+    expect(operationHeaders['post /admin/alerts/{id}/decisions']?.stepUp).not.toBe('when-asked');
+    // a parsed operation never comes from a line after `components:`
+    expect(componentsLine).toBeGreaterThan(0);
+    for (const [, v] of ops) expect(v.line).toBeLessThan(componentsLine);
   });
 
   it('regenerated types are in sync with the contract (run `pnpm --filter @zuz/sdk generate`)', () => {
