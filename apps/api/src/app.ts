@@ -548,7 +548,7 @@ export function createApp(o: AppOptions): App {
     ...planCatalogueHandlers(s.planCatalogue),
     ...funderInviteHandlers(s.funderInvites),
     ...fundingLinkInviteHandlers(s.fundingLinkInvites),
-    ...fundingLinkHandlers(new FundingLinks({ db: o.db, flags: s.flags }), s.displayNames, s.audit),
+    ...fundingLinkHandlers(new FundingLinks({ db: o.db, flags: s.flags }), o.db, s.displayNames, s.audit),
     ...householdHandlers(s.households),
     ...transactionHandlers(s.transactions),
     ...institutionAdminHandlers(new InstitutionAdmin(o.db, s.identity, s.approvals, s.audit)),

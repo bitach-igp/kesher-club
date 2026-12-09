@@ -1,7 +1,7 @@
 // TST-WAL-015 each side sees and ends its funding links (T-1371, REQ-WAL-015): `GET /funding-links` lists the caller's active links in
 // both directions with the other party's display name only; `DELETE /funding-links/{id}` lets either party end one (204, idempotent,
 // one audit row), a non-party and an unknown id answer 404 alike, and ending never touches a per-diem view already confirmed (Q7).
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { uuidv7 } from '@zuz/domain';
 import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
@@ -70,7 +70,7 @@ describe('each side sees and ends its funding links (TST-WAL-015, T-1371)', () =
   it('Dana lists Ben (active) and Eli (as funder), not Carol (ended); Ben lists Dana; no party id, phone or email anywhere', async () => {
     benLink = await link('dana', 'ben');
     const carolLink = await link('dana', 'carol');
-    expect(await links.end(carolLink, people['carol']!.partyId, NOW)).toBe('ended');
+    expect((await links.end(carolLink, people['carol']!.partyId, NOW)).result).toBe('ended');
     eliLink = await link('eli', 'dana', 'institution_link');
     const r = await list('dana');
     expect(r.status).toBe(200);
@@ -122,6 +122,18 @@ describe('each side sees and ends its funding links (TST-WAL-015, T-1371)', () =
     const col = await db.query<{ funder_party_id: string | null }>('select funder_party_id from org.member where id = $1', [IDS.eli]);
     expect(col.rows[0]!.funder_party_id).toBe(people['ben']!.partyId);
     expect((await db.query(`select 1 from org.member where funder_party_id = $1 and status in ('verified', 'active')`, [people['ben']!.partyId])).rowCount).toBe(1);
+  });
+
+  it('the end and its audit row are one transaction: when the audit write throws, the DELETE fails and the link stays active', async () => {
+    const id = await link('dana', 'ben');
+    const before = Number(await ended());
+    const spy = vi.spyOn(app.services.audit, 'record').mockRejectedValueOnce(new Error('audit down'));
+    const r = await end('dana', id);
+    spy.mockRestore();
+    expect(r.status).toBeGreaterThanOrEqual(500);
+    expect((await db.query<{ status: string }>('select status from billing.funding_link where id = $1', [id])).rows[0]!.status).toBe('active');
+    expect(Number(await ended())).toBe(before);
+    expect((await end('dana', id)).status).toBe(204); // a retry works
   });
 
   it('Carol (not a party), a random id and a malformed id answer 404 NOT_FOUND alike, nothing changed', async () => {
