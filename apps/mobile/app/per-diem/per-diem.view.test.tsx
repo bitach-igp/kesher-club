@@ -22,7 +22,7 @@ const report = (currency: 'USD' | 'ILS', memo?: string): PerDiemReport => ({
   ],
 });
 
-function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; reportErr?: Error; items?: 'none' } = {}) {
+function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; reportErr?: Error; items?: 'none'; funder?: { memberName?: string } } = {}) {
   const calls: string[] = [];
   let card: PerDiemCard['status'] = 'active';
   const api: PerDiemApi = {
@@ -38,7 +38,7 @@ function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; 
       return { ...report(opts.currency ?? 'USD', opts.memo), month };
     },
     async funded() {
-      return { items: [] };
+      return { items: opts.funder ? [{ enrolmentId: 'e1', institutionName: 'Yeshiva', ...(opts.funder.memberName ? { memberName: opts.funder.memberName } : {}) }] : [] };
     },
     async setCardStatus(_id, status) {
       calls.push(`set:${status}`);
@@ -47,11 +47,11 @@ function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; 
     },
   };
   const router = memoryRouter('/per-diem?enrolment=e1');
-  const model = createPerDiemModel({ perDiem: api, router, now: () => NOW, newKey: () => 'key-0123456789', enrolmentId: 'e1' });
+  const model = createPerDiemModel({ perDiem: api, router, now: () => NOW, newKey: () => 'key-0123456789', enrolmentId: 'e1', ...(opts.funder ? { viewer: 'funder' as const } : {}) });
   render(
     <LocaleProvider value={locale}>
       <RouterProvider value={router}>
-        <PerDiemView model={model} />
+        <PerDiemView model={model} {...(opts.funder ? { viewer: 'funder' as const } : {})} />
       </RouterProvider>
     </LocaleProvider>,
   );
@@ -128,5 +128,33 @@ describe('PerDiemView', () => {
     fireEvent.click(screen.getByTestId('per-diem-prev'));
     await settle();
     expect(calls).toContain('report:2026-11');
+  });
+});
+
+describe('PerDiemView as funder (T-1361, TST-WAL-014)', () => {
+  for (const locale of ['en', 'he'] as const) {
+    it(`${locale}: balance, privacy note and signed rows; no memo, card section or Freeze button`, async () => {
+      mount(locale, { currency: 'USD', memo: 'SECRET-MERCHANT', funder: { memberName: 'Dan Cohen' } });
+      await settle();
+      expect(screen.getByTestId('per-diem-balance').textContent).toContain('42.50');
+      expect(screen.getByTestId('per-diem-funder-note').textContent).toBe(COPY[locale]['perDiem.funded.note']);
+      expect(screen.getByTestId('screen-per-diem').textContent).toContain('Dan Cohen');
+      expect(screen.getByTestId('per-diem-row-0').textContent).toContain('-');
+      expect(screen.getByTestId('per-diem-row-0').textContent).toContain('3.00');
+      expect(screen.getByTestId('per-diem-row-1').textContent).toContain('+');
+      expect(screen.getByTestId('per-diem-row-1').textContent).toContain('100.00');
+      expect(document.body.textContent).not.toContain('SECRET-MERCHANT');
+      expect(screen.queryByTestId('per-diem-freeze')).toBeNull();
+      expect(screen.queryByTestId('per-diem-unfreeze')).toBeNull();
+      expect(screen.queryByText(COPY[locale]['perDiem.card.title'])).toBeNull();
+      expect(screen.queryByText(COPY[locale]['perDiem.card.none'])).toBeNull();
+      expect(screen.queryByTestId('per-diem-stepup')).toBeNull();
+      cleanup();
+    });
+  }
+  it('without a name the title uses the no-name copy', async () => {
+    mount('en', { funder: {} });
+    await settle();
+    expect(screen.getByTestId('screen-per-diem').textContent).toContain(COPY.en['perDiem.funded.titleNoName']);
   });
 });
