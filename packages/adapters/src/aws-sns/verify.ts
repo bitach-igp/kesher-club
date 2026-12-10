@@ -1,0 +1,163 @@
+// Amazon SNS message verifier (T-1415; T-1154 decisions D4 and D5). SNS delivers SES and End User Messaging events over HTTPS;
+// the SNS signature and the pinned topic ARN are the authentication (no shared secret in the URL). Nothing in the body is
+// trusted, or reaches the network, until it has the exact shape AWS signs with.
+//
+// String to sign: AWS, "Verifying the signatures of Amazon SNS messages"
+// (https://docs.aws.amazon.com/sns/latest/dg/sns-verify-signature-of-message-verify-message-signature.html).
+// Notification: Message, MessageId, Subject (only if present), Timestamp, TopicArn, Type.
+// SubscriptionConfirmation and UnsubscribeConfirmation: Message, MessageId, SubscribeURL, Timestamp, Token, TopicArn, Type.
+// Each field name, a newline, its value, a newline; one trailing newline and no other. SignatureVersion 1 is SHA1 (refused
+// here), 2 is SHA256 with the signing certificate's RSA key.
+import { createVerify, X509Certificate, type KeyObject } from 'node:crypto';
+
+export type SnsType = 'Notification' | 'SubscriptionConfirmation' | 'UnsubscribeConfirmation';
+export type SnsRejectReason =
+  | 'malformed' | 'wrong_type_header' | 'wrong_topic' | 'signature_version' | 'cert_url' | 'cert_invalid' | 'bad_signature' | 'stale';
+
+export type SnsVerified =
+  | { ok: true; type: SnsType; messageId: string; topicArn: string; timestamp: string; message: string; subscribeUrl?: string }
+  | { ok: false; messageId?: string; reason: SnsRejectReason };
+
+export interface SnsCertificates {
+  /** The signing certificate's public key for a URL already checked (and rebuilt) by the verifier. Throws when it cannot. */
+  publicKeyFor(certUrl: string, now: Date): Promise<KeyObject>;
+}
+
+export interface VerifySnsOptions {
+  /** The one topic this endpoint accepts: `arn:aws:sns:<region>:<account>:<name>`. */
+  topicArn: string;
+  certificates: SnsCertificates;
+}
+
+export const SNS_MAX_AGE_MS = 60 * 60_000;
+export const SNS_MAX_AHEAD_MS = 5 * 60_000;
+
+const TOPIC_ARN = /^arn:aws:sns:([a-z]{2}(?:-[a-z]+)+-\d{1,2}):\d{12}:[A-Za-z0-9_-]{1,256}$/;
+const CERT_PATH = /^\/SimpleNotificationService-[0-9a-f]+\.pem$/;
+const MESSAGE_ID = /^[A-Za-z0-9-]{1,64}$/;
+const TYPES: readonly string[] = ['Notification', 'SubscriptionConfirmation', 'UnsubscribeConfirmation'];
+const NOTIFICATION_SIGNED = ['Message', 'MessageId', 'Subject', 'Timestamp', 'TopicArn', 'Type'] as const;
+const CONFIRMATION_SIGNED = ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'] as const;
+
+const regionOf = (topicArn: string): string => {
+  const m = TOPIC_ARN.exec(topicArn);
+  if (!m?.[1]) throw new Error('SNS topic ARN must be arn:aws:sns:<region>:<account>:<name> in the aws partition');
+  return m[1];
+};
+const certHost = (region: string) => `sns.${region}.amazonaws.com`;
+
+/** The URL to fetch, rebuilt from the checked host and path; undefined unless `raw` is exactly that. */
+function pinnedCertUrl(raw: string, region: string): string | undefined {
+  let u: URL;
+  try { u = new URL(raw); } catch { return undefined; }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.port !== '' || u.search !== '' || u.hash !== '') return undefined;
+  if (u.hostname !== certHost(region) || !CERT_PATH.test(u.pathname)) return undefined;
+  const rebuilt = `https://${certHost(region)}${u.pathname}`;
+  return rebuilt === raw ? rebuilt : undefined;
+}
+
+function header(headers: Record<string, string | undefined>, name: string): string | undefined {
+  for (const [k, v] of Object.entries(headers)) if (k.toLowerCase() === name) return v;
+  return undefined;
+}
+
+const str = (v: unknown): v is string => typeof v === 'string';
+
+/** A SubscribeURL is handed on only for the topic's own region host, the ConfirmSubscription action and the same topic. */
+function safeSubscribeUrl(raw: string, region: string, topicArn: string): string | undefined {
+  let u: URL;
+  try { u = new URL(raw); } catch { return undefined; }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.port !== '' || u.hash !== '') return undefined;
+  if (u.hostname !== certHost(region)) return undefined;
+  if (u.searchParams.get('Action') !== 'ConfirmSubscription' || u.searchParams.get('TopicArn') !== topicArn) return undefined;
+  return raw;
+}
+
+export async function verifySnsMessage(
+  rawBody: string,
+  headers: Record<string, string | undefined>,
+  now: Date,
+  opts: VerifySnsOptions,
+): Promise<SnsVerified> {
+  const region = regionOf(opts.topicArn); // a configuration error, not a rejection
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawBody); } catch { return { ok: false, reason: 'malformed' }; }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { ok: false, reason: 'malformed' };
+  const b = parsed as Record<string, unknown>;
+
+  // D5: the id is unverified; it is returned on a rejection only in the shape of an SNS MessageId.
+  const boundedId = str(b['MessageId']) && MESSAGE_ID.test(b['MessageId']) ? b['MessageId'] : undefined;
+  const reject = (reason: SnsRejectReason): SnsVerified => ({ ok: false, ...(boundedId ? { messageId: boundedId } : {}), reason });
+
+  const type = b['Type'];
+  if (!str(type) || !TYPES.includes(type)) return reject('malformed');
+  const signed = type === 'Notification' ? NOTIFICATION_SIGNED : CONFIRMATION_SIGNED;
+  for (const f of [...signed.filter((n) => n !== 'Subject'), 'Signature', 'SignatureVersion', 'SigningCertURL']) if (!str(b[f])) return reject('malformed');
+  if (b['Subject'] !== undefined && !str(b['Subject'])) return reject('malformed');
+  if (!boundedId) return reject('malformed');
+  const field = (n: string) => b[n] as string;
+
+  if (header(headers, 'x-amz-sns-message-type') !== type) return reject('wrong_type_header');
+  if (field('TopicArn') !== opts.topicArn || header(headers, 'x-amz-sns-topic-arn') !== opts.topicArn) return reject('wrong_topic');
+  if (field('SignatureVersion') !== '2') return reject('signature_version');
+  const certUrl = pinnedCertUrl(field('SigningCertURL'), region);
+  if (!certUrl) return reject('cert_url');
+
+  const ts = Date.parse(field('Timestamp'));
+  if (Number.isNaN(ts)) return reject('malformed');
+
+  let key: KeyObject;
+  try { key = await opts.certificates.publicKeyFor(certUrl, now); } catch { return reject('cert_invalid'); }
+
+  const stringToSign = signed.filter((n) => n !== 'Subject' || b['Subject'] !== undefined).map((n) => `${n}\n${field(n)}\n`).join('');
+  let good: boolean;
+  try { good = createVerify('RSA-SHA256').update(stringToSign, 'utf8').verify(key, field('Signature'), 'base64'); } catch { good = false; }
+  if (!good) return reject('bad_signature');
+
+  const age = now.getTime() - ts;
+  if (age > SNS_MAX_AGE_MS || -age > SNS_MAX_AHEAD_MS) return reject('stale');
+
+  const subscribeUrl = type === 'Notification' ? undefined : safeSubscribeUrl(field('SubscribeURL'), region, opts.topicArn);
+  return {
+    ok: true, type: type as SnsType, messageId: boundedId, topicArn: field('TopicArn'), timestamp: field('Timestamp'), message: field('Message'),
+    ...(subscribeUrl ? { subscribeUrl } : {}),
+  };
+}
+
+export interface SnsCertificatesOptions {
+  fetch: typeof globalThis.fetch;
+  /** Most certificates kept (oldest out first). */
+  max: number;
+}
+
+const MAX_PEM_BYTES = 16 * 1024;
+const FETCH_TIMEOUT_MS = 5_000;
+const HOST_RE = /^sns\.[a-z]{2}(?:-[a-z]+)+-\d{1,2}\.amazonaws\.com$/;
+
+/** The default certificate source: https and the SNS host of some commercial region only, the pinned path, bounded cache. */
+export function snsCertificates(o: SnsCertificatesOptions): SnsCertificates {
+  if (!Number.isInteger(o.max) || o.max < 1) throw new Error('snsCertificates max must be a positive integer');
+  const cache = new Map<string, X509Certificate>();
+  return {
+    async publicKeyFor(certUrl, now) {
+      let cert = cache.get(certUrl);
+      if (!cert) {
+        // Defence in depth: the verifier has already pinned the region; this source refuses anything off the SNS host shape.
+        const u = new URL(certUrl);
+        if (u.protocol !== 'https:' || !HOST_RE.test(u.hostname) || u.username || u.password || u.port || u.search || u.hash ||
+          !CERT_PATH.test(u.pathname) || certUrl !== `https://${u.hostname}${u.pathname}`) throw new Error('certificate URL refused');
+        const res = await o.fetch(certUrl, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+        if (!res.ok) throw new Error(`certificate fetch answered ${res.status}`);
+        const pem = await res.text();
+        if (pem.length > MAX_PEM_BYTES) throw new Error('certificate too large');
+        cert = new X509Certificate(pem);
+        cache.set(certUrl, cert);
+        while (cache.size > o.max) cache.delete(cache.keys().next().value as string);
+      }
+      if (now.getTime() < new Date(cert.validFrom).getTime() || now.getTime() > new Date(cert.validTo).getTime()) throw new Error('certificate outside its validity window');
+      const key = cert.publicKey;
+      if (key.asymmetricKeyType !== 'rsa') throw new Error('certificate key is not RSA');
+      return key;
+    },
+  };
+}
