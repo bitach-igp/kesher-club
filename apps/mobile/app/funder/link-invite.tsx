@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
-import { Banner, Button, Card, ListRow, Screen, Skeleton, TextField } from '../../src/components/index.ts';
+import { Banner, Button, Card, ListRow, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
 import { useRouter } from '../../src/navigation.ts';
@@ -38,6 +38,9 @@ export function LinkInviteView({ model }: { model: LinkInviteModel }) {
   const date = (iso: string) => new Date(iso).toLocaleDateString(locale === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short' });
   return (
     <Screen title={title} testID="screen-link-invite" footer={<Button label={t('linkInvite.send', locale)} onPress={() => void model.send()} disabled={s.busy} testID="link-invite-send" />}>
+      <Txt tone="secondary" testID="link-invite-about">
+        {t('linkInvite.about', locale)}
+      </Txt>
       {s.error ? <Banner tone="danger" body={t(s.error, locale)} testID="link-invite-error" /> : null}
       {s.needsVerify ? <Button label={t('linkInvite.verify.action', locale)} onPress={() => model.verify()} testID="link-invite-verify" /> : null}
       {s.notice ? <Banner tone="success" body={t(s.notice, locale)} testID="link-invite-notice" /> : null}
@@ -57,7 +60,7 @@ export function LinkInviteView({ model }: { model: LinkInviteModel }) {
           {s.open.map((i, n) => (
             <View key={i.id}>
               {/* The name is as the funder typed it (untrusted text, rendered literally); the contact comes back masked. */}
-              <ListRow title={t('linkInvite.openRow', locale, { name: i.memberName, contact: i.contact })} subtitle={date(i.expiresAt)} last={n === s.open.length - 1} testID={`link-invite-row-${i.id}`} />
+              <ListRow title={t('linkInvite.openRow', locale, { name: i.memberName, contact: i.contact })} subtitle={t('linkInvite.expires', locale, { date: date(i.expiresAt) })} last={n === s.open.length - 1} testID={`link-invite-row-${i.id}`} />
               <Button label={t('linkInvite.cancel', locale)} variant="tertiary" onPress={() => void model.cancel(i.id)} disabled={s.busy} testID={`link-invite-cancel-${i.id}`} />
             </View>
           ))}

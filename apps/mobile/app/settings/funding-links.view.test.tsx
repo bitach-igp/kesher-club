@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { FundingLinkApi } from '../../src/api.ts';
-import { COPY, LocaleProvider, type Locale } from '../../src/i18n.ts';
+import { COPY, LocaleProvider, t, type Locale } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
 import { createFundingLinksEntryModel, createFundingLinksModel } from './funding-links.model.ts';
 import { FundingLinksRow, FundingLinksView } from './funding-links.tsx';
@@ -16,6 +16,7 @@ afterEach(cleanup);
 const problem = (code: string, status: number) => Object.assign(new Error(code), { code, status });
 const A = '0190aaaa-0000-7000-8000-00000000000a';
 const B = '0190aaaa-0000-7000-8000-00000000000b';
+const C = '0190aaaa-0000-7000-8000-00000000000c';
 type Links = Awaited<ReturnType<FundingLinkApi['links']>>;
 const FULL: Links = { funders: [{ linkId: A, name: 'Avi Levi', since: '2026-11-01T10:00:00Z' }], funded: [{ linkId: B, since: '2026-11-05T10:00:00Z' }] };
 
@@ -45,7 +46,7 @@ describe('FundingLinksView', () => {
     expect(screen.getByTestId('funding-links-funded-title').textContent).toBe(COPY.en['fundingLinks.youSupport']);
     expect(screen.getByTestId('funding-links-funders-0').textContent).toContain('Avi Levi · since ');
     expect(screen.getByTestId('funding-links-funders-0').textContent).toContain('2026');
-    expect(screen.getByTestId('funding-links-funded-0').textContent).toContain(COPY.en['perDiem.funded.titleNoName']);
+    expect(screen.getByTestId('funding-links-funded-0').textContent).toContain(COPY.en['link.someone']);
     expect(screen.getByTestId('funding-links-invite').textContent).toContain(COPY.en['fundingLinks.invite']);
   });
 
@@ -65,6 +66,29 @@ describe('FundingLinksView', () => {
     expect(screen.queryByTestId('funding-links-funders-0')).toBeNull();
     expect(screen.getByTestId('funding-links-funded-0')).toBeTruthy();
   });
+
+  for (const locale of ['en', 'he'] as const) {
+    it(`${locale}: an unnamed or blank row reads Someone in both sections, and the confirm card names the row first`, async () => {
+      const links: Links = { funders: [{ linkId: A, name: '   ', since: '2026-11-01T10:00:00Z' }], funded: [{ linkId: B, since: '2026-11-05T10:00:00Z' }, { linkId: C, name: 'Dan <b>', since: '2026-11-06T10:00:00Z' }] };
+      const m = mount(locale, { links });
+      await act(async () => undefined);
+      const c = COPY[locale];
+      const someone = c['link.someone'];
+      expect(screen.getByTestId('funding-links-funders-0').textContent).toContain(someone);
+      expect(screen.getByTestId('funding-links-funded-0').textContent).toContain(someone);
+      expect(screen.getByLabelText(`${someone}. ${c['fundingLinks.end']}`, { selector: '[data-testid="funding-links-funders-0"]' })).toBeTruthy();
+      expect(document.body.textContent).not.toContain(c['perDiem.funded.titleNoName']);
+      fireEvent.click(screen.getByTestId('funding-links-funded-0'));
+      expect(screen.getByTestId('funding-links-confirm-name').textContent).toBe(t('fundingLinks.endConfirmName', locale, { name: someone }));
+      const card = screen.getByTestId('funding-links-confirm').textContent ?? '';
+      expect(card.indexOf(c['fundingLinks.endConfirmName'].replace('{name}', someone))).toBeLessThan(card.indexOf(c['fundingLinks.endConfirm']));
+      fireEvent.click(screen.getByTestId('funding-links-cancel'));
+      fireEvent.click(screen.getByTestId('funding-links-funded-1'));
+      expect(screen.getByTestId('funding-links-confirm-name').textContent).toBe(t('fundingLinks.endConfirmName', locale, { name: 'Dan <b>' }));
+      expect(document.querySelector('b')).toBeNull();
+      expect(m.calls).toEqual([]);
+    });
+  }
 
   it('keeps the row and shows an error when the end fails', async () => {
     mount('en', { endFails: true });

@@ -51,7 +51,8 @@ export function FundingLinksView({ model }: { model: FundingLinksModel }) {
   }
 
   const empty = s.funders.length === 0 && s.funded.length === 0;
-  const nameOf = (section: FundingLinkSection, r: FundingLinkRow) => r.name ?? t(section === 'funders' ? 'perDiem.funder.noName' : 'perDiem.funded.titleNoName', locale);
+  const nameOf = (r: FundingLinkRow) => (r.name?.trim() ? r.name : t('link.someone', locale));
+  const confirming = [...s.funders, ...s.funded].find((r) => r.linkId === s.confirming);
   const section = (key: FundingLinkSection, rows: FundingLinkRow[], heading: 'fundingLinks.supportsYou' | 'fundingLinks.youSupport') =>
     rows.length === 0 ? null : (
       <>
@@ -62,8 +63,8 @@ export function FundingLinksView({ model }: { model: FundingLinksModel }) {
           {rows.map((r, i) => (
             <ListRow
               key={r.linkId}
-              title={t('fundingLinks.row', locale, { name: nameOf(key, r), date: day(r.since, locale) })}
-              {...(s.confirming === r.linkId ? {} : { onPress: () => model.askEnd(r.linkId), accessibilityLabel: `${nameOf(key, r)}. ${t('fundingLinks.end', locale)}` })}
+              title={t('fundingLinks.row', locale, { name: nameOf(r), date: day(r.since, locale) })}
+              {...(s.confirming === r.linkId ? {} : { onPress: () => model.askEnd(r.linkId), accessibilityLabel: `${nameOf(r)}. ${t('fundingLinks.end', locale)}` })}
               last={i === rows.length - 1}
               testID={`funding-links-${key}-${i}`}
             />
@@ -77,6 +78,11 @@ export function FundingLinksView({ model }: { model: FundingLinksModel }) {
       {s.error ? <Banner tone="danger" body={t(s.error, locale)} testID="funding-links-error" /> : null}
       {s.confirming ? (
         <Card testID="funding-links-confirm">
+          {confirming ? (
+            <Txt variant="headline" testID="funding-links-confirm-name">
+              {t('fundingLinks.endConfirmName', locale, { name: nameOf(confirming) })}
+            </Txt>
+          ) : null}
           <Txt testID="funding-links-confirm-sentence">{t('fundingLinks.endConfirm', locale)}</Txt>
           <Button label={t('fundingLinks.end', locale)} onPress={() => void model.confirmEnd()} loading={s.busy !== undefined} testID="funding-links-end" />
           <Button label={t('common.cancel', locale)} variant="secondary" onPress={model.cancelEnd} disabled={s.busy !== undefined} testID="funding-links-cancel" />

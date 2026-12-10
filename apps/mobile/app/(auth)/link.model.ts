@@ -46,24 +46,25 @@ export function createLinkModel(deps: LinkDeps): LinkModel {
   const token = deps.token !== undefined && TOKEN_SHAPE.test(deps.token) ? deps.token : undefined;
   const store = createStore<LinkState>(token ? { mode: 'loading', busy: false } : { mode: 'error', busy: false, error: 'link.error' });
   let key: string | undefined;
+  const load = async () => {
+    if (!token) return;
+    if (!deps.signedIn()) return store.patch({ mode: 'signin' });
+    store.patch({ mode: 'loading', error: undefined });
+    try {
+      const p = await deps.api.preview(token);
+      const names = { kind: p.kind, funderName: p.funderName, institutionName: p.institutionName, memberName: p.memberName };
+      if (p.status === 'accepted') return store.patch({ ...names, mode: 'used' });
+      if (p.status === 'expired') return store.patch({ ...names, mode: 'expired' });
+      store.patch({ ...names, mode: p.kind === 'from_institution' && p.needsVerification === true ? 'verify' : 'open' });
+    } catch (e) {
+      if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
+      store.patch({ mode: 'error', error: 'link.error' });
+    }
+  };
+
   return {
     store,
-
-    async load() {
-      if (!token) return;
-      if (!deps.signedIn()) return store.patch({ mode: 'signin' });
-      store.patch({ mode: 'loading', error: undefined });
-      try {
-        const p = await deps.api.preview(token);
-        const names = { kind: p.kind, funderName: p.funderName, institutionName: p.institutionName, memberName: p.memberName };
-        if (p.status === 'accepted') return store.patch({ ...names, mode: 'used' });
-        if (p.status === 'expired') return store.patch({ ...names, mode: 'expired' });
-        store.patch({ ...names, mode: p.kind === 'from_institution' && p.needsVerification === true ? 'verify' : 'open' });
-      } catch (e) {
-        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
-        store.patch({ mode: 'error', error: 'link.error' });
-      }
-    },
+    load,
 
     async accept() {
       const s = store.get();
@@ -103,7 +104,7 @@ export function createLinkModel(deps: LinkDeps): LinkModel {
     },
 
     async resume() {
-      if (store.get().mode === 'verify') await this.load();
+      if (store.get().mode === 'verify') await load();
     },
   };
 }

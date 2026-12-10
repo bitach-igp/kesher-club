@@ -127,6 +127,22 @@ describe('T-1373 the funding link screen model', () => {
     expect(modeOf(model)).toBe('open');
   });
 
+  it('resume() works detached from the model and reads the link again with the same token', async () => {
+    const { model, calls } = setup({ previews: [institution({ needsVerification: true }), institution({ needsVerification: false })] });
+    await model.load();
+    const { resume } = model;
+    await resume();
+    expect(calls).toEqual([`preview:${TOKEN}`, `preview:${TOKEN}`]);
+    expect(modeOf(model)).toBe('open');
+  });
+
+  it('a 422 on accept after a from_institution preview keeps the kind and reads own', async () => {
+    const { model } = setup({ previews: [institution()], accepts: [problem('VALIDATION_FAILED', 422)] });
+    await model.load();
+    await model.accept();
+    expect(model.store.get()).toMatchObject({ kind: 'from_institution', mode: 'own' });
+  });
+
   it('a malformed or missing token never calls the API', async () => {
     for (const token of [undefined, '', 'short', 'a b c d e f g h', '../../etc/passwd', 'x'.repeat(15), 'x'.repeat(65), 'x'.repeat(300)]) {
       const { model, calls } = setup({ token });

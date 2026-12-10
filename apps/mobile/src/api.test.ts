@@ -372,7 +372,7 @@ describe('funding-link binding (T-1372)', () => {
 
   it('every link, fundingLinks and linkInvite copy key exists in both locales, fills its values and is never its own key', () => {
     const keys = Object.keys(COPY.en).filter((k) => /^(link|fundingLinks|linkInvite)\./.test(k)) as CopyKey[];
-    expect(keys).toHaveLength(33);
+    expect(keys).toHaveLength(38);
     for (const locale of ['en', 'he'] as const) {
       for (const k of keys) {
         const out = copy(k, locale, { funder: 'Dan K.', member: 'Noa B.', institution: 'Inst', name: 'Dan K.', date: '2026-12-10', contact: '•••• 0101' });
