@@ -514,3 +514,25 @@ test('a PR that changes the classifier runs everything without running its own c
     assert.equal(outputs, 'everything=true\ndocs_only=false\ncode=true\npostgres=true\nopenapi=true\ninfra=true\n');
   });
 });
+
+test('T-1389: terraform tests run one file per process, keep going after a failure, and fail if any file failed', () => {
+  const step = stepsOf(ciJobs.terraform).find((s) => /^Module tests/.test(s.name));
+  assert.ok(step, 'the terraform job has a terraform test step');
+  const lines = step.run.split('\n');
+  assert.equal(lines.filter((l) => /terraform test/.test(l) && !/echo/.test(l)).length, 1, 'one terraform test invocation, inside a loop');
+  assert.match(step.run, /for f in tests\/\*\.tftest\.hcl; do/, 'loops over the test files');
+  assert.match(step.run, /terraform test -filter="\$f"/, 'each run is filtered to one file');
+  assert.doesNotMatch(step.run, /set -[a-z]*e/, 'no errexit: a failed file does not stop the loop');
+  assert.match(step.run, /failed\+=\("\$f"\)/, 'a failed file is recorded');
+  assert.match(step.run, /::group::[^\n]*\$f/);
+  assert.match(step.run, /::endgroup::/);
+  assert.match(step.run, /exit 1/, 'exits non-zero when any file failed');
+  assert.match(step.run, /\$\{#failed\[@\]\}/, 'the exit depends on the failed list');
+  assert.ok(step.run.indexOf('terraform init -backend=false') < step.run.indexOf('terraform test'), 'init once, before the loop');
+  assert.equal((step.run.match(/terraform init/g) ?? []).length, 1);
+  assert.match(step.text, /^ {8}shell: bash$/m);
+  assert.match(step.text, /AWS_EC2_METADATA_DISABLED: 'true'/);
+  assert.match(step.text, /AWS_CONFIG_FILE: ''/);
+  assert.match(step.text, /AWS_SHARED_CREDENTIALS_FILE: ''/);
+  assert.doesNotMatch(ciJobs.terraform.join('\n'), /aws-actions\/configure-aws-credentials|AWS_ACCESS_KEY_ID|role-to-assume/, 'no AWS credentials in this job');
+});

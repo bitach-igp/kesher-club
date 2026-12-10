@@ -328,5 +328,30 @@ jobs:
           for d in infra/terraform/bootstrap infra/terraform/envs/shared infra/terraform/envs/staging infra/terraform/envs/prod infra/terraform/envs/prod-pipeline infra/terraform/envs/prod-access infra/preview; do
             (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
           done
-      - name: Module tests (plan mode, mocked provider)
-        run: cd infra/terraform && terraform init -backend=false -input=false >/dev/null && terraform test
+      # One `terraform test -filter=tests/<file>` per file, as the local batched CI does: a single process over every file
+      # starved provider start-up ("timeout while waiting for plugin to start") in a different file on each run. A failed
+      # file does not stop the loop; the step lists the failed files and fails if there are any. No AWS credentials exist
+      # in this job and the SDK is told not to look for any.
+      - name: Module tests (plan mode, mocked provider, one file at a time)
+        shell: bash
+        env:
+          AWS_EC2_METADATA_DISABLED: 'true'
+          AWS_CONFIG_FILE: ''
+          AWS_SHARED_CREDENTIALS_FILE: ''
+        run: |
+          set -uo pipefail
+          cd infra/terraform
+          terraform init -backend=false -input=false >/dev/null
+          failed=()
+          for f in tests/*.tftest.hcl; do
+            echo "::group::terraform test $f"
+            if ! terraform test -filter="$f"; then
+              failed+=("$f")
+            fi
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "Failed terraform test files (${#failed[@]}):"
+            printf '  %s\n' "${failed[@]}"
+            exit 1
+          fi
