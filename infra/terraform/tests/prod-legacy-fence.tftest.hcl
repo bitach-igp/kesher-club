@@ -5,7 +5,7 @@
 #   - the policy is composed from the partition, var.account_id and var.domain: no literal account id, region or legacy name in the
 #     code that builds it, and the patterns follow the inputs;
 #   - the fence denies the legacy probes (write, delete, policy and data-read actions alike, the names only here), leaves out what the
-#     card leaves out (ses:Send*, sms-voice:SendTextMessage, the actions whose resource is `*`), and denies nothing ZuZ's own step 0
+#     card leaves out (ses:Send*, sms-voice:SendTextMessage: T-1318's send fence judges those; the actions whose resource is `*`), and denies nothing ZuZ's own step 0
 #     inventory names (the probes a ZuZ resource makes), judged by tests/fence-evaluator, a test-only model of IAM evaluation;
 #   - broken versions of the fence, judged by the same evaluator against the same probes, are caught by exactly the probes named;
 #   - the three inline policies on zuz-deploy stay under IAM's aggregate limit of 10,240 characters.
@@ -60,6 +60,15 @@ mock_provider "aws" {
 
 mock_provider "aws" {
   alias = "ses"
+  mock_data "aws_partition" {
+    defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "eu-west-1" }
+  }
 }
 
 mock_provider "aws" {
@@ -90,6 +99,11 @@ variables {
   admin_oidc_client_id       = "zuz-admin"
   admin_oidc_jwks_url        = "https://identitycenter.example/oidc/keys"
   pager_endpoint             = "https://events.pager.example/integration/test/enqueue"
+
+  # T-1318: the identity and number shared with legacy systems come in by ARN (never created by the root), and ZuZ's own named sets.
+  shared_ses_identity_arn = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example"
+  ses_configuration_set   = "zuz-prod-notify"
+  eum_send_resource_arns  = ["arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms"]
 
   # The evaluator's probes: the resource is the one AWS evaluates (from the Service Authorization Reference; `*` for an account-level
   # call). The legacy names are here and nowhere in the code. Account 111111111111, region eu-west-1.
@@ -401,6 +415,55 @@ variables {
     cloudwatch_describe_alarms_stays_open      = { action = "cloudwatch:DescribeAlarms", resource = "*", denied = false }
     cloudwatch_get_metric_data_stays_open      = { action = "cloudwatch:GetMetricData", resource = "*", denied = false }
     zuz_iam_read_own_fence                     = { action = "iam:GetPolicy", resource = "arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", denied = false }
+  }
+
+  # T-1318: the send carve-out's probes (the third managed policy, zuz-prod-send-fence). The shared identity is shared.example and the
+  # shared number phone-0123..., both named only here and in the variables above; ZuZ's own configuration sets are zuz-prod (the module's),
+  # zuz-prod-notify (var.ses_configuration_set) and zuz-prod-sms (listed in eum_send_resource_arns, as the SMS call names it). A legacy
+  # number has a generated id too, so the name rule cannot tell them apart: only the ARN does.
+  send_probes = {
+    zuz_ses_send_own_identity                         = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:111111111111:identity/zuz.example", denied = false }
+    zuz_ses_send_own_configuration_set                = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:111111111111:configuration-set/zuz-prod", denied = false }
+    zuz_ses_send_named_configuration_set              = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:111111111111:configuration-set/zuz-prod-notify", denied = false }
+    zuz_ses_send_shared_identity                      = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = false }
+    zuz_ses_sendraw_shared_identity                   = { action = "ses:SendRawEmail", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = false }
+    zuz_sms_send_shared_number                        = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", denied = false }
+    zuz_sms_send_shared_configuration_set             = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms", denied = false }
+    ses_send_legacy_identity                          = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:111111111111:identity/legacy.example", denied = true }
+    ses_sendraw_legacy_identity                       = { action = "ses:SendRawEmail", resource = "arn:aws:ses:eu-west-1:111111111111:identity/legacy.example", denied = true }
+    ses_send_legacy_configuration_set                 = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:111111111111:configuration-set/legacy-set", denied = true }
+    sms_send_legacy_number                            = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-fedcba9876543210fedcba9876543210", denied = true }
+    sms_send_legacy_configuration_set                 = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/legacy-sms", denied = true }
+    sms_send_legacy_pool                              = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:111111111111:pool/pool-0123456789abcdef0123456789abcdef", denied = true }
+    sms_send_legacy_sender_id                         = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:111111111111:sender-id/LEGACY/IL", denied = true }
+    ses_shared_identity_delete                        = { action = "ses:DeleteEmailIdentity", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    ses_shared_identity_create                        = { action = "ses:CreateEmailIdentity", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    ses_shared_identity_dkim                          = { action = "ses:PutEmailIdentityDkimAttributes", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    ses_shared_identity_mail_from                     = { action = "ses:PutEmailIdentityMailFromAttributes", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    ses_shared_identity_default_set                   = { action = "ses:PutEmailIdentityConfigurationSetAttributes", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    ses_shared_identity_tag                           = { action = "ses:TagResource", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    ses_shared_identity_untag                         = { action = "ses:UntagResource", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    ses_shared_identity_read                          = { action = "ses:GetEmailIdentity", resource = "arn:aws:ses:eu-west-1:111111111111:identity/shared.example", denied = true }
+    sms_shared_number_release                         = { action = "sms-voice:ReleasePhoneNumber", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    sms_shared_number_update                          = { action = "sms-voice:UpdatePhoneNumber", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    sms_shared_number_tag                             = { action = "sms-voice:TagResource", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    sms_shared_number_untag                           = { action = "sms-voice:UntagResource", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    sms_shared_number_pool_association                = { action = "sms-voice:AssociateOriginationIdentity", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    sms_shared_number_voice_message                   = { action = "sms-voice:SendVoiceMessage", resource = "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    sms_shared_configuration_set_delete               = { action = "sms-voice:DeleteConfigurationSet", resource = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms", denied = true }
+    sms_shared_configuration_set_default_type         = { action = "sms-voice:SetDefaultMessageType", resource = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms", denied = true }
+    sms_shared_configuration_set_event_destination    = { action = "sms-voice:CreateEventDestination", resource = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms", denied = true }
+    sms_shared_configuration_set_tag                  = { action = "sms-voice:TagResource", resource = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms", denied = true }
+    s3_object_not_judged                              = { action = "s3:GetObject", resource = "arn:aws:s3:::zuz-prod-web-111111111111/index.html", denied = false }
+    ses_list_identities_stays_open                    = { action = "ses:ListEmailIdentities", resource = "*", denied = false }
+    zuz_ses_identity_manage_stays_open                = { action = "ses:PutEmailIdentityDkimAttributes", resource = "arn:aws:ses:eu-west-1:111111111111:identity/zuz.example", denied = false }
+    zuz_ses_configuration_set_manage_stays_open       = { action = "ses:PutConfigurationSetSendingOptions", resource = "arn:aws:ses:eu-west-1:111111111111:configuration-set/zuz-prod", denied = false }
+    zuz_ses_named_configuration_set_manage_stays_open = { action = "ses:PutConfigurationSetSendingOptions", resource = "arn:aws:ses:eu-west-1:111111111111:configuration-set/zuz-prod-notify", denied = false }
+    iam_send_fence_new_version                        = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-send-fence", denied = true }
+    iam_send_fence_default_version                    = { action = "iam:SetDefaultPolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-send-fence", denied = true }
+    iam_send_fence_delete_version                     = { action = "iam:DeletePolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-send-fence", denied = true }
+    iam_send_fence_delete                             = { action = "iam:DeletePolicy", resource = "arn:aws:iam::111111111111:policy/zuz-prod-send-fence", denied = true }
+    iam_send_fence_read                               = { action = "iam:GetPolicy", resource = "arn:aws:iam::111111111111:policy/zuz-prod-send-fence", denied = false }
   }
 }
 
@@ -1175,5 +1238,520 @@ run "tag_model_broken_without_the_delete_all_tags_statement" {
   assert {
     condition     = jsonencode(output.mismatches) == jsonencode(["ec2_delete_all_tags_zuz_instance"])
     error_message = "exactly the probe that strips every tag is allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# ---- T-1318: the send carve-out (zuz-prod-send-fence, the third managed policy) ---------------------------------------------------
+# The SES identity and the SMS number that legacy systems and ZuZ share come in by ARN (shared_ses_identity_arn, eum_send_resource_arns)
+# and are never created, imported or managed here. zuz-deploy may SEND through them (and through ZuZ's own identity and configuration
+# sets) and nothing else: a Deny of every ses:Send* and sms-voice:Send* on any resource outside the send allow-list, and a Deny of every
+# non-send action on the shared ARNs. A phone number has a generated id, so T-1312's name rule would deny ZuZ's own SendTextMessage:
+# the allow-list names the number's ARN. SES authorises SendEmail on the identity (required) and the configuration set (optional), so the
+# list names both; the SMS list is what SendTextMessage is authorised against (phone number, sender id, pool, configuration set, protect
+# configuration, none required; the Service Authorization Reference does not list the opt-out list for it).
+
+run "send_fence_plan" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence, aws_iam_role_policy_attachment.deploy_send_fence, aws_iam_role_policy.deploy_iam, aws_iam_role_policy.deploy_pipeline_guard, aws_iam_role_policy.deploy_legacy_fence]
+  }
+
+  assert {
+    condition = alltrue([
+      aws_iam_policy.deploy_send_fence.name == "zuz-prod-send-fence",
+      aws_iam_role_policy_attachment.deploy_send_fence.role == aws_iam_role.deploy.name,
+      aws_iam_role.deploy.name == "zuz-deploy",
+      strcontains(file("envs/prod/main.tf"), "policy_arn = aws_iam_policy.deploy_send_fence.arn"),
+    ])
+    error_message = "zuz-prod-send-fence is a managed policy attached to zuz-deploy by its own ARN (the inline room is spent: it cannot be a fourth inline one)"
+  }
+
+  # The inline policies are untouched: this card adds none, and the aggregate assert in fence_plan still holds (about 9,900 of 10,240).
+  assert {
+    condition     = aws_iam_role.deploy.name == "zuz-deploy" && toset(flatten(regexall("resource \"aws_iam_role_policy\" \"(deploy_[a-z_]+)\" \\{", file("envs/prod/main.tf")))) == toset(["deploy_iam", "deploy_legacy_fence", "deploy_pipeline_guard"])
+    error_message = "zuz-deploy still has exactly its three inline policies"
+  }
+
+  # A role takes ten managed policies: PowerUserAccess, the two tag fences and this one are four.
+  assert {
+    condition     = aws_iam_role.deploy.name == "zuz-deploy" && length(regexall("resource \"aws_iam_role_policy_attachment\" \"deploy_[a-z_]+\" \\{[^}]*role\\s+= aws_iam_role.deploy.name", file("envs/prod/main.tf"))) <= 8
+    error_message = "zuz-deploy stays well under IAM's limit of ten attached managed policies"
+  }
+
+  # Statement by statement: the send Deny, the manage Deny (the shared ARNs are named in this plan), the policy's own protection and read.
+  assert {
+    condition     = jsonencode([for s in output.send_fence_policy : s.sid]) == jsonencode(["SendFenceSend", "SendFenceManage", "DenyFencePolicyChanges", "ReadFencePolicy"])
+    error_message = "the policy is the send Deny, the manage Deny, its own change Deny and its own read"
+  }
+
+  assert {
+    condition = alltrue([
+      one([for s in output.send_fence_policy : s.effect if s.sid == "SendFenceSend"]) == "Deny",
+      toset(one([for s in output.send_fence_policy : s.actions if s.sid == "SendFenceSend"])) == toset(["ses:Send*", "sms-voice:Send*"]),
+      !contains(keys(one([for s in output.send_fence_policy : s if s.sid == "SendFenceSend"])), "resources"),
+    ])
+    error_message = "SendFenceSend denies every ses:Send* and sms-voice:Send* on NotResource"
+  }
+
+  # The allow-list: ZuZ's own identity, the shared identity, ZuZ's SES configuration sets (the module's and var.ses_configuration_set), and
+  # exactly eum_send_resource_arns.
+  assert {
+    condition = toset(one([for s in output.send_fence_policy : s.not_resources if s.sid == "SendFenceSend"])) == toset([
+      "arn:aws:ses:*:111111111111:identity/zuz.example",
+      "arn:aws:ses:eu-west-1:111111111111:identity/shared.example",
+      "arn:aws:ses:*:111111111111:configuration-set/zuz-prod",
+      "arn:aws:ses:*:111111111111:configuration-set/zuz-prod-notify",
+      "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef",
+      "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms",
+    ])
+    error_message = "the send allow-list is exactly ZuZ's identity, the shared identity, ZuZ's SES configuration sets and the SMS ARNs"
+  }
+
+  assert {
+    condition = alltrue([for r in one([for s in output.send_fence_policy : s.not_resources if s.sid == "SendFenceSend"]) :
+      !strcontains(r, "phone-number/*") && !strcontains(r, "/*") && !endswith(r, ":*")
+    ])
+    error_message = "no wildcard in the allow-list's tail: not phone-number/*, not identity/*"
+  }
+
+  assert {
+    condition = alltrue([
+      one([for s in output.send_fence_policy : s.effect if s.sid == "SendFenceManage"]) == "Deny",
+      toset(one([for s in output.send_fence_policy : s.not_actions if s.sid == "SendFenceManage"])) == toset(["ses:SendEmail", "ses:SendRawEmail", "ses:SendBulkEmail", "ses:SendTemplatedEmail", "ses:SendBulkTemplatedEmail", "sms-voice:SendTextMessage"]),
+      toset(one([for s in output.send_fence_policy : s.resources if s.sid == "SendFenceManage"])) == toset([
+        "arn:aws:ses:eu-west-1:111111111111:identity/shared.example",
+        "arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef",
+        "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms",
+      ]),
+    ])
+    error_message = "SendFenceManage denies every action except the six sends on exactly the shared identity and the SMS ARNs (no ZuZ identity, no ZuZ SES configuration set)"
+  }
+
+  assert {
+    condition = alltrue([
+      toset(one([for s in output.send_fence_policy : s.actions if s.sid == "DenyFencePolicyChanges"])) == toset(["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion"]),
+      one([for s in output.send_fence_policy : s.resources if s.sid == "DenyFencePolicyChanges"]) == ["arn:aws:iam::111111111111:policy/zuz-prod-send-fence"],
+      one([for s in output.send_fence_policy : s.effect if s.sid == "ReadFencePolicy"]) == "Allow",
+      alltrue([for a in one([for s in output.send_fence_policy : s.actions if s.sid == "ReadFencePolicy"]) : startswith(a, "iam:Get") || startswith(a, "iam:List")]),
+    ])
+    error_message = "the policy protects itself like the two tag fences and allows reads of itself only"
+  }
+
+  assert {
+    condition = jsonencode([for s in output.send_fence_policy : { sid = s.sid, effect = s.effect, actions = sort(coalesce(try(s.actions, null), [])), not_actions = sort(coalesce(try(s.not_actions, null), [])), resources = sort(coalesce(try(s.resources, null), [])), not_resources = sort(coalesce(try(s.not_resources, null), [])) }]) == jsonencode([
+      for s in data.aws_iam_policy_document.send_fence.statement : { sid = s.sid, effect = s.effect, actions = (s.actions == null ? [] : sort(tolist(s.actions))), not_actions = (s.not_actions == null ? [] : sort(tolist(s.not_actions))), resources = (s.resources == null ? [] : sort(tolist(s.resources))), not_resources = (s.not_resources == null ? [] : sort(tolist(s.not_resources))) }
+    ])
+    error_message = "the policy document is built from the local the output exposes"
+  }
+
+  assert {
+    condition     = jsonencode(output.send_fence_statements) == jsonencode([for s in output.send_fence_policy : s if s.effect == "Deny" && s.sid != "DenyFencePolicyChanges"])
+    error_message = "send_fence_statements (what T-1314's boundary reuses) is the two Deny statements of the fence, without the policy's own protection"
+  }
+
+  # Size: IAM's managed-policy limit is 6,144 characters (white space not counted); 150 kept free, as for the two tag fences. Estimated
+  # from the same statements as the provider renders them (the mock renders the document as an empty one).
+  assert {
+    condition     = length(replace(jsonencode({ Version = "2012-10-17", Statement = [for s in output.send_fence_policy : merge({ Sid = s.sid, Effect = s.effect }, { for k, v in { Action = coalesce(try(s.actions, null), []), NotAction = coalesce(try(s.not_actions, null), []), Resource = coalesce(try(s.resources, null), []), NotResource = coalesce(try(s.not_resources, null), []) } : k => v if length(v) > 0 })] }), "/\\s/", "")) <= 6144 - 150
+    error_message = "zuz-prod-send-fence is ${length(replace(jsonencode(output.send_fence_policy), "/\\s/", ""))} characters as the output writes it; the limit is 6,144 with 150 to spare"
+  }
+
+  # No literal account id, region, domain, ARN or number in the code that builds the policy (comments aside).
+  assert {
+    condition = (
+      aws_iam_role.deploy.name == "zuz-deploy" &&
+      !can(regex("[0-9]{12}", join("\n", [for l in split("\n", regex("(?s)# ---- shared send fence \\(T-1318\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")]))) &&
+      !can(regex("[a-z]{2}-[a-z]+-[0-9]", join("\n", [for l in split("\n", regex("(?s)# ---- shared send fence \\(T-1318\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")]))) &&
+      !can(regex("(?i)bpay|phone-[0-9a-f]|@|\\.com", join("\n", [for l in split("\n", regex("(?s)# ---- shared send fence \\(T-1318\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")])))
+    )
+    error_message = "the send fence is composed from the partition, var.account_id, var.domain, local.name and the variables: no account id, region, number or domain literal"
+  }
+
+  # envs/prod declares no SES identity and no SMS resource of its own: the shared ones are never in its state.
+  assert {
+    condition     = aws_iam_role.deploy.name == "zuz-deploy" && !can(regex("resource \"aws_(sesv2_email_identity|ses_domain_identity|ses_email_identity|pinpointsmsvoicev2_[a-z_]+|sesv2_email_identity_mail_from_attributes)\"", file("envs/prod/main.tf")))
+    error_message = "envs/prod plans no SES identity or SMS resource for the shared ARNs"
+  }
+}
+
+# Without shared identities there is no manage statement (an empty Resource is not a statement), and the allow-list is ZuZ's own.
+run "send_fence_without_shared_identities" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    shared_ses_identity_arn = null
+    ses_configuration_set   = null
+    eum_send_resource_arns  = []
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  assert {
+    condition     = jsonencode([for s in output.send_fence_policy : s.sid]) == jsonencode(["SendFenceSend", "DenyFencePolicyChanges", "ReadFencePolicy"])
+    error_message = "no shared ARN: no SendFenceManage statement"
+  }
+
+  assert {
+    condition     = toset(one([for s in output.send_fence_policy : s.not_resources if s.sid == "SendFenceSend"])) == toset(["arn:aws:ses:*:111111111111:identity/zuz.example", "arn:aws:ses:*:111111111111:configuration-set/zuz-prod"])
+    error_message = "the allow-list is ZuZ's own identity and configuration set, so every legacy send is denied"
+  }
+}
+
+run "send_fence_follows_the_inputs" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    account_id              = "777777777777"
+    domain                  = "mail.example.org"
+    shared_ses_identity_arn = "arn:aws:ses:eu-west-1:777777777777:identity/other.example"
+    eum_send_resource_arns  = ["arn:aws:sms-voice:eu-west-1:777777777777:pool/pool-0123456789abcdef0123456789abcdef"]
+    ses_configuration_set   = null
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  assert {
+    condition = toset(one([for s in output.send_fence_policy : s.not_resources if s.sid == "SendFenceSend"])) == toset([
+      "arn:aws:ses:*:777777777777:identity/mail.example.org", "arn:aws:ses:*:777777777777:configuration-set/zuz-prod",
+      "arn:aws:ses:eu-west-1:777777777777:identity/other.example", "arn:aws:sms-voice:eu-west-1:777777777777:pool/pool-0123456789abcdef0123456789abcdef",
+    ])
+    error_message = "the allow-list follows var.account_id, var.domain and the two variables"
+  }
+}
+
+# The shared ARNs are validated where they come in: a wildcard, a type SendTextMessage is not authorised on, or a list with no
+# origination identity is refused, and so is a wildcard SES identity.
+run "send_fence_refuses_a_wildcard_sms_arn" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    eum_send_resource_arns = ["arn:aws:sms-voice:eu-west-1:111111111111:phone-number/*"]
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  expect_failures = [var.eum_send_resource_arns]
+}
+
+run "send_fence_refuses_sms_arns_without_an_origination_identity" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    eum_send_resource_arns = ["arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-prod-sms"]
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  expect_failures = [var.eum_send_resource_arns]
+}
+
+run "send_fence_refuses_an_opt_out_list_arn" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    eum_send_resource_arns = ["arn:aws:sms-voice:eu-west-1:111111111111:phone-number/phone-0123456789abcdef0123456789abcdef", "arn:aws:sms-voice:eu-west-1:111111111111:opt-out-list/zuz-prod"]
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  expect_failures = [var.eum_send_resource_arns]
+}
+
+run "send_fence_refuses_a_legacy_configuration_set_name" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    ses_configuration_set = "legacy-set"
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  expect_failures = [var.ses_configuration_set]
+}
+
+run "send_fence_refuses_a_foreign_account_shared_identity" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    shared_ses_identity_arn = "arn:aws:ses:eu-west-1:999999999999:identity/shared.example"
+  }
+
+  plan_options {
+    target = [terraform_data.shared_arns_in_this_account]
+  }
+
+  expect_failures = [terraform_data.shared_arns_in_this_account]
+}
+
+run "send_fence_refuses_a_foreign_account_sms_arn" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    eum_send_resource_arns = ["arn:aws:sms-voice:eu-west-1:999999999999:phone-number/phone-0123456789abcdef0123456789abcdef"]
+  }
+
+  plan_options {
+    target = [terraform_data.shared_arns_in_this_account]
+  }
+
+  expect_failures = [terraform_data.shared_arns_in_this_account]
+}
+
+run "send_fence_refuses_a_wildcard_ses_identity" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    shared_ses_identity_arn = "arn:aws:ses:eu-west-1:111111111111:identity/*"
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  expect_failures = [var.shared_ses_identity_arn]
+}
+
+# The shared identity comes into module.ses by ARN: nothing for the zone owner to publish, and the task roles send on the ARN.
+run "shared_identity_goes_into_module_ses_by_arn" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    ses_enabled = true
+    ses_region  = "eu-west-1"
+  }
+
+  plan_options {
+    target = [module.ses]
+  }
+
+  assert {
+    condition     = length(module.ses) == 1 && module.ses[0].dns == null && output.ses_identity == null
+    error_message = "with shared_ses_identity_arn module.ses creates no identity and publishes nothing"
+  }
+
+  assert {
+    condition     = toset(jsondecode(module.ses[0].task_policy_json).Statement[0].Resource) == toset(["arn:aws:ses:eu-west-1:111111111111:identity/shared.example", "arn:aws:ses:eu-west-1:111111111111:configuration-set/zuz-prod"]) && module.ses[0].identity_arn == "arn:aws:ses:eu-west-1:111111111111:identity/shared.example"
+    error_message = "the task roles send on the shared ARN and ZuZ's configuration set, nothing else"
+  }
+
+  assert {
+    condition     = toset(jsondecode(module.ses[0].task_policy_json).Statement[1].Resource) == toset(var.eum_send_resource_arns)
+    error_message = "the SMS grant is exactly eum_send_resource_arns, the list the fence carves out"
+  }
+}
+
+# ---- the model: the send fence against its probes, then broken versions -----------------------------------------------------------
+
+run "send_model_faithful_rendering" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.send_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in run.send_fence_plan.send_fence_policy : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources })] })
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "every send probe gets its expected verdict (wrong: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = output.probe_count == 42
+    error_message = "the probe set is the one this file lists (42)"
+  }
+
+  # Each kind of probe is refused by the statement built for it, and only that one.
+  assert {
+    condition = alltrue([
+      jsonencode(output.refused_by["ses_send_legacy_identity"]) == jsonencode(["SendFenceSend"]),
+      jsonencode(output.refused_by["sms_send_legacy_number"]) == jsonencode(["SendFenceSend"]),
+      jsonencode(output.refused_by["ses_shared_identity_delete"]) == jsonencode(["SendFenceManage"]),
+      jsonencode(output.refused_by["sms_shared_number_release"]) == jsonencode(["SendFenceManage"]),
+      jsonencode(output.refused_by["ses_shared_identity_read"]) == jsonencode(["SendFenceManage"]),
+      jsonencode(output.refused_by["iam_send_fence_delete"]) == jsonencode(["DenyFencePolicyChanges"]),
+    ])
+    error_message = "each probe is refused by the statement built for it"
+  }
+}
+
+# A carve-out written as phone-number/* lets a legacy number's send through.
+run "send_model_broken_carve_out_of_every_phone_number" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.send_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in run.send_fence_plan.send_fence_policy : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.sid == "SendFenceSend" ? concat(s.not_resources, ["arn:aws:sms-voice:*:111111111111:phone-number/*"]) : s.not_resources })] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["sms_send_legacy_number"])
+    error_message = "exactly the legacy number's send is allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# A carve-out that exempts every sms-voice action on the shared number lets it be released, updated, retagged or re-associated.
+run "send_model_broken_exempts_all_sms_actions_on_the_shared_number" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.send_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in run.send_fence_plan.send_fence_policy : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.sid == "SendFenceManage" ? concat(s.not_actions, ["sms-voice:*"]) : s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources })] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["sms_shared_configuration_set_default_type", "sms_shared_configuration_set_delete", "sms_shared_configuration_set_event_destination", "sms_shared_configuration_set_tag", "sms_shared_number_pool_association", "sms_shared_number_release", "sms_shared_number_tag", "sms_shared_number_untag", "sms_shared_number_update", "sms_shared_number_voice_message"])
+    error_message = "exactly the sms-voice manage probes on the shared ARNs are allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# A send allow-list without ZuZ's SES configuration sets denies ZuZ's own mail: SES authorises the call on the identity and the
+# configuration set, so both ARNs are evaluated and the set that is not listed is refused.
+run "send_model_broken_without_the_ses_configuration_sets" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.send_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in run.send_fence_plan.send_fence_policy : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.sid == "SendFenceSend" ? [for r in s.not_resources : r if !strcontains(r, ":configuration-set/zuz-prod") || strcontains(r, "-sms")] : s.not_resources })] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["zuz_ses_send_named_configuration_set", "zuz_ses_send_own_configuration_set"])
+    error_message = "exactly ZuZ's own SendEmail with its configuration set is denied (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# An SMS allow-list with the number but not its configuration set denies ZuZ's own text.
+run "send_model_broken_sms_list_without_the_configuration_set" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.send_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in run.send_fence_plan.send_fence_policy : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.sid == "SendFenceSend" ? [for r in s.not_resources : r if !strcontains(r, "sms-voice") || strcontains(r, "phone-number")] : s.not_resources })] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["zuz_sms_send_shared_configuration_set"])
+    error_message = "exactly ZuZ's SendTextMessage with its configuration set is denied (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# The name rule alone, without the carve-out: SMS sends are allowed only on zuz-* names. A phone number has a generated id, so ZuZ's own
+# SendTextMessage through the shared number is denied (the bug the reviewer found in T-1312's first reading).
+run "send_model_broken_name_rule_without_the_carve_out" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes = var.send_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = concat(
+      [for s in run.send_fence_plan.send_fence_policy : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }) if s.sid != "SendFenceSend"],
+      [
+        { Sid = "NameRuleSes", Effect = "Deny", Action = ["ses:Send*"], NotResource = [for r in one([for s in run.send_fence_plan.send_fence_policy : s.not_resources if s.sid == "SendFenceSend"]) : r if startswith(r, "arn:aws:ses")] },
+        { Sid = "NameRuleSms", Effect = "Deny", Action = ["sms-voice:Send*"], NotResource = ["arn:aws:sms-voice:*:111111111111:*/zuz-*"] },
+      ],
+    ) })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["zuz_sms_send_shared_number"])
+    error_message = "ZuZ's own SendTextMessage through the shared number is denied (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+run "send_model_does_not_judge_what_it_does_not_know" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.send_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [{ Sid = "Conditional", Effect = "Deny", Action = "ses:*", Resource = "*", Condition = { Bool = { "aws:SecureTransport" = "false" } } }] })
+  }
+
+  assert {
+    condition     = length(output.mismatches) == output.probe_count
+    error_message = "an unmodelled condition judges no probe"
   }
 }

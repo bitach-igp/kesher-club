@@ -166,3 +166,15 @@ variable "markets" {
     error_message = "markets must contain \"il\" and may only name \"il\" and \"us\"."
   }
 }
+
+# T-1318: the SES identity prod shares with legacy systems. It exists already and is never created, imported or managed by this root.
+variable "shared_ses_identity_arn" {
+  description = "ARN of the existing SES identity ZuZ sends from in prod (arn:<partition>:ses:<ses_region>:<account>:identity/<domain>), shared with legacy systems. Set, module.ses creates no identity, DKIM or MAIL FROM resource and the task roles get SendEmail on this ARN and ZuZ's configuration set only; it is never imported. Who rotates its keys and records is the identity's owner, not Terraform (docs/setup/notify-aws.md). Null: module.ses creates var.domain's own identity (staging's way; do not use that in prod while this one exists)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.shared_ses_identity_arn == null || can(regex("^arn:[a-z-]+:ses:[a-z0-9-]+:[0-9]{12}:identity/[^*?]+$", coalesce(var.shared_ses_identity_arn, "")))
+    error_message = "shared_ses_identity_arn must be a full SES identity ARN (arn:<partition>:ses:<region>:<account>:identity/<name>), no wildcard."
+  }
+}
