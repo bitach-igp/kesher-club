@@ -127,8 +127,8 @@ run "cross_account_backup_and_locked_vault" {
   }
 
   assert {
-    condition     = length(aws_backup_global_settings.this.global_settings) == 1 && aws_backup_global_settings.this.global_settings["isCrossAccountBackupEnabled"] == "true"
-    error_message = "cross-account backup is turned on in the management account"
+    condition     = aws_backup_global_settings.this.global_settings == tomap({ isCrossAccountBackupEnabled = "true", isDelegatedAdministratorEnabled = "false", isMpaEnabled = "false" })
+    error_message = "cross-account backup is turned on in the management account, and the two settings AWS always returns are set to their live values (false) so the plan has no standing diff (T-1398)"
   }
 
   assert {
