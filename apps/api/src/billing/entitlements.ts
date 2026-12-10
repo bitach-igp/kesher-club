@@ -67,6 +67,8 @@ export class EntitlementService {
    * Records usage; the same idempotency key is a no-op. Throws LIMIT_EXCEEDED when it would overspend. The counter's write is the check
    * (T-1429): the usage upsert only applies while `used + amount <= limit`, evaluated on the locked, latest committed row, so overlapping
    * consumes cannot both pass. With `db` it runs on the caller's client and opens no transaction: a throw in the caller's transaction undoes it.
+   * The consumption row is written before the usage check, so a caller that passes `db` must let LIMIT_EXCEEDED roll its transaction back
+   * (rethrow it): catching it and committing would leave a consumption row that a retry under the same key answers as a replay that never counted.
    */
   async consume(m: MembershipRef, key: string, amount: bigint, idempotencyKey: string, at: Date, db?: SqlClient): Promise<Decision> {
     if (amount <= 0n) throw new DomainError('VALIDATION_FAILED', 'Amount must be positive');
@@ -77,14 +79,17 @@ export class EntitlementService {
   private async consumeOn(c: SqlClient, m: MembershipRef, key: string, amount: bigint, idempotencyKey: string, at: Date): Promise<Decision> {
     const prior = await c.query('select 1 from billing.entitlement_consumption where idempotency_key = $1', [idempotencyKey]);
     if (prior.rowCount > 0) return this.can(m, key, 0n, at, c);
-    const refuse = (remaining: bigint): DomainError => new DomainError('LIMIT_EXCEEDED', `Only ${remaining < 0n ? 0n : remaining} of ${key} left this period`, { remaining: (remaining < 0n ? 0n : remaining).toString(), key });
+    const refuse = (remaining: bigint, unit?: string): DomainError => {
+      const left = remaining < 0n ? 0n : remaining;
+      return new DomainError('LIMIT_EXCEEDED', `Only ${left}${unit ? ` ${unit}` : ''} of ${key} left this period`, { remaining: left.toString(), key });
+    };
     const plan = await this.plans.get(m.planCode, m.planVersion, c);
     const t = plan?.entitlements[key];
     if (!plan || !t || m.status !== 'active') throw refuse(0n);
     const limit = BigInt(t.limit);
     const start = periodStart(t.period, at, new Date(m.createdAt));
     const used = async (): Promise<bigint> => BigInt((await c.query<{ used: string }>('select used::text as used from billing.entitlement_usage where membership_id = $1 and key = $2 and period_start = $3', [m.id, key, start])).rows[0]?.used ?? '0');
-    if (amount > limit) throw refuse(limit - (await used()));
+    if (amount > limit) throw refuse(limit - (await used()), t.unit);
     // The consumption row first: a concurrent request under the same key that committed first answers as a replay.
     const mine = await c.query('insert into billing.entitlement_consumption (idempotency_key, membership_id, key, amount, period_start) values ($1, $2, $3, $4, $5) on conflict (idempotency_key) do nothing returning 1', [idempotencyKey, m.id, key, amount.toString(), start]);
     if (mine.rowCount === 0) return this.can(m, key, 0n, at, c);
@@ -94,16 +99,16 @@ export class EntitlementService {
        where billing.entitlement_usage.used + excluded.used <= $6 returning used::text as used`,
       [m.id, key, start, amount.toString(), at, limit.toString()],
     );
-    if (next.rowCount === 0) throw refuse(limit - (await used()));
+    if (next.rowCount === 0) throw refuse(limit - (await used()), t.unit);
     return { allowed: true, remaining: limit - BigInt(next.rows[0]!.used), limit, unit: t.unit, ...resets(t, at, m) };
   }
 
-  /** Hands one consumption back, once: a negative row under `returnKey`, and only when that row was inserted, `used` goes down (never below 0). A key never consumed is a no-op. */
+  /** Hands one consumption back, once: a negative row under `returnKey`, and only when that row was inserted, `used` goes down (never below 0). A key never consumed, or a return row's own key, is a no-op. Idempotent per `returnKey`: callers use one fixed return key per consumed key. */
   async giveBack(consumedKey: string, returnKey: string, db?: SqlClient): Promise<void> {
     const run = async (c: SqlClient): Promise<void> => {
       const row = await c.query<{ membership_id: string; key: string; amount: string; period_start: string }>('select membership_id, key, amount::text as amount, period_start::text as period_start from billing.entitlement_consumption where idempotency_key = $1', [consumedKey]);
       const r = row.rows[0];
-      if (!r) return;
+      if (!r || BigInt(r.amount) <= 0n) return;
       const ins = await c.query('insert into billing.entitlement_consumption (idempotency_key, membership_id, key, amount, period_start) values ($1, $2, $3, $4, $5) on conflict (idempotency_key) do nothing returning 1', [returnKey, r.membership_id, r.key, (-BigInt(r.amount)).toString(), r.period_start]);
       if (ins.rowCount === 0) return;
       await c.query('update billing.entitlement_usage set used = greatest(used - $4, 0), updated_at = now() where membership_id = $1 and key = $2 and period_start = $3', [r.membership_id, r.key, r.period_start, r.amount]);

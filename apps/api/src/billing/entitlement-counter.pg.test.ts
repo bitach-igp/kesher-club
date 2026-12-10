@@ -132,9 +132,12 @@ run('the entitlement counter on real Postgres', () => {
     expect((await jitSvc.consume(m, KEY, 60n, k, NOW)).remaining).toBe(40n);
     await expect(jitSvc.consume(m, KEY, 41n, `g3b-${rnd()}`, NOW)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', extra: { remaining: '40', key: KEY } });
     expect(await usedOf(m)).toBe('60');
+    const k2 = `g3c-${rnd()}`;
+    await jitSvc.consume(m, KEY, 30n, k2, NOW);
     await jitSvc.giveBack(k, `${k}:back`);
     await jitSvc.giveBack(k, `${k}:back`);
-    expect(await usedOf(m)).toBe('0');
-    expect(await consumptionKeys(m)).toEqual([k, `${k}:back`].sort());
+    // 90 used, 60 handed back once: 30 (a second decrement would leave 0).
+    expect(await usedOf(m)).toBe('30');
+    expect(await consumptionKeys(m)).toEqual([k, k2, `${k}:back`].sort());
   }, 60_000);
 });

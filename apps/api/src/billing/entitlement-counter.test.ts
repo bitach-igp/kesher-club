@@ -63,17 +63,21 @@ describe('C2 giveBack', () => {
     const m = await member();
     const k = key();
     const back = `${k}:back`;
+    const other = key();
     await svc.consume(m, KEY, 60n, k, now);
+    await svc.consume(m, KEY, 30n, other, now);
     await svc.giveBack(k, back);
     await svc.giveBack(k, back);
     const r = await rows(m);
-    expect(r.usage).toEqual(['0']);
-    expect(r.consumption).toEqual([{ idempotency_key: k, amount: '60' }, { idempotency_key: back, amount: '-60' }].sort((a, b) => (a.idempotency_key < b.idempotency_key ? -1 : 1)));
+    // 90 used, 60 handed back once: 30 (a second decrement would leave 0).
+    expect(r.usage).toEqual(['30']);
+    expect(r.consumption).toEqual([{ idempotency_key: k, amount: '60' }, { idempotency_key: other, amount: '30' }, { idempotency_key: back, amount: '-60' }].sort((a, b) => (a.idempotency_key < b.idempotency_key ? -1 : 1)));
     const stray = key();
     await svc.giveBack(stray, `${stray}:back`);
-    expect((await rows(m)).consumption).toHaveLength(2);
+    expect((await rows(m)).consumption).toHaveLength(3);
     expect((await db.query('select 1 from billing.entitlement_consumption where idempotency_key = $1', [`${stray}:back`])).rowCount).toBe(0);
-    expect((await svc.can(m, KEY, 100n, now)).allowed).toBe(true);
+    expect((await svc.can(m, KEY, 70n, now)).allowed).toBe(true);
+    expect((await svc.can(m, KEY, 71n, now)).allowed).toBe(false);
   });
 });
 
