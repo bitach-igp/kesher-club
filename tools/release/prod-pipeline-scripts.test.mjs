@@ -1155,21 +1155,25 @@ test('guard.sh: every guarded address exists in envs/prod, and the list holds th
       'aws_cloudwatch_event_target.access_role_assumed', 'aws_cloudwatch_event_target.break_glass_assumed',
       'aws_iam_policy.deploy_boundary', 'aws_iam_policy.deploy_boundary_guard',
       'aws_iam_policy.deploy_send_fence', 'aws_iam_policy.deploy_service_fence', 'aws_iam_policy.deploy_tag_fence',
-      'aws_iam_policy.pipeline_boundary',
-      'aws_iam_role.break_glass', 'aws_iam_role.deploy', 'aws_iam_role_policy.deploy_iam', 'aws_iam_role_policy.deploy_legacy_fence',
+      'aws_iam_policy.pipeline_boundary', 'aws_iam_policy.service_role_boundary',
+      'aws_iam_role.backup', 'aws_iam_role.break_glass', 'aws_iam_role.deploy', 'aws_iam_role.monitoring',
+      'aws_iam_role_policy.deploy_iam', 'aws_iam_role_policy.deploy_legacy_fence',
       'aws_iam_role_policy.deploy_pipeline_guard',
-      'aws_iam_role_policy_attachment.break_glass', 'aws_iam_role_policy_attachment.deploy_boundary_guard',
+      'aws_iam_role_policy_attachment.backup', 'aws_iam_role_policy_attachment.break_glass', 'aws_iam_role_policy_attachment.deploy_boundary_guard',
       'aws_iam_role_policy_attachment.deploy_power_user',
       'aws_iam_role_policy_attachment.deploy_send_fence', 'aws_iam_role_policy_attachment.deploy_service_fence',
-      'aws_iam_role_policy_attachment.deploy_tag_fence',
+      'aws_iam_role_policy_attachment.deploy_tag_fence', 'aws_iam_role_policy_attachment.monitoring',
     ],
   );
   const roles = /guarded_roles=\(([^)]*)\)/.exec(fs.readFileSync(GUARD, 'utf8'))?.[1].trim().split(/\s+/);
   assert.deepEqual(roles, ['zuz-deploy', 'zuz-break-glass']);
   for (const r of roles) assert.match(prod, new RegExp(`^\\s*name\\s*=\\s*"${r}"`, 'm'), `envs/prod declares the role ${r}`);
+  // T-1401: the RDS Enhanced Monitoring role lives in modules/rds (guard.sh matches type.name at any module depth).
+  const rds = fs.readFileSync(path.join(root, 'infra/terraform/modules/rds/main.tf'), 'utf8');
   for (const addr of listed) {
     const [type, name] = addr.split('.');
-    assert.match(prod, new RegExp(`^resource "${type}" "${name}" \\{`, 'm'), `${addr} is declared in envs/prod`);
+    const where = name === 'monitoring' ? rds : prod;
+    assert.match(where, new RegExp(`^resource "${type}" "${name}" \\{`, 'm'), `${addr} is declared in ${name === 'monitoring' ? 'modules/rds' : 'envs/prod'}`);
   }
 });
 
