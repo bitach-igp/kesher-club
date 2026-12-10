@@ -302,8 +302,11 @@ T-0078's apply order). In order:
    `zuz-prod-pipeline-boundary`), then any other guarded change, each as in "Applying `envs/prod` by hand". All before the first prod
    pipeline deploy, and the boundary policy before step 3, which reads it.
 3. `envs/prod-pipeline` (T-0081, T-0084, T-0085, T-0096, T-1302, T-1315): the starter's trust names `zuz-github-prod-handoff`, which must
-   exist already, and every role carries `zuz-prod-pipeline-boundary`, which step 2 created: a plan before step 2 fails with "apply
-   envs/prod first". Apply it again whenever a later card changes it (T-1302's deploy body first).
+   exist already, and every role carries `zuz-prod-pipeline-boundary`, which step 2 created: a plan before step 2 fails when it reads
+   the policy: the AWS provider's `data "aws_iam_policy"` gets `NoSuchEntity` ("no IAM policy found") for `zuz-prod-pipeline-boundary`,
+   and that error means `envs/prod` has not been applied yet (the provider's exact wording varies by version). The data source's
+   postcondition ("apply envs/prod first (T-1315)") is only the backstop, for a read that returns something other than that policy; with
+   the real provider the `NoSuchEntity` comes first (T-1403). Apply it again whenever a later card changes it (T-1302's deploy body first).
 4. **Only once T-1302 is applied** to `envs/prod-pipeline`: `envs/shared` with `-var prod_pipeline_cutover=true`. Expect one in-place
    change, `zuz-github-ci-prod`'s trust. **Applying it before T-1302 leaves prod with no deploy path.** Back-out: apply with `false`.
 5. T-0079's repository variables (`PROD_PIPELINE_NAME` from this root's `pipeline_name`).

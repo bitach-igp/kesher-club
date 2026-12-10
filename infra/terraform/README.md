@@ -99,7 +99,7 @@ through the same DNS records (T-1307).
    `zuz-prod-pipeline-guard` and `zuz-prod-legacy-fence`, the managed fence policies `zuz-prod-tag-fence`, `zuz-prod-service-fence` and
    `zuz-prod-send-fence` with their three attachments to `zuz-deploy`, `zuz-break-glass` and its `AdministratorAccess` attachment are
    applied by an operator, never by the pipeline (T-1302's `guard.sh` refuses a plan that changes them, at the guard rather than late at
-   apply; T-1314's boundary resources join `guard.sh`'s list in T-1314 or a follow-up). IAM enforces it too: `zuz-iam-scope` denies `zuz-deploy` every
+   apply). IAM enforces it too: `zuz-iam-scope` denies `zuz-deploy` every
    IAM write on, `iam:PassRole` of, and `sts:AssumeRole`/`sts:TagSession` on `zuz-deploy` and `zuz-break-glass`
    (`DenyGuardedRoles`, `DenyGuardedRoleSessions`), and attaching `AdministratorAccess`, `IAMFullAccess` or `PowerUserAccess` to any
    `zuz-*` role (`DenyAdminPolicies`); it still manages the service roles otherwise. **This is not a full self-deny on its own.**
@@ -107,6 +107,13 @@ through the same DNS records (T-1307).
    inline `"Action": "*"` policy on it and assume it (`PowerUserAccess` allows `sts:AssumeRole`); that role can then rewrite
    `zuz-deploy`, `zuz-break-glass` and the guard. Only T-1314's `zuz-prod-boundary` with `DenyUnboundedRoles` and `DenyIamWrites`
    closes it, so **T-1314 must be applied before the first prod pipeline deploy**, as well as this change (both by an operator).
+
+   The guarded set also holds three managed policies (T-1314, T-1315; in `guard.sh`'s list, and the resources `zuz-prod-boundary-guard`
+   denies `zuz-deploy` any version, delete or tag change on, `boundary_policy_arns` in `envs/prod`): `zuz-prod-boundary`
+   (`aws_iam_policy.deploy_boundary`), `zuz-prod-boundary-guard` (`aws_iam_policy.deploy_boundary_guard`, with its attachment to
+   `zuz-deploy`, `aws_iam_role_policy_attachment.deploy_boundary_guard`) and `zuz-prod-pipeline-boundary`
+   (`aws_iam_policy.pipeline_boundary`, the boundary of the four `zuz-prod-pipeline-*` roles of `envs/prod-pipeline`). All are created and
+   changed by an operator apply of `envs/prod`; `envs/prod-pipeline` only reads the last one, so apply `envs/prod` first.
 
    **Prod's permission boundary (T-1314, option D).** `aws_iam_policy.deploy_boundary` (`zuz-prod-boundary`) is `Allow *` minus every
    IAM write, minus passing or assuming `zuz-deploy` and `zuz-break-glass`, minus changes to the break-glass alarm rules
