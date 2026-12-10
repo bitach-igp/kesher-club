@@ -20,6 +20,7 @@ export const APP_LINK_PATHS: readonly AppLinkPath[] = Object.freeze(
     { kind: 'prefix', path: '/r/' },
     { kind: 'exact', path: '/invite' },
     { kind: 'exact', path: '/join' },
+    { kind: 'exact', path: '/link' },
     { kind: 'prefix', path: '/connect/' },
   ].map((e) => Object.freeze(e) as AppLinkPath),
 );
@@ -35,8 +36,8 @@ export interface LinkOptions {
   readonly linkHost: string;
 }
 
-/** `/invite` and `/join` take one parameter: the token. expo-router groups such as `(auth)` are not part of a URL. */
-const TOKEN_ROUTES: ReadonlySet<string> = new Set(['invite', 'join']);
+/** `/invite`, `/join` and `/link` take one parameter: the token. expo-router groups such as `(auth)` are not part of a URL. */
+const TOKEN_ROUTES: ReadonlySet<string> = new Set(['invite', 'join', 'link']);
 
 function routeFor(segments: readonly string[], search: URLSearchParams): string {
   const [first, second, ...rest] = segments;

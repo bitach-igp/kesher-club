@@ -292,3 +292,104 @@ describe('per-diem binding (T-1355)', () => {
     }
   });
 });
+
+// T-1372 (TST-WAL-015): the seven funding-link operations over the SDK. Only invite and accept carry a key; none takes a step-up.
+describe('funding-link binding (T-1372)', () => {
+  type Seen = { method: string; url: string; search: string; body: unknown; headers: Record<string, string> };
+  const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
+  function wire(answer: { status: number; body: unknown } = { status: 200, body: {} }) {
+    const seen: Seen[] = [];
+    let stepUps = 0;
+    const fetch = (async (url: URL, init?: RequestInit) => {
+      const u = new URL(url);
+      seen.push({ method: init?.method ?? 'GET', url: u.pathname, search: u.search, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+      return answer.status === 204 ? new Response(null, { status: 204 }) : new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': answer.status >= 400 ? 'application/problem+json' : 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch, getStepUpToken: () => { stepUps += 1; return 'STEP-UP'; } });
+    return { api: sdkApi(client, memorySession('install-7f3a'), { esim: { usage: unused }, concierge: { start: unused } } as unknown as Parameters<typeof sdkApi>[2]), seen, stepUps: () => stepUps };
+  }
+  const problem = (status: number, code: string) => ({ status, body: { type: 'about:blank', title: code, status, code } });
+  const hdr = (s: Seen, name: RegExp) => Object.keys(s.headers).filter((h) => name.test(h));
+
+  it('each call uses the right method, /v1 path and body', async () => {
+    const { api, seen } = wire();
+    await api.fundingLinks.invite({ memberName: 'Dan', phone: '+972501234567' }, 'k-12345678');
+    await api.fundingLinks.invite({ memberName: 'Dan', email: 'dan@mail.test' }, 'k-12345679');
+    await api.fundingLinks.invites();
+    await api.fundingLinks.cancel('i1');
+    await api.fundingLinks.preview(TOKEN);
+    await api.fundingLinks.accept(TOKEN, 'k-87654321');
+    await api.fundingLinks.links();
+    await api.fundingLinks.end('l1');
+    expect(seen.map((s) => [s.method, s.url, s.search, s.body])).toEqual([
+      ['POST', '/v1/funding-link-invites', '', { memberName: 'Dan', phone: '+972501234567' }],
+      ['POST', '/v1/funding-link-invites', '', { memberName: 'Dan', email: 'dan@mail.test' }],
+      ['GET', '/v1/funding-link-invites', '', undefined],
+      ['POST', '/v1/funding-link-invites/i1/cancel', '', undefined],
+      ['GET', `/v1/funding-link-invites/${TOKEN}`, '', undefined],
+      ['POST', `/v1/funding-link-invites/${TOKEN}/accept`, '', undefined],
+      ['GET', '/v1/funding-links', '', undefined],
+      ['DELETE', '/v1/funding-links/l1', '', undefined],
+    ]);
+  });
+
+  it('invite and accept carry an idempotency key and no step-up; the rest carry neither', async () => {
+    const { api, seen, stepUps } = wire();
+    await api.fundingLinks.invite({ memberName: 'Dan', email: 'dan@mail.test' }, 'k-12345678');
+    await api.fundingLinks.accept(TOKEN, 'k-87654321');
+    await api.fundingLinks.invites();
+    await api.fundingLinks.cancel('i1');
+    await api.fundingLinks.preview(TOKEN);
+    await api.fundingLinks.links();
+    expect(seen[0]!.headers['idempotency-key']).toBe('k-12345678');
+    expect(seen[1]!.headers['idempotency-key']).toBe('k-87654321');
+    for (const s of seen.slice(0, 2)) expect(hdr(s, /step-up/i)).toEqual([]);
+    for (const s of seen.slice(2)) expect(hdr(s, /idempotency|step-up/i)).toEqual([]);
+    expect(stepUps()).toBe(0);
+  });
+
+  it('end is DELETE /v1/funding-links/l1 with no key and no step-up, and resolves on 204', async () => {
+    const { api, seen, stepUps } = wire({ status: 204, body: null });
+    await expect(api.fundingLinks.end('l1')).resolves.toBeUndefined();
+    expect([seen[0]!.method, seen[0]!.url, seen[0]!.body]).toEqual(['DELETE', '/v1/funding-links/l1', undefined]);
+    expect(hdr(seen[0]!, /idempotency|step-up/i)).toEqual([]);
+    expect(stepUps()).toBe(0);
+  });
+
+  it.each([
+    [404, 'FEATURE_OFF'],
+    [409, 'IDEMPOTENCY_CONFLICT'],
+    [403, 'FORBIDDEN'],
+    [429, 'RATE_LIMITED'],
+  ] as const)('a %s answer keeps its problem code %s', async (status, code) => {
+    const { api } = wire(problem(status, code));
+    const e = await api.fundingLinks.invite({ memberName: 'Dan', phone: '+972501234567' }, 'k-12345678').catch((x: unknown) => x);
+    expect(errorIs(e, { code })).toBe(true);
+    expect(errorIs(e, { code: 'NOT_FOUND' })).toBe(false);
+    const e2 = await api.fundingLinks.accept(TOKEN, 'k-87654321').catch((x: unknown) => x);
+    expect(errorIs(e2, { code })).toBe(true);
+  });
+
+  it('every link, fundingLinks and linkInvite copy key exists in both locales, fills its values and is never its own key', () => {
+    const keys = Object.keys(COPY.en).filter((k) => /^(link|fundingLinks|linkInvite)\./.test(k)) as CopyKey[];
+    expect(keys).toHaveLength(38);
+    for (const locale of ['en', 'he'] as const) {
+      for (const k of keys) {
+        const out = copy(k, locale, { funder: 'Dan K.', member: 'Noa B.', institution: 'Inst', name: 'Dan K.', date: '2026-12-10', contact: '•••• 0101' });
+        expect(out).not.toBe(k);
+        expect(out.trim()).not.toBe('');
+        expect(out).not.toMatch(/\{\w+\}/);
+        expect(COPY[locale][k]).toBeDefined();
+      }
+    }
+  });
+
+  it('no link copy says soon, names a provider or implies money moves', () => {
+    for (const locale of ['en', 'he'] as const) {
+      for (const [k, v] of Object.entries(COPY[locale])) {
+        if (!/^(link|fundingLinks|linkInvite)\./.test(k)) continue;
+        expect(v, `${locale}:${k}`).not.toMatch(/soon|בקרוב|crowded|stripe|pay\b|charge/i);
+      }
+    }
+  });
+});

@@ -1892,6 +1892,46 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/funding-links": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The caller's active funding links, in both directions
+         * @description REQ-WAL-015 (T-1371). `funders` are the caller's active links as the member (who may be offered on their per-diem); `funded` are those where the caller is the funder. Newest first, at most 100 each. `name` is the other party's display name (first name and last initial), absent when unset. Never a party id, phone, email, plan, balance or enrolment: a link carries no money view. Behind wallet.funderLink (404 FEATURE_OFF).
+         */
+        readonly get: operations["listFundingLinks"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/funding-links/{id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        /**
+         * End a funding link; either party may
+         * @description REQ-WAL-015 (T-1371). Either party of the link. 204 when it ended now and when the caller's own link was already ended. A link the caller is not a party to, and an unknown or malformed id, answer 404 NOT_FOUND alike. Ending a link does not end a per-diem view the member already confirmed: only the member's removal of the funder or the enrolment ending does. It touches no invite, membership or card. Behind wallet.funderLink (404 FEATURE_OFF). Needs no Idempotency-Key and no step-up: ending only narrows.
+         */
+        readonly delete: operations["endFundingLink"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/fx/conversions": {
         readonly parameters: {
             readonly query?: never;
@@ -2342,9 +2382,29 @@ export interface paths {
         readonly put?: never;
         /**
          * Send the roster's parent email one sealed sign-up link for a student
-         * @description REQ-INS-030, REQ-WAL-015 (T-1370), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only; anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed enrolment get 404 alike and nothing is sent. `memberId` is the roster row. Requires an Idempotency-Key, scoped to the sending staff member (the same key for another student is 409); no step-up and no body: the address is the roster's and is never accepted, returned or logged. The email carries a link open for 7 days; the parent signs up, passes the T1 identity check and accepts (T-1369), which only makes them someone the student may confirm as funder. 422 VALIDATION_FAILED with `reason`: `not_joined` (the student has not joined) or `no_parent_email`. 409 IDEMPOTENCY_CONFLICT with `reason`: `has_funder` (a recorded funder, a membership funder or an active funding link) or `link_open` (with `expiresAt`: one open link per enrolment; a new one can be sent after it expires).
+         * @description REQ-INS-030, REQ-WAL-015 (T-1370), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only; anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed enrolment get 404 alike and nothing is sent. `memberId` is the roster row. Requires an Idempotency-Key, scoped to the sending staff member (the same key for another student is 409); no step-up and no body: the address is the roster's and is never accepted, returned or logged. The email carries a link open for 7 days; the parent signs up, passes the T1 identity check and accepts (T-1369), which only makes them someone the student may confirm as funder. 422 VALIDATION_FAILED with `reason`: `not_joined` (the student has not joined) or `no_parent_email`. 409 IDEMPOTENCY_CONFLICT with `reason`: `has_funder` (a recorded funder, a membership funder or an active funding link) or `link_open` (with `expiresAt`: one open link per enrolment; a new one can be sent after it expires or after staff cancel it with cancelMemberFunderLink). 429 RATE_LIMITED with `reason` `enrolment_daily_cap` and `retryAfterSeconds` when 3 links (whatever their state, cancelled included) were already created for this enrolment in the last 24 hours; checked right after the key replay, so a replay is never capped.
          */
         readonly post: operations["sendMemberFunderLink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/institutions/{id}/members/{memberId}/funder-link/cancel": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Cancel the enrolment's open institution sign-up link
+         * @description REQ-INS-030 (T-1385), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only, whoever sent the link; anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed enrolment get 404 alike and nothing changes. The open link's token stops opening (its preview reads expired and its accept is refused) and a new link can then be sent with a new Idempotency-Key; a replay of the old send's key still answers that send's stored body and sends nothing. No email goes to the parent and the address is not read. 409 IDEMPOTENCY_CONFLICT with `reason` `no_open_link` when nothing is open (never sent, accepted, cancelled or expired). Needs no Idempotency-Key and no step-up (cancelling only narrows), so a retry after a 200 whose answer was lost reads 409 `no_open_link`: treat that after your own cancel as done. A cancelled link still counts toward the send's 3-per-24-hours cap.
+         */
+        readonly post: operations["cancelMemberFunderLink"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -4977,6 +5037,20 @@ export interface components {
              * @enum {string}
              */
             readonly status: "open" | "accepted" | "expired";
+        };
+        readonly FundingLinks: {
+            /** @description Links where the caller is the funder */
+            readonly funded: readonly components["schemas"]["FundingLinkSide"][];
+            /** @description Links where the caller is the member */
+            readonly funders: readonly components["schemas"]["FundingLinkSide"][];
+        };
+        readonly FundingLinkSide: {
+            /** Format: uuid */
+            readonly linkId: string;
+            /** @description The other party's display name */
+            readonly name?: string;
+            /** Format: date-time */
+            readonly since: string;
         };
         readonly FxConversion: {
             readonly conversionId: string;
@@ -9516,6 +9590,49 @@ export interface operations {
             readonly default: components["responses"]["Problem"];
         };
     };
+    readonly listFundingLinks: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The links */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["FundingLinks"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly endFundingLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Ended */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            readonly 404: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
     readonly convert: {
         readonly parameters: {
             readonly query?: never;
@@ -10285,6 +10402,36 @@ export interface operations {
             readonly 404: components["responses"]["Problem"];
             readonly 409: components["responses"]["Problem"];
             readonly 422: components["responses"]["Problem"];
+            readonly 429: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly cancelMemberFunderLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+                readonly memberId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The link was cancelled */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        /** @enum {string} */
+                        readonly status: "cancelled";
+                    };
+                };
+            };
+            readonly 404: components["responses"]["Problem"];
+            readonly 409: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };
