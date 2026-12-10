@@ -17,6 +17,7 @@ function setup(answers: (Inv | Error)[] = [], cancelAnswer?: Error) {
   let released: (() => void) | undefined;
   let hold = false;
   let n = 0;
+  let reads = 0;
   const links: Pick<FundingLinkApi, 'invite' | 'invites' | 'cancel'> = {
     async invite(body, key) {
       calls.push({ body, key });
@@ -25,7 +26,7 @@ function setup(answers: (Inv | Error)[] = [], cancelAnswer?: Error) {
       items = [next, ...items];
       return next;
     },
-    invites: async () => ({ items }),
+    invites: async () => (reads++, { items }),
     async cancel(id) {
       log.push(`cancel:${id}`);
       if (hold) await new Promise<void>((r) => (released = r));
@@ -36,7 +37,7 @@ function setup(answers: (Inv | Error)[] = [], cancelAnswer?: Error) {
   };
   const router = memoryRouter('/funder/link-invite');
   const model = createLinkInviteModel({ links, router, newKey: () => `key-${++n}-0123456789` });
-  return { model, calls, router, log, setItems: (x: Inv[]) => (items = x), holdCancel: () => (hold = true), release: () => released?.() };
+  return { model, calls, router, log, invitesCalls: () => reads, setItems: (x: Inv[]) => (items = x), holdCancel: () => (hold = true), release: () => released?.() };
 }
 
 describe('T-1375 free funder invite model', () => {
@@ -93,12 +94,16 @@ describe('T-1375 free funder invite model', () => {
     expect(model.store.get().attemptKey).toBeUndefined();
   });
 
-  it('409 reads as an open invite already; the form is kept', async () => {
-    const { model } = setup([problem('IDEMPOTENCY_CONFLICT', 409)]);
+  it('409 reads as an open invite already; the form and the key are kept and the list is read again', async () => {
+    const { model, setItems, invitesCalls } = setup([problem('IDEMPOTENCY_CONFLICT', 409)]);
     await model.load();
+    expect(invitesCalls()).toBe(1);
+    setItems([inv()]);
     model.setForm({ memberName: 'Dana', contact: '+15555550101' });
     await model.send();
-    expect(model.store.get()).toMatchObject({ error: 'linkInvite.duplicate', form: { memberName: 'Dana' } });
+    expect(model.store.get()).toMatchObject({ error: 'linkInvite.openExists', attemptKey: 'key-1-0123456789', form: { memberName: 'Dana' } });
+    expect(invitesCalls()).toBe(2);
+    expect(model.store.get().open.map((r) => r.id)).toEqual(['i1']);
   });
 
   it('422 is a field error on the contact', async () => {

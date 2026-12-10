@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { FundingLinkApi } from '../../src/api.ts';
-import { COPY, LocaleProvider, type Locale } from '../../src/i18n.ts';
+import { COPY, LocaleProvider, t, type Locale } from '../../src/i18n.ts';
 import { memoryRouter, RouterProvider } from '../../src/navigation.ts';
 import { createLinkInviteModel } from './link-invite.model.ts';
 import { LinkInviteView } from './link-invite.tsx';
@@ -65,6 +65,23 @@ describe('LinkInviteView (T-1375, TST-WAL-015)', () => {
       fireEvent.click(screen.getByTestId('link-invite-cancel-i3'));
       await settle();
       expect(screen.queryByTestId('link-invite-row-i3')).toBeNull();
+    });
+  }
+
+  for (const locale of ['en', 'he'] as const) {
+    it(`${locale}: the plain note, the expiry label on an open row, and the open-invite line on a 409`, async () => {
+      mount(locale, { fail: Object.assign(new Error('x'), { code: 'IDEMPOTENCY_CONFLICT', status: 409 }) });
+      await settle();
+      const c = COPY[locale];
+      expect(screen.getByText(c['linkInvite.about'])).toBeTruthy();
+      const date = new Date('2026-12-17T09:00:00Z').toLocaleDateString(locale === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short' });
+      expect(screen.getByTestId('link-invite-row-i1').textContent).toContain(t('linkInvite.expires', locale, { date }));
+      fireEvent.change(screen.getByLabelText(c['linkInvite.name']), { target: { value: 'Eli' } });
+      fireEvent.change(screen.getByLabelText(c['linkInvite.phone']), { target: { value: '+15555550102' } });
+      fireEvent.click(screen.getByTestId('link-invite-send'));
+      await settle();
+      expect(screen.getByTestId('link-invite-error').textContent).toContain(c['linkInvite.openExists']);
+      expect(document.body.textContent).not.toMatch(/\blinkInvite\./);
     });
   }
 

@@ -55,6 +55,15 @@ describe('systemPathFor: the allowlist (a)', () => {
     expect(systemPathFor(`https://zuzime.com/join?token=${TOKEN}`, opts)).toBe(`/join?token=${TOKEN}`);
   });
 
+  it('maps a funding link to /link with the token, which resolves to app/(auth)/link (T-1373); near misses go home', () => {
+    expect(systemPathFor(`https://zuzime.com/link?token=${TOKEN}`, opts)).toBe(`/link?token=${TOKEN}`);
+    expect(systemPathFor(`zuz://link?token=${TOKEN}`, opts)).toBe(`/link?token=${TOKEN}`);
+    const link = resolve(systemPathFor(`https://zuzime.com/link?token=${TOKEN}`, opts));
+    expect(link.file).toBe('(auth)/link');
+    expect(link.params['token']).toBe(TOKEN);
+    for (const p of ['/linkx', '/link/x']) expect(systemPathFor(`https://zuzime.com${p}`, opts), p).toBe('/');
+  });
+
   it('never carries a route group, and drops every other parameter and the fragment', () => {
     const p = systemPathFor(`https://zuzime.com/invite?x=1&token=${TOKEN}&redirect=%2Fwallet#frag`, opts);
     expect(p).toBe(`/invite?token=${TOKEN}`);
@@ -184,6 +193,7 @@ describe('APP_LINK_PATHS (T-1270)', () => {
       { kind: 'prefix', path: '/r/' },
       { kind: 'exact', path: '/invite' },
       { kind: 'exact', path: '/join' },
+      { kind: 'exact', path: '/link' },
       { kind: 'prefix', path: '/connect/' },
     ]);
     expect(Object.isFrozen(APP_LINK_PATHS)).toBe(true);
@@ -196,11 +206,12 @@ describe('APP_LINK_PATHS (T-1270)', () => {
     expect(at('/r/x')).toBe('/');
     expect(at('/invite?token=t')).toBe('/invite?token=t');
     expect(at('/join?token=t')).toBe('/join?token=t');
+    expect(at('/link?token=t')).toBe('/link?token=t');
     expect(at('/connect/x')).toBe('/connect/x');
   });
 
   it('sends near misses to home', () => {
-    for (const p of ['/rx', '/register', '/invitefoo', '/invite/x', '/joinx', '/connect']) {
+    for (const p of ['/rx', '/register', '/invitefoo', '/invite/x', '/joinx', '/linkx', '/link/x', '/connect']) {
       expect(systemPathFor(`https://zuzime.com${p}`, opts), p).toBe('/');
     }
   });
