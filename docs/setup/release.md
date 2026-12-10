@@ -162,6 +162,47 @@ The owner's order (T-1305):
    the SCP is on or not. Pause the prod pipeline's deploy-stage transition first and re-enable it only once the pipeline-vars check passes. The same sitting must add `manage_account_public_access_block = true` to prod's `/zuz/prod/pipeline/terraform-vars` (the
    pipeline plans from it, and would otherwise plan to destroy the block), and an existing block is imported, never recreated (Part 4).
 
+**Prod's external-trust RCP (T-1301).** `envs/shared` builds `zuz-prod-external-trust`, T-1271's and T-1298's resource control policy on prod's
+`role/zuz-*` (outside-organization deny with services exempt, the `aws:SourceOrgID` confused-deputy statement, web identity and SAML denied
+outright; about 1,200 of the 5,120 characters AWS allows, and prod's RCP count is 2 of the 5 AWS allows per account with `RCPFullAWSAccess`).
+It is created always (unattached it binds nothing) and attached only when `attach_rcp_to_prod` is true (default false, needs
+`prod_account_joined`), after T-1316's audit; it is independent of `attach_region_scp_to_prod`. Step 0, every prod `zuz-*` role on main and who assumes it
+(`tests/shared-external-trust.tftest.hcl` reads the code and fails when a service principal or a federated trust appears that is not here):
+
+| Role (stack) | Assumed by |
+| --- | --- |
+| `zuz-deploy` (`envs/prod`) | club-shared's `zuz-github-ci-prod` (the prod pipeline's deploy build reaches it through that role) |
+| `zuz-break-glass` (`envs/prod`, only with `break_glass_principal_arns`) | club-shared Identity Center `AWSReservedSSO_*` sessions named `break-glass-*` |
+| `zuz-prod-backup` (`envs/prod`) | `backup.amazonaws.com` |
+| `zuz-prod-rds-monitoring` (`modules/rds`) | `monitoring.rds.amazonaws.com` |
+| `zuz-prod-vpc-flow-logs` (`modules/network`) | `vpc-flow-logs.amazonaws.com` |
+| `zuz-prod-<service>-execution` and `-task` for the api, jit, worker, admin and console services, `zuz-prod-migrate-execution` | `ecs-tasks.amazonaws.com` |
+| `zuz-prod-pipeline` (`envs/prod-pipeline`) | `codepipeline.amazonaws.com` (trust pins its pipeline and the prod account) |
+| `zuz-prod-pipeline-verify`, `zuz-prod-pipeline-deploy` | `codebuild.amazonaws.com` (trust pins the project and the prod account) |
+| `zuz-prod-pipeline-start` | club-shared's `zuz-github-prod-handoff` |
+
+No role is assumed from an account outside the organization or by web identity or SAML, and no role in `zuz-locked`'s account assumes one:
+`zuz-locked` is in club-shared, and the copy into it runs as `zuz-prod-backup` through the Backup service. So the exceptions are the six service
+principals and nothing else, and no role is exempt by name; `zuz-break-glass` matches `zuz-*` and is reachable from inside the organization
+only (probes in the test). `OrganizationAccountAccessRole` (`envs/prod-access`) and the legacy systems' roles are not `zuz-*` and are never
+named. **Not verifiable from the repository, so the owner checks it before the gate:** (1) no legacy role in prod is named `zuz-*`
+(`aws iam list-roles --query "Roles[?starts_with(RoleName, 'zuz-')].RoleName"` in prod lists only roles of the table), and (2) each live
+role's trust matches the table (`aws iam get-role --role-name <name>`).
+
+Order, with prod joined and T-1316's audit clean (details and back-out in `docs/setup/prod-legacy.md`, Part 4): plan `envs/prod` and
+`envs/shared` before; `terraform plan ... -var attach_rcp_to_prod=true -var prod_account_joined=true` must show exactly one new
+`aws_organizations_policy_attachment`; apply; run the probes below; plan `envs/prod` after and compare. Post-apply probes: (a)
+`aws organizations list-policies-for-target --target-id <prod id> --filter RESOURCE_CONTROL_POLICY` lists `zuz-prod-external-trust` and
+`RCPFullAWSAccess`; (b) from an account outside the organization, `aws sts assume-role --role-arn arn:aws:iam::<prod id>:role/zuz-deploy
+--role-session-name probe` gets AccessDenied "explicit deny in a resource control policy" (the trust already refuses it; the message
+tells the RCP is the layer); (c) wait a few minutes, then force a new ECS deployment of an api service (execution and task roles), run an
+on-demand Backup job (`zuz-prod-backup`), check RDS Enhanced Monitoring and VPC flow logs keep arriving, and start a pipeline run
+(`zuz-prod-pipeline`, `-verify`, `-deploy`, `-start`); CloudTrail's `AssumeRole` events for those roles show no AccessDenied; (d) a club-shared
+Identity Center session still assumes `zuz-break-glass` (the rehearsal of `docs/setup/prod-pipeline.md`). Open, as for staging: whether a
+service's `sts:AssumeRole` carries `aws:SourceAccount` and `aws:SourceOrgID` and whether an RCP governs it at all; (c) settles it. **Back-out:**
+`attach_rcp_to_prod=false` and apply `envs/shared` from club-shared, or `aws organizations detach-policy --policy-id <id> --target-id <prod id>` as a
+stopgap (the next apply re-attaches it unless the variable is false). The back-out needs club-shared, not a prod role the RCP could affect.
+
 **Apply order (T-1306):** `envs/staging` and `envs/prod` still default `dr_region` to a region outside `allowed_regions`, which this SCP denies: apply `envs/shared` now, but do NOT apply `envs/staging` (or `envs/prod`) until T-1308 has moved `dr_region` to eu-central-1.
 
 **Before the FIRST `envs/prod` apply that creates `web_apex` (T-1383).** If the interim Coming soon page is on, turn it off first: in `envs/shared` run `terraform output interim_site_enabled`; it must print `false`. If it prints `true`, remove `interim_site_enabled = true` from the tfvars, apply `envs/shared` (the distribution, the certificate and the apex and `www` records go), and wait until the distribution is deleted. Prod's web distribution takes the same apex alias, CloudFront refuses an alias another distribution holds (in any account), and Route 53 refuses a second record at a name that exists. The steps are in `docs/setup/domain.md`, "Interim Coming Soon page". `www.zuzime.com` has no record after that until a card adds one.

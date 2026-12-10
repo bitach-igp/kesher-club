@@ -106,6 +106,46 @@ variables {
     staging = { name = "club-staging", email = "aws+club-staging@zuz.test" }
   }
   prod_account_id = "555555555555"
+
+  # T-1301: the provider's rendering of data.aws_iam_policy_document.prod_external_trust (minified; ids as overridden here).
+  prod_rcp_json = <<-EOT
+    {"Version":"2012-10-17","Statement":[
+      {"Sid":"DenyAssumeRoleOutsideOrganization","Effect":"Deny","Principal":"*","Action":"sts:AssumeRole","Resource":"arn:aws:iam::555555555555:role/zuz-*","Condition":{"StringNotEqualsIfExists":{"aws:PrincipalOrgID":"o-test000000"},"BoolIfExists":{"aws:PrincipalIsAWSService":"false"}}},
+      {"Sid":"DenyServiceAssumeRoleFromOutsideOrganization","Effect":"Deny","Principal":"*","Action":"sts:AssumeRole","Resource":"arn:aws:iam::555555555555:role/zuz-*","Condition":{"Bool":{"aws:PrincipalIsAWSService":"true"},"Null":{"aws:SourceAccount":"false"},"StringNotEqualsIfExists":{"aws:SourceOrgID":"o-test000000"}}},
+      {"Sid":"DenyFederation","Effect":"Deny","Principal":"*","Action":["sts:AssumeRoleWithWebIdentity","sts:AssumeRoleWithSAML"],"Resource":"arn:aws:iam::555555555555:role/zuz-*"}
+    ]}
+  EOT
+
+  # Step 0 of T-1301 (docs/setup/release.md, "Prod's external-trust RCP"): every prod zuz-* role and who assumes it. The first block is
+  # every role a principal assumes from inside the organization (a club-shared role session), the second every AWS service principal
+  # (the trust policies' own source conditions are not repeated: a service is judged by the RCP's two keys), the third what must stay refused.
+  prod_probes = {
+    ci_prod_to_zuz_deploy = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-deploy", denied = false, context = { "aws:PrincipalOrgID" = "o-test000000", "aws:PrincipalIsAWSService" = "false" } }
+    handoff_to_starter    = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline-start", denied = false, context = { "aws:PrincipalOrgID" = "o-test000000", "aws:PrincipalIsAWSService" = "false" } }
+    sso_to_break_glass    = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-break-glass", denied = false, context = { "aws:PrincipalOrgID" = "o-test000000", "aws:PrincipalIsAWSService" = "false" } }
+    # Services that send no source keys (an open question, T-1298) and services that send both.
+    backup_service            = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-backup", denied = false, context = { "aws:PrincipalIsAWSService" = "true" } }
+    rds_monitoring_service    = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-rds-monitoring", denied = false, context = { "aws:PrincipalIsAWSService" = "true" } }
+    flow_logs_service         = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-vpc-flow-logs", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    ecs_task_service          = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-api-main-task", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    ecs_execution_service     = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-api-main-execution", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    migrate_execution_service = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-migrate-execution", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    codepipeline_service      = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    codebuild_verify_service  = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline-verify", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    codebuild_deploy_service  = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline-deploy", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    # Refused: an account outside the organization (also the break-glass and starter roles), any federation, a service driven by another
+    # customer's resource (a foreign organization, or a foreign account in none).
+    outside_to_zuz_deploy   = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-deploy", denied = true, context = { "aws:PrincipalOrgID" = "o-outside00000", "aws:PrincipalIsAWSService" = "false" } }
+    outside_to_break_glass  = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-break-glass", denied = true, context = { "aws:PrincipalIsAWSService" = "false" } }
+    outside_to_starter      = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline-start", denied = true, context = { "aws:PrincipalOrgID" = "o-outside00000", "aws:PrincipalIsAWSService" = "false" } }
+    github_web_identity     = { action = "sts:AssumeRoleWithWebIdentity", resource = "arn:aws:iam::555555555555:role/zuz-deploy", denied = true, context = { "token.actions.githubusercontent.com:sub" = "repo:someone/else:ref:refs/heads/main" } }
+    saml_to_break_glass     = { action = "sts:AssumeRoleWithSAML", resource = "arn:aws:iam::555555555555:role/zuz-break-glass", denied = true, context = { "saml:aud" = "https://signin.aws.amazon.com/saml" } }
+    foreign_org_service     = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-backup", denied = true, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "999999999999", "aws:SourceOrgID" = "o-outside00000" } }
+    foreign_account_service = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline-deploy", denied = true, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "999999999999" } }
+    # Not zuz-*: OrganizationAccountAccessRole (envs/prod-access) and the legacy systems' roles are untouched by this RCP.
+    outside_to_access_role = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/OrganizationAccountAccessRole", denied = false, context = { "aws:PrincipalOrgID" = "o-outside00000", "aws:PrincipalIsAWSService" = "false" } }
+    outside_to_legacy_role = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/legacy-etl", denied = false, context = { "aws:PrincipalOrgID" = "o-outside00000", "aws:PrincipalIsAWSService" = "false" } }
+  }
 }
 
 # The organization and the member accounts are applied alone first (against the mocks), so their ids are known to the plan, as a real
@@ -545,5 +585,308 @@ run "model_broken_without_the_null_key" {
   assert {
     condition     = output.mismatches == tolist(["service_without_source_account"])
     error_message = "without the Null key a service with no aws:SourceAccount is refused (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# ---- T-1301: the prod counterpart, behind attach_rcp_to_prod (default false) --------------------------------------------------------
+# Prod is an existing account that joins the organization by invitation (T-1305), and the policy goes on it only after T-1316's audit.
+# T-1316's shape: the policy is created always (an unattached policy binds nothing), the attachment is gated and needs prod_account_joined.
+
+run "prod_rcp_is_built_and_not_attached_by_default" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  assert {
+    condition = (
+      var.attach_rcp_to_prod == false && length(aws_organizations_policy_attachment.prod_external_trust) == 0 &&
+      aws_organizations_policy.prod_external_trust.name == "zuz-prod-external-trust" &&
+      aws_organizations_policy.prod_external_trust.type == "RESOURCE_CONTROL_POLICY" &&
+      aws_organizations_policy.prod_external_trust.content == data.aws_iam_policy_document.prod_external_trust.json
+    )
+    error_message = "by default zuz-prod-external-trust is planned and attached to nothing; staging's attachment is unchanged"
+  }
+
+  assert {
+    condition     = aws_organizations_policy_attachment.staging_external_trust.target_id == "444444444444"
+    error_message = "staging keeps its own RCP attachment"
+  }
+
+  # The policy's structure: staging's three statements, on prod's role/zuz-* alone, composed from the organization id and var.prod_account_id.
+  assert {
+    condition = toset([for s in data.aws_iam_policy_document.prod_external_trust.statement : s.sid]) == toset([
+      "DenyAssumeRoleOutsideOrganization", "DenyServiceAssumeRoleFromOutsideOrganization", "DenyFederation",
+      ]) && alltrue([
+      for s in data.aws_iam_policy_document.prod_external_trust.statement :
+      s.effect == "Deny" && toset(s.resources) == toset(["arn:aws:iam::555555555555:role/zuz-*"]) &&
+      s.not_actions == null && s.not_resources == null && length(s.not_principals) == 0 &&
+      length(s.principals) == 1 && alltrue([for p in s.principals : p.type == "*" && toset(p.identifiers) == toset(["*"])])
+    ])
+    error_message = "three Deny statements, Principal *, on prod's role/zuz-* alone, none exempting a role by name (zuz-break-glass is reached from inside the organization only)"
+  }
+
+  assert {
+    condition = jsonencode({
+      for sid in ["DenyAssumeRoleOutsideOrganization", "DenyServiceAssumeRoleFromOutsideOrganization", "DenyFederation"] : sid => one([
+        for s in data.aws_iam_policy_document.prod_external_trust.statement : {
+          actions    = sort(s.actions)
+          conditions = sort([for c in s.condition : "${c.test} ${c.variable} ${join(",", c.values)}"])
+        } if s.sid == sid
+      ])
+      }) == jsonencode({
+      DenyAssumeRoleOutsideOrganization = {
+        actions    = ["sts:AssumeRole"]
+        conditions = ["BoolIfExists aws:PrincipalIsAWSService false", "StringNotEqualsIfExists aws:PrincipalOrgID o-test000000"]
+      }
+      DenyFederation = { actions = ["sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity"], conditions = [] }
+      DenyServiceAssumeRoleFromOutsideOrganization = {
+        actions    = ["sts:AssumeRole"]
+        conditions = ["Bool aws:PrincipalIsAWSService true", "Null aws:SourceAccount false", "StringNotEqualsIfExists aws:SourceOrgID o-test000000"]
+      }
+    })
+    error_message = "the prod RCP carries staging's conditions (T-1271) and T-1298's aws:SourceOrgID statement, composed from the organization's id"
+  }
+
+  # AWS allows 5 RCPs on one target and RCPFullAWSAccess (attached by default) counts: this stack adds one to prod.
+  assert {
+    condition     = 1 + length(aws_organizations_policy_attachment.prod_external_trust) <= 5 - 1
+    error_message = "prod's RCP attachments (this policy plus RCPFullAWSAccess) stay within AWS's 5 per target, with room to spare"
+  }
+}
+
+run "prod_rcp_attaches_to_prod_when_gated_and_joined" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    attach_rcp_to_prod  = true
+    prod_account_joined = true
+    prod_account_email  = "legacy-root@zuz.test"
+  }
+
+  assert {
+    condition = (
+      length(aws_organizations_policy_attachment.prod_external_trust) == 1 &&
+      aws_organizations_policy_attachment.prod_external_trust[0].target_id == "555555555555" &&
+      aws_organizations_policy_attachment.staging_external_trust.target_id == "444444444444"
+    )
+    error_message = "with both gates set the RCP is attached to prod's account (var.prod_account_id), and staging keeps its own"
+  }
+
+  assert {
+    condition     = length(aws_organizations_policy_attachment.guardrails_prod) == 0
+    error_message = "the RCP gate is independent of attach_region_scp_to_prod: the SCP stays off"
+  }
+}
+
+# An account outside the organization takes no policy: the gate alone, before prod accepts the invitation, fails the plan.
+run "prod_rcp_refuses_prod_before_it_joins" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    attach_rcp_to_prod = true
+  }
+
+  expect_failures = [aws_organizations_policy_attachment.prod_external_trust]
+}
+
+run "prod_rcp_joined_alone_attaches_nothing" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  variables {
+    prod_account_joined = true
+    prod_account_email  = "legacy-root@zuz.test"
+  }
+
+  assert {
+    condition     = length(aws_organizations_policy_attachment.prod_external_trust) == 0
+    error_message = "joining the organization does not attach the RCP: only attach_rcp_to_prod does"
+  }
+}
+
+# AWS caps an RCP at 5,120 characters: a rendering over it fails the plan (6,000 padding characters, as the SCP's run does).
+run "prod_rcp_refuses_a_policy_over_the_size_limit" {
+  command = plan
+
+  module {
+    source = "./envs/shared"
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.prod_external_trust
+    values = { json = "{\"Statement\":[],\"Pad\":\"%{for a in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}%{for b in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}%{for c in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}%{for d in [0, 1, 2, 3, 4, 5]}x%{endfor}%{endfor}%{endfor}%{endfor}\"}" }
+  }
+
+  expect_failures = [aws_organizations_policy.prod_external_trust]
+}
+
+# Step 0's inventory is read from the code, so a role or a principal added later fails here until the inventory (this file's probes,
+# docs/setup/release.md and specs/tasks/T-1301.md) is updated and the RCP re-judged. Service principals named in prod's trust policies:
+# exactly the six the probes cover; no role is federated.
+run "prod_inventory_matches_the_code" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::555555555555:role/"
+    policy_json             = var.prod_rcp_json
+    probes                  = var.prod_probes
+  }
+
+  assert {
+    condition = output.probe_count > 0 && toset(flatten([
+      for f in ["envs/prod/main.tf", "modules/ecs-service/main.tf", "modules/migrate-task/main.tf", "modules/network/main.tf", "modules/rds/main.tf", "modules/prod-pipeline/iam.tf"] : concat(
+        [for m in regexall("type\\s*=\\s*\"Service\"\\s*identifiers\\s*=\\s*\\[\"([a-z-]+(?:\\.[a-z-]+)*\\.amazonaws\\.com)\"\\]", file(f)) : m[0]],
+        [for m in regexall("_service\\s*=\\s*\"([a-z-]+\\.amazonaws\\.com)\"", file(f)) : m[0]],
+      )
+      ])) == toset([
+      "backup.amazonaws.com", "monitoring.rds.amazonaws.com", "ecs-tasks.amazonaws.com", "vpc-flow-logs.amazonaws.com",
+      "codebuild.amazonaws.com", "codepipeline.amazonaws.com",
+    ])
+    error_message = "prod's trust policies name exactly the service principals the inventory lists"
+  }
+
+  assert {
+    condition = output.probe_count > 0 && alltrue([
+      for f in ["envs/prod/main.tf", "envs/prod-pipeline/main.tf", "modules/ecs-service/main.tf", "modules/migrate-task/main.tf", "modules/network/main.tf", "modules/rds/main.tf", "modules/prod-pipeline/iam.tf"] :
+      length(regexall("type\\s*=\\s*\"Federated\"", file(f))) == 0 && length(regexall("\"sts:AssumeRoleWith", file(f))) == 0
+    ])
+    error_message = "no prod role trusts a federated principal, so DenyFederation refuses nothing prod uses"
+  }
+}
+
+run "prod_model_faithful_rendering" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::555555555555:role/"
+    policy_json             = var.prod_rcp_json
+    probes                  = var.prod_probes
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "every inventory role still assumes from its listed principal, and every outside path is refused (wrong: ${join(", ", output.mismatches)})"
+  }
+
+  # The rendering is the structure asserted against envs/shared above.
+  assert {
+    condition = jsonencode(output.statements) == jsonencode({
+      DenyAssumeRoleOutsideOrganization = {
+        deny       = true, everyone = true, actions = ["sts:assumerole"], resources = ["arn:aws:iam::555555555555:role/zuz-*"]
+        conditions = ["BoolIfExists aws:PrincipalIsAWSService false", "StringNotEqualsIfExists aws:PrincipalOrgID o-test000000"]
+      }
+      DenyServiceAssumeRoleFromOutsideOrganization = {
+        deny       = true, everyone = true, actions = ["sts:assumerole"], resources = ["arn:aws:iam::555555555555:role/zuz-*"]
+        conditions = ["Bool aws:PrincipalIsAWSService true", "Null aws:SourceAccount false", "StringNotEqualsIfExists aws:SourceOrgID o-test000000"]
+      }
+      DenyFederation = {
+        deny      = true, everyone = true, actions = ["sts:assumerolewithsaml", "sts:assumerolewithwebidentity"]
+        resources = ["arn:aws:iam::555555555555:role/zuz-*"], conditions = []
+      }
+    })
+    error_message = "the prod rendering is the asserted structure"
+  }
+
+  # The break-glass role: reachable from a club-shared role session, refused from outside the organization and by any federation.
+  assert {
+    condition = (
+      output.verdicts["sso_to_break_glass"] == false && output.verdicts["outside_to_break_glass"] == true &&
+      output.verdicts["saml_to_break_glass"] == true
+    )
+    error_message = "zuz-break-glass is reachable only from inside the organization (no exemption by name)"
+  }
+
+  assert {
+    condition     = length(var.prod_rcp_json) < 5120
+    error_message = "the policy stays within AWS's RCP size limit"
+  }
+}
+
+# The AWS service exemption dropped: every service-assumed prod role (ECS, Backup, RDS monitoring, flow logs, CodeBuild, CodePipeline) breaks.
+run "prod_model_broken_without_the_service_exemption" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::555555555555:role/"
+    policy_json             = replace(var.prod_rcp_json, ",\"BoolIfExists\":{\"aws:PrincipalIsAWSService\":\"false\"}", "")
+    probes                  = var.prod_probes
+  }
+
+  assert {
+    condition = output.mismatches == tolist([
+      "backup_service", "codebuild_deploy_service", "codebuild_verify_service", "codepipeline_service", "ecs_execution_service",
+      "ecs_task_service", "flow_logs_service", "migrate_execution_service", "rds_monitoring_service",
+    ])
+    error_message = "without the exemption every service probe is caught being refused (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# The Null key dropped: Backup and RDS monitoring, which may send no aws:SourceAccount, are refused.
+run "prod_model_broken_without_the_null_key" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::555555555555:role/"
+    policy_json             = replace(var.prod_rcp_json, "\"Null\":{\"aws:SourceAccount\":\"false\"},", "")
+    probes                  = var.prod_probes
+  }
+
+  assert {
+    condition     = output.mismatches == tolist(["backup_service", "rds_monitoring_service"])
+    error_message = "without the Null key the services that send no source account are refused (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# The outside-organization statement narrowed to zuz-deploy (staging's old shape): the break-glass and starter roles are reachable from outside.
+run "prod_model_broken_resource_narrowed" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::555555555555:role/"
+    policy_json             = replace(var.prod_rcp_json, "\"Resource\":\"arn:aws:iam::555555555555:role/zuz-*\",\"Condition\":{\"StringNotEqualsIfExists\"", "\"Resource\":\"arn:aws:iam::555555555555:role/zuz-deploy\",\"Condition\":{\"StringNotEqualsIfExists\"")
+    probes                  = var.prod_probes
+  }
+
+  assert {
+    condition     = output.mismatches == tolist(["outside_to_break_glass", "outside_to_starter"])
+    error_message = "narrowing the statement to zuz-deploy is caught admitting outside principals to the other roles (got: ${join(", ", output.mismatches)})"
   }
 }

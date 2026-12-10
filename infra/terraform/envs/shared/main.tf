@@ -416,6 +416,121 @@ resource "aws_organizations_policy_attachment" "staging_external_trust" {
   target_id = local.account_ids["staging"]
 }
 
+# ---- T-1301: the same RCP on prod's zuz-* roles, behind attach_rcp_to_prod ----------------------------------------------------
+# Prod's roles accept sts:AssumeRole from outside the organization, limited only by each trust policy; T-1271's RCP binds staging alone.
+# Prod is an existing account that also runs legacy systems and has not joined the organization (T-1305), so, as T-1316 does for the
+# guardrail SCP, the policy is created always (unattached it binds nothing) and the attachment waits for the owner's gate after the
+# before-and-after plan (docs/setup/prod-legacy.md, Part 4). An account outside the organization takes no policy: the gate needs
+# prod_account_joined.
+#
+# Step 0 (the inventory, docs/setup/release.md "Prod's external-trust RCP", specs/tasks/T-1301.md; tests/shared-external-trust.tftest.hcl
+# reads the code and fails when it drifts): every prod zuz-* role is assumed either from inside the organization (a club-shared role
+# session: zuz-github-ci-prod to zuz-deploy, zuz-github-prod-handoff to zuz-prod-pipeline-start, Identity Center sessions to
+# zuz-break-glass) or by one of six AWS service principals (backup, monitoring.rds, ecs-tasks, vpc-flow-logs, codebuild, codepipeline).
+# No role is federated, and none is assumed from an account outside the organization. So the exceptions are the service principals and
+# nothing else: no role is exempt by name. zuz-break-glass matches zuz-* and is deliberately not exempt: its only assumers are club-shared
+# sessions, which this RCP admits, so it stays reachable from inside the organization and refused from outside (probes in the test).
+# OrganizationAccountAccessRole (envs/prod-access) and every legacy role are not zuz-*, so the RCP never names them. Step 0 asks that no
+# legacy role is named zuz-*: the owner confirms it in prod before the gate (the audit in docs/setup/prod-legacy.md lists the roles).
+#
+# Same three statements as staging's (T-1271, T-1298), on prod's role/zuz-*. Limits: AWS caps an RCP at 5,120 characters (a precondition
+# below; the rendering is about 1,200) and attaches at most 5 RCPs to one account, RCPFullAWSAccess included (this adds one: 2 of 5).
+locals {
+  prod_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${var.prod_account_id}:role/zuz-*"
+}
+
+data "aws_iam_policy_document" "prod_external_trust" {
+  statement {
+    sid       = "DenyAssumeRoleOutsideOrganization"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.prod_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "StringNotEqualsIfExists"
+      variable = "aws:PrincipalOrgID"
+      values   = [aws_organizations_organization.this.id]
+    }
+    condition {
+      test     = "BoolIfExists"
+      variable = "aws:PrincipalIsAWSService"
+      values   = ["false"]
+    }
+  }
+
+  # T-1298's confused-deputy sample (see staging_external_trust): a service principal, a request that carries aws:SourceAccount, and an
+  # aws:SourceOrgID other than ours. A service that sends no aws:SourceAccount (Backup, RDS monitoring may not) is exempt.
+  statement {
+    sid       = "DenyServiceAssumeRoleFromOutsideOrganization"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.prod_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:PrincipalIsAWSService"
+      values   = ["true"]
+    }
+    condition {
+      test     = "Null"
+      variable = "aws:SourceAccount"
+      values   = ["false"]
+    }
+    condition {
+      test     = "StringNotEqualsIfExists"
+      variable = "aws:SourceOrgID"
+      values   = [aws_organizations_organization.this.id]
+    }
+  }
+
+  # No prod role is federated (step 0): the GitHub OIDC roles are in club-shared, Identity Center signs in to AWSReservedSSO_* roles,
+  # and the SAML provider zuz-deploy may create serves the Client VPN only.
+  statement {
+    sid       = "DenyFederation"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML"]
+    resources = [local.prod_zuz_role_arns]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
+resource "aws_organizations_policy" "prod_external_trust" {
+  name        = "zuz-prod-external-trust"
+  description = "No prod zuz-* role may be assumed from outside the organization or through federation (T-1301)"
+  type        = "RESOURCE_CONTROL_POLICY"
+  # Depends on aws_organizations_organization.this through the organization id, so RCPs are enabled first.
+  content = data.aws_iam_policy_document.prod_external_trust.json
+
+  lifecycle {
+    precondition {
+      condition     = length(data.aws_iam_policy_document.prod_external_trust.json) <= 5120
+      error_message = "zuz-prod-external-trust exceeds the 5,120-character RCP limit (whitespace counts)."
+    }
+  }
+}
+
+resource "aws_organizations_policy_attachment" "prod_external_trust" {
+  count     = var.attach_rcp_to_prod ? 1 : 0
+  policy_id = aws_organizations_policy.prod_external_trust.id
+  target_id = var.prod_account_id
+
+  lifecycle {
+    precondition {
+      condition     = var.prod_account_joined
+      error_message = "attach_rcp_to_prod needs prod_account_joined: prod must be in the organization (and imported) first."
+    }
+  }
+}
+
 # ---- account-wide S3 guard and log bucket ------------------------------------------------------
 
 resource "aws_s3_account_public_access_block" "this" {
