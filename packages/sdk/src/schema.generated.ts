@@ -1892,6 +1892,46 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/funding-links": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The caller's active funding links, in both directions
+         * @description REQ-WAL-015 (T-1371). `funders` are the caller's active links as the member (who may be offered on their per-diem); `funded` are those where the caller is the funder. Newest first, at most 100 each. `name` is the other party's display name (first name and last initial), absent when unset. Never a party id, phone, email, plan, balance or enrolment: a link carries no money view. Behind wallet.funderLink (404 FEATURE_OFF).
+         */
+        readonly get: operations["listFundingLinks"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/funding-links/{id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        /**
+         * End a funding link; either party may
+         * @description REQ-WAL-015 (T-1371). Either party of the link. 204 when it ended now and when the caller's own link was already ended. A link the caller is not a party to, and an unknown or malformed id, answer 404 NOT_FOUND alike. Ending a link does not end a per-diem view the member already confirmed: only the member's removal of the funder or the enrolment ending does. It touches no invite, membership or card. Behind wallet.funderLink (404 FEATURE_OFF). Needs no Idempotency-Key and no step-up: ending only narrows.
+         */
+        readonly delete: operations["endFundingLink"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/fx/conversions": {
         readonly parameters: {
             readonly query?: never;
@@ -4977,6 +5017,20 @@ export interface components {
              * @enum {string}
              */
             readonly status: "open" | "accepted" | "expired";
+        };
+        readonly FundingLinks: {
+            /** @description Links where the caller is the funder */
+            readonly funded: readonly components["schemas"]["FundingLinkSide"][];
+            /** @description Links where the caller is the member */
+            readonly funders: readonly components["schemas"]["FundingLinkSide"][];
+        };
+        readonly FundingLinkSide: {
+            /** Format: uuid */
+            readonly linkId: string;
+            /** @description The other party's display name */
+            readonly name?: string;
+            /** Format: date-time */
+            readonly since: string;
         };
         readonly FxConversion: {
             readonly conversionId: string;
@@ -9513,6 +9567,49 @@ export interface operations {
             readonly 404: components["responses"]["Problem"];
             readonly 409: components["responses"]["Problem"];
             readonly 422: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly listFundingLinks: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The links */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["FundingLinks"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly endFundingLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Ended */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            readonly 404: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };
