@@ -8,6 +8,7 @@ import type { HttpRequest } from '../http.ts';
 import { makeRequest } from '../test-http.ts';
 import { CeremonyRateLimiter } from './rate-limit.ts';
 import { InMemoryIdentityRepository } from './repository.ts';
+import type { SqlClient } from '../db.ts';
 
 const T0 = Date.parse('2026-12-07T10:00:10.000Z'); // 10 s into a minute
 const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
@@ -125,5 +126,29 @@ describe('CeremonyRateLimiter.checkKey (T-1377)', () => {
     for (let i = 0; i < 5; i++) await limiter.checkKey('p1', 'ctx.a', new Date(next), 'x');
     await limiter.check(from('203.0.113.7', next + 1000));
     await expect(limiter.checkKey('p1', 'ctx.a', new Date(next), 'x')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  });
+});
+
+// T-1412 (TST-WAL-015): a caller inside a transaction hands its client to the repository, as the fourth argument of hitAuthRate.
+describe('CeremonyRateLimiter.checkKey with a client (T-1412)', () => {
+  const now = new Date(T0);
+  const client: SqlClient = { query: async () => ({ rows: [], rowCount: 0 }) };
+
+  it('hands that client to hitAuthRate, and check(req) and checkKey without one hand undefined', async () => {
+    const { limiter, seen } = build();
+    await limiter.checkKey('p1', 'ctx.a', now, 'x', client);
+    await limiter.checkKey('p1', 'ctx.a', now, 'x');
+    await limiter.check(from('203.0.113.7'));
+    expect(seen).toHaveLength(3);
+    expect(seen[0]).toHaveLength(4);
+    expect(seen[0]![3]).toBe(client);
+    expect(seen[1]![3]).toBeUndefined();
+    expect(seen[2]![3]).toBeUndefined();
+  });
+
+  it('counts and refuses exactly as without a client', async () => {
+    const { limiter } = build();
+    for (let i = 0; i < 5; i++) await limiter.checkKey('p1', 'ctx.a', now, 'x', client);
+    await expect(limiter.checkKey('p1', 'ctx.a', now, 'x', client)).rejects.toMatchObject({ code: 'RATE_LIMITED', message: 'x', extra: { retryAfterSeconds: 50 } });
   });
 });
