@@ -6,7 +6,7 @@
 // lock timeout. Row locks only: no advisory lock is added (P8 in `identity/phase1-races.pg.test.ts` reads the sources).
 // Runs only when TEST_PG_URL (owner: seeds, `pg_stat_activity`) and TEST_PG_URL_APP (`club_app`: the services under test) name a migrated Postgres 16.
 // The side that is held runs on its OWN wrapped `Database` (same pool), so a barrier pauses only its transaction. "Waiting" is observed in
-// `pg_stat_activity` (bounded 5 s), never slept for. Every transaction sets a 15 s `lock_timeout`. Every party and key is fresh per run.
+// `pg_stat_activity` (bounded 5 s), never slept for: the waiting side's own backend (its per-round `application_name`), blocked by the holding side's (T-1433, `test-pg-wait.ts`). Every transaction sets a 15 s `lock_timeout`. Every party and key is fresh per run.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { money, uuidv7 } from '@zuz/domain';
 import type { Refund } from '@zuz/ports';
@@ -14,6 +14,7 @@ import type { Database, SqlClient } from '../db.ts';
 import { AccountService } from '../ledger/accounts.ts';
 import { PostgresLedger } from '../ledger/post.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { PG_WAIT_MS, roundNames, tagTransaction, waitForLockWait } from '../test-pg-wait.ts';
 import { TransferService } from '../transfers/service.ts';
 import { applyClosedRefund, closedRefundKey, openUnconfirmedRefundCase, REFUND_UNCONFIRMED_AFTER_MS, type ClosedRefundDeps } from './load-closed.ts';
 
@@ -24,7 +25,7 @@ const run = url && appUrl ? describe : describe.skip;
 const NOW = new Date('2026-12-10T09:00:00Z');
 const LATE = new Date(NOW.getTime() + REFUND_UNCONFIRMED_AFTER_MS + 60_000);
 const PROVIDER = 'sim-t1395';
-const WAIT_MS = 5_000;
+const WAIT_MS = PG_WAIT_MS;
 const ROUND_MS = 20_000;
 
 const deferred = () => {
@@ -46,7 +47,6 @@ const holdAfter = (marker: RegExp) => {
 };
 type Held = ReturnType<typeof holdAfter>;
 const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -56,12 +56,16 @@ const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =
   }
 };
 
-/** The pool with a 15 s `lock_timeout` on every transaction and, optionally, a hook run after each statement inside it (the barrier). */
-const wrap = (base: Database, after?: (text: string) => Promise<void>): Database => ({
+/**
+ * The pool with a 15 s `lock_timeout` on every transaction, tagged with the side's `application_name` (T-1433: so `waitForLockWait` counts this side's own backend and
+ * no other file's), and, optionally, a hook run after each statement inside it (the barrier).
+ */
+const wrap = (base: Database, name: string, after?: (text: string) => Promise<void>): Database => ({
   query: (t, p) => base.query(t, p),
   transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> =>
     base.transaction(async (raw) => {
       await raw.query(`set local lock_timeout = '15s'`);
+      await tagTransaction(raw, name);
       return fn({
         query: async <R,>(t: string, p?: readonly unknown[]) => {
           const r = await raw.query<R>(t, p);
@@ -76,21 +80,11 @@ run('T-1395 the 24-hour unconfirmed case against a refusal on real Postgres (two
   let app: PgDatabase;
   let admin: PgDatabase;
 
-  /** Waits until a backend of `club_app` is blocked on a lock in a statement that matches `like`. */
-  const waiting = async (like: string): Promise<void> => {
-    const until = Date.now() + WAIT_MS;
-    while (Date.now() < until) {
-      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and usename = 'club_app' and pid <> pg_backend_pid() and query like $1`, [like]);
-      if (r.rows[0]!.n >= 1) return;
-      await sleep(25);
-    }
-    throw new Error(`no backend waited on a lock for ${like}`);
-  };
   /**
-   * Starts `first` and waits until it holds its barrier, then starts `second` and waits until it is blocked on a lock in a statement matching `like`;
-   * the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
+   * Starts `first` (the side named `holder`) and waits until it holds its barrier, then starts `second` (the side named `waiter`) and waits until that side's own
+   * backend is blocked by the holder's on a lock in a statement matching `like` (T-1433: `waitForLockWait`); the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
    */
-  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
+  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string, holder: string, waiter: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
     const a = quiet(first());
     let s: Promise<B> | undefined;
     try {
@@ -100,7 +94,7 @@ run('T-1395 the 24-hour unconfirmed case against a refusal on real Postgres (two
         throw new Error('the first call settled without reaching its barrier');
       }
       s = quiet(second());
-      await waiting(like);
+      await waitForLockWait(admin, { like, waiter, holder });
     } finally {
       h.release();
     }
@@ -136,7 +130,8 @@ run('T-1395 the 24-hour unconfirmed case against a refusal on real Postgres (two
   const refusalFirst = async (): Promise<void> => {
     const { loadId, rt } = await submittedRefund();
     const h = holdAfter(AFTER_ESCALATE_UPDATE);
-    const [w, s] = await race(h, () => applyClosedRefund(deps(wrap(app, h.hook)), rt, refused(loadId), LATE), () => openUnconfirmedRefundCase(deps(wrap(app)), rt, LATE), S_WAITS);
+    const side = roundNames('t1395', 'refusal', 'sweep');
+    const [w, s] = await race(h, () => applyClosedRefund(deps(wrap(app, side.refusal, h.hook)), rt, refused(loadId), LATE), () => openUnconfirmedRefundCase(deps(wrap(app, side.sweep)), rt, LATE), S_WAITS, side.refusal, side.sweep);
     expect(w.status).toBe('fulfilled');
     expect((w as PromiseFulfilledResult<{ state: string }>).value.state).toBe('failed');
     expect(s.status).toBe('fulfilled');
@@ -151,7 +146,8 @@ run('T-1395 the 24-hour unconfirmed case against a refusal on real Postgres (two
   const unconfirmedFirst = async (): Promise<void> => {
     const { loadId, rt } = await submittedRefund();
     const h = holdAfter(AFTER_UNCONFIRMED_LOCK);
-    const [s, w] = await race(h, () => openUnconfirmedRefundCase(deps(wrap(app, h.hook)), rt, LATE), () => applyClosedRefund(deps(wrap(app)), rt, refused(loadId), LATE), W_WAITS);
+    const side = roundNames('t1395', 'refusal', 'sweep');
+    const [s, w] = await race(h, () => openUnconfirmedRefundCase(deps(wrap(app, side.sweep, h.hook)), rt, LATE), () => applyClosedRefund(deps(wrap(app, side.refusal)), rt, refused(loadId), LATE), W_WAITS, side.sweep, side.refusal);
     expect(s.status).toBe('fulfilled');
     expect((s as PromiseFulfilledResult<boolean>).value).toBe(true);
     expect(w.status).toBe('fulfilled');

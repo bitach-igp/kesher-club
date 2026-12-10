@@ -24,6 +24,7 @@ import { createPiiCipher } from '../crypto/pii.ts';
 import { toProblem } from '../http.ts';
 import type { Database, QueryResult, SqlClient } from '../db.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { roundNames, tagTransaction, waitForLockWait } from '../test-pg-wait.ts';
 import { ReferralService, ROTATION_WINDOW_MS } from '../referral/referral.ts';
 import { EVIDENCE_FLAG } from './evidence.ts';
 import { RecipientProfileService } from './recipient-profile.ts';
@@ -50,14 +51,18 @@ const deferred = () => {
 /** The advisory locks each transaction took, in order, by prefix (`audit-chain` for the audit chain's two-int4 key): P8 checks them. */
 const txLocks: string[][] = [];
 const lockOf = (sql: string): string | undefined => /hashtextextended\('([a-z-]+):'/.exec(sql)?.[1] ?? (sql.includes('pg_advisory_xact_lock($1::int, $2::int)') ? 'audit-chain' : undefined);
-/** The pool, with each transaction's locks recorded and an optional hook run after each statement inside the transaction (the barrier). */
-const wrap = (base: Database, after?: (sql: string, tx: SqlClient) => Promise<void>): Database => ({
+/**
+ * The pool, with each transaction's locks recorded, an optional hook run after each statement inside the transaction (the barrier) and, for a side of a forced race,
+ * the side's `name` as the transaction's `application_name` (T-1433: `waitForLockWait` counts that side's own backend and no other file's).
+ */
+const wrap = (base: Database, after?: (sql: string, tx: SqlClient) => Promise<void>, name?: string): Database => ({
   query: (t, p) => base.query(t, p),
   transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> => {
     const locks: string[] = [];
     txLocks.push(locks);
-    return base.transaction((raw) =>
-      fn({
+    return base.transaction(async (raw) => {
+      if (name) await tagTransaction(raw, name);
+      return fn({
         query: async <R,>(t: string, p?: readonly unknown[]): Promise<QueryResult<R>> => {
           const r = await raw.query<R>(t, p);
           const l = lockOf(t);
@@ -65,8 +70,8 @@ const wrap = (base: Database, after?: (sql: string, tx: SqlClient) => Promise<vo
           if (after) await after(t, raw);
           return r;
         },
-      }),
-    );
+      });
+    });
   },
 });
 /** A barrier: `hold()` signals `entered` and waits until `release()`. Released in a `finally` by every probe, so nothing stays blocked. */
@@ -86,26 +91,17 @@ const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
 run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)', () => {
   let app: PgDatabase;
   let admin: PgDatabase;
-  /** Waits until another backend is blocked on a lock (`advisory`, `transactionid`) in a statement that contains `like`. */
-  const waitingOn = async (like: string, event: string): Promise<void> => {
-    for (let i = 0; i < 200; i += 1) {
-      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and wait_event = $2 and query like $1`, [`%${like}%`, event]);
-      if ((r.rows[0]?.n ?? 0) > 0) return;
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    throw new Error(`no backend waited on ${event} for ${like}`);
-  };
   /**
-   * Starts `first` and waits until it holds `b` (or settles), then starts `second` and waits until it is blocked on `event` in a statement
-   * containing `like`; the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
+   * Starts `first` (the side named `holder`) and waits until it holds `b` (or settles), then starts `second` (the side named `waiter`) and waits until that side's own
+   * backend is blocked by the holder's on `event` (`advisory`, `transactionid`) in a statement containing `like` (T-1433: `waitForLockWait`); the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
    */
-  const race = async <A, B>(b: Barrier, first: () => Promise<A>, second: () => Promise<B>, like: string, event: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
+  const race = async <A, B>(b: Barrier, first: () => Promise<A>, second: () => Promise<B>, like: string, event: string, holder: string, waiter: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
     const a = quiet(first());
     let s: Promise<B> | undefined;
     try {
       await Promise.race([b.entered, a]);
       s = quiet(second());
-      await waitingOn(like, event);
+      await waitForLockWait(admin, { like: `%${like}%`, waiter, holder, event });
     } finally {
       b.release();
     }
@@ -130,8 +126,9 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
   it('P1 two first PATCHes of one recipient profile: the second waits on the advisory lock, both land, revisions 1 and 2, the row holds both', async () => {
     const party = uuidv7();
     const h = holdAfter("'recipient-profile:'");
+    const side = roundNames('t1204', 'first', 'second');
     const plain = new RecipientProfileService({ db: wrap(app), pii, flags });
-    const out = await race(h, () => new RecipientProfileService({ db: wrap(app, h.hook), pii, flags }).set(party, { category: 'soldier' }, NOW), () => plain.set(party, { israelConnection: 'Lone soldier in Givati' }, later(1)), 'recipient-profile:', 'advisory');
+    const out = await race(h, () => new RecipientProfileService({ db: wrap(app, h.hook, side.first), pii, flags }).set(party, { category: 'soldier' }, NOW), () => new RecipientProfileService({ db: wrap(app, undefined, side.second), pii, flags }).set(party, { israelConnection: 'Lone soldier in Givati' }, later(1)), 'recipient-profile:', 'advisory', side.first, side.second);
     expect(out.map((o) => o.status)).toEqual(['fulfilled', 'fulfilled']);
     expect(await plain.get(party)).toMatchObject({ category: 'soldier', israelConnection: 'Lone soldier in Givati' });
     const hist = await admin.query<{ revision: number; category: string }>('select revision, category from identity.recipient_profile_history where party_id = $1 order by revision', [party]);
@@ -153,7 +150,8 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
   it('P3 two staff decisions on one pending member: one lands, the other is 409 IDEMPOTENCY_CONFLICT; one decision row, one audit entry', async () => {
     const party = await pendingMember();
     const h = holdAfter("'qualification:'");
-    const out = await race(h, () => qualification(wrap(app, h.hook)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(1)), () => qualification(wrap(app)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(2)), 'qualification:', 'advisory');
+    const side = roundNames('t1204', 'first', 'second');
+    const out = await race(h, () => qualification(wrap(app, h.hook, side.first)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(1)), () => qualification(wrap(app, undefined, side.second)).decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(2)), 'qualification:', 'advisory', side.first, side.second);
     expect(out[0]).toMatchObject({ status: 'fulfilled', value: { revision: 2 } });
     expect(out[1]).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
     expect(await count(`identity.qualification_history where party_id = $1 and status <> 'pending'`, [party])).toBe(1);
@@ -163,12 +161,13 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
   // T-1237 fixed P3-F1: the decision names the revision it decides, so B (who read revision 1) is refused when the member's re-request is revision 3.
   it('P3-F1 (fixed, T-1237) a decision read at revision 1, racing the member re-requesting after needs_more, answers 409 IDEMPOTENCY_CONFLICT and never lands on the re-request', async () => {
     const party = await pendingMember();
-    const reviewerB = qualification(wrap(app));
+    const side = roundNames('t1204', 'member', 'reviewer');
+    const reviewerB = qualification(wrap(app, undefined, side.reviewer));
     expect((await reviewerB.queue(undefined, 100)).items.find((i) => i.partyId === party)).toMatchObject({ revision: 1 }); // B reads the queue: revision 1
     await qualification(wrap(app)).decide(party, NEEDS_MORE, { partyId: uuidv7(), role: 'compliance' }, later(1)); // reviewer A: revision 2
     const h = holdAfter("'qualification:'");
     // The member asks again (revision 3, pending) holding the lock; B's decision, still naming revision 1, waits on it.
-    const [member, decision] = await race(h, () => qualification(wrap(app, h.hook)).request(party, later(2)), () => reviewerB.decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(3)), 'qualification:', 'advisory');
+    const [member, decision] = await race(h, () => qualification(wrap(app, h.hook, side.member)).request(party, later(2)), () => reviewerB.decide(party, VERIFY, { partyId: uuidv7(), role: 'compliance' }, later(3)), 'qualification:', 'advisory', side.member, side.reviewer);
     expect(member).toMatchObject({ status: 'fulfilled', value: { status: 'pending' } });
     expect(decision).toMatchObject({ status: 'rejected', reason: { code: 'IDEMPOTENCY_CONFLICT' } });
     expect(await count('identity.qualification_history where party_id = $1', [party])).toBe(3); // pending, needs_more, pending: nothing written for B
@@ -312,12 +311,15 @@ run('T-1204 phase 1 race probes on real Postgres (two connections as club_app)',
     type Issue = (tx: SqlClient, partyId: string, after: number | undefined, now: Date) => Promise<string>;
     const issue = (s: ReferralService): Issue => (s as unknown as { issue: Issue }).issue.bind(s);
     const b = barrier();
+    const side = roundNames('t1204', 'a', 'b');
     const [a, loser] = await race(
       b,
-      () => app.transaction(async (tx) => (await issue(svc('a'))(tx, party, undefined, NOW).then(async (c) => (await b.hold(), c)))),
-      () => app.transaction((tx) => issue(svc('b'))(tx, party, undefined, NOW)),
+      () => app.transaction(async (tx) => (await tagTransaction(tx, side.a), await issue(svc('a'))(tx, party, undefined, NOW).then(async (c) => (await b.hold(), c)))),
+      () => app.transaction(async (tx) => (await tagTransaction(tx, side.b), await issue(svc('b'))(tx, party, undefined, NOW))),
       'insert into identity.referral_code ',
       'transactionid',
+      side.a,
+      side.b,
     );
     expect(a.status).toBe('fulfilled');
     expect(draws.a).toBe(1);

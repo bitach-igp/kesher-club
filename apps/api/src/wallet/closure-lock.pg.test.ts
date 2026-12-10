@@ -33,6 +33,7 @@ import { MemberAccountService, PERDIEM_ACCOUNT_REF, PER_DIEM_FLAG } from './memb
 import { MEMBER_CLOSED } from './member-closed.ts';
 import { creditPerDiem, type PerDiemCreditOutcome } from './per-diem-credit.ts';
 import { freshSimulatorIds } from '../test-sim-ids.ts';
+import { PG_WAIT_MS, roundNames, tagTransaction, waitForLockWait } from '../test-pg-wait.ts';
 import { PAYMENT_REF } from './per-diem-leg.ts';
 import { legKey, MOVE_FLAG, runPerDiemMove, type PerDiemMoveOutcome } from './per-diem-move.ts';
 
@@ -45,7 +46,7 @@ const NOW = new Date('2026-12-09T09:00:00Z');
 const PROVIDER = 'simulator';
 const HOME = 'h:chap1';
 const ROUNDS = 10;
-const WAIT_MS = 5_000;
+const WAIT_MS = PG_WAIT_MS;
 const ROUND_MS = 20_000;
 
 const deferred = () => {
@@ -61,7 +62,6 @@ const barrier = () => {
 };
 type Barrier = ReturnType<typeof barrier>;
 const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -91,6 +91,8 @@ class Bank extends MemberAccountSimulator {
 }
 
 interface Hooks {
+  /** This side's `application_name` (T-1433): every transaction of the wrapped pool carries it, so `waitForLockWait` sees this side's own backend and no other file's. */
+  name?: string;
   /** Held before the closure's `for update` statement runs: its transaction has begun and holds no lock. */
   beforeLock?: Barrier;
   /** Held after `status = 'closed'` and before the commit: the closure holds `for update`. */
@@ -102,12 +104,13 @@ const FOR_UPDATE = /identity\.user_account[\s\S]*for update/i;
 const SET_CLOSED = /update identity\.user_account set status = 'closed'/;
 /** `noneClosed`: the credit journal guard's read of the member's user row (T-1351). */
 const FOR_SHARE_USER = /identity\.user_account[\s\S]*for share/i;
-/** The pool with a session-style 15 s `lock_timeout` on every transaction and, optionally, the closure's barriers. */
+/** The pool with a session-style 15 s `lock_timeout` on every transaction, tagged with `hooks.name` when given, and, optionally, the closure's barriers. */
 const wrap = (base: Database, hooks: Hooks = {}): Database => ({
   query: (t, p) => base.query(t, p),
   transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> =>
     base.transaction(async (raw) => {
       await raw.query(`set local lock_timeout = '15s'`);
+      if (hooks.name) await tagTransaction(raw, hooks.name);
       return fn({
         query: async <R,>(t: string, p?: readonly unknown[]) => {
           if (hooks.beforeLock && FOR_UPDATE.test(t)) await hooks.beforeLock.hold();
@@ -199,16 +202,8 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
   const legOf = (key: string) => one<{ id: string; state: string; failure_code: string | null }>('select id, state::text as state, failure_code from ops.transfer where idempotency_key = $1', [key]);
   const refCount = async (entityId: string, type?: string): Promise<number> => (await one<{ n: number }>(`select count(*)::int as n from ops.external_ref where entity_id = $1 and ($2::text is null or entity_type = $2)`, [entityId, type ?? null]))!.n;
   const closureCase = (m: Member) => one<{ status: string; payload: { why?: string } }>('select status::text, payload from ops.case where kind = $1 and dedupe_key = $2', [PER_DIEM_CLOSURE_CASE, perDiemClosureCaseKey(m.partyId)]);
-  /** Waits until `n` backends are blocked on a lock in a statement that matches `like` (always naming identity.user_account). */
-  const waiting = async (like: string, n: number): Promise<void> => {
-    const until = Date.now() + WAIT_MS;
-    while (Date.now() < until) {
-      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and usename = 'club_app' and pid <> pg_backend_pid() and query like $1`, [like]);
-      if (r.rows[0]!.n >= n) return;
-      await sleep(25);
-    }
-    throw new Error(`fewer than ${n} backend(s) waiting on a lock for ${like}`);
-  };
+  /** Waits until the `waiter` side's own backend is blocked by the `holder` side's on a lock in a statement matching `like` (T-1433: `waitForLockWait`, shared). */
+  const waiting = (like: string, waiter: string, holder: string): Promise<void> => waitForLockWait(admin, { like, waiter, holder });
 
   beforeAll(async () => {
     app = createPgDatabase(appUrl!, { max: 8 });
@@ -232,7 +227,8 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
   it('(a) the claim first: a credit holding `for share` across the bank call makes the closure wait, and the closure then blocks on the leg', async () => {
     const m = await member();
     const key = creditKey(m);
-    const hooks: Hooks = { beforeLock: barrier() };
+    const side = roundNames('t1353', 'closure', 'credit');
+    const hooks: Hooks = { name: side.closure, beforeLock: barrier() };
     const b1 = barrier();
     bank.gates.set(key, b1.hold);
     let closing: Promise<unknown> | undefined;
@@ -240,10 +236,10 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     try {
       closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
       await within(Promise.race([hooks.beforeLock!.entered, closing]), WAIT_MS, 'closure at its barrier');
-      crediting = quiet(credit(wrap(app), m.enrolmentId, key));
+      crediting = quiet(credit(wrap(app, { name: side.credit }), m.enrolmentId, key));
       await within(Promise.race([b1.entered, crediting]), WAIT_MS, 'claim inside the bank call');
       hooks.beforeLock!.release();
-      await waiting('%identity.user_account%for update%', 1);
+      await waiting('%identity.user_account%for update%', side.closure, side.credit);
     } finally {
       hooks.beforeLock!.release();
       b1.release();
@@ -263,19 +259,21 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     const m = await member();
     const second = await enrol(m.partyId);
     const key = creditKey(m);
-    const hooks: Hooks = { afterClose: barrier() };
-    const plain = wrap(app);
+    const side = roundNames('t1353', 'closure', 'open', 'credit');
+    const hooks: Hooks = { name: side.closure, afterClose: barrier() };
+    const openDb = wrap(app, { name: side.open });
+    const creditDb = wrap(app, { name: side.credit });
     let closing: Promise<unknown> | undefined;
     let opening: Promise<unknown> | undefined;
     let crediting: Promise<PerDiemCreditOutcome> | undefined;
     try {
       closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
       await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, 'closure at its barrier');
-      opening = quiet(opener(plain).open({ enrolmentId: second }, NOW));
-      await waiting('%identity.user_account%for share%', 1);
+      opening = quiet(opener(openDb).open({ enrolmentId: second }, NOW));
+      await waiting('%identity.user_account%for share%', side.open, side.closure);
       // The credit's plain admission read sees `active` (the closure has not committed), so it reaches the claim.
-      crediting = quiet(credit(plain, m.enrolmentId, key));
-      await waiting('%identity.user_account%for share%', 2);
+      crediting = quiet(credit(creditDb, m.enrolmentId, key));
+      await waiting('%identity.user_account%for share%', side.credit, side.closure);
     } finally {
       hooks.afterClose!.release();
     }
@@ -297,7 +295,8 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     const sender = await member();
     const workflowId = `t1353-move-${uuidv7()}`;
     const key = legKey(workflowId, 'out');
-    const hooks: Hooks = { beforeLock: barrier() };
+    const side = roundNames('t1353', 'closure', 'move');
+    const hooks: Hooks = { name: side.closure, beforeLock: barrier() };
     const b1 = barrier();
     bank.gates.set(key, b1.hold);
     let closing: Promise<unknown> | undefined;
@@ -305,10 +304,10 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     try {
       closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
       await within(Promise.race([hooks.beforeLock!.entered, closing]), WAIT_MS, 'closure at its barrier');
-      moving = quiet(runPerDiemMove(mover(wrap(app)), { workflowId, senderEnrolmentId: sender.enrolmentId, recipientEnrolmentId: m.enrolmentId, amount: money(2_500n, 'USD') }, NOW));
+      moving = quiet(runPerDiemMove(mover(wrap(app, { name: side.move })), { workflowId, senderEnrolmentId: sender.enrolmentId, recipientEnrolmentId: m.enrolmentId, amount: money(2_500n, 'USD') }, NOW));
       await within(Promise.race([b1.entered, moving]), WAIT_MS, 'first leg inside the bank call');
       hooks.beforeLock!.release();
-      await waiting('%identity.user_account%for update%', 1);
+      await waiting('%identity.user_account%for update%', side.closure, side.move);
     } finally {
       hooks.beforeLock!.release();
       b1.release();
@@ -329,15 +328,16 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     const closedRound = async (i: number): Promise<void> => {
       const m = await member();
       const key = creditKey(m);
-      const hooks: Hooks = { afterClose: barrier() };
+      const side = roundNames('t1353', 'closure', 'credit');
+      const hooks: Hooks = { name: side.closure, afterClose: barrier() };
       let closing: Promise<unknown> | undefined;
       let crediting: Promise<PerDiemCreditOutcome> | undefined;
       try {
         closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
         await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, `round ${i}: closure at its barrier`);
         // The credit's plain admission read sees `active` (nothing is committed), so it reaches the claim.
-        crediting = quiet(credit(wrap(app), m.enrolmentId, key));
-        await waiting('%identity.user_account%for share%', 1);
+        crediting = quiet(credit(wrap(app, { name: side.credit }), m.enrolmentId, key));
+        await waiting('%identity.user_account%for share%', side.credit, side.closure);
       } finally {
         hooks.afterClose!.release();
       }
@@ -356,9 +356,10 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     const claimRound = async (i: number): Promise<void> => {
       const m = await member();
       const key = creditKey(m);
-      const hooks: Hooks = { beforeLock: barrier() };
+      const side = roundNames('t1353', 'closure', 'credit');
+      const hooks: Hooks = { name: side.closure, beforeLock: barrier() };
       const held = barrier();
-      const claimer = wrap(app, { afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? held.hold() : undefined) });
+      const claimer = wrap(app, { name: side.credit, afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? held.hold() : undefined) });
       let closing: Promise<unknown> | undefined;
       let crediting: Promise<PerDiemCreditOutcome> | undefined;
       try {
@@ -367,7 +368,7 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
         crediting = quiet(credit(claimer, m.enrolmentId, key));
         await within(Promise.race([held.entered, crediting]), WAIT_MS, `round ${i}: claim after its lock`);
         hooks.beforeLock!.release();
-        await waiting('%identity.user_account%for update%', 1);
+        await waiting('%identity.user_account%for update%', side.closure, side.credit);
       } finally {
         hooks.beforeLock!.release();
         held.release();
@@ -404,14 +405,15 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     const closedRound = async (i: number): Promise<void> => {
       const m = await member();
       const second = await enrol(m.partyId);
-      const hooks: Hooks = { afterClose: barrier() };
+      const side = roundNames('t1353', 'closure', 'open');
+      const hooks: Hooks = { name: side.closure, afterClose: barrier() };
       let closing: Promise<unknown> | undefined;
       let opening: Promise<unknown> | undefined;
       try {
         closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
         await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, `round ${i}: closure at its barrier`);
-        opening = quiet(opener(wrap(app)).open({ enrolmentId: second }, NOW));
-        await waiting('%identity.user_account%for share%', 1);
+        opening = quiet(opener(wrap(app, { name: side.open })).open({ enrolmentId: second }, NOW));
+        await waiting('%identity.user_account%for share%', side.open, side.closure);
       } finally {
         hooks.afterClose!.release();
       }
@@ -431,10 +433,11 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     const openRound = async (i: number): Promise<void> => {
       const m = await member();
       const second = await enrol(m.partyId);
-      const hooks: Hooks = { beforeLock: barrier() };
+      const side = roundNames('t1353', 'closure', 'open');
+      const hooks: Hooks = { name: side.closure, beforeLock: barrier() };
       const held = barrier();
       // The first `for share` statement of `open` is (A)'s `noneClosed`; later matches pass through the released barrier.
-      const holder = wrap(app, { afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? held.hold() : undefined) });
+      const holder = wrap(app, { name: side.open, afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? held.hold() : undefined) });
       let closing: Promise<unknown> | undefined;
       let opening: Promise<unknown> | undefined;
       try {
@@ -443,7 +446,7 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
         opening = quiet(opener(holder).open({ enrolmentId: second }, NOW));
         await within(Promise.race([held.entered, opening]), WAIT_MS, `round ${i}: open after its lock`);
         hooks.beforeLock!.release();
-        await waiting('%identity.user_account%for update%', 1);
+        await waiting('%identity.user_account%for update%', side.closure, side.open);
       } finally {
         hooks.beforeLock!.release();
         held.release();
@@ -490,15 +493,16 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     const seed = new PostgresLedger(wrap(app));
     await seed.post({ idempotencyKey: `${k}:in`, kind: 'adjustment', effectiveAt: NOW, postings: [{ accountId: suspense, currency: 'USD', amountMinor: 1_000n }, { accountId: wallet, currency: 'USD', amountMinor: -1_000n }] });
     await seed.post({ idempotencyKey: `${k}:out`, kind: 'adjustment', effectiveAt: NOW, postings: [{ accountId: suspense, currency: 'USD', amountMinor: -1_000n }, { accountId: wallet, currency: 'USD', amountMinor: 1_000n }] });
+    const side = roundNames('t1353', 'closure', 'posting');
     const afterUpsert = barrier();
-    const posting = new PostgresLedger(wrap(app, { afterQuery: async (t, p) => (/insert into ops\.account_balance/.test(t) && p?.[0] === wallet ? afterUpsert.hold() : undefined) }));
+    const posting = new PostgresLedger(wrap(app, { name: side.posting, afterQuery: async (t, p) => (/insert into ops\.account_balance/.test(t) && p?.[0] === wallet ? afterUpsert.hold() : undefined) }));
     let posted: Promise<unknown> | undefined;
     let closing: Promise<unknown> | undefined;
     try {
       posted = quiet(posting.post({ idempotencyKey: `${k}:credit`, kind: 'adjustment', effectiveAt: NOW, postings: [{ accountId: suspense, currency: 'USD', amountMinor: 2_500n }, { accountId: wallet, currency: 'USD', amountMinor: -2_500n }] }));
       await within(Promise.race([afterUpsert.entered, posted]), WAIT_MS, 'posting after its upsert');
-      closing = quiet(closureApp().services.closure.close(m.partyId, NOW));
-      await waiting('%ops.account_balance%for share%', 1);
+      closing = quiet(closureApp({ name: side.closure }).services.closure.close(m.partyId, NOW));
+      await waiting('%ops.account_balance%for share%', side.closure, side.posting);
     } finally {
       afterUpsert.release();
     }
@@ -513,15 +517,16 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     it('the load first: a journal paused after its guard makes the closure wait on `for update`; released, the load posts and the closure answers open with the credit', async () => {
       const m = await plainMember();
       const load = await pulledLoad(m.partyId);
+      const side = roundNames('t1353', 'closure', 'load');
       const afterGuard = barrier();
-      const loading = closureApp({ afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? afterGuard.hold() : undefined) });
+      const loading = closureApp({ name: side.load, afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? afterGuard.hold() : undefined) });
       let applying: Promise<unknown> | undefined;
       let closing: Promise<unknown> | undefined;
       try {
         applying = quiet(loading.services.loads.applyVendorLoad(load.vendorLoadId, NOW));
         await within(Promise.race([afterGuard.entered, applying]), WAIT_MS, 'load journal after its guard');
-        closing = quiet(closureApp().services.closure.close(m.partyId, NOW));
-        await waiting('%identity.user_account%for update%', 1);
+        closing = quiet(closureApp({ name: side.closure }).services.closure.close(m.partyId, NOW));
+        await waiting('%identity.user_account%for update%', side.closure, side.load);
       } finally {
         afterGuard.release();
       }
@@ -537,15 +542,16 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     it('the closure first: a closure holding `for update` makes the guard wait; then it reads `closed`, no load journal, the suspense journal, the load failed MEMBER_CLOSED, a refund transfer', async () => {
       const m = await plainMember();
       const load = await pulledLoad(m.partyId);
-      const hooks: Hooks = { afterClose: barrier() };
+      const side = roundNames('t1353', 'closure', 'load');
+      const hooks: Hooks = { name: side.closure, afterClose: barrier() };
       let closing: Promise<unknown> | undefined;
       let applying: Promise<unknown> | undefined;
       try {
         closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
         await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, 'closure at its barrier');
         // The load's plain read sees `active` (the closure has not committed), so it reaches the journal's guard.
-        applying = quiet(closureApp().services.loads.applyVendorLoad(load.vendorLoadId, NOW));
-        await waiting('%identity.user_account%for share%', 1);
+        applying = quiet(closureApp({ name: side.load }).services.loads.applyVendorLoad(load.vendorLoadId, NOW));
+        await waiting('%identity.user_account%for share%', side.load, side.closure);
       } finally {
         hooks.afterClose!.release();
       }
