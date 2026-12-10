@@ -547,3 +547,4 @@ Non-blocking findings of the independent reviews, now carded as T-1121 to T-1126
 | 2026-12-10 | T-1408 card | one reopenable opener for load_member_closed_returned with stage, severity from refund state, raise-never-lower; owner decisions (a)-(d) taken with recommended defaults; reviewer-money APPROVE after three rounds | docs only |
 | 2026-12-10 | T-1412 card | free funding-link invite's minute slot taken on the send's transaction under the sender's lock, after the in-lock replay re-check; reviewer-money APPROVE | docs only |
 | 2026-12-10 | T-1410 card | two-connection PG proof of T-1396's closed-refund send gate vs a vendor return's cancelUnsent, both orders, plus desktop handoff; reviewer-money APPROVE after one amendment | docs only |
+| 2026-12-10 | T-1409 card | plain off-state text in API FEATURE_OFF errors (problem detail only; 67 strings in 45 files) plus a source guard; reviewer-money APPROVE after three rounds | docs only |
