@@ -334,6 +334,24 @@ export interface FundedPerDiem {
   memberName?: string | undefined;
 }
 
+/**
+ * The free funding link (T-1372, REQ-WAL-015, REQ-INS-030): a funder invites a member, or an institution's link is accepted by a funder.
+ * It grants no load, card control or money view. FEATURE_OFF 404 while `wallet.funderLink` is off. The paid `FunderApi` is separate.
+ */
+export interface FundingLinkApi {
+  /** Phone or email, not both. 403 FORBIDDEN without T1, 409 for an open invite to the same contact, 429 RATE_LIMITED past a cap. */
+  invite(input: { memberName: string; phone?: string; email?: string }, idempotencyKey: string): Promise<Schemas['FundingLinkInvite']>;
+  invites(): Promise<{ items: readonly Schemas['FundingLinkInvite'][] }>;
+  /** The caller's own open invite; no key, no step-up. */
+  cancel(id: string): Promise<Schemas['FundingLinkInvite']>;
+  preview(token: string): Promise<Schemas['FundingLinkInvitePreview']>;
+  /** Either kind; no body, no step-up. An institution's link without T1 answers 403 FORBIDDEN. */
+  accept(token: string, idempotencyKey: string): Promise<Schemas['AcceptedFundingLink']>;
+  links(): Promise<Schemas['FundingLinks']>;
+  /** Either party may end it: 204, no key, no step-up. */
+  end(linkId: string): Promise<void>;
+}
+
 /** One enrolment's funder choice (T-1362, REQ-WAL-014): who can see it now, and who the member may confirm. */
 export interface PerDiemFunderView {
   candidates: readonly { funderId: string; name?: string | undefined; source: 'membership' | 'funder_invite' | 'institution_link'; verified: boolean }[];
@@ -391,6 +409,7 @@ export interface Api {
   requestLinks: RequestLinkApi;
   recipientInvites: RecipientInvitesApi;
   perDiem: PerDiemApi;
+  fundingLinks: FundingLinkApi;
   /** The push token's server side (T-1258): register with the current access token, remove with the one held before sign-out. */
   push: PushRegistrar;
 }
@@ -578,6 +597,15 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
       funder: (id) => client.get('/per-diem/{id}/funder', { path: { id } }),
       setFunder: (id, funderId, idempotencyKey) => client.post('/per-diem/{id}/funder', { path: { id }, body: { funderId }, idempotencyKey }),
       removeFunder: (id) => client.delete('/per-diem/{id}/funder', { path: { id } }),
+    },
+    fundingLinks: {
+      invite: (input, idempotencyKey) => client.post('/funding-link-invites', { body: input, idempotencyKey }),
+      invites: () => client.get('/funding-link-invites'),
+      cancel: (id) => client.post('/funding-link-invites/{id}/cancel', { path: { id } }),
+      preview: (token) => client.get('/funding-link-invites/{token}', { path: { token } }),
+      accept: (token, idempotencyKey) => client.post('/funding-link-invites/{token}/accept', { path: { token }, idempotencyKey }),
+      links: () => client.get('/funding-links'),
+      end: (linkId) => client.delete('/funding-links/{id}', { path: { id: linkId } }),
     },
     invites: {
       preview: (token) => client.get('/invites/{token}', { path: { token } }),
