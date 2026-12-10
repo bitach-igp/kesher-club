@@ -147,8 +147,8 @@ describe('TST-WAL-002, TST-WAL-005: no new load for a closed member', () => {
     const seen: unknown[] = [];
     const port: FundingPort = { createLoad: (i, k) => (seen.push(i), sim.createLoad(i, k)), getLoad: (id) => sim.getLoad(id), refund: (i, k) => sim.refund(i, k), getRefund: (id) => sim.getRefund(id), parseWebhook: (h, b) => sim.parseWebhook(h, b) };
     const details = { read: vi.fn(async () => ({ firstName: 'Test', lastName: 'Member', email: 'closed@example.test', mobile: '+14155551999' })) };
-    const svc = new LoadService({ db, port, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), provider: 'simulator-funding', fundingAccounts: accounts, details });
-    await expect(svc.request(closed.partyId, { memberPartyId: closed.partyId, amount: USD_100, method: 'hosted' }, 'hosted-closed-0001', NOW)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const svc = new LoadService({ db, port, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true }), provider: 'simulator-funding', fundingAccounts: accounts, details });
+    await expect(svc.request(closed.partyId, { memberPartyId: closed.partyId, amount: USD_100, method: 'hosted', consent: true }, 'hosted-closed-0001', NOW, { payerIp: '203.0.113.7' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(ensure).not.toHaveBeenCalled();
     expect(details.read).not.toHaveBeenCalled();
     expect(seen).toHaveLength(0);
