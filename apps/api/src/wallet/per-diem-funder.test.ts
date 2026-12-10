@@ -7,7 +7,9 @@ import { money, uuidv7 } from '@zuz/domain';
 import { MemberAccountSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
+import { AuditService } from '../audit/service.ts';
 import { createApp, type App } from '../app.ts';
+import type { Database } from '../db.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { InMemoryIdentityRepository } from '../auth/repository.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
@@ -16,6 +18,7 @@ import { linkRef } from '../ops/external-ref.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PERDIEM_ACCOUNT_REF } from './member-accounts.ts';
+import { PerDiemFunderService } from './per-diem-funder.ts';
 
 const NOW = new Date('2026-12-10T09:00:00Z');
 const PROVIDER = 'sim';
@@ -299,8 +302,8 @@ describe('POST /per-diem/{id}/funder (T-1362)', () => {
   });
 });
 
-describe('DELETE /per-diem/{id}/funder (T-1362)', () => {
-  it('removes F1: 204, the column is null, one removed audit row, F1 sees nothing and F1 reads 404 like a random id; a second DELETE is 204 with no second row; no key or step-up is needed', async () => {
+describe('DELETE /per-diem/{id}/funder (T-1362, T-1398)', () => {
+  it('removes F1: 200 removed true with the candidates and no current, the column is null, one removed audit row, F1 sees nothing and F1 reads 404 like a random id; a second DELETE is 200 removed false with the same candidates and no second row; no key or step-up is needed', async () => {
     const m = await person();
     const f1 = await funder('Ben');
     await membership(m.partyId, f1.partyId, 'active');
@@ -308,7 +311,9 @@ describe('DELETE /per-diem/{id}/funder (T-1362)', () => {
     expect((await setF(on, m, e, f1.partyId)).status).toBe(200);
     const stranger = noTrace((await report(f1, uuidv7(NOW))).body);
     const r = await delF(on, m, e);
-    expect(r.status).toBe(204);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ removed: true, candidates: [{ funderId: f1.partyId, name: 'Ben C.', source: 'membership', verified: true }] });
+    expect(r.body).not.toHaveProperty('current');
     expect(await column(e)).toBeNull();
     const rows = await audits(e, 'per_diem.funder.removed');
     expect(rows).toHaveLength(1);
@@ -316,10 +321,56 @@ describe('DELETE /per-diem/{id}/funder (T-1362)', () => {
     expect((await funded(f1)).body).toEqual({ items: [] });
     const rep = await report(f1, e);
     expect([rep.status, noTrace(rep.body)]).toEqual([404, stranger]);
-    expect((await delF(on, m, e)).status).toBe(204);
+    const again = await delF(on, m, e);
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual({ ...(r.body as object), removed: false });
     expect(await audits(e, 'per_diem.funder.removed')).toHaveLength(1);
     // Removing a view needs no confirmation and the member may choose again.
     expect((await setF(on, m, e, f1.partyId)).status).toBe(200);
+  });
+
+  it('a member with no funder ever set: 200 removed false, no audit row', async () => {
+    const m = await person();
+    const f1 = await funder('Ben');
+    await membership(m.partyId, f1.partyId, 'active');
+    const e = await enrol(m.partyId);
+    const r = await delF(on, m, e);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ removed: false, candidates: [{ funderId: f1.partyId }] });
+    expect(r.body).not.toHaveProperty('current');
+    expect(await audits(e, 'per_diem.funder.removed')).toHaveLength(0);
+    expect(await column(e)).toBeNull();
+  });
+
+  it('does not read the column after its commit: a confirm landing right after the commit leaves the answer removed true with no current, while GET then shows it', async () => {
+    const m = await person();
+    const f1 = await funder('Ben');
+    const f3 = await funder('Dan');
+    await membership(m.partyId, f1.partyId, 'active');
+    await fundingLink(m.partyId, f3.partyId, 'funder_invite');
+    const e = await enrol(m.partyId, { funderPartyId: f1.partyId });
+    const wrapped: Database = {
+      query: (t, p) => db.query(t, p),
+      transaction: async (fn) => {
+        const out = await db.transaction(fn);
+        await db.query('update org.member set funder_party_id = $1 where id = $2', [f3.partyId, e]);
+        return out;
+      },
+    };
+    const svc = new PerDiemFunderService({
+      db: wrapped,
+      flags: new StaticFlags(undefined, { 'wallet.perDiem': true, 'wallet.funderLink': true }),
+      links,
+      kyc: { isApproved: async () => true },
+      displayNames: on.services.displayNames,
+      audit: new AuditService(db),
+      provider: PROVIDER,
+    });
+    const r = await svc.remove(m.partyId, e, NOW);
+    expect(r.removed).toBe(true);
+    expect(r).not.toHaveProperty('current');
+    expect(await column(e)).toBe(f3.partyId);
+    expect(((await getF(on, m, e)).body as { current?: { funderId: string } }).current?.funderId).toBe(f3.partyId);
   });
 });
 

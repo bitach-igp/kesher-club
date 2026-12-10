@@ -102,3 +102,6 @@ GET /admin/cases added the new `per_diem_closure_blocked` enum value to the `ite
 GET /admin/cases/{id} added the new `per_diem_closure_blocked` enum value to the `kind` response property for the response status `200`
 POST /admin/cases/{id}/assign added the new `per_diem_closure_blocked` enum value to the `kind` response property for the response status `200`
 POST /admin/cases/{id}/decisions added the new `per_diem_closure_blocked` enum value to the `kind` response property for the response status `200`
+
+# T-1398 (REQ-WAL-014): removing a per-diem funder answers 200 with whether one was removed and the funder choice after it, instead of an empty 204, so a client is never told "removed" when nothing was. The mobile app, the only client of removePerDiemFunder, is not released and reads the new body in the same change.
+DELETE /per-diem/{id}/funder removed the success response with the status `204`

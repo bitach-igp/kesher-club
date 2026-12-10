@@ -53,7 +53,9 @@ function mount(locale: Locale, opts: { currency?: 'USD' | 'ILS'; memo?: string; 
     },
     async removeFunder() {
       calls.push('removeFunder');
+      const removed = fd.current !== undefined;
       fd = { candidates: fd.candidates };
+      return { removed, ...fd };
     },
     async setCardStatus(_id, status) {
       calls.push(`set:${status}`);

@@ -11,7 +11,7 @@ import type { AuditService } from '../audit/service.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { FundingLinks, CandidateSource } from '../billing/funding-links.ts';
 import type { Database, SqlClient } from '../db.ts';
-import { noContent, ok, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
+import { ok, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
 import type { KycService } from '../kyc/service.ts';
 import type { DisplayNameService } from '../me/display-name.ts';
 import { PERDIEM_ACCOUNT_REF, PER_DIEM_FLAG } from './member-accounts.ts';
@@ -109,23 +109,29 @@ export class PerDiemFunderService {
     return this.view(caller, funder);
   }
 
-  async remove(caller: string, enrolmentId: string, now: Date): Promise<void> {
+  // Lock order (T-1398): `set` and `remove` both take the enrolment's `org.member` row lock first (`set` by its conditional update, `remove` by its
+  // `for update`) and only then the audit chain's advisory lock inside `AuditService.record`, in the same transaction. Every other `org.member`
+  // writer or locker takes no audit lock before the row (`institutions/invites.ts`, `institutions/funder-link.ts`, `wallet/member-accounts.ts`, and
+  // `admin/cases.ts` with `nowait`), so no transaction holds the audit lock while waiting for a member row. `remove` locks the row whatever its funder:
+  // a confirm already written (uncommitted) is waited for and then removed. Its first statement holds nothing, so waiting cannot deadlock.
+  /** Clears the funder; `removed` says whether this call cleared one. `current` is never in the answer: no funder is set at the remove's commit. */
+  async remove(caller: string, enrolmentId: string, now: Date): Promise<PerDiemFunderView & { removed: boolean }> {
     const provider = await this.requireOn();
     await this.own(caller, enrolmentId, provider);
-    await this.d.db.transaction(async (tx) => {
-      // Read and clear in one statement, so two removals audit one removal.
-      const r = await tx.query<{ prior: string }>(
-        `update org.member m set funder_party_id = null from (select id, funder_party_id from org.member where id = $1 and member_party_id = $2 and funder_party_id is not null for update) o
-          where m.id = o.id returning o.funder_party_id as prior`,
-        [enrolmentId, caller],
-      );
-      if (!r.rows[0]) return;
+    const removed = await this.d.db.transaction(async (tx) => {
+      const r = await tx.query<{ funder_party_id: string | null }>(`select funder_party_id from org.member where id = $1 and member_party_id = $2 and status in ('verified', 'active') for update`, [enrolmentId, caller]);
+      if (!r.rows[0]) throw notFound();
+      const prior = r.rows[0].funder_party_id;
+      if (!prior) return false;
+      await tx.query(`update org.member set funder_party_id = null where id = $1`, [enrolmentId]);
       await this.d.audit.record(
-        { actorId: caller, actorRole: 'member', action: 'per_diem.funder.removed', subject: enrolmentId, reason: 'the member removed the funder from their per-diem (REQ-WAL-014)', payload: { enrolmentId, funderId: r.rows[0].prior } },
+        { actorId: caller, actorRole: 'member', action: 'per_diem.funder.removed', subject: enrolmentId, reason: 'the member removed the funder from their per-diem (REQ-WAL-014)', payload: { enrolmentId, funderId: prior } },
         now,
         inTx(tx),
       );
+      return true;
     });
+    return { removed, ...(await this.view(caller, null)) };
   }
 }
 
@@ -146,8 +152,7 @@ export function perDiemFunderHandlers(service: PerDiemFunderService, stepUp: Ste
     }),
     removePerDiemFunder: route(async (req) => {
       const p = requirePrincipal(req);
-      await service.remove(p.partyId, req.params['id'] ?? '', req.now);
-      return noContent();
+      return ok(await service.remove(p.partyId, req.params['id'] ?? '', req.now));
     }),
   };
 }

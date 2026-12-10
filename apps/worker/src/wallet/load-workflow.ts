@@ -3,7 +3,7 @@
 // and one settlement journal. The deterministic body is `runLoad` (apps/api/src/wallet/loads.ts); this
 // side hosts it for Temporal (ADR-002) and adds what only the worker does: the sweep that asks the
 // vendor about loads whose webhook never came, so a member's money is never stuck on a lost event.
-import { applyClosedRefund, openUnconfirmedRefundCase, pendingClosedRefunds } from '@zuz/api/wallet/load-closed';
+import { applyClosedRefund, markRefundRead, openUnconfirmedRefundCase, pendingClosedRefunds } from '@zuz/api/wallet/load-closed';
 import { refOf } from '@zuz/api/ops/external-ref';
 import { applyVendorState, runLoad, type LoadInput, type LoadRun, type LoadService } from '@zuz/api/wallet/loads';
 import type { Transfer } from '@zuz/api/transfers/service';
@@ -12,6 +12,8 @@ import { FundingError, type FundingPort } from '@zuz/ports';
 export const SWEEP_CYCLE_MS = 60_000;
 /** A load the vendor has not confirmed within this long is asked about directly. */
 export const STALE_AFTER_MS = 10 * 60_000;
+/** How many closed-load refunds one sweep reads (T-1352), least-recently-read first (T-1395). */
+export const CLOSED_REFUND_LIMIT = 50;
 
 export interface SweepReport {
   ranAt: string;
@@ -48,7 +50,7 @@ export class LoadWorkflow {
   }
 
   /** Loads left submitted past STALE_AFTER_MS: the vendor's view of each is applied; a repeat is a no-op. */
-  async sweep(olderThanMs = STALE_AFTER_MS, limit = 100): Promise<SweepReport> {
+  async sweep(olderThanMs = STALE_AFTER_MS, limit = 100, refundLimit = CLOSED_REFUND_LIMIT): Promise<SweepReport> {
     const now = this.clock();
     const report: SweepReport = { ranAt: now.toISOString(), attempted: 0, settled: 0, failed: 0, held: 0, open: 0, vendorReads: 0, refunds: { read: 0, settled: 0, failed: 0 }, errors: [] };
     // Reads made by this sweep's own call plus the release step's (a `pending` load resumed here is read again inside `release`).
@@ -66,7 +68,7 @@ export class LoadWorkflow {
       }
     }
     report.vendorReads += this.loads.vendorReads - releaseReadsBefore;
-    await this.followClosedRefunds(now, olderThanMs, report);
+    await this.followClosedRefunds(now, olderThanMs, refundLimit, report);
     return report;
   }
 
@@ -76,17 +78,19 @@ export class LoadWorkflow {
    * One error is recorded and the next refund is still read. A failed read fails nothing; once 24 hours have passed since the refund transfer was made
    * and it is still `submitted`, a person is told (`REFUND_UNCONFIRMED`).
    */
-  private async followClosedRefunds(now: Date, olderThanMs: number, report: SweepReport): Promise<void> {
+  private async followClosedRefunds(now: Date, olderThanMs: number, limit: number, report: SweepReport): Promise<void> {
     // The same dependencies the load service posts with: one set of ledger, accounts and transfers, never a second wiring that could drift.
     const deps = this.loads.closedRefundDeps;
     const { db, transfers, provider } = deps;
-    for (const t of await pendingClosedRefunds(db, transfers, now, olderThanMs, 50, provider)) {
+    for (const t of await pendingClosedRefunds(db, transfers, now, olderThanMs, limit, provider)) {
       try {
         const refundId = await refOf(db, 'refund', t.id, provider);
         if (!refundId) continue;
         report.refunds.read += 1;
         let after = t;
         try {
+          // Marked before the read: a read that throws still moves this refund to the back of the queue.
+          await markRefundRead(db, t.id, now);
           after = await applyClosedRefund(deps, t, await this.port.getRefund(refundId), now);
         } catch (e) {
           report.errors.push({ transferId: t.id, error: (e as Error).message.slice(0, 200) });

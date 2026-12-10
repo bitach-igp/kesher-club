@@ -8,7 +8,7 @@
 // money in it; M15 shows what the recipient receives from the server's preview (T-0518), which prices
 // exactly as the send does, and the sent sheet shows both amounts from the transfer itself.
 import { format, fromWire, isUuidShape, money, toWire, type Currency, type Money } from '@zuz/domain';
-import { errorIs, type Account, type MoneyWire, type PayApi, type PaymentRequest, type QualificationBasis, type RecipientCategory, type SendOrganization, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
+import { errorIs, type Account, type LastRecipientAnswer, type LastRecipientContext, type MoneyWire, type PayApi, type PaymentRequest, type QualificationBasis, type RecipientCategory, type SendOrganization, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
 import type { Camera, Contacts } from '../../src/device.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -60,6 +60,8 @@ export interface WhoState {
   /** T-1186 step 5: one of the listed organizations. */
   organizationId?: string | undefined;
   organizations: OrganizationsState;
+  /** T-1392: at least one field was filled from the sender's last send to this recipient (and the recipient has not changed); drives the one notice line. */
+  prefilled: boolean;
   /** T-1186: the step the API refused, so the sender lands on it with the typed values kept. Never carries text. */
   problem?: WhoStep | undefined;
 }
@@ -338,6 +340,8 @@ export interface PayModel {
   loadContext(): Promise<void>;
   /** T-1185 step 1: the recipient's name, the sender's own words. */
   setWhoName(v: string): void;
+  /** T-1392: asks for the sender's last values for this member (only while the wizard is on and the who state is fresh) and fills the empty fields; quiet on any failure. Never throws, never sends. */
+  loadLastContext(): Promise<void>;
   /** T-1186 step 4: why the sender says the recipient qualifies (their statement). */
   setQualificationBasis(b: QualificationBasis): void;
   /** T-1186 step 5: reads `GET /p2p/organizations` (only while the wizard is on); preselects the only one. Never throws; a failure is a visible state and the sender retries by calling it again. */
@@ -402,7 +406,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     previewing: false,
     canInvite: false,
     context: { enabled: false, required: false, israelConnection: '' },
-    who: { enabled: false, loaded: false, name: '', collected: false, organizations: { status: 'idle', items: [] } },
+    who: { enabled: false, loaded: false, name: '', collected: false, prefilled: false, organizations: { status: 'idle', items: [] } },
     split: { totalText: '', participants: [] },
     qrAmountText: '',
   });
@@ -425,6 +429,66 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     remember(false);
   };
   const clear = () => store.patch({ error: undefined, notice: undefined });
+
+  // T-1392: send again. The answer is held for one recipient only, in memory, and each field is applied once, only to an empty field the
+  // sender has not touched; the prefill never marks a step collected and sends nothing. It does not write the handoff itself, but T-1186's
+  // single-organization preselect calls `remember`, so prefilled values can reach the handoff that way; they stay `done: false`, and nothing sends without Next.
+  type PrefillField = 'name' | 'category' | 'connection' | 'basis' | 'organization';
+  let askedFor: string | undefined;
+  let answer: LastRecipientContext | undefined;
+  const touched = new Set<PrefillField>();
+  const applied = new Set<PrefillField>();
+  const touch = (f: PrefillField) => void touched.add(f);
+  const applyPrefill = () => {
+    if (!answer) return;
+    const a = answer;
+    store.set((s) => {
+      if (s.recipient.trim() !== askedFor) return s;
+      const free = (f: PrefillField, empty: boolean) => empty && !touched.has(f) && !applied.has(f);
+      let who = s.who;
+      let context = s.context;
+      const take = (f: PrefillField) => void applied.add(f);
+      if (typeof a.recipientName === 'string' && a.recipientName.trim() !== '' && cleanText(a.recipientName) === a.recipientName && chars(a.recipientName) <= WHO_NAME_MAX && free('name', who.name === '')) {
+        who = { ...who, name: a.recipientName };
+        take('name');
+      }
+      if (a.category !== undefined && CONTEXT_CATEGORIES.includes(a.category) && free('category', context.category === undefined)) {
+        context = { ...context, category: a.category };
+        take('category');
+      }
+      if (typeof a.israelConnection === 'string' && a.israelConnection.trim() !== '' && cleanText(a.israelConnection) === a.israelConnection && chars(a.israelConnection) <= CONTEXT_CONNECTION_MAX && free('connection', context.israelConnection === '')) {
+        context = { ...context, israelConnection: a.israelConnection };
+        take('connection');
+      }
+      if (a.qualificationBasis !== undefined && QUALIFICATION_BASES.includes(a.qualificationBasis) && free('basis', who.basis === undefined)) {
+        who = { ...who, basis: a.qualificationBasis };
+        take('basis');
+      }
+      const orgId = a.organizationId;
+      if (typeof orgId === 'string' && who.organizations.status === 'ready' && who.organizations.items.some((o) => o.id === orgId) && free('organization', who.organizationId === undefined)) {
+        who = { ...who, organizationId: orgId };
+        take('organization');
+      }
+      if (who === s.who && context === s.context) return s;
+      return { ...s, context, who: { ...who, prefilled: true } };
+    });
+  };
+  /** The recipient changed: what was prefilled and not edited goes, the held answer goes, and the next ask is for the new recipient. */
+  const dropPrefill = () => {
+    const mine = new Set(applied);
+    const edits = new Set(touched);
+    askedFor = undefined;
+    answer = undefined;
+    applied.clear();
+    store.set((s) => ({
+      ...s,
+      context: { ...s.context, ...(mine.has('category') && !edits.has('category') ? { category: undefined } : {}), ...(mine.has('connection') && !edits.has('connection') ? { israelConnection: '' } : {}) },
+      who: { ...s.who, prefilled: false, ...(mine.has('name') && !edits.has('name') ? { name: '' } : {}), ...(mine.has('basis') && !edits.has('basis') ? { basis: undefined } : {}), ...(mine.has('organization') && !edits.has('organization') ? { organizationId: undefined } : {}) },
+    }));
+  };
+  store.subscribe(() => {
+    if (askedFor !== undefined && store.get().recipient.trim() !== askedFor) dropPrefill();
+  });
   const amountOrProblem = (): Money | undefined => {
     const s = store.get();
     const r = parseAmount(s.amountText, s.currency);
@@ -507,6 +571,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       }
     },
     setWhoName(v) {
+      touch('name');
       store.set((s) => ({ ...s, error: undefined, who: { ...s.who, name: capText(v, WHO_NAME_MAX) } }));
       edited('name');
     },
@@ -515,8 +580,28 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
     },
     setQualificationBasis(b) {
       if (!QUALIFICATION_BASES.includes(b)) return;
+      touch('basis');
       store.set((s) => ({ ...s, error: undefined, who: { ...s.who, basis: b } }));
       edited('basis');
+    },
+    async loadLastContext() {
+      const s = store.get();
+      const to = s.recipient.trim();
+      // Fresh: nothing restored or kept from elsewhere. A field is empty or the sender's own (typed or chosen in this model); T-1186's preselected
+      // only organization is not theirs and agrees with any answer. Each field is still guarded on its own when the answer is applied.
+      const fresh = (s.who.name === '' || touched.has('name')) && (s.context.category === undefined || touched.has('category')) && (s.context.israelConnection === '' || touched.has('connection')) && (s.who.basis === undefined || touched.has('basis'));
+      if (!s.who.enabled || !deps.pay.lastRecipientContext || !isMemberId(to) || to === deps.me || askedFor === to || handoff.read(deps.me, to) || !fresh) return;
+      askedFor = to;
+      let got: LastRecipientAnswer;
+      try {
+        got = await deps.pay.lastRecipientContext(to);
+      } catch {
+        // Quiet: a 404, an error or no network leaves the form exactly as on a first send; no notice and no retry.
+        return;
+      }
+      if (askedFor !== to || got.partyId !== to || store.get().recipient.trim() !== to) return;
+      answer = got.context;
+      applyPrefill();
     },
     async loadOrganizations() {
       const before = store.get().who;
@@ -534,9 +619,11 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       const chosen = kept !== undefined && items.some((o) => o.id === kept) ? kept : items.length === 1 ? items[0]!.id : undefined;
       store.set((s) => ({ ...s, who: { ...s.who, organizationId: chosen, organizations: { status: 'ready', items } } }));
       if (chosen !== kept) edited('organization');
+      applyPrefill();
     },
     setOrganization(id) {
       if (!store.get().who.organizations.items.some((o) => o.id === id)) return;
+      touch('organization');
       store.set((s) => ({ ...s, error: undefined, who: { ...s.who, organizationId: id } }));
       edited('organization');
     },
@@ -549,10 +636,12 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       deps.router.push(href('/pay/amount', flowParams()));
     },
     setContextCategory(c) {
+      touch('category');
       store.set((s) => ({ ...s, error: undefined, context: { ...s.context, category: c, problem: undefined } }));
       edited('category');
     },
     setContextConnection(v) {
+      touch('connection');
       store.set((s) => ({ ...s, error: undefined, context: { ...s.context, israelConnection: capText(v, CONTEXT_CONNECTION_MAX), problem: undefined } }));
       edited('connection');
     },

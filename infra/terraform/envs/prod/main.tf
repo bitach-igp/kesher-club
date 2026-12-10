@@ -390,6 +390,8 @@ module "network" {
     server_certificate_arn = aws_acm_certificate_validation.this.certificate_arn
     saml_provider_arn      = aws_iam_saml_provider.identity_center[0].arn
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 resource "aws_acm_certificate" "this" {
@@ -527,6 +529,8 @@ module "rds" {
   create_read_replica = var.create_read_replica
   deletion_protection = var.deletion_protection
   skip_final_snapshot = !var.deletion_protection
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # ---- database preparation (T-0044) ---------------------------------------------------------------
@@ -553,6 +557,8 @@ module "migrate" {
   rds_kms_key_arn     = module.kms_rds.key_arn
   secret_kms_key_arns = [module.kms_secrets.key_arn]
   log_kms_key_arn     = module.kms_logs.key_arn
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # ---- Amazon SES (T-1153) -----------------------------------------------------------------------
@@ -710,6 +716,8 @@ module "api" {
     priority          = 10 + each.value.rule
     health_check_path = "/v1/status"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # The IL API service also takes the console's calls from the internal ALB: a second listener rule on the same target group, and the
@@ -794,6 +802,8 @@ module "jit" {
     priority              = 20 + each.value.rule
     health_check_path     = "/v1/status" # the API serves no /healthz; the status route is on the jit role (T-0063)
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 module "worker" {
@@ -816,6 +826,8 @@ module "worker" {
   database_security_group_id = module.rds.security_group_id
   task_policy_json           = one(module.ses[*].task_policy_json)
   log_kms_key_arn            = module.kms_logs.key_arn
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 module "admin" {
@@ -860,6 +872,8 @@ module "admin" {
     priority              = 10
     health_check_path     = "/healthz"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # The institution console (T-0047): a Next server app, so it runs as a service, not from a bucket. It is
@@ -893,6 +907,8 @@ module "console" {
     priority              = 30
     health_check_path     = "/healthz"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 resource "aws_vpc_security_group_ingress_rule" "db_from_services" {
@@ -1129,8 +1145,9 @@ data "aws_iam_policy_document" "backup_trust" {
 }
 
 resource "aws_iam_role" "backup" {
-  name               = "${local.name}-backup"
-  assume_role_policy = data.aws_iam_policy_document.backup_trust.json
+  name                 = "${local.name}-backup"
+  assume_role_policy   = data.aws_iam_policy_document.backup_trust.json
+  permissions_boundary = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 resource "aws_iam_role_policy_attachment" "backup" {
@@ -1305,12 +1322,10 @@ data "aws_iam_policy_document" "deploy_iam" {
 
   # T-1297: the break-glass alarm. The pipeline could otherwise delete, disable or retarget the rule that pages on an assume.
   statement {
-    sid    = "DenyBreakGlassAlarm"
-    effect = "Deny"
-    actions = [
-      "events:DeleteRule", "events:DisableRule", "events:PutRule", "events:RemoveTargets", "events:PutTargets",
-    ]
-    resources = [for n in [local.break_glass_rule_name, local.access_role_rule_name] : "arn:${data.aws_partition.current.partition}:events:${var.region}:${var.account_id}:rule/${n}"]
+    sid       = "DenyBreakGlassAlarm"
+    effect    = "Deny"
+    actions   = local.break_glass_alarm_actions
+    resources = local.break_glass_alarm_rule_arns
   }
 
   # zuz-deploy may not chain into itself to refresh a session around a revoked one. Break-glass is also in the pipeline guard's
@@ -1343,6 +1358,187 @@ resource "aws_iam_role_policy" "deploy_iam" {
   name   = "zuz-iam-scope"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.deploy_iam.json
+}
+
+# ---- permissions boundary (T-1314, option D: the IAM half) ---------------------------------------------------------------------------
+# Owner decision 2026-12-10 (specs/tasks/T-1314.md): the boundary built now is Allow * minus the IAM escalation paths (the equivalents of
+# staging's DenyIamWrites and DenyDeployRoles, T-0039), minus the break-glass alarm changes and minus the T-0085 pipeline guard's
+# statements, which a role zuz-deploy creates and assumes would otherwise escape. It is set on every role this root creates other than zuz-deploy and
+# zuz-break-glass (break-glass is administration by design, T-1297; the explicit denies guard both, and an operator changes them), and
+# required by DenyUnboundedRoles on any zuz-* role zuz-deploy creates or changes. A ceiling, not a grant: a bounded role has only what its
+# own policies give, minus what is denied here, so a role zuz-deploy creates cannot make an IAM write (no inline "*" policy on a task
+# role, no retrusting) or pass or assume zuz-deploy or zuz-break-glass. iam:PassRole on other roles and IAM reads stay (the backup role's
+# restore policy passes roles).
+# NOT in the boundary yet: the legacy, tag and send fences. They cannot fit one managed policy (6,144 characters; they total about 13,500)
+# and, as they stand, would stop AWS Backup (snapshots named awsbackup:*, the copy into the shared account's zuz-locked vault). Until the
+# follow-up card lands, a created role is bounded against IAM escalation but not against legacy resources.
+# Guarded set: the boundary and its guard policy are created and changed only by an operator apply; zuz-deploy has no iam:CreatePolicy,
+# and zuz-prod-boundary-guard denies it the rest.
+
+locals {
+  # DenyBreakGlassAlarm's actions and rules (zuz-iam-scope) and the boundary's copy of it are these two, so they cannot drift.
+  break_glass_alarm_actions   = ["events:DeleteRule", "events:DisableRule", "events:PutRule", "events:RemoveTargets", "events:PutTargets"]
+  break_glass_alarm_rule_arns = [for n in [local.break_glass_rule_name, local.access_role_rule_name] : "arn:${data.aws_partition.current.partition}:events:${var.region}:${var.account_id}:rule/${n}"]
+  deploy_boundary_arn         = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-boundary"
+  boundary_guard_policy_arn   = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-boundary-guard"
+  guarded_role_arns           = [for n in ["zuz-deploy", "zuz-break-glass"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
+  boundary_policy_arns        = [local.deploy_boundary_arn, local.boundary_guard_policy_arn]
+}
+
+data "aws_iam_policy_document" "deploy_boundary" {
+  # tfsec:ignore:aws-iam-no-policy-wildcards A permissions boundary is a ceiling, not a grant: it allows nothing a role's own policies do not.
+  statement {
+    sid       = "Ceiling"
+    effect    = "Allow"
+    actions   = ["*"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "DenyIamWrites"
+    effect = "Deny"
+    actions = [
+      "iam:Create*", "iam:Delete*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Update*", "iam:Add*", "iam:Remove*", "iam:Set*",
+      "iam:Tag*", "iam:Untag*", "iam:Upload*", "iam:Change*", "iam:Reset*", "iam:Enable*", "iam:Deactivate*", "iam:Resync*",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "DenyDeployRoles"
+    effect    = "Deny"
+    actions   = ["iam:PassRole", "sts:AssumeRole", "sts:TagSession"]
+    resources = local.guarded_role_arns
+  }
+
+  # What a role zuz-deploy creates, trusts to itself and assumes (PowerUserAccess allows sts:AssumeRole) would escape, since these denies
+  # live on zuz-deploy alone: the break-glass alarm (zuz-iam-scope's DenyBreakGlassAlarm) and the T-0085 pipeline guard, the very same
+  # statements (local.pipeline_guard_statements, the list zuz-prod-pipeline-guard renders). The runtime roles use none of these actions:
+  # none starts or approves a pipeline, runs a CodeBuild project, writes /zuz/prod/pipeline/* or the artifact bucket, key or secret, or
+  # assumes break-glass; AWS Backup's service role touches none of them.
+  statement {
+    sid       = "DenyBreakGlassAlarm"
+    effect    = "Deny"
+    actions   = local.break_glass_alarm_actions
+    resources = local.break_glass_alarm_rule_arns
+  }
+
+  dynamic "statement" {
+    for_each = local.pipeline_guard_statements
+    content {
+      sid       = statement.value.Sid
+      effect    = statement.value.Effect
+      actions   = statement.value.Action
+      resources = statement.value.Resource
+      dynamic "condition" {
+        for_each = flatten([for op, m in try(statement.value.Condition, {}) : [for k, v in m : { test = op, variable = k, values = v }]])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_boundary" {
+  name        = "zuz-prod-boundary"
+  description = "Permissions boundary of every zuz-* role envs/prod creates and zuz-deploy creates or changes (T-1314): no IAM write, no pass or assume of zuz-deploy or zuz-break-glass. Operator apply only."
+  policy      = data.aws_iam_policy_document.deploy_boundary.json
+  tags        = local.tags
+}
+
+# zuz-deploy's side, in a managed policy of its own: its inline policies (zuz-iam-scope, the pipeline guard, the legacy fence) have no room.
+# Attached to zuz-deploy below; zuz-iam-scope's DenyGuardedRoles refuses zuz-deploy any attach or detach on itself, so it cannot drop this.
+locals {
+  boundary_guard_statements = [
+    {
+      # Deliberately NOT here: iam:UpdateAssumeRolePolicy (retrusting). iam:PermissionsBoundary is not a condition key of that action, so a
+      # StringNotEquals on it would be true for every call and deny them all; zuz-iam-scope's DenyGuardedRoles and the pipeline guard's
+      # PipelineRoles name the roles that must not be retrusted (zuz-deploy, zuz-break-glass, zuz-prod-pipeline*), and every other zuz-*
+      # role is bounded, so a retrust gives no more than the boundary allows.
+      # No zuz-* role may be created, have its policies changed or get a boundary unless its boundary is zuz-prod-boundary. A role with no
+      # boundary has no iam:PermissionsBoundary key, and StringNotEquals is true for an absent key, so this denies it.
+      sid        = "DenyUnboundedRoles"
+      effect     = "Deny"
+      actions    = ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary"]
+      resources  = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
+      conditions = [{ test = "StringNotEquals", variable = "iam:PermissionsBoundary", values = [aws_iam_policy.deploy_boundary.arn] }]
+    },
+    {
+      sid       = "DenyBoundaryRemoval"
+      effect    = "Deny"
+      actions   = ["iam:DeleteRolePermissionsBoundary"]
+      resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
+    },
+    {
+      sid       = "DenyBoundaryPolicies"
+      effect    = "Deny"
+      actions   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:TagPolicy", "iam:UntagPolicy"]
+      resources = local.boundary_policy_arns
+    },
+    {
+      # Terraform's refresh of the two aws_iam_policy resources: read them, nothing else.
+      sid       = "ReadBoundaryPolicies"
+      effect    = "Allow"
+      actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyTags", "iam:ListPolicyVersions"]
+      resources = local.boundary_policy_arns
+    },
+  ]
+}
+
+data "aws_iam_policy_document" "deploy_boundary_guard" {
+  dynamic "statement" {
+    for_each = local.boundary_guard_statements
+    content {
+      sid       = statement.value.sid
+      effect    = statement.value.effect
+      actions   = statement.value.actions
+      resources = statement.value.resources
+      dynamic "condition" {
+        for_each = try(statement.value.conditions, [])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_boundary_guard" {
+  name        = "zuz-prod-boundary-guard"
+  description = "T-1314: zuz-deploy may not create or change an unbounded zuz-* role, remove a boundary, or change zuz-prod-boundary or this policy"
+  policy      = data.aws_iam_policy_document.deploy_boundary_guard.json
+  tags        = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_boundary_guard" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_boundary_guard.arn
+}
+
+output "deploy_boundary_arn" {
+  description = "The ARN of zuz-prod-boundary, the permissions boundary of every zuz-* role this root creates but zuz-deploy and zuz-break-glass (T-1314); infra/prod-pipeline's roles name it (T-1315)."
+  value       = aws_iam_policy.deploy_boundary.arn
+}
+
+output "deploy_boundary_statements" {
+  description = "The statements of zuz-prod-boundary as rendered into its document (sid, effect, actions, resources, conditions), for the test that judges them."
+  value = [for s in data.aws_iam_policy_document.deploy_boundary.statement : {
+    sid        = s.sid
+    effect     = s.effect
+    actions    = tolist(s.actions)
+    resources  = tolist(s.resources)
+    conditions = [for c in s.condition : { test = c.test, variable = c.variable, values = tolist(c.values) }]
+  }]
+}
+
+output "deploy_boundary_guard_statements" {
+  description = "The statements of the managed policy zuz-prod-boundary-guard (sid, effect, actions, resources, conditions), for the test that judges them."
+  value       = local.boundary_guard_statements
 }
 
 # ---- legacy fence (T-1312) -------------------------------------------------------------------------------------------------------
@@ -1958,127 +2154,133 @@ locals {
   }
 }
 
+# One list for the inline guard below and for T-1314's boundary, so the boundary carries exactly the same denies: a role zuz-deploy creates (bounded,
+# with its own inline policy) and then assumes would otherwise sit outside this guard, which lives on zuz-deploy alone.
+locals {
+  pipeline_guard_statements = [
+    {
+      Sid    = "PipelineControl"
+      Effect = "Deny"
+      Action = [
+        "codepipeline:PutApprovalResult", "codepipeline:UpdatePipeline", "codepipeline:DeletePipeline",
+        "codepipeline:StartPipelineExecution", "codepipeline:StopPipelineExecution", "codepipeline:RetryStageExecution",
+        "codepipeline:OverrideStageCondition", "codepipeline:DisableStageTransition", "codepipeline:EnableStageTransition",
+        "codepipeline:RollbackStage", "codepipeline:PutActionRevision",
+      ]
+      Resource = [local.pipeline_guard.pipeline_arn, "${local.pipeline_guard.pipeline_arn}/*"]
+    },
+    {
+      Sid    = "BuildProjects"
+      Effect = "Deny"
+      Action = [
+        "codebuild:UpdateProject", "codebuild:DeleteProject", "codebuild:StartBuild", "codebuild:StartBuildBatch",
+        "codebuild:RetryBuild", "codebuild:RetryBuildBatch", "codebuild:StopBuild", "codebuild:StopBuildBatch",
+        "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:PutResourcePolicy",
+      ]
+      Resource = [for p in ["zuz-prod-verify", "zuz-prod-deploy"] : "arn:${format(local.pipeline_guard.region_prefix, "codebuild")}:project/${p}"]
+    },
+    {
+      Sid    = "PipelineRoles"
+      Effect = "Deny"
+      Action = [
+        "iam:PassRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+        "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:UpdateRole", "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole",
+      ]
+      Resource = ["${local.pipeline_guard.iam_arn}:role/zuz-prod-pipeline*"]
+    },
+    {
+      Sid       = "GuardAndApproverPolicyDetach"
+      Effect    = "Deny"
+      Action    = ["iam:DetachRolePolicy", "iam:DetachUserPolicy", "iam:DetachGroupPolicy"]
+      Resource  = ["${local.pipeline_guard.iam_arn}:role/*", "${local.pipeline_guard.iam_arn}:user/*", "${local.pipeline_guard.iam_arn}:group/*"]
+      Condition = { ArnEquals = { "iam:PolicyARN" = ["${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-guard", "${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-approve"] } }
+    },
+    {
+      Sid      = "GuardAndApproverPolicyVersions"
+      Effect   = "Deny"
+      Action   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:SetDefaultPolicyVersion"]
+      Resource = ["${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-guard", "${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-approve"]
+    },
+    {
+      # The approver group's name is an input of envs/prod-pipeline; this role has no IAM group rights at all, so any group.
+      Sid      = "ApproverGroupMembership"
+      Effect   = "Deny"
+      Action   = ["iam:AddUserToGroup", "iam:RemoveUserFromGroup"]
+      Resource = ["${local.pipeline_guard.iam_arn}:group/*"]
+    },
+    {
+      Sid    = "PipelineParameters"
+      Effect = "Deny"
+      Action = ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion"]
+      Resource = [
+        "arn:${format(local.pipeline_guard.region_prefix, "ssm")}:parameter/zuz/prod/pipeline/terraform-vars",
+        "arn:${format(local.pipeline_guard.region_prefix, "ssm")}:parameter/zuz/prod/pipeline/pager-endpoint",
+      ]
+    },
+    {
+      Sid    = "ArtifactBucket"
+      Effect = "Deny"
+      Action = [
+        "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutObject", "s3:DeleteObject*", "s3:PutBucketVersioning",
+        "s3:PutLifecycleConfiguration",
+      ]
+      Resource = [
+        "arn:${data.aws_partition.current.partition}:s3:::zuz-prod-pipeline-artifacts-${var.account_id}",
+        "arn:${data.aws_partition.current.partition}:s3:::zuz-prod-pipeline-artifacts-${var.account_id}/*",
+      ]
+    },
+    {
+      Sid       = "ArtifactKey"
+      Effect    = "Deny"
+      Action    = ["kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey"]
+      Resource  = ["arn:${format(local.pipeline_guard.region_prefix, "kms")}:key/*"]
+      Condition = { "ForAnyValue:StringEquals" = { "kms:ResourceAliases" = ["alias/zuz-prod-pipeline-artifacts"] } }
+    },
+    {
+      Sid      = "ArtifactKeyAlias"
+      Effect   = "Deny"
+      Action   = ["kms:DeleteAlias", "kms:UpdateAlias"]
+      Resource = ["arn:${format(local.pipeline_guard.region_prefix, "kms")}:alias/zuz-prod-pipeline-artifacts"]
+    },
+    {
+      Sid    = "GitHubTokenSecret"
+      Effect = "Deny"
+      Action = [
+        "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:PutResourcePolicy",
+        "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret",
+      ]
+      Resource = ["arn:${format(local.pipeline_guard.region_prefix, "secretsmanager")}:secret:zuz/prod/pipeline/github-read-token-??????"]
+    },
+    {
+      # The administration paths. This role may never assume zuz-break-glass or the organization's access role (T-0085 review);
+      # its writes on zuz-break-glass are denied in zuz-iam-scope (T-1326), so break-glass changes are operator applies.
+      Sid      = "AdministrationRoles"
+      Effect   = "Deny"
+      Action   = ["sts:AssumeRole"]
+      Resource = ["${local.pipeline_guard.iam_arn}:role/zuz-break-glass", "${local.pipeline_guard.iam_arn}:role/OrganizationAccountAccessRole"]
+    },
+    {
+      # The connection's id is the owner's; this role manages no connection, so any in the account, under both prefixes.
+      Sid    = "SourceConnection"
+      Effect = "Deny"
+      Action = [
+        "codeconnections:UpdateConnectionInstallation", "codeconnections:DeleteConnection",
+        "codestar-connections:UpdateConnectionInstallation", "codestar-connections:DeleteConnection",
+      ]
+      Resource = [
+        "arn:${format(local.pipeline_guard.region_prefix, "codeconnections")}:connection/*",
+        "arn:${format(local.pipeline_guard.region_prefix, "codestar-connections")}:connection/*",
+      ]
+    },
+  ]
+}
+
 resource "aws_iam_role_policy" "deploy_pipeline_guard" {
   name = "zuz-prod-pipeline-guard"
   role = aws_iam_role.deploy.id
   policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "PipelineControl"
-        Effect = "Deny"
-        Action = [
-          "codepipeline:PutApprovalResult", "codepipeline:UpdatePipeline", "codepipeline:DeletePipeline",
-          "codepipeline:StartPipelineExecution", "codepipeline:StopPipelineExecution", "codepipeline:RetryStageExecution",
-          "codepipeline:OverrideStageCondition", "codepipeline:DisableStageTransition", "codepipeline:EnableStageTransition",
-          "codepipeline:RollbackStage", "codepipeline:PutActionRevision",
-        ]
-        Resource = [local.pipeline_guard.pipeline_arn, "${local.pipeline_guard.pipeline_arn}/*"]
-      },
-      {
-        Sid    = "BuildProjects"
-        Effect = "Deny"
-        Action = [
-          "codebuild:UpdateProject", "codebuild:DeleteProject", "codebuild:StartBuild", "codebuild:StartBuildBatch",
-          "codebuild:RetryBuild", "codebuild:RetryBuildBatch", "codebuild:StopBuild", "codebuild:StopBuildBatch",
-          "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:PutResourcePolicy",
-        ]
-        Resource = [for p in ["zuz-prod-verify", "zuz-prod-deploy"] : "arn:${format(local.pipeline_guard.region_prefix, "codebuild")}:project/${p}"]
-      },
-      {
-        Sid    = "PipelineRoles"
-        Effect = "Deny"
-        Action = [
-          "iam:PassRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
-          "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:UpdateRole", "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole",
-        ]
-        Resource = ["${local.pipeline_guard.iam_arn}:role/zuz-prod-pipeline*"]
-      },
-      {
-        Sid       = "GuardAndApproverPolicyDetach"
-        Effect    = "Deny"
-        Action    = ["iam:DetachRolePolicy", "iam:DetachUserPolicy", "iam:DetachGroupPolicy"]
-        Resource  = ["${local.pipeline_guard.iam_arn}:role/*", "${local.pipeline_guard.iam_arn}:user/*", "${local.pipeline_guard.iam_arn}:group/*"]
-        Condition = { ArnEquals = { "iam:PolicyARN" = ["${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-guard", "${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-approve"] } }
-      },
-      {
-        Sid      = "GuardAndApproverPolicyVersions"
-        Effect   = "Deny"
-        Action   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:SetDefaultPolicyVersion"]
-        Resource = ["${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-guard", "${local.pipeline_guard.iam_arn}:policy/zuz-prod-pipeline-approve"]
-      },
-      {
-        # The approver group's name is an input of envs/prod-pipeline; this role has no IAM group rights at all, so any group.
-        Sid      = "ApproverGroupMembership"
-        Effect   = "Deny"
-        Action   = ["iam:AddUserToGroup", "iam:RemoveUserFromGroup"]
-        Resource = ["${local.pipeline_guard.iam_arn}:group/*"]
-      },
-      {
-        Sid    = "PipelineParameters"
-        Effect = "Deny"
-        Action = ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:LabelParameterVersion"]
-        Resource = [
-          "arn:${format(local.pipeline_guard.region_prefix, "ssm")}:parameter/zuz/prod/pipeline/terraform-vars",
-          "arn:${format(local.pipeline_guard.region_prefix, "ssm")}:parameter/zuz/prod/pipeline/pager-endpoint",
-        ]
-      },
-      {
-        Sid    = "ArtifactBucket"
-        Effect = "Deny"
-        Action = [
-          "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutObject", "s3:DeleteObject*", "s3:PutBucketVersioning",
-          "s3:PutLifecycleConfiguration",
-        ]
-        Resource = [
-          "arn:${data.aws_partition.current.partition}:s3:::zuz-prod-pipeline-artifacts-${var.account_id}",
-          "arn:${data.aws_partition.current.partition}:s3:::zuz-prod-pipeline-artifacts-${var.account_id}/*",
-        ]
-      },
-      {
-        Sid       = "ArtifactKey"
-        Effect    = "Deny"
-        Action    = ["kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey"]
-        Resource  = ["arn:${format(local.pipeline_guard.region_prefix, "kms")}:key/*"]
-        Condition = { "ForAnyValue:StringEquals" = { "kms:ResourceAliases" = ["alias/zuz-prod-pipeline-artifacts"] } }
-      },
-      {
-        Sid      = "ArtifactKeyAlias"
-        Effect   = "Deny"
-        Action   = ["kms:DeleteAlias", "kms:UpdateAlias"]
-        Resource = ["arn:${format(local.pipeline_guard.region_prefix, "kms")}:alias/zuz-prod-pipeline-artifacts"]
-      },
-      {
-        Sid    = "GitHubTokenSecret"
-        Effect = "Deny"
-        Action = [
-          "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:PutResourcePolicy",
-          "secretsmanager:DeleteResourcePolicy", "secretsmanager:DeleteSecret",
-        ]
-        Resource = ["arn:${format(local.pipeline_guard.region_prefix, "secretsmanager")}:secret:zuz/prod/pipeline/github-read-token-??????"]
-      },
-      {
-        # The administration paths. This role may never assume zuz-break-glass or the organization's access role (T-0085 review);
-        # its writes on zuz-break-glass are denied in zuz-iam-scope (T-1326), so break-glass changes are operator applies.
-        Sid      = "AdministrationRoles"
-        Effect   = "Deny"
-        Action   = ["sts:AssumeRole"]
-        Resource = ["${local.pipeline_guard.iam_arn}:role/zuz-break-glass", "${local.pipeline_guard.iam_arn}:role/OrganizationAccountAccessRole"]
-      },
-      {
-        # The connection's id is the owner's; this role manages no connection, so any in the account, under both prefixes.
-        Sid    = "SourceConnection"
-        Effect = "Deny"
-        Action = [
-          "codeconnections:UpdateConnectionInstallation", "codeconnections:DeleteConnection",
-          "codestar-connections:UpdateConnectionInstallation", "codestar-connections:DeleteConnection",
-        ]
-        Resource = [
-          "arn:${format(local.pipeline_guard.region_prefix, "codeconnections")}:connection/*",
-          "arn:${format(local.pipeline_guard.region_prefix, "codestar-connections")}:connection/*",
-        ]
-      },
-    ]
+    Version   = "2012-10-17"
+    Statement = local.pipeline_guard_statements
   })
 }
 
