@@ -14,7 +14,7 @@
 //   - A found PaymentIntent is mapped as getLoad maps it, with no decline exception: a card one back in requires_payment_method
 //     with a last_payment_error is requires_action, as a 3DS load whose authentication failed was first answered; DECLINED there
 //     would fail a transfer the payment sheet can still pay. A lost 402 decline is answered requires_action after the window: accepted.
-//   - A different customer, amount, currency or method family is VALIDATION_FAILED (Stripe's own replay says idempotency_error).
+//   - A different customer, amount, currency or metadata.method (compared exactly) is VALIDATION_FAILED (Stripe's own replay says idempotency_error).
 //     paymentMethodId is deliberately not compared: a card PaymentIntent's payment_method changes when the member confirms it with
 //     another card, and refusing a genuine retry would leave the transfer submitted for good. The booked amount is compared.
 //   - A list by customer, not /v1/payment_intents/search: search is eventually consistent with a lower rate limit; a list is strongly
