@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { money, Secret } from '@zuz/domain';
+import { DomainError, money, Secret } from '@zuz/domain';
 import { FundingError, fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createPiiCipher } from '../crypto/pii.ts';
@@ -163,24 +163,57 @@ describe('TST-WAL-005, TST-WAL-002: a return meets a closed-load refund that has
     expect(await journals(settleKey(rkey))).toBe(0);
   });
 
-  it('R3 pin: A\'s submit commits first, the return lands before the vendor call: :closed stays, one returned case, one vendor call', async () => {
+  it('R3 A\'s submit commits first, the return lands right after the vendor refund: the closing fail is a lost race, quiet, :closed stays, one returned case, one vendor call', async () => {
     const m = await closedWithPulled('+12125550803');
+    const rkey = closedRefundKey(m.transfer.id);
     const real = host.simulators.funding.refund.bind(host.simulators.funding);
     let ran = false;
     const refund = vi.spyOn(host.simulators.funding, 'refund').mockImplementation(async (...a: Parameters<typeof real>) => {
+      // The vendor refund goes through, then the return lands before this run records it (the refund transfer is `submitted`).
+      const r = await real(...a);
       if (!ran) {
         ran = true;
-        expect((await app.services.transfers.byKey(closedRefundKey(m.transfer.id)))!.state).toBe('submitted');
+        expect((await app.services.transfers.byKey(rkey))!.state).toBe('submitted');
         await vendorReturn(m.vendorLoadId);
       }
-      return real(...a);
+      return r;
     });
-    // A's closing `fail(MEMBER_CLOSED)` meets a load the return already failed and throws; the failed load is never swept again.
-    await expect(app.services.loads.applyVendorLoad(m.vendorLoadId, NOW)).rejects.toThrow(/Cannot fail a transfer that is failed/);
+    const casesBefore = await count(`select count(*)::int as n from ops.case`, []);
+    // A's closing `fail(MEMBER_CLOSED)` meets a load the return already failed: the helper turns the conflict into a lost race, `raceLost` returns the load as it is.
+    const out = await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(out?.state).toBe('failed');
+    // The simulator's `failed` webhook carries no code; the stored one is whatever the return's `fail()` wrote, and it is not MEMBER_CLOSED.
+    const load = (await app.services.transfers.get(m.transfer.id))!;
+    expect(load.state).toBe('failed');
+    expect(load.failureCode).not.toBe(MEMBER_CLOSED);
+    expect(out?.failureCode).toBe(load.failureCode);
     expect(refund).toHaveBeenCalledTimes(1);
+    const rt = (await app.services.transfers.byKey(rkey))!;
+    expect(rt.state).toBe('settled');
+    expect(await journals(settleKey(rkey))).toBe(1);
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
+    expect(await suspenseNet(m.transfer.id, rt.id)).toBe(0n);
+    expect(await count(`select count(*)::int as n from ledger.journal where transfer_id = any($1::uuid[])`, [[m.transfer.id, rt.id]])).toBe(2);
+    expect(await journals(closedKey(m.key))).toBe(1);
+    expect(await returnedCases(m.transfer.id)).toHaveLength(1);
+    expect(await refundFailedCases(m.transfer.id)).toHaveLength(0);
+    const closedCases = (await cases('load_member_closed')).filter((c) => c.payload.transferId === m.transfer.id);
+    expect(closedCases).toHaveLength(1);
+    expect(closedCases[0]!.payload.stage).toBe('refund');
+    expect(await count(`select count(*)::int as n from ops.case`, [])).toBe(casesBefore + 2);
+    // A second read and the replayed webhooks resolve and change nothing.
+    vi.restoreAllMocks();
+    const again = vi.spyOn(host.simulators.funding, 'refund');
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect((await hook(host.simulators.funding.webhookFor(m.vendorLoadId, 'succeeded'))).status).toBe(200);
+    expect((await vendorReturn(m.vendorLoadId)).status).toBe(200);
+    expect(again).not.toHaveBeenCalled();
+    expect(await count(`select count(*)::int as n from ops.case`, [])).toBe(casesBefore + 2);
+    expect(await journals(settleKey(rkey))).toBe(1);
     expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
     expect(await returnedCases(m.transfer.id)).toHaveLength(1);
-    expect((await app.services.transfers.get(m.transfer.id))!.state).toBe('failed');
+    expect(await suspenseNet(m.transfer.id, rt.id)).toBe(0n);
+    expect(await count(`select count(*)::int as n from ledger.journal where transfer_id = any($1::uuid[])`, [[m.transfer.id, rt.id]])).toBe(2);
   });
 
   it('R4 pin: the return\'s cancel finds the refund already submitted: it loses, :closed stays, exactly one returned case', async () => {
@@ -268,6 +301,56 @@ describe('TST-WAL-005: a refund cancelled by a return is never sent', () => {
     expect(await journals(closedKey(m.key))).toBe(1);
     expect(await returnedCases(m.transfer.id)).toHaveLength(0);
     expect(await refundFailedCases(m.transfer.id)).toHaveLength(0);
+  });
+});
+
+describe('TST-WAL-005: a closing fail that fails for another reason is not a lost race (T-1402)', () => {
+  const isClosingFail = (loadId: string, a: unknown[]) => a[0] === loadId && a[1] === 'fail' && (a[3] as { failureCode?: string } | undefined)?.failureCode === MEMBER_CLOSED;
+
+  it('R9 another error is rethrown: the load stays submitted for the sweep, no returned case', async () => {
+    const m = await closedWithPulled('+12125550807');
+    const real = app.services.transfers.apply.bind(app.services.transfers);
+    vi.spyOn(app.services.transfers, 'apply').mockImplementation(async (...a: Parameters<typeof real>) => {
+      if (isClosingFail(m.transfer.id, a)) throw new Error('boom');
+      return real(...a);
+    });
+    await expect(app.services.loads.applyVendorLoad(m.vendorLoadId, NOW)).rejects.toThrow('boom');
+    expect((await app.services.transfers.get(m.transfer.id))!.state).toBe('submitted');
+    expect(await returnedCases(m.transfer.id)).toHaveLength(0);
+  });
+
+  it('R9b an IDEMPOTENCY_CONFLICT on a load still submitted is rethrown', async () => {
+    const m = await closedWithPulled('+12125550808');
+    const real = app.services.transfers.apply.bind(app.services.transfers);
+    vi.spyOn(app.services.transfers, 'apply').mockImplementation(async (...a: Parameters<typeof real>) => {
+      if (isClosingFail(m.transfer.id, a)) throw new DomainError('IDEMPOTENCY_CONFLICT', 'conflict');
+      return real(...a);
+    });
+    await expect(app.services.loads.applyVendorLoad(m.vendorLoadId, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
+    expect((await app.services.transfers.get(m.transfer.id))!.state).toBe('submitted');
+    expect(await returnedCases(m.transfer.id)).toHaveLength(0);
+  });
+
+  it('R9c a load already failed MEMBER_CLOSED (two refusal runs): the closing fail still throws', async () => {
+    const m = await closedWithPulled('+12125550809');
+    const real = app.services.transfers.apply.bind(app.services.transfers);
+    let ran = false;
+    vi.spyOn(app.services.transfers, 'apply').mockImplementation(async (...a: Parameters<typeof real>) => {
+      if (!ran && isClosingFail(m.transfer.id, a)) {
+        ran = true;
+        // The other refusal run's closing fail commits first.
+        await real(m.transfer.id, 'fail', NOW, { failureCode: MEMBER_CLOSED });
+      }
+      return real(...a);
+    });
+    await expect(app.services.loads.applyVendorLoad(m.vendorLoadId, NOW)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', message: expect.stringMatching(/Cannot fail a transfer that is failed/) as unknown });
+    expect(ran).toBe(true);
+    const load = (await app.services.transfers.get(m.transfer.id))!;
+    expect(load.state).toBe('failed');
+    expect(load.failureCode).toBe(MEMBER_CLOSED);
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
+    expect(await returnedCases(m.transfer.id)).toHaveLength(0);
   });
 });
 

@@ -245,7 +245,7 @@ async function refuse(d: ClosedDeps, steps: ClosedSteps, transfer: Transfer, ven
   if (moved) {
     await postSuspense(d, transfer, moved, now);
     await openClosedCase(d, transfer, partyId, 'after_credit', undefined, now);
-    return steps.fail(transfer, MEMBER_CLOSED, now);
+    return closingFail(d, steps, transfer, now);
   }
   if (vendor.status === 'on_hold') {
     await postSuspense(d, transfer, loadId, now);
@@ -259,7 +259,25 @@ async function refuse(d: ClosedDeps, steps: ClosedSteps, transfer: Transfer, ven
   const refund = await refundClosed(d, transfer, loadId, now);
   if (refund.state === 'failed') await escalate(d, transfer, refund, now);
   await openClosedCase(d, transfer, partyId, 'refund', refund.id, now);
-  return steps.fail(transfer, MEMBER_CLOSED, now);
+  return closingFail(d, steps, transfer, now);
+}
+
+/**
+ * The closing `fail(MEMBER_CLOSED)` of branch 1 and branch 3 (T-1402). A vendor return can fail the load between this run's last step and its `fail`; the
+ * state machine then answers `IDEMPOTENCY_CONFLICT`. When the load is `failed` with a vendor code, the return owns it: that is a lost race, handled by
+ * `raceLost` (nothing booked, cancelled or sent here; the return's `fail()` opened the returned case). Anything else is rethrown unchanged: another
+ * error, a load still live, or one already failed `MEMBER_CLOSED` (two refusal runs). Caught by code and checked against the row, never by message.
+ */
+async function closingFail(d: ClosedDeps, steps: ClosedSteps, transfer: Transfer, now: Date): Promise<Transfer> {
+  try {
+    return await steps.fail(transfer, MEMBER_CLOSED, now);
+  } catch (e) {
+    if (e instanceof DomainError && e.code === 'IDEMPOTENCY_CONFLICT') {
+      const current = await d.transfers.get(transfer.id);
+      if (current?.state === 'failed' && current.failureCode !== MEMBER_CLOSED) throw new ClosedRaceLost('load_moved');
+    }
+    throw e;
+  }
 }
 
 /** The suspense journal: partner_settlement +amount (the side the load's own settle journal debits), suspense -amount; no member account is touched. */
