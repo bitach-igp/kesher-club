@@ -266,7 +266,7 @@ describe('TST-WAL-005: a refund that has started keeps the suspense booking', ()
     expect(await suspenseNet(m.transfer.id, rt.id)).toBe(0n);
     const cs = (await cases('load_member_closed_returned')).filter((c) => c.dedupe_key === `load-member-closed-returned:${m.transfer.id}`);
     expect(cs).toHaveLength(1);
-    expect(cs[0]).toMatchObject({ status: 'open', severity: 'high', payload: { transferId: m.transfer.id, refundTransferId: rt.id, failureCode: t.failureCode } });
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'critical', payload: { transferId: m.transfer.id, refundTransferId: rt.id, failureCode: t.failureCode, stage: 'before_refusal' } });
   });
 
   it('a pending refund, then a vendor return: :closed is not reversed, the load fails with the vendor code, a case', async () => {
