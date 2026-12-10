@@ -11,6 +11,8 @@
 name: terraform-plan
 on:
   pull_request:
+    # T-1407: a draft PR is skipped (the job's `if`); marking it ready runs the plan.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "infra/**"
       - ".github/workflows/terraform-plan.yml"
@@ -37,7 +39,7 @@ jobs:
     timeout-minutes: 30
     # Skips fork runs instead of failing them. Not a control (a pull request can edit this line): forks are kept out by the
     # repository's fork pull request settings, under which a fork's run gets no OIDC token and no write token.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft != true
     defaults:
       run:
         shell: bash
