@@ -494,7 +494,7 @@ run "pattern_with_a_star_inside_the_set_name_is_refused" {
   }
 
   variables {
-    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Zuz*Admin_*"]
+    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Zuz*Admin_????????????????"]
     account_id                 = "111111111111"
     region                     = "us-east-1"
     shared_account_id          = "222222222222"
@@ -529,7 +529,7 @@ run "pattern_with_no_set_name_before_the_id_is_refused" {
   }
 
   variables {
-    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO__*"]
+    break_glass_principal_arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO__????????????????"]
     account_id                 = "111111111111"
     region                     = "us-east-1"
     shared_account_id          = "222222222222"
