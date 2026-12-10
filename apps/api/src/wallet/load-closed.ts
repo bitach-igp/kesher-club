@@ -12,6 +12,13 @@
 // the posting commits and T-1345's re-read then sees the credit and does not close. The plain read stays as the early exit that keeps a closed
 // member from a vendor credit. The lock lasts only for the posting transaction, which makes no vendor call.
 //
+// Lock order of the closed-load refund and a vendor return (T-1396): a transaction that locks both rows takes the REFUND transfer's row first
+// (`TransferService.apply`'s own `for update`), THEN the LOAD transfer's row (the guard). `refundGuard` on the create locks the load row and inserts
+// a refund row nobody else can lock yet; `liveGuard`, `returnGuard`, `failGuard` and `refundOpenGuard` each lock one row. No transaction takes the
+// load row and then an existing refund row, so these cannot deadlock. The vendor is asked to refund only after a `submit` under `sendGate` (or, for a
+// refund already `submitted` with no vendor ref, `noRefGate`) has committed while the load row was locked and found live; a return that finds the
+// refund still `created` cancels it under the same lock (`cancelUnsent`), so a payer is not refunded after the vendor reported the money returned.
+//
 // The ledger shows the partner holding the payer's money from the moment the vendor takes it: a refused load is booked `partner_settlement` to the
 // system `suspense` account on the LOAD (`{workflowId}:closed`, never `settleKey`: a later replay of `settle` would find it and settle the load),
 // and the vendor's confirmed refund books it back on the REFUND transfer (`{key}:settle`, which T-1352's poll posts by the same key). Recon matches
@@ -71,8 +78,8 @@ export function closedGuard(transfer: Transfer): ((tx: SqlClient) => Promise<voi
 
 /** Thrown inside a lock-holding transaction when the other side (the refund, or the return's reversal of `:closed`) got there first. */
 export class ClosedRaceLost extends Error {
-  readonly reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale';
-  constructor(reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale') {
+  readonly reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale' | 'refund_cancelled';
+  constructor(reason: 'refund_started' | 'load_moved' | 'reversed' | 'stale' | 'refund_cancelled') {
     super(`closed-load race lost: ${reason}`);
     this.name = 'ClosedRaceLost';
     this.reason = reason;
@@ -93,10 +100,60 @@ export const liveGuard = (load: Transfer, checkReversal: boolean) => async (tx: 
   if (checkReversal && (await tx.query('select 1 from ledger.journal where idempotency_key = $1', [`${closedKey(load.idempotencyKey)}:reversal`])).rows[0]) throw new ClosedRaceLost('reversed');
 };
 export const refundGuard = (load: Transfer) => liveGuard(load, true);
+/** A refund counts as "a refund exists" unless it was cancelled before it was sent (T-1396); a `failed` one still counts (T-1351). */
+const COUNTED_REFUND = `idempotency_key = $1 and state <> 'cancelled'`;
 export const returnGuard = (load: Transfer) => async (tx: SqlClient): Promise<void> => {
   await lockLoad(tx, load.id);
-  if ((await tx.query('select 1 from ops.transfer where idempotency_key = $1', [closedRefundKey(load.id)])).rows[0]) throw new ClosedRaceLost('refund_started');
+  if ((await tx.query(`select 1 from ops.transfer where ${COUNTED_REFUND}`, [closedRefundKey(load.id)])).rows[0]) throw new ClosedRaceLost('refund_started');
 };
+
+/**
+ * The guard of the refund's `submit` (called with the refund row already locked by `apply`): a refund the return cancelled is not sent, and the load
+ * row is then locked and must still be live with no `:closed:reversal`. Once this commits the refund is `submitted` and the return's cancel loses.
+ */
+export const sendGate = (load: Transfer) => async (tx: SqlClient, current: Transfer): Promise<void> => {
+  if (current.state === 'cancelled') throw new ClosedRaceLost('refund_cancelled');
+  await liveGuard(load, true)(tx);
+};
+
+/** The same check for a refund already `submitted` with no vendor ref, in its own transaction before the vendor call: refund row first, then the load row. */
+const noRefGate = (d: Pick<ClosedDeps, 'db'>, load: Transfer, refundId: string): Promise<void> =>
+  d.db.transaction(async (tx) => {
+    const row = (await tx.query<{ state: string }>('select state from ops.transfer where id = $1 for update', [refundId])).rows[0];
+    if (row?.state === 'cancelled') throw new ClosedRaceLost('refund_cancelled');
+    await liveGuard(load, true)(tx);
+  });
+
+/**
+ * Cancels a refund that was never sent (a return found it `created`), under the load row's lock: the refund row is locked by `apply`, then the load
+ * row here. A refund no longer `created` (A's `sendGate` won) throws `refund_started`, and the caller applies T-1351's rule. No journal is posted.
+ */
+async function cancelUnsent(transfers: TransferService, load: Transfer, refund: Transfer, now: Date): Promise<void> {
+  await transfers.apply(refund.id, 'cancel', now, {
+    reason: 'load returned before the refund was sent',
+    guard: async (tx, current) => {
+      await lockLoad(tx, load.id);
+      if (current.state !== 'created') throw new ClosedRaceLost(current.state === 'cancelled' ? 'refund_cancelled' : 'refund_started');
+    },
+  });
+}
+
+/**
+ * The refund a vendor return has to reckon with (T-1396): none when there is no refund transfer or it was cancelled; one found `created` is cancelled
+ * first (so it is never sent) and counts as none. A refund the send gate got to first (`refund_started`) is returned as it stands.
+ */
+export async function countedRefund(transfers: TransferService, load: Transfer, now: Date): Promise<Transfer | undefined> {
+  let refund = await transfers.byKey(closedRefundKey(load.id));
+  if (refund?.state === 'created') {
+    try {
+      await cancelUnsent(transfers, load, refund, now);
+    } catch (e) {
+      if (!(e instanceof ClosedRaceLost)) throw e;
+    }
+    refund = await transfers.byKey(closedRefundKey(load.id));
+  }
+  return refund?.state === 'cancelled' ? undefined : refund;
+}
 
 /**
  * The guard of `apply('fail')` for a vendor return (run under the load row's lock): what `fail()` decided from its reads must still hold. A refund
@@ -105,7 +162,7 @@ export const returnGuard = (load: Transfer) => async (tx: SqlClient): Promise<vo
 export const failGuard = (load: Transfer, knownRefund: boolean) => async (tx: SqlClient): Promise<void> => {
   const k = closedKey(load.idempotencyKey);
   const r = (await tx.query<{ refund: boolean; closed: boolean; reversed: boolean }>(
-    `select exists(select 1 from ops.transfer where idempotency_key = $1) as refund, exists(select 1 from ledger.journal where idempotency_key = $2) as closed,
+    `select exists(select 1 from ops.transfer where idempotency_key = $1 and state <> 'cancelled') as refund, exists(select 1 from ledger.journal where idempotency_key = $2) as closed,
             exists(select 1 from ledger.journal where idempotency_key = $3) as reversed`, [closedRefundKey(load.id), k, `${k}:reversal`])).rows[0]!;
   if (r.refund !== knownRefund || (!r.refund && r.closed && !r.reversed)) throw new ClosedRaceLost('stale');
 };
@@ -159,7 +216,10 @@ export async function refuseClosed(d: ClosedDeps, steps: ClosedSteps, transfer: 
 async function raceLost(d: ClosedDeps, transfer: Transfer, e: ClosedRaceLost, now: Date): Promise<Transfer> {
   const current = (await d.transfers.get(transfer.id)) ?? transfer;
   // A vendor return failed the load after it decided there was nothing to reverse, and this run's `:closed` booking came after: reverse it, once.
-  if (current.state === 'failed' && current.failureCode !== MEMBER_CLOSED && !(await d.transfers.byKey(closedRefundKey(transfer.id)))) {
+  // A refund this run made and never sent (still `created`) is cancelled first, so it counts as none (T-1396); a cancelled one never counts.
+  const returned = current.state === 'failed' && current.failureCode !== MEMBER_CLOSED;
+  const refund = returned ? await countedRefund(d.transfers, transfer, now) : undefined;
+  if (returned && !refund) {
     const posted = (await d.db.query<{ id: string }>('select id from ledger.journal where idempotency_key = $1', [closedKey(transfer.idempotencyKey)])).rows[0];
     if (posted) {
       try {
@@ -228,9 +288,16 @@ async function postSuspense(d: ClosedDeps, transfer: Transfer, loadId: string | 
 async function refundClosed(d: ClosedDeps, load: Transfer, loadId: string, now: Date): Promise<Transfer> {
   const key = closedRefundKey(load.id);
   let t = (await d.transfers.byKey(key)) ?? (await d.transfers.create({ idempotencyKey: key, kind: 'refund', fromPartyId: load.toPartyId!, amount: load.amount }, now, refundGuard(load)));
-  if (t.state === 'created') t = await d.transfers.apply(t.id, 'submit', now, { reason: 'closed member load refund' });
+  if (t.state === 'cancelled') throw new ClosedRaceLost('refund_cancelled');
+  // Sent only after a `submit` taken under the load row's lock while the load is live (`sendGate`), or, for a refund already submitted with no ref, the same check.
+  let gated = false;
+  if (t.state === 'created') {
+    t = await d.transfers.apply(t.id, 'submit', now, { reason: 'closed member load refund', guard: sendGate(load) });
+    gated = true;
+  }
   if (t.state !== 'submitted') return t;
   const known = await refOf(d.db, 'refund', t.id, d.provider);
+  if (!known && !gated) await noRefGate(d, load, t.id);
   let refund: Refund;
   if (known) {
     try {
@@ -382,6 +449,25 @@ export async function openClosedReturnedCase(db: Pick<ClosedDeps, 'db'>['db'], l
   await reopenableCase(db, {
     kind: CLOSED_RETURNED_CASE, dedupeKey: closedReturnedCaseKey(load.id), severity: 'high', now,
     payload: { transferId: load.id, partyId: load.toPartyId, refundTransferId: refund.id, refundState: refund.state, failureCode },
+  });
+}
+
+/**
+ * A vendor `failed` read on a load already refused `MEMBER_CLOSED` (T-1399): the vendor reports the payment returned after we refused and (maybe) refunded it.
+ * Opens `load_member_closed_returned` and moves nothing. Critical when our refund is settled or submitted (the payer may hold the money twice), high otherwise.
+ * Crowded reports OUR refund as `failed` `REFUNDED`: while that refund is submitted or settled the read is not a second movement, so no case, and the
+ * T-1352 poll stays the one path that settles the refund. `openCase` never reopens, so a repeated read does not nag. Ids and codes only.
+ */
+export async function openClosedLateReturnCase(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer | undefined, failureCode: string, now: Date): Promise<void> {
+  const underWay = refund?.state === 'submitted' || refund?.state === 'settled';
+  if (failureCode === 'REFUNDED' && underWay) return;
+  await openCase(db, {
+    kind: CLOSED_RETURNED_CASE, dedupeKey: closedReturnedCaseKey(load.id), severity: underWay ? 'critical' : 'high', now,
+    payload: {
+      transferId: load.id, partyId: load.toPartyId,
+      ...(refund ? { refundTransferId: refund.id } : {}),
+      refundState: refund?.state ?? 'none', failureCode, stage: 'after_refusal',
+    },
   });
 }
 
