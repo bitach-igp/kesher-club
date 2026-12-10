@@ -176,7 +176,7 @@ describe('TST-WAL-005, TST-WAL-002: a return meets a closed-load refund that has
       return real(...a);
     });
     // A's closing `fail(MEMBER_CLOSED)` meets a load the return already failed and throws; the failed load is never swept again.
-    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW).catch(() => undefined);
+    await expect(app.services.loads.applyVendorLoad(m.vendorLoadId, NOW)).rejects.toThrow(/Cannot fail a transfer that is failed/);
     expect(refund).toHaveBeenCalledTimes(1);
     expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
     expect(await returnedCases(m.transfer.id)).toHaveLength(1);
@@ -202,8 +202,10 @@ describe('TST-WAL-005, TST-WAL-002: a return meets a closed-load refund that has
       }
       return real(...a);
     });
-    await vendorReturn(m.vendorLoadId);
-    expect((await app.services.transfers.byKey(rkey))!.state).not.toBe('cancelled');
+    // R4 cannot be a true pin on today's code: nothing cancels today, so `ran` stays false there. After the fix the cancel runs and loses.
+    expect((await vendorReturn(m.vendorLoadId)).status).toBe(200);
+    expect(ran).toBe(true);
+    expect((await app.services.transfers.byKey(rkey))!.state).toBe('submitted');
     expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
     expect(await returnedCases(m.transfer.id)).toHaveLength(1);
     expect((await app.services.transfers.get(m.transfer.id))!.state).toBe('failed');
@@ -239,6 +241,33 @@ describe('TST-WAL-005, TST-WAL-002: a return meets a closed-load refund that has
     expect(await refExists(rt.id)).toBe(0);
     expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
     expect(await returnedCases(m.transfer.id)).toHaveLength(1);
+  });
+});
+
+describe('TST-WAL-005: a refund cancelled by a return is never sent', () => {
+  it('R7 refundClosed finds the refund cancelled: it throws refund_cancelled, raceLost returns the load as the return left it, and no vendor call is made', async () => {
+    const m = await closedWithPulled('+12125550806');
+    const rkey = closedRefundKey(m.transfer.id);
+    atSubmit(rkey, async () => {
+      expect((await vendorReturn(m.vendorLoadId)).status).toBe(200);
+    });
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    vi.restoreAllMocks();
+    expect((await app.services.transfers.byKey(rkey))!.state).toBe('cancelled');
+    const stale = { ...(await app.services.transfers.get(m.transfer.id))!, state: 'submitted' as const };
+    const refund = vi.spyOn(host.simulators.funding, 'refund');
+    const reached = vi.spyOn(app.services.transfers, 'create');
+    const d: ClosedDeps = { db, port: host.simulators.funding, ledger: app.services.ledger, accounts: app.services.accounts, transfers: app.services.transfers, provider: FUNDING_PROVIDER };
+    const steps: ClosedSteps = { creditMayHaveMoved: async () => undefined, fail: async () => { throw new Error('fail must not be called'); }, recordAsked: async () => undefined, vendorLoadOf: async () => m.vendorLoadId };
+    const out = await refuseClosed(d, steps, stale, { loadId: m.vendorLoadId, status: 'succeeded' }, NOW);
+    expect(out.state).toBe('failed');
+    expect(refund).not.toHaveBeenCalled();
+    expect(reached).not.toHaveBeenCalled();
+    expect((await app.services.transfers.byKey(rkey))!.state).toBe('cancelled');
+    expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(1);
+    expect(await journals(closedKey(m.key))).toBe(1);
+    expect(await returnedCases(m.transfer.id)).toHaveLength(0);
+    expect(await refundFailedCases(m.transfer.id)).toHaveLength(0);
   });
 });
 
