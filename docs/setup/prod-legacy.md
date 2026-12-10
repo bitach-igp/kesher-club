@@ -329,12 +329,13 @@ and on another number (`explicitDeny`), and `sms-voice:ReleasePhoneNumber` and `
 
 ## Part 4 (T-1316): account-wide controls wait for the legacy audit
 
-Two controls act on the whole prod account, legacy systems included, so both are off until the owner has run the audit below and
+Three controls act on the whole prod account, legacy systems included, so all are off until the owner has run the audit below and
 flipped their gate:
 
 | Control | Gate | Default | What it would do to legacy |
 | --- | --- | --- | --- |
 | The guardrail SCP (region allow-list, trail protection, no `PutAccountPublicAccessBlock`), T-1306 | `attach_region_scp_to_prod` in `envs/shared` | false | deny changes to a legacy resource in a region off the list; freeze a trail that is not the organization trail |
+| The prod RCP `zuz-prod-external-trust` (T-1301): no `zuz-*` role assumed from outside the organization or through federation | `attach_rcp_to_prod` in `envs/shared` | false | none expected: it names only `role/zuz-*`, and no legacy role may be named that (checked first, `docs/setup/release.md`, "Prod's external-trust RCP") |
 | The S3 account public-access block | `manage_account_public_access_block` in `envs/prod` | false | stop public access to every legacy bucket that relies on a public policy, ACL or access point, all at once |
 
 Staging has no legacy systems, so its block stays unconditional. ZuZ's own buckets (the logs bucket, the web bucket, the pipeline's
@@ -413,6 +414,21 @@ diff <(changes ../../../../before-prod.tfplan) <(changes ../../../../after-prod.
 nothing that ZuZ plans in prod. If they differ, or a smoke check fails, **detach the SCP at once**: re-apply `envs/shared` with
 `attach_region_scp_to_prod=false`, run the audit and smoke checks again, and read the difference before trying again. Back out the same
 way at any later time.
+
+**The RCP gate** (`envs/shared`, applied from club-shared; T-1301). The same procedure as the SCP gate with `attach_rcp_to_prod` (also
+needs `prod_account_joined=true`; independent of the SCP gate). First confirm no legacy role in prod is named `zuz-*` and the roles'
+trusts match the inventory (`docs/setup/release.md`, "Prod's external-trust RCP"). The merged card is applied with the gate off first (the policy exists, unattached), so the flip plan below holds to exactly one change; and the staging CloudTrail evidence of `release.md` ("Evidence before the gate flips") must be in hand. That evidence counts only with its precondition proved from club-shared: staging's `zuz-staging-external-trust`, with `DenyServiceAssumeRoleFromOutsideOrganization` in its content, attached before the window it reads; without that proof it is a STOP. Plan before as in step 2, then:
+
+```sh
+( cd infra/terraform/envs/shared && terraform plan -out ../../../../rcp.tfplan <envs/shared vars> -var attach_rcp_to_prod=true -var prod_account_joined=true )
+terraform -chdir=infra/terraform/envs/shared show -json ../../../../rcp.tfplan |
+  jq -e '[.resource_changes[] | select(.change.actions != ["no-op"])] | length == 1 and .[0].type == "aws_organizations_policy_attachment" and .[0].change.actions == ["create"]'
+```
+
+It must print `true`. Apply the saved plan, run the post-apply probes of `docs/setup/release.md` (the ECS, Backup, monitoring, flow-log and pipeline
+roles still assume; `zuz-break-glass` still assumes from a club-shared session) and the audit and smoke checks, then plan `envs/prod` after and
+compare with the before plan exactly as for the SCP. **Back-out:** re-apply `envs/shared` with `attach_rcp_to_prod=false` (or detach the policy
+from club-shared, a stopgap). Read the difference before trying again.
 
 **The account-block gate** (`envs/prod`, an operator apply as `OrganizationAccountAccessRole`).
 

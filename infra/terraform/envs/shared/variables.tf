@@ -180,6 +180,13 @@ variable "attach_region_scp_to_prod" {
   nullable    = false
 }
 
+variable "attach_rcp_to_prod" {
+  description = "false (default): zuz-prod-external-trust (T-1301) is created and attached to nothing. true attaches it to prod (needs prod_account_joined), only after T-1316's audit and a before-and-after plan of envs/prod and envs/shared; independent of attach_region_scp_to_prod. Back out by setting false and applying (docs/setup/prod-legacy.md, Part 4)."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "staging_deploy_cutover" {
   description = "CUT-OVER (T-0076, T-0089, T-0090). true (the default since T-0090, which moved deploy.yml's staging job to zuz-github-staging-deploy and its record writes to zuz-deploy-record): zuz-github-ci loses deploy.yml on environment:staging and staging's state (module.oidc), and the SCP zuz-guardrails carries ProtectStagingDeployRecord. false only to back the roll-out out (docs/setup/release.md); envs/staging has a variable of the same name."
   type        = bool
