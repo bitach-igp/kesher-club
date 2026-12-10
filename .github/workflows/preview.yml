@@ -5,7 +5,7 @@
 # High alert. On close of a labelled PR, or when the label is removed: destroy. Credentials come from GitHub OIDC
 # through aws-actions/configure-aws-credentials; there are no static keys anywhere. T-0070: this workflow runs on `pull_request`, so it
 # holds the NON-PROD CI role only (vars.AWS_CI_ROLE_ARN): ECR push to the preview repositories, the previews' state and staging's deploy
-# role. That role is not trusted by, and cannot assume, any prod role; prod has its own CI role, which this file never names.
+# role. preview.yml on a pull request is the subject that role trusts (infra/terraform/modules/oidc); the prod CI role trusts no GitHub subject at all, and this file never names it.
 # T-0086: the images go to zuz-preview/<app>, the only repositories that role may push to; the release repositories zuz/<app> are
 # pushed by release.yml alone (zuz-github-release), so a pull request cannot put an image under a release tag. The preview repositories
 # are IMMUTABLE and the tag is pr-<n>-<head sha>: a rerun of the same commit finds its images there and skips those pushes.
