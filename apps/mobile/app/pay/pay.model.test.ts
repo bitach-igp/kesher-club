@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { money } from '@zuz/domain';
-import { ApiError, type ApiProblem } from '@zuz/sdk';
+import { ApiError, createClient, type ApiProblem } from '@zuz/sdk';
 import type { Account, LastRecipientAnswer, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
@@ -24,6 +24,14 @@ const NOW = new Date('2026-11-10T09:00:00Z');
 const problem = (code: string, status: number, extra: Record<string, unknown> = {}) => Object.assign(new Error(code), { code, status, ...extra });
 // T-1419: a refusal as the SDK throws it, the extras as extension members of the problem.
 const refusal = (code: ApiProblem['code'], status: number, extra: Record<string, unknown> = {}) => new ApiError(status, { type: 'about:blank', title: code, status, code, ...extra });
+// T-1423: a refusal thrown by the SDK itself (the server's exact problem shape), caught from POST /transfers.
+async function sdkRefusal(status: number, body: Record<string, unknown>): Promise<ApiError> {
+  const fetch = (async () => new Response(JSON.stringify({ type: 'about:blank', title: String(body['code']), status, detail: 'd', traceId: 't', ...body }), { status, headers: { 'content-type': 'application/problem+json' } })) as unknown as typeof globalThis.fetch;
+  const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su', newIdempotencyKey: () => 'key-12345678' });
+  const e = await client.post('/transfers', { body: { toPartyId: BOB, amount: { minor: '5000', currency: 'ILS' } } as never, idempotencyKey: 'key-12345678' }).then(() => undefined, (x: unknown) => x);
+  expect(e).toBeInstanceOf(ApiError);
+  return e as ApiError;
+}
 const ils = (minor: string) => ({ minor, currency: 'ILS' as const });
 const usd = (minor: string) => ({ minor, currency: 'USD' as const });
 const purse = (currency: 'ILS' | 'USD', minor: string): Account => ({ id: `acc-${currency}`, currency, settled: { minor, currency }, holds: { minor: '0', currency }, available: { minor, currency } });
@@ -186,10 +194,25 @@ describe('pure helpers', () => {
     expect(available([], 'ILS')).toEqual(money(0n, 'ILS'));
   });
 
+  it('P1-P3, P5: the SDK-built refusals read as copy with the server\'s amount, or without one', async () => {
+    const r = sdkRefusal;
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '100000', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪1,000.00' } });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '2500', currency: 'ILS', limitedBy: 'entitlement' }), 'he')).toEqual({ key: 'pay.amount.overLimitPlan', vars: { remaining: '25.00 ₪' } });
+    expect(problemFor(await r(422, { code: 'INSUFFICIENT_FUNDS', available: '900', currency: 'ILS' }), 'en')).toEqual({ key: 'pay.amount.insufficient', vars: { available: '₪9.00' } });
+    expect(problemFor(await r(422, { code: 'INSUFFICIENT_FUNDS', available: '1234', currency: 'USD' }), 'en')).toEqual({ key: 'pay.amount.insufficient', vars: { available: '$12.34' } });
+    // P2
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '0', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪0.00' } });
+    // P3
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', limitedBy: 'entitlement' }), 'en')).toEqual({ key: 'pay.amount.overLimitPlanNoAmount' });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '2500', key: 'p2p.monthly' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: 'abc', currency: 'ILS' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+    expect(problemFor(await r(422, { code: 'INSUFFICIENT_FUNDS' }), 'en')).toEqual({ key: 'pay.amount.insufficientNoAmount' });
+    // P5: top-level extras on a plain error are not what the SDK throws
+    expect(problemFor(problem('LIMIT_EXCEEDED', 422, { remaining: '100000', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+  });
+
   it('turns server refusals into copy with the server\'s numbers', () => {
-    expect(problemFor(problem('LIMIT_EXCEEDED', 422, { remaining: '100000', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪1,000.00' } });
-    expect(problemFor(problem('LIMIT_EXCEEDED', 422, { remaining: '2500', currency: 'ILS', limitedBy: 'entitlement' }), 'he')).toEqual({ key: 'pay.amount.overLimitPlan', vars: { remaining: '25.00 ₪' } });
-    expect(problemFor(problem('INSUFFICIENT_FUNDS', 422, { available: '900', currency: 'ILS' }), 'en')).toEqual({ key: 'pay.amount.insufficient', vars: { available: '₪9.00' } });
     expect(problemFor(problem('STEP_UP_REQUIRED', 401), 'en')).toBe('stepUp');
     expect(problemFor(problem('NOT_FOUND', 404), 'en')).toEqual({ key: 'pay.confirm.recipientGone' });
     expect(problemFor(problem('FORBIDDEN', 403), 'en')).toEqual({ key: 'pay.confirm.unverified' });
@@ -257,11 +280,18 @@ describe('the send flow (M13 → M15)', () => {
     const { api, sends, setFail } = fakePay({ available: '500000' });
     const { m } = model(api, { locale: 'en' }, { recipient: BOB, amountText: '1200' });
     await m.load();
-    setFail(() => problem('LIMIT_EXCEEDED', 422, { remaining: '100000', currency: 'ILS', limitedBy: 'risk' }));
+    const limit = await sdkRefusal(422, { code: 'LIMIT_EXCEEDED', remaining: '100000', currency: 'ILS', limitedBy: 'risk' });
+    setFail(() => limit);
     await m.send();
     expect(m.store.get().error).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪1,000.00' } });
     expect(m.store.get().confirmKey).toBe('key-1');
-    setFail(() => problem('INSUFFICIENT_FUNDS', 422, { available: '900', currency: 'ILS' }));
+    const plan = await sdkRefusal(422, { code: 'LIMIT_EXCEEDED', remaining: '2500', currency: 'ILS', limitedBy: 'entitlement' });
+    setFail(() => plan);
+    await m.send();
+    expect(m.store.get().error).toEqual({ key: 'pay.amount.overLimitPlan', vars: { remaining: '₪25.00' } });
+    expect(m.store.get().confirmKey).toBe('key-1');
+    const funds = await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '900', currency: 'ILS' });
+    setFail(() => funds);
     await m.send();
     expect(m.store.get().error).toEqual({ key: 'pay.amount.insufficient', vars: { available: '₪9.00' } });
     expect(sends).toEqual([]);
