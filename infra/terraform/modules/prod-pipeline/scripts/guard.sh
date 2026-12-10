@@ -38,6 +38,7 @@ guarded=(
   aws_iam_policy.deploy_send_fence
   aws_iam_policy.deploy_boundary
   aws_iam_policy.deploy_boundary_guard
+  aws_iam_policy.pipeline_boundary
   aws_iam_role_policy_attachment.deploy_boundary_guard
   aws_iam_role_policy_attachment.deploy_send_fence
   aws_iam_role.break_glass

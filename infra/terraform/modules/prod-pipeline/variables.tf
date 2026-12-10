@@ -114,6 +114,16 @@ variable "approval_topic_arn" {
   default     = null
 }
 
+variable "permissions_boundary_arn" {
+  description = "T-1315: the permissions boundary of every role this module creates, zuz-prod-pipeline-boundary (created by envs/prod; envs/prod-pipeline reads it)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:[a-z-]+:iam::[0-9]{12}:policy/zuz-prod-pipeline-boundary$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be the ARN of the managed policy zuz-prod-pipeline-boundary."
+  }
+}
+
 variable "tags" {
   type    = map(string)
   default = {}

@@ -21,6 +21,10 @@ mock_provider "aws" {
   mock_data "aws_iam_group" {
     defaults = { users = [] }
   }
+  # T-1315: envs/prod-pipeline reads zuz-prod-pipeline-boundary (created by envs/prod); a run that wants it missing overrides the data.
+  mock_data "aws_iam_policy" {
+    defaults = { name = "zuz-prod-pipeline-boundary" }
+  }
   mock_resource "aws_kms_key" {
     defaults = { arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001" }
   }
@@ -562,6 +566,11 @@ run "root_accepts_the_module_document_through_the_override" {
   }
 
   assert {
+    condition     = data.aws_iam_policy.pipeline_boundary.arn == "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-boundary"
+    error_message = "T-1315: the root reads zuz-prod-pipeline-boundary by the ARN composed from the partition, the prod account and the name (the module bounds its roles with it: prod-pipeline-iam.tftest.hcl)"
+  }
+
+  assert {
     condition     = output.guard_policy_arn == "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-guard"
     error_message = "the unchanged document passes the root's check"
   }
@@ -570,6 +579,77 @@ run "root_accepts_the_module_document_through_the_override" {
     condition     = jsondecode(output.guard_policy_json) == jsondecode(run.guard_denies_the_card_list_on_the_pipeline_resources_and_nothing_else.guard_policy_json)
     error_message = "the literal documents in this file have drifted from what the module renders: regenerate them from the first run's guard_policy_json"
   }
+}
+
+# T-1315: the roles are bounded by zuz-prod-pipeline-boundary, which envs/prod creates first. A mock that returns no such policy stands for a plan
+# before that apply; the postcondition fails with a message naming the fix.
+run "root_refuses_to_plan_before_envs_prod_has_created_the_pipeline_boundary" {
+  command = plan
+
+  module {
+    source = "./envs/prod-pipeline"
+  }
+
+  variables {
+    prod_account_id    = "111111111111"
+    region             = "us-east-1"
+    shared_account_id  = "222222222222"
+    guarded_role_names = ["legacy-ci"]
+  }
+
+  # The mock returns no such policy (a plan before envs/prod has been applied: the real provider would fail the read).
+  override_data {
+    target = data.aws_iam_policy.pipeline_boundary
+    values = { name = "", arn = "" }
+  }
+  override_resource {
+    target = module.base.aws_iam_policy.approver
+    values = { arn = "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-approve" }
+  }
+  override_resource {
+    target = module.base.aws_ssm_parameter.terraform_vars
+    values = { arn = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars" }
+  }
+  override_resource {
+    target = module.base.aws_ssm_parameter.pager_endpoint
+    values = { arn = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint" }
+  }
+  override_resource {
+    target = module.pipeline.aws_iam_role.pipeline
+    values = { arn = "arn:aws:iam::111111111111:role/zuz-prod-pipeline" }
+  }
+  override_resource {
+    target = module.pipeline.aws_iam_role.verify
+    values = { arn = "arn:aws:iam::111111111111:role/zuz-prod-pipeline-verify" }
+  }
+  override_resource {
+    target = module.pipeline.aws_iam_role.deploy
+    values = { arn = "arn:aws:iam::111111111111:role/zuz-prod-pipeline-deploy" }
+  }
+
+  override_module {
+    target = module.base
+    outputs = {
+      pipeline_role_arns = {
+        pipeline = "arn:aws:iam::111111111111:role/zuz-prod-pipeline"
+        verify   = "arn:aws:iam::111111111111:role/zuz-prod-pipeline-verify"
+        deploy   = "arn:aws:iam::111111111111:role/zuz-prod-pipeline-deploy"
+      }
+      pipeline_arn                 = "arn:aws:codepipeline:us-east-1:111111111111:zuz-prod-release"
+      project_arns                 = ["arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-verify", "arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-deploy"]
+      artifact_bucket_arn          = "arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111"
+      kms_key_arn                  = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001"
+      github_token_secret_arn      = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf"
+      terraform_vars_parameter_arn = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars"
+      pager_endpoint_parameter_arn = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint"
+      guard_policy_arn             = "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-guard"
+      approver_policy_arn          = "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-approve"
+      approver_user_arns           = ["arn:aws:iam::111111111111:user/dana"]
+      guard_policy_json            = "{\"Statement\":[{\"Action\":[\"codepipeline:PutApprovalResult\",\"codepipeline:UpdatePipeline\",\"codepipeline:DeletePipeline\",\"codepipeline:StartPipelineExecution\",\"codepipeline:StopPipelineExecution\",\"codepipeline:RetryStageExecution\",\"codepipeline:OverrideStageCondition\",\"codepipeline:DisableStageTransition\",\"codepipeline:EnableStageTransition\",\"codepipeline:RollbackStage\",\"codepipeline:PutActionRevision\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:codepipeline:us-east-1:111111111111:zuz-prod-release\",\"arn:aws:codepipeline:us-east-1:111111111111:zuz-prod-release/*\"],\"Sid\":\"PipelineControl\"},{\"Action\":[\"codebuild:UpdateProject\",\"codebuild:DeleteProject\",\"codebuild:StartBuild\",\"codebuild:StartBuildBatch\",\"codebuild:RetryBuild\",\"codebuild:RetryBuildBatch\",\"codebuild:StopBuild\",\"codebuild:StopBuildBatch\",\"codebuild:CreateWebhook\",\"codebuild:UpdateWebhook\",\"codebuild:PutResourcePolicy\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-verify\",\"arn:aws:codebuild:us-east-1:111111111111:project/zuz-prod-deploy\"],\"Sid\":\"BuildProjects\"},{\"Action\":[\"iam:PassRole\",\"iam:UpdateAssumeRolePolicy\",\"iam:PutRolePolicy\",\"iam:AttachRolePolicy\",\"iam:DetachRolePolicy\",\"iam:DeleteRolePolicy\",\"iam:DeleteRole\",\"iam:UpdateRole\",\"iam:PutRolePermissionsBoundary\",\"iam:TagRole\",\"iam:UntagRole\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:iam::111111111111:role/zuz-prod-pipeline*\",\"arn:aws:iam::111111111111:role/zuz-prod-pipeline\",\"arn:aws:iam::111111111111:role/zuz-prod-pipeline-verify\",\"arn:aws:iam::111111111111:role/zuz-prod-pipeline-deploy\",\"arn:aws:iam::111111111111:role/zuz-prod-pipeline-start\"],\"Sid\":\"PipelineRoles\"},{\"Action\":[\"iam:DetachRolePolicy\",\"iam:DetachUserPolicy\",\"iam:DetachGroupPolicy\"],\"Condition\":{\"ArnEquals\":{\"iam:PolicyARN\":[\"arn:aws:iam::111111111111:policy/zuz-prod-pipeline-guard\",\"arn:aws:iam::111111111111:policy/zuz-prod-pipeline-approve\"]}},\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:iam::111111111111:role/*\",\"arn:aws:iam::111111111111:user/*\",\"arn:aws:iam::111111111111:group/*\"],\"Sid\":\"GuardAndApproverPolicyDetach\"},{\"Action\":[\"iam:CreatePolicyVersion\",\"iam:DeletePolicy\",\"iam:SetDefaultPolicyVersion\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:iam::111111111111:policy/zuz-prod-pipeline-guard\",\"arn:aws:iam::111111111111:policy/zuz-prod-pipeline-approve\"],\"Sid\":\"GuardAndApproverPolicyVersions\"},{\"Action\":[\"iam:AddUserToGroup\",\"iam:RemoveUserFromGroup\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:iam::111111111111:group/zuz-prod-approvers\",\"arn:aws:iam::111111111111:group/*/zuz-prod-approvers\"],\"Sid\":\"ApproverGroupMembership\"},{\"Action\":[\"ssm:PutParameter\",\"ssm:DeleteParameter\",\"ssm:DeleteParameters\",\"ssm:LabelParameterVersion\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/terraform-vars\",\"arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint\"],\"Sid\":\"PipelineParameters\"},{\"Action\":[\"ssm:PutParameter\",\"ssm:DeleteParameter\",\"ssm:DeleteParameters\",\"ssm:LabelParameterVersion\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/deployed-*\"],\"Sid\":\"DeployedRecord\"},{\"Action\":[\"s3:PutBucketPolicy\",\"s3:DeleteBucketPolicy\",\"s3:PutObject\",\"s3:DeleteObject*\",\"s3:PutBucketVersioning\",\"s3:PutLifecycleConfiguration\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111\",\"arn:aws:s3:::zuz-prod-pipeline-artifacts-111111111111/*\"],\"Sid\":\"ArtifactBucket\"},{\"Action\":[\"kms:PutKeyPolicy\",\"kms:ScheduleKeyDeletion\",\"kms:DisableKey\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000001\"],\"Sid\":\"ArtifactKey\"},{\"Action\":[\"kms:DeleteAlias\",\"kms:UpdateAlias\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:kms:us-east-1:111111111111:alias/zuz-prod-pipeline-artifacts\"],\"Sid\":\"ArtifactKeyAlias\"},{\"Action\":[\"secretsmanager:PutSecretValue\",\"secretsmanager:UpdateSecret\",\"secretsmanager:PutResourcePolicy\",\"secretsmanager:DeleteResourcePolicy\",\"secretsmanager:DeleteSecret\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf\"],\"Sid\":\"GitHubTokenSecret\"},{\"Action\":[\"sts:AssumeRole\",\"iam:PassRole\",\"iam:UpdateAssumeRolePolicy\",\"iam:PutRolePolicy\",\"iam:AttachRolePolicy\",\"iam:DetachRolePolicy\",\"iam:DeleteRolePolicy\",\"iam:PutRolePermissionsBoundary\",\"iam:DeleteRolePermissionsBoundary\",\"iam:UpdateRole\",\"iam:DeleteRole\",\"iam:TagRole\",\"iam:UntagRole\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:iam::111111111111:role/zuz-deploy\",\"arn:aws:iam::111111111111:role/OrganizationAccountAccessRole\",\"arn:aws:iam::111111111111:role/zuz-break-glass\",\"arn:aws:iam::111111111111:role/owner-admin\"],\"Sid\":\"ExemptRoles\"},{\"Action\":[\"iam:CreateAccessKey\",\"iam:UpdateAccessKey\",\"iam:CreateLoginProfile\",\"iam:UpdateLoginProfile\",\"iam:EnableMFADevice\",\"iam:DeactivateMFADevice\",\"iam:ResyncMFADevice\",\"iam:PutUserPolicy\",\"iam:AttachUserPolicy\",\"iam:CreateServiceSpecificCredential\",\"iam:UploadSSHPublicKey\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:iam::111111111111:user/dana\",\"arn:aws:iam::111111111111:user/ops-*\"],\"Sid\":\"ApproverAndAdminUserCredentials\"},{\"Action\":[\"codeconnections:UpdateConnectionInstallation\",\"codeconnections:DeleteConnection\",\"codestar-connections:UpdateConnectionInstallation\",\"codestar-connections:DeleteConnection\"],\"Effect\":\"Deny\",\"Resource\":[\"arn:aws:codeconnections:us-east-1:111111111111:connection/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"arn:aws:codestar-connections:us-east-1:111111111111:connection/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"],\"Sid\":\"SourceConnection\"}],\"Version\":\"2012-10-17\"}"
+    }
+  }
+
+  expect_failures = [data.aws_iam_policy.pipeline_boundary]
 }
 
 # Broken: PutApprovalResult dropped.

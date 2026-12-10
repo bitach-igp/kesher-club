@@ -35,6 +35,26 @@ module "base" {
   guarded_group_names            = var.guarded_group_names
 }
 
+# T-1315: the boundary of the pipeline's roles, created by envs/prod (an operator apply, before this root). Composed from the partition, this
+# account and the policy's name, read here so a plan before envs/prod has created it fails with this message, not later at the role.
+data "aws_partition" "current" {}
+
+locals {
+  pipeline_boundary_name = "zuz-prod-pipeline-boundary"
+  pipeline_boundary_arn  = "arn:${data.aws_partition.current.partition}:iam::${var.prod_account_id}:policy/${local.pipeline_boundary_name}"
+}
+
+data "aws_iam_policy" "pipeline_boundary" {
+  arn = local.pipeline_boundary_arn
+
+  lifecycle {
+    postcondition {
+      condition     = self.name == local.pipeline_boundary_name && self.arn == local.pipeline_boundary_arn
+      error_message = "The permissions boundary ${local.pipeline_boundary_name} was not found in the prod account: apply envs/prod first (T-1315), then this root."
+    }
+  }
+}
+
 # T-0084: the pipeline's roles. Their names are the module defaults, the same ones module.base composes into the bucket, key and secret
 # policies; the starter_role_arn output checks the roles created against the ARNs those policies admit.
 module "pipeline" {
@@ -50,6 +70,7 @@ module "pipeline" {
   pager_endpoint_parameter_arn   = module.base.pager_endpoint_parameter_arn
   github_token_secret_arn        = module.base.github_token_secret_arn
   tags                           = local.tags
+  permissions_boundary_arn       = data.aws_iam_policy.pipeline_boundary.arn
 
   # T-0096: the pipeline, its two builds and their log groups.
   github_repository           = var.github_repository

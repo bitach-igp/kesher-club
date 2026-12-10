@@ -195,6 +195,16 @@ creates, with `DenyUnboundedRoles`, closes that retrust and assume route. **T-13
 first prod pipeline deploy.** T-1314 (option D: the boundary denies IAM writes, passing or assuming the two guarded roles, the break-glass alarm changes and this pipeline guard's statements; only the legacy, tag and send fences join it later, with T-1401) is built, but until it is applied the first prod deploy waits for it. Until it is applied, the approver's reading of the `infra/` diff (Verify flags it in `SENSITIVE_PATHS`) and
 of the plan the deploy prints is the only control on inline grants.
 
+**The pipeline's own roles have their own boundary (T-1315).** The four `zuz-prod-pipeline-*` roles (pipeline service, verify build,
+deploy build, starter) are created by the operator's apply of `envs/prod-pipeline`, not by `zuz-deploy`. They cannot carry
+`zuz-prod-boundary`: its pipeline guard denies approving or starting the pipeline, running its CodeBuild projects, and writing its
+parameters, bucket, key and secret, which is exactly what those roles do. They carry `zuz-prod-pipeline-boundary` instead
+(`aws_iam_policy.pipeline_boundary`, created by `envs/prod` before `envs/prod-pipeline`): `Allow *` minus every IAM write and minus
+passing or assuming `zuz-deploy` and `zuz-break-glass`, the same two lists as `zuz-prod-boundary` (shared locals), and none of the
+pipeline guard. `envs/prod-pipeline` composes its ARN from the partition, the prod account and the name, and reads it with a data source.
+It is in `guard.sh`'s guarded list, and `zuz-prod-boundary-guard` denies `zuz-deploy` any version, delete or tag change on it; it, too,
+changes only by an operator apply. A test judges every action and resource the four roles grant against its rendering.
+
 **What `guard.sh` refuses, and what it passes.** It refuses a plan that changes a guarded address (`zuz-deploy`, `zuz-break-glass`, their
 attachments, `zuz-iam-scope` and the pipeline guard), any `aws_iam_*` change that names a guarded role (`role`, `roles`, `name`,
 `role_name` or an `arn` ending in the role), and any `aws_iam_*` change whose `role`, `roles`, `name`, `role_name` or `arn` is unknown until
@@ -288,10 +298,12 @@ T-0078's apply order). In order:
    `ExemptRoles`, `admin_role_names`, `AdministrationRoles`) keeps its name and stays true; staging's is the Organizations-created one.
 1. `envs/shared` with the default `prod_pipeline_cutover=false` (T-0078): it creates `zuz-github-prod-handoff`, leaves the prod CI role on its
    closed trust, and outputs `ecr_replica_registry`. Set `AWS_PROD_HANDOFF_ROLE_ARN`.
-2. `envs/prod-pipeline` (T-0081, T-0084, T-0085, T-0096, T-1302): the starter's trust names `zuz-github-prod-handoff`, which must exist
-   already. Apply it again whenever a later card changes it (T-1302's deploy body first).
-3. Operator hand applies of `envs/prod` (these need `ecr_replica_registry` from step 1): T-1326, then T-1314, then any other guarded
-   change, each as in "Applying `envs/prod` by hand". All before the first prod pipeline deploy.
+2. Operator hand applies of `envs/prod` (these need `ecr_replica_registry` from step 1): T-1326, then T-1314 (with T-1315's
+   `zuz-prod-pipeline-boundary`), then any other guarded change, each as in "Applying `envs/prod` by hand". All before the first prod
+   pipeline deploy, and the boundary policy before step 3, which reads it.
+3. `envs/prod-pipeline` (T-0081, T-0084, T-0085, T-0096, T-1302, T-1315): the starter's trust names `zuz-github-prod-handoff`, which must
+   exist already, and every role carries `zuz-prod-pipeline-boundary`, which step 2 created: a plan before step 2 fails with "apply
+   envs/prod first". Apply it again whenever a later card changes it (T-1302's deploy body first).
 4. **Only once T-1302 is applied** to `envs/prod-pipeline`: `envs/shared` with `-var prod_pipeline_cutover=true`. Expect one in-place
    change, `zuz-github-ci-prod`'s trust. **Applying it before T-1302 leaves prod with no deploy path.** Back-out: apply with `false`.
 5. T-0079's repository variables (`PROD_PIPELINE_NAME` from this root's `pipeline_name`).

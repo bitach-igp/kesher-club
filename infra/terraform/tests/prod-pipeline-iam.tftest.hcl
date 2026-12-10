@@ -80,6 +80,7 @@ variables {
   pager_endpoint_parameter_arn   = "arn:aws:ssm:eu-west-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint"
   github_token_secret_arn        = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf"
   codeconnections_connection_arn = "arn:aws:codeconnections:eu-west-1:111111111111:connection/00000000-0000-0000-0000-000000000002"
+  permissions_boundary_arn       = "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-boundary"
 }
 
 run "roles_carry_their_own_documents_under_t0081s_names" {
@@ -473,5 +474,68 @@ run "the_three_roles_use_the_connection_only_for_this_repository" {
       length([for s in d.statement : s if length(s.condition) > 0 && s.sid != "Connection" && s.sid != "PassBuildRolesToBuild"]) == 0
     ])
     error_message = "no statement other than Connection (and the existing PassRole one) gained a condition"
+  }
+}
+
+# ---- T-1315: the roles' permissions boundary -----------------------------------------------------------------------------------
+# Every role carries zuz-prod-pipeline-boundary (created by envs/prod), not zuz-prod-boundary: that one's pipeline guard denies what these
+# roles do (start the pipeline and its builds, write the artifact bucket). The root composes the ARN from partition, account and name.
+
+run "every_pipeline_role_carries_the_pipeline_boundary" {
+  command = apply
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in [aws_iam_role.pipeline, aws_iam_role.verify, aws_iam_role.deploy, aws_iam_role.starter] :
+      r.permissions_boundary == "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-boundary"
+    ])
+    error_message = "the pipeline service, verify build, deploy build and starter roles all have permissions_boundary = zuz-prod-pipeline-boundary"
+  }
+
+  assert {
+    condition     = aws_iam_role.pipeline.name != "" && length(regexall("(?m)^resource \"aws_iam_role\" \"", file("modules/prod-pipeline/iam.tf"))) == 4 && length(regexall("permissions_boundary\\s+= var.permissions_boundary_arn", file("modules/prod-pipeline/iam.tf"))) == 4
+    error_message = "the module creates exactly four roles and each sets the boundary; a role added without it fails here"
+  }
+
+  # No literal account id in the root that composes the ARN.
+  assert {
+    condition     = aws_iam_role.pipeline.name != "" && !can(regex("[0-9]{12}", file("envs/prod-pipeline/main.tf"))) && strcontains(file("envs/prod-pipeline/main.tf"), "arn:$${data.aws_partition.current.partition}:iam::$${var.prod_account_id}:policy/$${local.pipeline_boundary_name}")
+    error_message = "the root composes the boundary's ARN from the partition, var.prod_account_id and the name, with no literal account id"
+  }
+}
+
+# zuz-prod-boundary is the wrong boundary for these roles: the module refuses it (and any other policy).
+run "the_module_refuses_zuz_prod_boundary" {
+  command = plan
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::111111111111:policy/zuz-prod-boundary"
+  }
+
+  expect_failures = [var.permissions_boundary_arn]
+}
+
+# ---- T-1315: every grant of the four roles is inside the pipeline boundary --------------------------------------------------------
+# tests/prod-iam-boundary.tftest.hcl judges these grants (output role_grants) against the rendering of zuz-prod-pipeline-boundary with the
+# fence evaluator, and shows that zuz-prod-boundary itself would deny some of them.
+
+run "role_grants_are_listed_for_the_boundary_test" {
+  command = apply
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  assert {
+    condition     = toset([for g in output.role_grants : g.role]) == toset(["pipeline", "verify", "deploy", "starter"]) && alltrue([for g in output.role_grants : g.effect == "Allow"])
+    error_message = "role_grants lists Allow statements of all four roles' documents"
   }
 }

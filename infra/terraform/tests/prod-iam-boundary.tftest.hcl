@@ -102,6 +102,11 @@ override_resource {
 }
 
 override_resource {
+  target = aws_iam_policy.pipeline_boundary
+  values = { arn = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary" }
+}
+
+override_resource {
   target = aws_iam_policy.deploy_boundary_guard
   values = { arn = "arn:aws:iam::333333333333:policy/zuz-prod-boundary-guard" }
 }
@@ -169,6 +174,14 @@ variables {
     policy_guard_new_version                                  = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-boundary-guard", denied = true }
     policy_guard_delete                                       = { action = "iam:DeletePolicy", resource = "arn:aws:iam::333333333333:policy/zuz-prod-boundary-guard", denied = true }
     policy_boundary_read_stays_open                           = { action = "iam:GetPolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-boundary", denied = false }
+    pipeline_boundary_new_version                             = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", denied = true }
+    pipeline_boundary_set_default                             = { action = "iam:SetDefaultPolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", denied = true }
+    pipeline_boundary_delete                                  = { action = "iam:DeletePolicy", resource = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", denied = true }
+    pipeline_boundary_delete_version                          = { action = "iam:DeletePolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", denied = true }
+    pipeline_boundary_tag                                     = { action = "iam:TagPolicy", resource = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", denied = true }
+    pipeline_boundary_read_stays_open                         = { action = "iam:GetPolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", denied = false }
+    create_role_other_boundary_the_pipelines                  = { action = "iam:CreateRole", resource = "arn:aws:iam::333333333333:role/zuz-api-task", denied = true, context = { "iam:PermissionsBoundary" = ["arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary"] } }
+    put_boundary_other_boundary_the_pipelines                 = { action = "iam:PutRolePermissionsBoundary", resource = "arn:aws:iam::333333333333:role/zuz-api-task", denied = true, context = { "iam:PermissionsBoundary" = ["arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary"] } }
     policy_other_new_version_not_judged                       = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-tag-fence", denied = false }
   }
   account_id                 = "333333333333"
@@ -197,7 +210,7 @@ run "prod_certificate_database_group_and_boundary_policies" {
   }
 
   plan_options {
-    target = [aws_acm_certificate.this, module.rds.aws_security_group.this, aws_iam_policy.deploy_boundary, aws_iam_policy.deploy_boundary_guard]
+    target = [aws_acm_certificate.this, module.rds.aws_security_group.this, aws_iam_policy.deploy_boundary, aws_iam_policy.deploy_boundary_guard, aws_iam_policy.pipeline_boundary]
   }
 }
 
@@ -314,6 +327,190 @@ run "the_boundary_is_a_ceiling_with_denies" {
   assert {
     condition     = length(output.deploy_boundary_statements) == 4 + 13
     error_message = "the boundary exposes its 17 statements for the probes"
+  }
+}
+
+# ---- the pipeline's boundary (T-1315) ---------------------------------------------------------------------------------------------
+# zuz-prod-boundary cannot bound the zuz-prod-pipeline-* roles: its pipeline guard denies what they do. They get zuz-prod-pipeline-boundary:
+# the same ceiling and IAM-escalation denies (the same two locals), and neither the pipeline guard nor the break-glass alarm deny.
+
+run "the_pipeline_boundary_is_the_ceiling_and_the_iam_denies_without_the_pipeline_guard" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  assert {
+    condition     = aws_iam_policy.pipeline_boundary.name == "zuz-prod-pipeline-boundary" && aws_iam_policy.pipeline_boundary.policy == data.aws_iam_policy_document.pipeline_boundary.json && output.pipeline_boundary_arn == "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary"
+    error_message = "the pipeline boundary is the managed policy zuz-prod-pipeline-boundary, carrying the document asserted below, and its ARN is an output"
+  }
+
+  assert {
+    condition     = toset([for s in data.aws_iam_policy_document.pipeline_boundary.statement : s.sid]) == toset(["Ceiling", "DenyIamWrites", "DenyDeployRoles"]) && length(data.aws_iam_policy_document.pipeline_boundary.statement) == 3
+    error_message = "exactly Ceiling, DenyIamWrites and DenyDeployRoles: no pipeline guard statement, no break-glass alarm statement, no fence"
+  }
+
+  assert {
+    condition = length([for s in data.aws_iam_policy_document.pipeline_boundary.statement : s if s.effect == "Allow"]) == 1 && alltrue([
+      for s in data.aws_iam_policy_document.pipeline_boundary.statement :
+      toset(s.actions) == toset(["*"]) && toset(s.resources) == toset(["*"]) && length(s.condition) == 0 && s.not_actions == null && s.not_resources == null
+      if s.effect == "Allow"
+    ]) && alltrue([for s in data.aws_iam_policy_document.pipeline_boundary.statement : length(s.condition) == 0])
+    error_message = "one Allow of * on *, no conditions: a ceiling that grants nothing"
+  }
+
+  # The IAM denies are zuz-prod-boundary's own (one local): compared statement by statement, and the action list is written once in main.tf.
+  assert {
+    condition = alltrue([
+      for sid in ["DenyIamWrites", "DenyDeployRoles"] : alltrue([
+        for a in ["effect", "actions", "resources"] :
+        jsonencode(one([for s in data.aws_iam_policy_document.pipeline_boundary.statement : s[a] if s.sid == sid])) == jsonencode(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s[a] if s.sid == sid]))
+      ])
+    ]) && length(regexall("iam:Create\\*", file("envs/prod/main.tf"))) == 1
+    error_message = "the pipeline boundary's DenyIamWrites and DenyDeployRoles equal zuz-prod-boundary's (shared locals, the text is written once)"
+  }
+
+  assert {
+    condition = length(replace(jsonencode({
+      Version   = "2012-10-17"
+      Statement = [for s in data.aws_iam_policy_document.pipeline_boundary.statement : { Sid = s.sid, Effect = s.effect, Action = tolist(s.actions), Resource = tolist(s.resources) }]
+    }), "/\\s/", "")) <= 6144 - 4000
+    error_message = "the pipeline boundary is small (IAM's limit is 6,144 characters)"
+  }
+
+  # zuz-deploy cannot edit it: the guard policy names it, and guard.sh refuses a plan that changes it.
+  assert {
+    condition     = contains(local.boundary_policy_arns, aws_iam_policy.pipeline_boundary.arn) && contains(split("\n", file("modules/prod-pipeline/scripts/guard.sh")), "  aws_iam_policy.pipeline_boundary")
+    error_message = "zuz-prod-pipeline-boundary is in zuz-prod-boundary-guard's policy list and in guard.sh's guarded list"
+  }
+
+  assert {
+    condition     = length(output.pipeline_boundary_statements) == 3
+    error_message = "the pipeline boundary exposes its three statements for the probes"
+  }
+}
+
+# The four roles' grants (module output role_grants), planned with the module's own variables and the names this file's mock gives it.
+run "pipeline_role_grants" {
+  command = plan
+
+  module {
+    source = "./modules/prod-pipeline"
+  }
+
+  variables {
+    shared_region                  = "us-east-1"
+    shared_account_id              = "222222222222"
+    artifact_bucket_arn            = "arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333"
+    artifact_kms_key_arn           = "arn:aws:kms:il-central-1:333333333333:key/00000000-0000-0000-0000-000000000001"
+    terraform_vars_parameter_arn   = "arn:aws:ssm:il-central-1:333333333333:parameter/zuz/prod/pipeline/terraform-vars"
+    pager_endpoint_parameter_arn   = "arn:aws:ssm:il-central-1:333333333333:parameter/zuz/prod/pipeline/pager-endpoint"
+    github_token_secret_arn        = "arn:aws:secretsmanager:il-central-1:333333333333:secret:zuz/prod/pipeline/github-read-token-AbCdEf"
+    codeconnections_connection_arn = "arn:aws:codeconnections:il-central-1:333333333333:connection/00000000-0000-0000-0000-000000000002"
+    approval_topic_arn             = "arn:aws:sns:il-central-1:333333333333:zuz-prod-approvals"
+    permissions_boundary_arn       = "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary"
+  }
+
+  assert {
+    condition     = toset([for g in output.role_grants : g.role]) == toset(["pipeline", "verify", "deploy", "starter"]) && length(output.role_grants) >= 20
+    error_message = "the grants of all four roles are listed (including the approval topic's)"
+  }
+}
+
+# Every action on every resource the four roles grant is allowed by the pipeline boundary (no Deny of it). The probes are generated from the
+# rendered grants, so a new grant is judged without touching this file. Three more probes (denied) show the boundary has teeth.
+run "pipeline_boundary_allows_every_grant_of_the_four_roles" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_pipeline_boundary_is_the_ceiling_and_the_iam_denies_without_the_pipeline_guard.pipeline_boundary_statements : {
+        Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources
+      }]
+    })
+    probes = merge(
+      { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid}/${a}/${r}", action = a, resource = r, denied = false }]]]) : p.key => p },
+      {
+        teeth_put_role_policy = { action = "iam:PutRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", denied = true }
+        teeth_create_role     = { action = "iam:CreateRole", resource = "arn:aws:iam::333333333333:role/zuz-anything", denied = true }
+        teeth_assume_deploy   = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/zuz-deploy", denied = true }
+      },
+    )
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "every grant is allowed by the boundary and the three IAM probes are denied (wrong: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = output.probe_count == 3 + length(distinct(flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : "${g.role}/${g.sid}/${a}/${r}"]]])))
+    error_message = "every grant became a probe"
+  }
+}
+
+# Broken: a grant of an IAM write on one of the roles is caught (the boundary denies it).
+run "pipeline_boundary_broken_a_role_granted_an_iam_write" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_pipeline_boundary_is_the_ceiling_and_the_iam_denies_without_the_pipeline_guard.pipeline_boundary_statements : {
+        Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources
+      }]
+    })
+    probes = merge(
+      { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid}/${a}/${r}", action = a, resource = r, denied = false }]]]) : p.key => p },
+      { added_grant_iam_put_role_policy = { action = "iam:PutRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", denied = false } },
+    )
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["added_grant_iam_put_role_policy"])
+    error_message = "exactly the added IAM write is caught (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken (the card's original design): zuz-prod-boundary itself on these roles. Its pipeline guard denies starting the pipeline, running its
+# builds and writing the artifact bucket, which the starter, the pipeline service role and the verify build do: the pipeline would stop.
+run "pipeline_boundary_broken_zuz_prod_boundary_would_deny_the_pipelines_own_grants" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_boundary_is_a_ceiling_with_denies.deploy_boundary_statements : merge(
+        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
+        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
+      ) if s.sid != "GuardAndApproverPolicyDetach"]
+    })
+    # The module's ARNs carry the mock region il-central-1; envs/prod's guard is written for its own region, eu-west-1.
+    probes = { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid}/${a}/${r}", action = a, resource = replace(r, "il-central-1", "eu-west-1"), denied = false }]]]) : p.key => p }
+  }
+
+  assert {
+    condition = alltrue([for k in [
+      "starter/StartPipeline/codepipeline:StartPipelineExecution/arn:aws:codepipeline:il-central-1:333333333333:zuz-prod-release",
+      "pipeline/Builds/codebuild:StartBuild/arn:aws:codebuild:il-central-1:333333333333:project/zuz-prod-verify",
+      "pipeline/ArtifactObjects/s3:PutObject/arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333/*",
+      "verify/ArtifactObjects/s3:PutObject/arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333/*",
+    ] : contains(output.mismatches, k)])
+    error_message = "zuz-prod-boundary would deny the starter's StartPipelineExecution, the pipeline role's StartBuild and the artifact writes (got: ${join(", ", output.mismatches)})"
   }
 }
 
@@ -436,8 +633,8 @@ run "zuz_deploy_cannot_create_an_unbounded_role_or_change_the_boundary" {
       "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:TagPolicy", "iam:UntagPolicy",
       ]) && toset(one([
         for s in data.aws_iam_policy_document.deploy_boundary_guard.statement : s.resources if s.sid == "DenyBoundaryPolicies"
-    ])) == toset(["arn:aws:iam::333333333333:policy/zuz-prod-boundary", "arn:aws:iam::333333333333:policy/zuz-prod-boundary-guard"])
-    error_message = "DenyBoundaryPolicies: zuz-deploy may not change or delete the boundary or this guard policy"
+    ])) == toset(["arn:aws:iam::333333333333:policy/zuz-prod-boundary", "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", "arn:aws:iam::333333333333:policy/zuz-prod-boundary-guard"])
+    error_message = "DenyBoundaryPolicies: zuz-deploy may not change or delete either boundary (T-1315 adds the pipeline's) or this guard policy"
   }
 
   assert {
@@ -447,8 +644,8 @@ run "zuz_deploy_cannot_create_an_unbounded_role_or_change_the_boundary" {
         for s in data.aws_iam_policy_document.deploy_boundary_guard.statement : s.actions if s.sid == "ReadBoundaryPolicies"
         ])) == toset(["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:ListPolicyTags"]) && toset(one([
         for s in data.aws_iam_policy_document.deploy_boundary_guard.statement : s.resources if s.sid == "ReadBoundaryPolicies"
-    ])) == toset(["arn:aws:iam::333333333333:policy/zuz-prod-boundary", "arn:aws:iam::333333333333:policy/zuz-prod-boundary-guard"])
-    error_message = "ReadBoundaryPolicies lets the refresh read the two policies, and only them"
+    ])) == toset(["arn:aws:iam::333333333333:policy/zuz-prod-boundary", "arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary", "arn:aws:iam::333333333333:policy/zuz-prod-boundary-guard"])
+    error_message = "ReadBoundaryPolicies lets the refresh read the three policies, and only them"
   }
 
   assert {
@@ -541,8 +738,8 @@ run "guard_model_faithful_rendering" {
   }
 
   assert {
-    condition     = output.probe_count == 26
-    error_message = "the probe set is the one this file lists (26)"
+    condition     = output.probe_count == 34
+    error_message = "the probe set is the one this file lists (34)"
   }
 }
 
@@ -640,8 +837,8 @@ run "guard_model_broken_without_the_policy_statement_lets_the_boundary_change" {
   }
 
   assert {
-    condition     = length(output.mismatches) == 6 && alltrue([for m in output.mismatches : startswith(m, "policy_")])
-    error_message = "exactly the six policy-change probes are let through (got: ${join(", ", output.mismatches)})"
+    condition     = length(output.mismatches) == 11 && alltrue([for m in output.mismatches : startswith(m, "policy_") || startswith(m, "pipeline_boundary_")])
+    error_message = "exactly the six policy-change probes and the five on the pipeline boundary are let through (got: ${join(", ", output.mismatches)})"
   }
 }
 
