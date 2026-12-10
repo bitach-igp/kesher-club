@@ -1,7 +1,7 @@
 # T-0019 (part 4a of T-0076): the four modules that create IAM roles for envs/staging, envs/prod and infra/preview
 # (ecs-service, migrate-task, network, rds) take an optional permissions boundary and put it on every role they create.
-# The variable defaults to null, so envs/prod plans exactly as before (asserted below on a whole-root plan); T-0039
-# creates the boundary policy in envs/staging and passes it to every module there (asserted below too). infra/preview already names staging's boundary,
+# The variable defaults to null (asserted per module below); T-0039 creates the boundary policy in envs/staging and passes it to every
+# module there, and T-1314 does the same in envs/prod with zuz-prod-boundary (both asserted below on whole-root plans). infra/preview already names staging's boundary,
 # arn:aws:iam::<staging_account_id>:policy/zuz-deploy-boundary, on its api and worker roles. Providers are mocked and every
 # run is a plan (or, for the ACM certificate the roots need first, an apply against the mocks), so nothing reaches AWS.
 
@@ -599,7 +599,7 @@ run "preview_puts_staging_boundary_on_the_api_and_worker_roles" {
   }
 }
 
-# ---- envs/staging: every module role bounded (T-0039); envs/prod: unchanged, no boundary --------
+# ---- envs/staging: every module role bounded (T-0039); envs/prod: every module role bounded (T-1314) --------
 
 # A real plan knows the database's security group from state; the services' count on it needs a known id. markets.tftest.hcl
 # overrides the whole rds module for this, which would hide its monitoring role. Here each root's first run applies the group
@@ -714,11 +714,17 @@ run "prod_certificate_and_database_group" {
   }
 
   plan_options {
-    target = [aws_acm_certificate.this, module.rds.aws_security_group.this]
+    target = [aws_acm_certificate.this, module.rds.aws_security_group.this, aws_iam_policy.deploy_boundary]
+  }
+
+  # A real apply knows the boundary's ARN; prod's is in prod's account (the file-level override above is staging's).
+  override_resource {
+    target = aws_iam_policy.deploy_boundary
+    values = { arn = "arn:aws:iam::333333333333:policy/zuz-prod-boundary" }
   }
 }
 
-run "prod_module_roles_have_no_boundary" {
+run "prod_module_roles_carry_prod_boundary" {
   command = plan
 
   module {
@@ -748,13 +754,18 @@ run "prod_module_roles_have_no_boundary" {
       for m in concat(
         [module.network, module.rds, module.migrate, module.admin, module.console],
         values(module.api), values(module.jit), values(module.worker),
-      ) : [for b in values(m.iam_role_permissions_boundaries) : b == null]
+      ) : [for b in values(m.iam_role_permissions_boundaries) : b == "arn:aws:iam::333333333333:policy/zuz-prod-boundary"]
     ]))
-    error_message = "T-0019: envs/prod passes no boundary to any module (prod is out of scope)"
+    error_message = "T-1314: envs/prod passes its zuz-prod-boundary to every module role (tests/prod-iam-boundary.tftest.hcl has the rest)"
   }
 
   assert {
     condition     = length(flatten([for m in concat([module.network, module.rds, module.migrate, module.admin, module.console], values(module.api), values(module.jit), values(module.worker)) : keys(m.iam_role_permissions_boundaries)])) == 3 + 2 * 2 + 3 * 2 * 2
     error_message = "T-0019: the prod assertion covers every module role (flow, monitoring, migrate execution, and two per service)"
+  }
+
+  assert {
+    condition     = aws_iam_role.backup.permissions_boundary == "arn:aws:iam::333333333333:policy/zuz-prod-boundary" && aws_iam_role.deploy.permissions_boundary == null
+    error_message = "T-1314: the backup role carries the boundary; zuz-deploy carries none (the explicit denies guard it)"
   }
 }
