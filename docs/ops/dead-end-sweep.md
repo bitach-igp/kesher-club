@@ -53,11 +53,27 @@ Verdicts: `ok` (the screen's own code was read in full), `skimmed` (only its but
 
 `apps/mobile/src/i18n.dead-ends.test.ts` fails the build on "coming soon", "soon", "בקרוב", "TODO", "TBD", lorem, "placeholder", "example." and "Kesher" in either locale. It found five values; all are reworded here: `hub.addon.off` (removed, with the unused `hub.addon.waitlist` and `hub.empty`), `esim.empty.body`, `usage.expiring.title`, `kyc.pending.body`, and `hub.subtitle` (no "plan" while membership billing is waived, ADR-019). The new Hebrew is unreviewed.
 
+## Funder screens (T-1273)
+
+Date: 2026-12-10. Owner answer (a), `docs/ops/phase-1-decisions.md` E1: "membership" stays the product word; only `funder.off` and `family.off` were reworded (English and Hebrew; the Hebrew is unreviewed). Every file in `apps/mobile/app/funder/*.tsx` was read in full, and each navigation target was checked against `app/`. Nothing was rendered.
+
+| Route | File | Buttons and links | What each reaches | Verdict |
+|---|---|---|---|---|
+| `/funder/plans` | `app/funder/plans.tsx` | Market, choose plan, save card, Continue, Retry | Continue goes to `/kyc` when unverified, otherwise asks for a plan and a saved card, then `/funder/invite`; the off state now says billing is waived and nothing is charged | fixed in T-1273 |
+| `/funder/invite` | `app/funder/invite.tsx` | Kind, Send, Send again, Cancel | Stays on the screen; the list shows each invite's state | ok |
+| `/funder/family` | `app/funder/family.tsx` | Show in other currency, Memberships and billing, Add money, Open, Send again, Invite | `/fund/add-money`, `/funder/member`, `/funder/billing`, `/funder/plans` all exist; the off state now says the view is not shown while billing is waived | fixed in T-1273 |
+| `/funder/member` | `app/funder/member.tsx` | Show in other currency, card rows, Retry | Card rows go to `/funder/controls`; the off state reuses `family.off` | fixed in T-1273 |
+| `/funder/controls` | `app/funder/controls.tsx` | Toggles, Hand back, Freeze, Unfreeze | Stays on the screen; the error state shows a banner | ok |
+| `/funder/billing` | `app/funder/billing.tsx` | Cancel, confirm, keep, Retry | Stays on the screen; empty and error states have copy; the off state now says billing is waived and nothing is charged | fixed in T-1273 |
+| `/funder/link-invite` | `app/funder/link-invite.tsx` | Kind, Send, Verify, Cancel | Verify goes to `/kyc`, which exists | ok |
+
+No real dead end was found in the funder screens: every route they push exists, no action shows while its capability is off, and no raw key is printed. The rows marked fixed in T-1273 are fixed by the rewording of the two off-state promises.
+
 ## Found, not fixed here
 
 | What | Where | Verdict |
 |---|---|---|
-| "Paying for a membership is not available yet." is a mild promise (`funder.off`), and `funder.invite.state.accepted`, `family.*`, `billing.*` talk about memberships while billing is waived | `apps/mobile/src/i18n.ts`, funder screens (all behind `billing.stripe`, hidden in phase 1) | new card needed: T-1273 (needs owner) |
+| "Paying for a membership is not available yet." is a mild promise (`funder.off`), and `funder.invite.state.accepted`, `family.*`, `billing.*` talk about memberships while billing is waived | `apps/mobile/src/i18n.ts`, funder screens (all behind `billing.stripe`, hidden in phase 1) | fixed in T-1273 |
 | "Club" is the tab name and appears in `tabs.club`, `hub.title`, "Club rate", "Club purchase". The guard test does not ban it until the owner decides whether it is a product term to keep beside Zuz or a leftover placeholder | `apps/mobile/src/i18n.ts` | owner question (in the PR) |
 | The eSIM screen has an empty state but no retry action there (the error state has one) | `app/club/esim.tsx` (not a T-1268 file; screen is dark in phase 1) | fixed in T-1274 |
 | `ADDON_ROUTES.insurance` points at `/club/insurance`, and no such screen exists under `app/club/`. The tile is hidden while `insurance.coverGenius` is off, but it would lead nowhere if the flag turned on (concierge points at `/help`, which exists) | `app/club/hub.model.ts` | new card needed: T-1272 (needs owner) |
