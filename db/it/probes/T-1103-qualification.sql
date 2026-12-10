@@ -1,4 +1,7 @@
--- Source: handoff/done/T-1103-qualification.md (steps 7 to 29 and 34 to 38). Migration identity/0011: identity.qualification (one current row per
+-- Source: handoff/done/T-1103-qualification.md (steps 7 to 29 and 34 to 38). Migration identity/0011 (the two auto-named status checks
+-- qualification_check1 and qualification_history_check it recorded were replaced by T-1218's identity/0015 with qualification_status_shape and
+-- qualification_history_status_shape, and a verified row without a pointer now trips qualification_verified_has_evidence; the 'approved' status
+-- trips the 0011 column check qualification_status_check, which Postgres tests first by name; the expectations below name what the schema does today): identity.qualification (one current row per
 -- member; club_app updates every column but party_id) and the insert-only identity.qualification_history with the status checks, the
 -- evidence pointer shape and unique (party_id, revision). The two races of steps 30 to 33 need two live sessions and are not ported here
 -- (the runner's SQL fixtures are one transaction); steps 6 (migration count) are T-0091's.
@@ -10,19 +13,19 @@ select current_setting('default_transaction_isolation');
 insert into identity.qualification (party_id, status, requested_at, updated_at) values ('00000000-0000-7000-8000-000000113001', 'pending', now(), now());
 -- expect: ok 1
 insert into identity.qualification_history (id, party_id, revision, status, recorded_at) values ('00000000-0000-7000-8000-000000113101', '00000000-0000-7000-8000-000000113001', 1, 'pending', now());
--- expect: error 23514 constraint=qualification_check1
+-- expect: error 23514 constraint=qualification_status_check
 insert into identity.qualification (party_id, status, requested_at, updated_at) values ('00000000-0000-7000-8000-000000113002', 'approved', now(), now());
--- expect: error 23514 constraint=qualification_check1
+-- expect: error 23514 constraint=qualification_status_shape
 insert into identity.qualification (party_id, status, reviewer_party_id, requested_at, updated_at) values ('00000000-0000-7000-8000-000000113002', 'pending', '00000000-0000-7000-8000-000000113900', now(), now());
--- expect: error 23514 constraint=qualification_check1
+-- expect: error 23514 constraint=qualification_verified_has_evidence
 insert into identity.qualification (party_id, status, basis, reviewer_party_id, requested_at, decided_at, updated_at) values ('00000000-0000-7000-8000-000000113002', 'verified', 'test_basis', '00000000-0000-7000-8000-000000113900', now(), now(), now());
 -- expect: error 23514 constraint=qualification_evidence_ref_check
 insert into identity.qualification (party_id, status, basis, evidence_ref, reviewer_party_id, requested_at, decided_at, updated_at) values ('00000000-0000-7000-8000-000000113002', 'verified', 'test_basis', '1234567890', '00000000-0000-7000-8000-000000113900', now(), now(), now());
 -- expect: error 23514 constraint=qualification_evidence_ref_check
 insert into identity.qualification (party_id, status, basis, evidence_ref, reviewer_party_id, requested_at, decided_at, updated_at) values ('00000000-0000-7000-8000-000000113002', 'verified', 'test_basis', 'short', '00000000-0000-7000-8000-000000113900', now(), now(), now());
--- expect: error 23514 constraint=qualification_check1
+-- expect: error 23514 constraint=qualification_status_shape
 insert into identity.qualification (party_id, status, reviewer_party_id, requested_at, decided_at, updated_at) values ('00000000-0000-7000-8000-000000113002', 'rejected', '00000000-0000-7000-8000-000000113900', now(), now(), now());
--- expect: error 23514 constraint=qualification_history_check
+-- expect: error 23514 constraint=qualification_history_status_shape
 insert into identity.qualification_history (id, party_id, revision, status, reason_code, reviewer_party_id, recorded_at) values ('00000000-0000-7000-8000-000000113102', '00000000-0000-7000-8000-000000113001', 2, 'rejected', 'other', '00000000-0000-7000-8000-000000113900', now());
 -- expect: error 23514 constraint=qualification_history_reason_code_check
 insert into identity.qualification_history (id, party_id, revision, status, reason_code, note, reviewer_party_id, recorded_at) values ('00000000-0000-7000-8000-000000113103', '00000000-0000-7000-8000-000000113001', 2, 'rejected', 'because', decode('01', 'hex'), '00000000-0000-7000-8000-000000113900', now());
