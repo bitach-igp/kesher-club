@@ -107,11 +107,14 @@ through the same DNS records (T-1307).
    closes it, so **T-1314 must be applied before the first prod pipeline deploy**, as well as this change (both by an operator).
 
    **Prod's permission boundary (T-1314, option D).** `aws_iam_policy.deploy_boundary` (`zuz-prod-boundary`) is `Allow *` minus every
-   IAM write and minus passing or assuming `zuz-deploy` and `zuz-break-glass`. Every role `envs/prod` creates but those two carries it
+   IAM write, minus passing or assuming `zuz-deploy` and `zuz-break-glass`, minus changes to the break-glass alarm rules
+   (`DenyBreakGlassAlarm`) and minus the T-0085 pipeline guard's statements (one local, shared with `zuz-prod-pipeline-guard`), so a role
+   `zuz-deploy` creates and assumes cannot approve or start the prod pipeline, change its projects, parameters, bucket, key or secret, or
+   assume break-glass. Every role `envs/prod` creates but those two carries it
    (the eight module calls and `zuz-prod-backup`; break-glass is exempt by name, T-1297). `zuz-deploy` also carries the managed policy
    `zuz-prod-boundary-guard`: no `zuz-*` role may be created, or have its policies or boundary changed, unless its boundary is
-   `zuz-prod-boundary`; no boundary may be removed; neither policy may change. The legacy, tag and send fences are not in the boundary
-   yet (it would exceed 6,144 characters and stop AWS Backup): T-1400. Both policies are created and changed by an operator apply only.
+   `zuz-prod-boundary`; no boundary may be removed; neither policy may change. The legacy, tag and send fences are the one thing not in the boundary
+   yet (they would exceed 6,144 characters and stop AWS Backup): T-1400. Both policies are created and changed by an operator apply only.
 
    **Prod's legacy fence (T-1312).** Prod also runs older systems (databases, Lambdas, the `bpay-terraform-state` bucket, email and SMS
    identities), and `PowerUserAccess` reaches all of them. `zuz-deploy` therefore has a third inline policy, `zuz-prod-legacy-fence`

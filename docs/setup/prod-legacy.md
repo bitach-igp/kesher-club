@@ -98,8 +98,9 @@ ones listed under "left out" above.
 
 - **A new `zuz-*` role, against legacy resources.** `zuz-deploy` may create a role named `zuz-*` and give it permissions
   (`ManageZuzRoles` in `zuz-iam-scope`). Since T-1314 (option D, owner decision 2026-12-10) every such role must carry
-  `zuz-prod-boundary`, which stops it making any IAM write or passing or assuming `zuz-deploy` or `zuz-break-glass`, so it can no longer
-  be used to rewrite this fence or `zuz-deploy`. It is **not yet bounded against legacy resources**: the boundary does not contain this
+  `zuz-prod-boundary`, which stops it making any IAM write, passing or assuming `zuz-deploy` or `zuz-break-glass`, changing the break-glass alarm or doing what the
+  pipeline guard (T-0085) denies (approving or starting the prod pipeline, its projects, parameters, bucket, key and secret), so it can no
+  longer be used to rewrite this fence, `zuz-deploy` or the gate. This is the one remaining gap. It is **not yet bounded against legacy resources**: the boundary does not contain this
   fence, the tag fence or the send fence (they exceed the 6,144-character limit of one boundary and would stop AWS Backup), so a role
   `zuz-deploy` creates with its own policy for a legacy bucket or database could still reach it. T-1400 closes that. T-1314 must be
   applied before the first pipeline deploy.
