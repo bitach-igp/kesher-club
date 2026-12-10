@@ -566,6 +566,22 @@ resource "terraform_data" "ses_region_required" {
   }
 }
 
+# T-1318: the shared identity and the SMS ARNs are this account's: the fence's allow-list and the task roles' grants name them, so an ARN
+# of another account would put a foreign resource on the send allow-list. A resource precondition, not a cross-variable validation, so it
+# works on Terraform 1.7 too. The ARN's fifth field is the account.
+resource "terraform_data" "shared_arns_in_this_account" {
+  lifecycle {
+    precondition {
+      condition     = var.shared_ses_identity_arn == null || try(split(":", var.shared_ses_identity_arn)[4] == var.account_id, false)
+      error_message = "shared_ses_identity_arn must be in this account (var.account_id): the fence and the task roles' policy name it, so a foreign identity would be put on the send allow-list."
+    }
+    precondition {
+      condition     = alltrue([for a in var.eum_send_resource_arns : try(split(":", a)[4] == var.account_id, false)])
+      error_message = "every eum_send_resource_arns entry must be in this account (var.account_id): a foreign number or pool would be put on the send allow-list."
+    }
+  }
+}
+
 module "ses" {
   source    = "../../modules/ses"
   count     = var.ses_enabled ? 1 : 0
@@ -2335,9 +2351,14 @@ variable "ses_templates" {
 }
 
 variable "ses_configuration_set" {
-  description = "SES_CONFIGURATION_SET: optional SES configuration set name."
+  description = "SES_CONFIGURATION_SET: optional SES configuration set name. In prod (T-1318) it joins the send fence's allow-list, so it must be a ZuZ name (zuz-*): a legacy configuration set cannot be named. The task roles' own policy grants only the configuration set module.ses creates (zuz-prod), so name that one unless another zuz-* set is granted separately."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.ses_configuration_set == null || can(regex("^zuz-[a-z0-9-]+$", coalesce(var.ses_configuration_set, "")))
+    error_message = "ses_configuration_set must be null or a ZuZ name (zuz-prod, zuz-*): a legacy configuration set must not enter the send allow-list."
+  }
 }
 
 variable "eum_region" {

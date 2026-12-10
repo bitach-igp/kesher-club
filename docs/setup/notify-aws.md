@@ -78,6 +78,8 @@ them (T-1318).
    them: `zuz-prod-send-fence`, in `docs/setup/prod-legacy.md` part 3. The allow-list is the same two variables, so a new number or
    configuration set is one tfvars change; set `shared_ses_identity_arn` before `ses_enabled` in prod.
 
+Owner question (not code): should the send fence also pin the From address (`ses:FromAddress`) so `zuz-deploy` and the task roles cannot send as the legacy systems' addresses from the shared identity?
+
 ## Not here
 
 The event destination that feeds delivery status (T-1154), the SMS origination identity and sender ID registration, SES production

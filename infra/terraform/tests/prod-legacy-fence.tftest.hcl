@@ -1492,6 +1492,60 @@ run "send_fence_refuses_an_opt_out_list_arn" {
   expect_failures = [var.eum_send_resource_arns]
 }
 
+run "send_fence_refuses_a_legacy_configuration_set_name" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    ses_configuration_set = "legacy-set"
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_send_fence]
+  }
+
+  expect_failures = [var.ses_configuration_set]
+}
+
+run "send_fence_refuses_a_foreign_account_shared_identity" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    shared_ses_identity_arn = "arn:aws:ses:eu-west-1:999999999999:identity/shared.example"
+  }
+
+  plan_options {
+    target = [terraform_data.shared_arns_in_this_account]
+  }
+
+  expect_failures = [terraform_data.shared_arns_in_this_account]
+}
+
+run "send_fence_refuses_a_foreign_account_sms_arn" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    eum_send_resource_arns = ["arn:aws:sms-voice:eu-west-1:999999999999:phone-number/phone-0123456789abcdef0123456789abcdef"]
+  }
+
+  plan_options {
+    target = [terraform_data.shared_arns_in_this_account]
+  }
+
+  expect_failures = [terraform_data.shared_arns_in_this_account]
+}
+
 run "send_fence_refuses_a_wildcard_ses_identity" {
   command = plan
 
