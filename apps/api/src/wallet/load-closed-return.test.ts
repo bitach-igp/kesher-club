@@ -212,6 +212,8 @@ describe('TST-WAL-005, TST-WAL-002: a return meets a closed-load refund that has
     expect(await journals(settleKey(rkey))).toBe(1);
     expect(await journals(`${closedKey(m.key)}:reversal`)).toBe(0);
     expect(await returnedCases(m.transfer.id)).toHaveLength(1);
+    expect(await suspenseNet(m.transfer.id, rt.id)).toBe(0n);
+    expect(await count(`select count(*)::int as n from ledger.journal where transfer_id = any($1::uuid[])`, [[m.transfer.id, rt.id]])).toBe(2);
   });
 
   it('R4 pin: the return\'s cancel finds the refund already submitted: it loses, :closed stays, exactly one returned case', async () => {
