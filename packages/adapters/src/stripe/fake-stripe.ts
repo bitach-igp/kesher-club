@@ -10,6 +10,7 @@
 //   payment_method "pm_us_bank_ok"            -> PaymentIntent processing (ACH)
 //   any other "pm_card_*" / "pm_us_bank_*"    -> succeeded / processing; unknown pm -> 400 resource_missing
 //   GET /v1/balance_transactions             -> settled charges and refunds (created filter, starting_after, has_more)
+//   GET /v1/payment_intents?customer=...      -> a customer's PaymentIntents, newest first (limit, starting_after, has_more; created on each)
 //   GET /v1/refunds?payment_intent=...        -> a PaymentIntent's refunds, newest first (limit, starting_after, has_more)
 // Control hooks: failInvoice(), payInvoice(), settlePaymentIntent() return signed webhooks.
 import type { Clock } from '@zuz/ports';
@@ -75,6 +76,8 @@ interface Pi {
   last_error?: { code: string; decline_code: string };
   metadata: Record<string, string>;
   client_secret: string;
+  /** Stamped when the PaymentIntent is made, in clock seconds. */
+  created: bigint;
 }
 
 export class FakeStripe {
@@ -205,6 +208,7 @@ export class FakeStripe {
     if (resource === 'subscriptions' && id && method === 'POST') return this.withSub(id, (s) => this.updateSubscription(s, form));
     if (resource === 'subscriptions' && id && method === 'DELETE') return this.withSub(id, (s) => this.cancelNow(s));
     if (resource === 'payment_intents' && method === 'POST' && !id) return this.createPaymentIntent(form);
+    if (resource === 'payment_intents' && method === 'GET' && !id) return this.listPaymentIntents(form);
     if (resource === 'payment_intents' && id && method === 'GET') {
       const pi = this.pis.get(id);
       return pi ? ok(this.piJson(pi)) : missing('payment_intent', id);
@@ -244,6 +248,22 @@ export class FakeStripe {
     }
     const page = matching.slice(start, start + limit);
     return ok({ object: 'list', has_more: start + limit < matching.length, data: page.map((b) => ({ id: b.id, object: 'balance_transaction', type: b.type, amount: b.amount, currency: b.currency, created: b.created, source: b.source })) });
+  }
+
+  /** Newest first (the map holds them in the order made, so ties come back last made first); `customer`, `limit` (1-100, default 10), `starting_after`. */
+  private listPaymentIntents(form: Form): Reply {
+    const limit = s(form['limit']) === undefined ? 10 : Number(s(form['limit']));
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) return err(400, 'invalid_request_error', 'Invalid limit', 'parameter_invalid_integer', 'limit');
+    const customer = s(form['customer']);
+    const matching = [...this.pis.values()].filter((p) => customer === undefined || p.customer === customer).reverse();
+    const after = s(form['starting_after']);
+    let start = 0;
+    if (after !== undefined) {
+      const i = matching.findIndex((p) => p.id === after);
+      if (i < 0) return missing('payment_intent', after, 'starting_after');
+      start = i + 1;
+    }
+    return ok({ object: 'list', has_more: start + limit < matching.length, data: matching.slice(start, start + limit).map((p) => this.piJson(p)) });
   }
 
   private createCustomer(form: Form): Reply {
@@ -358,6 +378,7 @@ export class FakeStripe {
       status,
       metadata: stringMap(form['metadata']),
       client_secret: `${id}_secret_${this.id('x')}`,
+      created: this.now(),
     };
     this.pis.set(id, pi);
     if (pi.status === 'succeeded') this.settleBt(pi);
@@ -464,6 +485,7 @@ export class FakeStripe {
       payment_method_types: pi.payment_method_types,
       status: pi.status,
       client_secret: pi.client_secret,
+      created: pi.created,
       metadata: pi.metadata,
       last_payment_error: pi.last_error ?? null,
       livemode: false,

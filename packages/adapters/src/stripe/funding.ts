@@ -9,6 +9,16 @@
 // key (a refund made whose answer was lost), with no POST (T-1411, T-1416). That lookup, not Stripe's 24-hour Idempotency-Key
 // replay, is what makes a same-key retry safe at any age. Not found on a load that reads `failed` (cancelled, or an ACH debit
 // returned) is VALIDATION_FAILED with no POST; otherwise the POST. Stripe has no filter on metadata, so ours.
+// `createLoad` does the same before its POST (T-1417): it lists the customer's PaymentIntents and returns the first made whose
+// metadata.loadKey is the key, so a retry after Stripe's 24-hour window does not charge the payer twice.
+//   - A found PaymentIntent is mapped as getLoad maps it, with no decline exception: a card one back in requires_payment_method
+//     with a last_payment_error is requires_action, as a 3DS load whose authentication failed was first answered; DECLINED there
+//     would fail a transfer the payment sheet can still pay. A lost 402 decline is answered requires_action after the window: accepted.
+//   - A different customer, amount, currency or method family is VALIDATION_FAILED (Stripe's own replay says idempotency_error).
+//     paymentMethodId is deliberately not compared: a card PaymentIntent's payment_method changes when the member confirms it with
+//     another card, and refusing a genuine retry would leave the transfer submitted for good. The booked amount is compared.
+//   - A list by customer, not /v1/payment_intents/search: search is eventually consistent with a lower rate limit; a list is strongly
+//     consistent. The cost is one more read per load, plus one page per 100 earlier PaymentIntents of that customer.
 import { money, type Currency, type Money } from '@zuz/domain';
 import { addBusinessDays, type Clock, FundingError, type FundingMethod, type FundingPort, type FundingStatementPort, IdempotencyStore, type Load, type LoadStatus, type Refund, type RefundStatus, type SettledEntry, type SettledPage } from '@zuz/ports';
 import { isRecord, str } from '../json.ts';
@@ -59,6 +69,8 @@ export class StripeFundingAdapter implements FundingPort, FundingStatementPort {
     if (!METHODS.has(input.method)) throw new FundingError('UNSUPPORTED_METHOD', String(input.method));
     if (!input.paymentMethodId) throw new FundingError('VALIDATION_FAILED', 'paymentMethodId is required');
     return this.idem.run(idempotencyKey, async () => {
+      const made = await this.loadMadeUnder(input, idempotencyKey);
+      if (made) return made;
       const holdUntil = input.method === 'ach' ? addBusinessDays(this.clock.now(), this.achHoldDays).toISOString() : undefined;
       const pi = await this.call(() =>
         this.client.post(
@@ -80,6 +92,37 @@ export class StripeFundingAdapter implements FundingPort, FundingStatementPort {
       this.known.set(load.loadId, { amount: load.amount, method: load.method, ...(holdUntil ? { holdUntil } : {}) });
       return load;
     });
+  }
+
+  /** The first PaymentIntent (lowest `created`, then id) of the customer whose metadata.loadKey is `key`, over every page; refused when it is another load. */
+  private async loadMadeUnder(input: { customerId: string; method: FundingMethod; amount: Money }, key: string): Promise<Load | undefined> {
+    const found: Record<string, unknown>[] = [];
+    let after: string | undefined;
+    for (;;) {
+      const page = await this.call(() => this.client.get('/v1/payment_intents', { customer: input.customerId, limit: 100n, ...(after ? { starting_after: after } : {}) }));
+      if (!Array.isArray(page['data']) || typeof page['has_more'] !== 'boolean') throw unexpected('payment intent list shape');
+      let last: string | undefined;
+      for (const row of page['data'] as unknown[]) {
+        if (!isRecord(row)) throw unexpected('payment intent row');
+        last = str(row['id']);
+        if (isRecord(row['metadata']) && row['metadata']['loadKey'] === key) found.push(row);
+      }
+      if (!page['has_more']) break;
+      if (!last) throw unexpected('has_more without rows');
+      after = last;
+    }
+    const created = (r: Record<string, unknown>): bigint => int(r['created']) ?? 0n;
+    found.sort((a, b) => (created(a) < created(b) ? -1 : created(a) > created(b) ? 1 : (str(a['id']) ?? '') < (str(b['id']) ?? '') ? -1 : 1));
+    const pi = found[0];
+    if (!pi) return undefined;
+    const metadata = isRecord(pi['metadata']) ? pi['metadata'] : {};
+    const holdUntil = str(metadata['holdUntil']);
+    const load = mapPaymentIntent(pi, { method: input.method, ...(holdUntil ? { holdUntil } : {}) });
+    if (str(pi['customer']) !== input.customerId || load.amount.minor !== input.amount.minor || load.amount.currency !== input.amount.currency || str(metadata['method']) !== input.method) {
+      throw new FundingError('VALIDATION_FAILED', 'The key was used for another load');
+    }
+    this.known.set(load.loadId, { amount: load.amount, method: load.method, ...(holdUntil ? { holdUntil } : {}) });
+    return load;
   }
 
   async getLoad(loadId: string): Promise<Load> {

@@ -1,4 +1,4 @@
-// FundingPort contract (TST-WAL-002/003, TST-WAL-005 at the port layer).
+// FundingPort contract (TST-WAL-002/003, TST-WAL-005 at the port layer; T-1417 adds the same-key load create after the vendor's replay window).
 import { describe, expect, it } from 'vitest';
 import { money, type Money } from '@zuz/domain';
 import { FundingError, isFundingCreditPort, isHttpsUrl, type FundingCreditPort, type FundingPort, type FundingStatementPort, type SettledEntry } from './funding.ts';
@@ -268,6 +268,27 @@ export function fundingContract(name: string, make: () => FundingPort, opts: Fun
         });
       }
     });
+
+    // T-1417 (TST-WAL-002): it rides on `lostRefund` only for its `reopen` and `outlastReplay`, which are not about refunds. Crowded's
+    // hosted load skips with that option and is pinned by its own test (its KeyLedger and title search keep the rule at any age).
+    const aged = opts.lostRefund;
+    if (!('skip' in aged)) {
+      const methods: ('card' | 'ach')[] = opts.achPaymentMethod ? ['card', 'ach'] : ['card'];
+      it.each(methods)('a same-key createLoad after the vendor\'s replay window, from a fresh instance, returns the load already made and makes no second one: %s (REQ-WAL-002, REQ-WAL-003, TST-WAL-002)', async (method) => {
+        const port = make();
+        const input = { customerId: 'c1', method, amount, paymentMethodId: method === 'ach' ? opts.achPaymentMethod! : opts.goodPaymentMethod };
+        const key = `L-aged-${method}-key`;
+        const a = await port.createLoad(input, key);
+        aged.outlastReplay(port);
+        const p2 = aged.reopen(port);
+        const b = await p2.createLoad(input, key);
+        expect(b.loadId).toBe(a.loadId);
+        expect(b.amount).toEqual(a.amount);
+        expect(b.method).toBe(a.method);
+        if (method === 'ach') expect(b.holdUntil).toBe(a.holdUntil);
+        expect(await p2.getLoad(a.loadId)).toMatchObject({ loadId: a.loadId, amount: a.amount, method: a.method });
+      });
+    }
 
     const credit = opts.credit;
     if (credit) {
