@@ -37,7 +37,7 @@ import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
 import { anyClosed, MEMBER_CLOSED } from './member-closed.ts';
-import { ClosedRaceLost, closedGuard, closedKey, countedRefund, failGuard, isClosedLoad, MemberClosedError, openClosedReturnedCase, refuseClosed, returnGuard, type ClosedVendor } from './load-closed.ts';
+import { ClosedRaceLost, closedGuard, closedKey, closedRefundKey, countedRefund, failGuard, isClosedLoad, MemberClosedError, openClosedLateReturnCase, openClosedReturnedCase, refuseClosed, returnGuard, type ClosedVendor } from './load-closed.ts';
 import { contactRef, ensureFundingAccount, fundingAccountKey, type FundingDetails } from './load-accounts.ts';
 import { openReturnedCase, openUnknownLoadCase, unknownLoadOpen } from './load-cases.ts';
 import { creditAttemptState, creditKey, creditMayHaveMoved, creditStep, recordCreditBegan, recordCreditOutcome, type CreditOutcome } from './load-credit.ts';
@@ -424,6 +424,11 @@ export class LoadService implements LoadActivities {
 
   private async applyToTransfer(transfer: Transfer, load: VendorLoad, now: Date): Promise<Transfer> {
     if (load.amount.minor !== transfer.amount.minor || load.amount.currency !== transfer.amount.currency) throw new DomainError('VALIDATION_FAILED', 'Webhook amount differs from the transfer');
+    // A vendor return reported after the MEMBER_CLOSED refusal (T-1399): a case for people, nothing posted, no state change.
+    if (transfer.state === 'failed' && transfer.failureCode === MEMBER_CLOSED && load.status === 'failed') {
+      await openClosedLateReturnCase(this.d.db, transfer, await this.d.transfers.byKey(closedRefundKey(transfer.id)), load.failureCode ?? 'VENDOR_FAILED', now);
+      return transfer;
+    }
     if (transfer.state === 'failed' || transfer.state === 'cancelled' || transfer.state === 'reversed') return transfer;
     return (await applyVendorState(this, transfer, load, transfer.idempotencyKey, now)).transfer;
   }
