@@ -106,10 +106,10 @@ ones listed under "left out" above.
   on keys tagged `Project = zuz` (`TagKms`); plus `DenyIamWrites`, `DenyDeployRoles`, `DenyBreakGlassAlarm`, `DenyPipelineData` and
   `ArtifactKey` (the pipeline's parameters, bucket, secret and key). The tests hold the boundary to every probe of this fence and of the
   send fence (`tests/prod-legacy-fence.tftest.hcl`). It is about 3,900 characters of the 6,144 allowed.
-  `zuz-prod-backup` and the RDS Enhanced Monitoring role carry `zuz-prod-service-role-boundary` instead (`Allow *`, the IAM denies):
+  `zuz-prod-backup` and the RDS Enhanced Monitoring role carry `zuz-prod-service-role-boundary` instead (`Allow *`, `DenyIamWrites`, `DenyDeployRoles`, `DenyBreakGlassAlarm` and the whole pipeline guard, the same statements `zuz-prod-boundary` carries or refuses by its ceiling, about 5,160 characters of the 6,144 allowed):
   AWS Backup needs ec2, dynamodb, rds, `awsbackup:*` snapshot names and the copy into the shared account's vault, and Enhanced Monitoring
-  writes the account-wide `RDSOSMetrics` log group. `zuz-prod-boundary-guard` refuses `zuz-deploy` any change to those two roles (trust,
-  policies, boundary, tags), so no other principal can use their exemption; an operator applies them (`guard.sh` refuses a plan that touches them).
+  writes the account-wide `RDSOSMetrics` log group. `zuz-prod-boundary-guard` refuses `zuz-deploy` any change to those two roles (`DenyServiceRoleChanges`: trust,
+  policies, attach and detach, boundary, tags, and `iam:DeleteRole`), so no other principal can use their exemption; an operator applies them (`guard.sh` refuses a plan that touches them).
   Residuals, stated plainly: (1) the migrate task's execution role reads RDS's managed master secret (`rds!db-<id>`), which is not a ZuZ
   name, so the boundary's secret fence carves out `secret:rds!db-*` for reads only (`RdsSecretsReadOnly` denies every action but
   `GetSecretValue` and `DescribeSecret` on them: no policy change, rotation, overwrite or delete); a legacy RDS-managed master secret matches
