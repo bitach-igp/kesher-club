@@ -3,6 +3,13 @@
 // and the `KeyLedger`. Hosted only: every other method and refunds (T-0706) answer UNSUPPORTED_METHOD; webhooks answer BAD_SIGNATURE (T-0703).
 // Flag: none of its own (the registry wiring is T-0709).
 //
+// Refunds (T-1411): `refund` reads the load first and refuses one that reads `failed` (failed, cancelled, returned, or already
+// refunded at Crowded) with VALIDATION_FAILED, unless the ledger holds `refund:key:<key>`; it then answers UNSUPPORTED_METHOD
+// until T-0706. What T-0706 must keep: Crowded's refund call takes no key of ours and cannot be looked up by one, so the
+// adapter writes `refund:key:<key>` (load and payment) to the ledger BEFORE the refund call, as `make` writes its record before
+// the key. A retry that finds the entry never refuses: it reads the payment and returns the refund it made, or
+// PROVIDER_UNAVAILABLE while the outcome is unknown. T-0706 also supplies the `lostRefund` contract harness in place of the skip.
+//
 // How the port's promises are kept on an API that gives less:
 // - A collection create has no idempotency key. The title is the load reference (`Load <key>`, cut to Crowded's 50 characters, so
 //   it holds no payer text), and a retry searches for it: a collection with that title and amount is reused only if no OTHER
@@ -447,7 +454,16 @@ export class CrowdedFunding implements FundingPort {
 
   // ---- not here -----------------------------------------------------------------------------------------------
 
-  refund: FundingPort['refund'] = () => Promise.reject(new FundingError('UNSUPPORTED_METHOD', 'Refunds of Crowded loads are not built yet'));
+  /**
+   * Refunds are not built (T-0706), but the rule of the port holds already (T-1411): the load is read first, and one that reads
+   * `failed` (failed, cancelled, returned, or refunded at Crowded) is VALIDATION_FAILED unless the ledger holds `refund:key:<key>`.
+   * No request but the read is ever made. Today nothing writes that entry, so a failed load is always refused.
+   */
+  async refund(input: Parameters<FundingPort['refund']>[0], idempotencyKey: string): Promise<Awaited<ReturnType<FundingPort['refund']>>> {
+    const load = await this.getLoad(input.loadId);
+    if (load.status === 'failed' && !(await this.ledger.get(`refund:key:${idempotencyKey}`))) fail('VALIDATION_FAILED', 'A failed or returned load is never refunded');
+    return fail('UNSUPPORTED_METHOD', 'Refunds of Crowded loads are not built yet');
+  }
 
   getRefund: FundingPort['getRefund'] = () => Promise.reject(new FundingError('UNSUPPORTED_METHOD', 'Refunds of Crowded loads are not built yet'));
 

@@ -10,6 +10,7 @@
 //   payment_method "pm_us_bank_ok"            -> PaymentIntent processing (ACH)
 //   any other "pm_card_*" / "pm_us_bank_*"    -> succeeded / processing; unknown pm -> 400 resource_missing
 //   GET /v1/balance_transactions             -> settled charges and refunds (created filter, starting_after, has_more)
+//   GET /v1/refunds?payment_intent=...        -> a PaymentIntent's refunds, newest first (limit, starting_after, has_more)
 // Control hooks: failInvoice(), payInvoice(), settlePaymentIntent() return signed webhooks.
 import type { Clock } from '@zuz/ports';
 import { signStripePayload } from './signature.ts';
@@ -48,6 +49,8 @@ interface Rf {
   status: 'succeeded' | 'pending' | 'failed';
   failure_reason?: string;
   metadata: Record<string, string>;
+  /** Stamped when the refund is made, not when it is read. */
+  created: bigint;
 }
 
 /** A balance transaction: Stripe's settlement record. `source` is a charge (`ch_`) or a refund (`re_`). */
@@ -202,6 +205,7 @@ export class FakeStripe {
       return pi ? ok(this.piJson(pi)) : missing('payment_intent', id);
     }
     if (resource === 'refunds' && method === 'POST' && !id) return this.createRefund(form);
+    if (resource === 'refunds' && method === 'GET' && !id) return this.listRefunds(form);
     if (resource === 'refunds' && id && method === 'GET') {
       const r = this.refunds.get(id);
       return r ? ok(this.refundJson(r)) : missing('refund', id);
@@ -368,10 +372,26 @@ export class FakeStripe {
     for (const r of this.refunds.values()) if (r.payment_intent === piId && r.status !== 'failed') taken += r.amount;
     if (amount > pi.amount - taken) return err(400, 'invalid_request_error', 'Refund amount (' + amount + ') is greater than unrefunded amount on charge (' + (pi.amount - taken) + ')', 'amount_too_large', 'amount');
     const refused = pi.payment_method === 'pm_card_norefund';
-    const r: Rf = { id: this.id('re'), payment_intent: piId, amount, currency: pi.currency, status: refused ? 'failed' : pi.payment_method === 'pm_card_slowrefund' ? 'pending' : 'succeeded', ...(refused ? { failure_reason: 'expired_or_canceled_card' } : {}), metadata: stringMap(form['metadata']) };
+    const r: Rf = { id: this.id('re'), payment_intent: piId, amount, currency: pi.currency, status: refused ? 'failed' : pi.payment_method === 'pm_card_slowrefund' ? 'pending' : 'succeeded', ...(refused ? { failure_reason: 'expired_or_canceled_card' } : {}), metadata: stringMap(form['metadata']), created: this.now() };
     this.refunds.set(r.id, r);
     if (r.status === 'succeeded') this.refundBt(r);
     return ok(this.refundJson(r));
+  }
+
+  /** Newest first, like Stripe; `payment_intent`, `limit` (1-100, default 10), `starting_after`. */
+  private listRefunds(form: Form): Reply {
+    const limit = s(form['limit']) === undefined ? 10 : Number(s(form['limit']));
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) return err(400, 'invalid_request_error', 'Invalid limit', 'parameter_invalid_integer', 'limit');
+    const piId = s(form['payment_intent']);
+    const matching = [...this.refunds.values()].filter((r) => piId === undefined || r.payment_intent === piId).reverse();
+    const after = s(form['starting_after']);
+    let start = 0;
+    if (after !== undefined) {
+      const i = matching.findIndex((r) => r.id === after);
+      if (i < 0) return missing('refund', after, 'starting_after');
+      start = i + 1;
+    }
+    return ok({ object: 'list', has_more: start + limit < matching.length, data: matching.slice(start, start + limit).map((r) => this.refundJson(r)) });
   }
 
   /** Control hook: finishes a pending refund. */
@@ -386,7 +406,7 @@ export class FakeStripe {
   // ---- serialisation ----
 
   private refundJson(r: Rf): Json {
-    return { id: r.id, object: 'refund', payment_intent: r.payment_intent, amount: r.amount, currency: r.currency, status: r.status, failure_reason: r.failure_reason ?? null, metadata: r.metadata, created: this.now() };
+    return { id: r.id, object: 'refund', payment_intent: r.payment_intent, amount: r.amount, currency: r.currency, status: r.status, failure_reason: r.failure_reason ?? null, metadata: r.metadata, created: r.created };
   }
 
   private subJson(sub: Sub): Json {

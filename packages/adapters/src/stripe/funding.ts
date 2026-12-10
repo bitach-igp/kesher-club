@@ -5,6 +5,9 @@
 // IdempotencyStore. Webhooks: Stripe-Signature verified, deduped by event id, amount cross-checked
 // against the load this adapter created when it knows it. Refunds (REQ-WAL-005) are Stripe Refunds
 // against the PaymentIntent; a refund Stripe refuses comes back `failed` with its failure_reason.
+// A load that reads `failed` (cancelled, or an ACH debit returned) is never refunded (T-1411): `refund` reads the PaymentIntent
+// first; on a `failed` read it lists the PaymentIntent's refunds and returns the one whose metadata.refundKey is the key (a
+// refund made whose answer was lost), else VALIDATION_FAILED with no POST. Stripe has no filter on metadata, so ours.
 import { money, type Currency, type Money } from '@zuz/domain';
 import { addBusinessDays, type Clock, FundingError, type FundingMethod, type FundingPort, type FundingStatementPort, IdempotencyStore, type Load, type LoadStatus, type Refund, type RefundStatus, type SettledEntry, type SettledPage } from '@zuz/ports';
 import { isRecord, str } from '../json.ts';
@@ -86,11 +89,38 @@ export class StripeFundingAdapter implements FundingPort, FundingStatementPort {
   async refund(input: { loadId: string; amount: Money }, idempotencyKey: string): Promise<Refund> {
     if (input.amount.minor <= 0n) throw new FundingError('VALIDATION_FAILED', 'Refund amount must be positive');
     return this.refundIdem.run(idempotencyKey, async () => {
+      if ((await this.getLoad(input.loadId)).status === 'failed') {
+        const made = await this.refundMadeUnder(input.loadId, idempotencyKey);
+        if (!made) throw new FundingError('VALIDATION_FAILED', 'A failed or returned load is never refunded');
+        return made;
+      }
       const r = await this.call(() => this.client.post('/v1/refunds', { payment_intent: input.loadId, amount: input.amount.minor, metadata: { refundKey: idempotencyKey } }, idempotencyKey), {
         missing: () => new FundingError('UNKNOWN_LOAD', input.loadId),
       });
       return mapRefund(r, input.loadId);
     });
+  }
+
+  /** The first refund (lowest `created`, then id) of the PaymentIntent whose metadata.refundKey is `key`, over every page of the listing. */
+  private async refundMadeUnder(loadId: string, key: string): Promise<Refund | undefined> {
+    const found: Record<string, unknown>[] = [];
+    let after: string | undefined;
+    for (;;) {
+      const page = await this.call(() => this.client.get('/v1/refunds', { payment_intent: loadId, limit: 100n, ...(after ? { starting_after: after } : {}) }));
+      if (!Array.isArray(page['data']) || typeof page['has_more'] !== 'boolean') throw unexpected('refund list shape');
+      let last: string | undefined;
+      for (const row of page['data'] as unknown[]) {
+        if (!isRecord(row)) throw unexpected('refund row');
+        last = str(row['id']);
+        if (isRecord(row['metadata']) && row['metadata']['refundKey'] === key) found.push(row);
+      }
+      if (!page['has_more']) break;
+      if (!last) throw unexpected('has_more without rows');
+      after = last;
+    }
+    const created = (r: Record<string, unknown>): bigint => int(r['created']) ?? 0n;
+    found.sort((a, b) => (created(a) < created(b) ? -1 : created(a) > created(b) ? 1 : (str(a['id']) ?? '') < (str(b['id']) ?? '') ? -1 : 1));
+    return found[0] ? mapRefund(found[0], loadId) : undefined;
   }
 
   async getRefund(refundId: string): Promise<Refund> {

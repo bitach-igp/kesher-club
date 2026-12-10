@@ -1,11 +1,46 @@
 import { describe, expect, it } from 'vitest';
 import { money, type Money } from '@zuz/domain';
 import { type AdvanceableClock, fixedClock } from './base.ts';
-import { FundingError, isFundingCreditPort, isHttpsUrl, isPublicIp } from './funding.ts';
-import { fundingContract, fundingStatementContract } from './funding.contract.ts';
+import { FundingError, isFundingCreditPort, isHttpsUrl, isPublicIp, type FundingPort } from './funding.ts';
+import { fundingContract, fundingStatementContract, type LostRefundControls, type UnrefundableControls } from './funding.contract.ts';
 import { addBusinessDays, FundingSimulator } from './funding.simulator.ts';
 
+let refundKey = 0;
+const sim = (port: FundingPort): FundingSimulator => port as FundingSimulator;
+/** T-1411: a failed load is a hosted one the payer failed; a returned one succeeded and the vendor then sent a failed webhook. */
+const unrefundable: UnrefundableControls = {
+  loadIn: async (port, state, amt) => {
+    const s = sim(port);
+    if (state === 'failed') {
+      const l = await s.createLoad({ customerId: 'c', method: 'hosted', amount: amt, hosted: { payerIp: '203.0.113.7', userConsented: true } }, `U-hosted-${++refundKey}`);
+      s.failHosted(l.loadId, 'declined');
+      return l.loadId;
+    }
+    const l = await s.createLoad({ customerId: 'c', method: 'card', amount: amt, paymentMethodId: 'pm_card_ok' }, `U-card-${++refundKey}`);
+    const hook = s.webhookFor(l.loadId, 'failed');
+    await s.parseWebhook(hook.headers, hook.rawBody);
+    return l.loadId;
+  },
+  refundRequests: (port) => sim(port).refundCount(),
+};
+/**
+ * `reopen` returns the same instance: the simulator holds the vendor's state, so a new simulator would be a new vendor, not a
+ * restart. So here C1b is answered by the key's in-memory replay (step 1) and never reaches a key lookup (step 3); only the
+ * Stripe run exercises the lookup.
+ */
+const lostRefund: LostRefundControls = {
+  loadIn: async (port, amt) => (await sim(port).createLoad({ customerId: 'c', method: 'card', amount: amt, paymentMethodId: 'pm_card_ok' }, `U-lost-${++refundKey}`)).loadId,
+  loseNextRefundAnswer: (port) => sim(port).loseNextRefundAnswer(),
+  failAtVendor: async (port, loadId) => {
+    const hook = sim(port).webhookFor(loadId, 'failed');
+    await port.parseWebhook(hook.headers, hook.rawBody);
+  },
+  reopen: (port) => port,
+};
+
 fundingContract('simulator', () => new FundingSimulator(), {
+  unrefundable,
+  lostRefund,
   goodPaymentMethod: 'pm_card_ok',
   declinedPaymentMethod: 'pm_declined',
   outagePaymentMethod: 'pm_outage',
@@ -37,6 +72,8 @@ const creditLoad = async (sim: FundingSimulator, state: 'succeeded' | 'processin
 };
 
 fundingContract('simulator with credit', () => new FundingSimulator(fixedClock(), { credit: true }), {
+  unrefundable,
+  lostRefund,
   goodPaymentMethod: 'pm_card_ok',
   succeededWebhook: async (port, id) => (port as FundingSimulator).webhookFor(id, 'succeeded'),
   hosted: true,

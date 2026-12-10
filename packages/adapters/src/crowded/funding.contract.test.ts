@@ -8,9 +8,9 @@
 // All names, emails, mobiles and addresses are made up (example.test, 555 numbers, 203.0.113.0/24 documentation range).
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { money } from '@zuz/domain';
+import { money, type Money } from '@zuz/domain';
 import { addBusinessDays, FundingError, FundingSimulator, isFundingCreditPort, type FundingCreditPort, type FundingPort, type Load } from '@zuz/ports';
-import { fundingContract } from '@zuz/ports/contracts';
+import { fundingContract, type UnrefundableControls } from '@zuz/ports/contracts';
 import { bookWireKey } from './book.ts';
 import { CrowdedClient } from './client.ts';
 import { FakeCrowded } from './fake-crowded.ts';
@@ -53,12 +53,35 @@ class HostedPlusSim implements FundingPort {
   }
   createLoad: FundingPort['createLoad'] = (input, key) => (input.method === 'hosted' ? this.h.adapter.createLoad(input, key) : this.sim.createLoad(input, key));
   getLoad: FundingPort['getLoad'] = (id) => (id.startsWith('crowded:') ? this.h.adapter.getLoad(id) : this.sim.getLoad(id));
-  refund: FundingPort['refund'] = (i, k) => this.sim.refund(i, k);
+  refund: FundingPort['refund'] = (i, k) => (i.loadId.startsWith('crowded:') ? this.h.adapter.refund(i, k) : this.sim.refund(i, k));
   getRefund: FundingPort['getRefund'] = (id) => this.sim.getRefund(id);
   parseWebhook: FundingPort['parseWebhook'] = (hd, body) => this.sim.parseWebhook(hd, body);
 }
 
+/**
+ * T-1411: a failed hosted load is one the payer's bank payment failed; a returned one settled and was sent back. Both are made
+ * on the fake. `refundRequests` counts every refund path the fake saw (there is none today, and none may be asked for).
+ */
+const hostedFailedIn = async (port: FundingPort, state: 'failed' | 'returned', amt: Money): Promise<string> => {
+  const h = (port as HostedPlusSim).h;
+  const l = await h.adapter.createLoad({ customerId: `cust-${state}`, method: 'hosted', amount: amt, hosted }, `unrefundable-${state}-${h.fake.calls.length}`);
+  const p = h.fake.payIntent(ref(h, l), 'ach');
+  if (state === 'failed') h.fake.fail(p);
+  else {
+    h.fake.settle(p);
+    h.fake.returnPayment(p);
+  }
+  return l.loadId;
+};
+const unrefundable: UnrefundableControls = {
+  loadIn: hostedFailedIn,
+  refundRequests: (port) => (port as HostedPlusSim).h.fake.calls.filter((c) => /refund/i.test(c.path)).length,
+};
+const lostRefund = { skip: 'Crowded refunds are not built (T-0706); the adapter has never made one, and T-0706 supplies this harness' };
+
 fundingContract('crowded hosted (fake) with the simulator for the other methods', () => new HostedPlusSim(harness()), {
+  unrefundable,
+  lostRefund,
   goodPaymentMethod: 'pm_card_ok',
   declinedPaymentMethod: 'pm_declined',
   outagePaymentMethod: 'pm_outage',
@@ -367,10 +390,13 @@ describe('CrowdedFunding hosted loads (T-0700, TST-WAL-002, TST-WAL-003)', () =>
     it('refuses every method but hosted and refunds as UNSUPPORTED_METHOD, and every webhook as BAD_SIGNATURE', async () => {
       const h = harness();
       expect(await attempt(h.adapter.createLoad({ customerId: 'c1', method: 'card', amount, paymentMethodId: 'pm' }, 'load-key-card'))).toMatchObject({ code: 'UNSUPPORTED_METHOD' });
-      expect(await attempt(h.adapter.refund({ loadId: 'crowded:x:y', amount }, 'refund-key-1'))).toMatchObject({ code: 'UNSUPPORTED_METHOD' });
       expect(await attempt(h.adapter.getRefund('r'))).toMatchObject({ code: 'UNSUPPORTED_METHOD' });
       expect(await attempt(h.adapter.parseWebhook({}, '{}'))).toMatchObject({ code: 'BAD_SIGNATURE' });
       expect(h.fake.calls.length).toBe(0);
+      // A refund reads the load first (T-1411), so it is asked of a settled hosted load; still UNSUPPORTED_METHOD until T-0706.
+      const l = await start(h, 'load-key-refund');
+      h.fake.payIntent(ref(h, l), 'card');
+      expect(await attempt(h.adapter.refund({ loadId: l.loadId, amount }, 'refund-key-1'))).toMatchObject({ code: 'UNSUPPORTED_METHOD' });
     });
 
     it('an empty or over-long idempotency key and a missing customer are VALIDATION_FAILED', async () => {
@@ -785,6 +811,8 @@ for (const fundHolding of [true, false]) {
   const firstWire = bookWireKey('mirror:', bookWireKey('credit:', 'credit-key-1'));
   let shared: { accountRef: string; unknownAccountRef: string } | undefined;
   fundingContract(`crowded credit (fake, fundHolding ${String(fundHolding)})`, () => new CreditPort(creditHarness(fundHolding)), {
+    unrefundable,
+    lostRefund,
     goodPaymentMethod: 'pm_card_ok',
     declinedPaymentMethod: 'pm_declined',
     outagePaymentMethod: 'pm_outage',
@@ -1054,5 +1082,51 @@ describe('CrowdedFunding wallet credit (T-0741, TST-WAL-003)', () => {
     expect(isFundingCreditPort(creditHarness(false).adapter)).toBe(true);
     const mirror = new CrowdedMirror({ client: plain.client, chapterId: plain.chapterId });
     expect(() => new CrowdedFunding({ client: plain.client, chapterId: plain.chapterId, hmacKey: MAC_KEY, achHoldDays: 3, redirectHosts: ['app.example'], credit: { mirror } as never })).toThrow(/fundHolding/);
+  });
+});
+
+describe('CrowdedFunding refund of a failed load (T-1411, TST-WAL-005)', () => {
+  const refundCalls = (h: Harness) => h.fake.calls.filter((c) => /refund/i.test(c.path)).length;
+
+  it('C4: a returned load whose key has a refund:key entry is UNSUPPORTED_METHOD, not refused; under a key with none it is VALIDATION_FAILED; no refund call reaches the fake', async () => {
+    const ledger = new InMemoryKeyLedger();
+    const h = harness({ ledger });
+    const l = await start(h);
+    const p = h.fake.payIntent(ref(h, l), 'ach');
+    h.fake.settle(p);
+    h.fake.returnPayment(p);
+    expect((await h.adapter.getLoad(l.loadId)).status).toBe('failed');
+    await ledger.put('refund:key:refund-key-held', { body: '', result: { loadId: l.loadId, paymentId: p } });
+    expect(await attempt(h.adapter.refund({ loadId: l.loadId, amount }, 'refund-key-held'))).toMatchObject({ code: 'UNSUPPORTED_METHOD' });
+    expect(await attempt(h.adapter.refund({ loadId: l.loadId, amount }, 'refund-key-none'))).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(refundCalls(h)).toBe(0);
+  });
+
+  it('a settled hosted load keeps UNSUPPORTED_METHOD (T-0706 builds the refund) with no refund call', async () => {
+    const h = harness();
+    const l = await start(h);
+    h.fake.payIntent(ref(h, l), 'card');
+    expect((await h.adapter.getLoad(l.loadId)).status).toBe('succeeded');
+    expect(await attempt(h.adapter.refund({ loadId: l.loadId, amount }, 'refund-key-open'))).toMatchObject({ code: 'UNSUPPORTED_METHOD' });
+    expect(refundCalls(h)).toBe(0);
+  });
+
+  it('an unknown load keeps UNKNOWN_LOAD with no request, and a ledger outage on the key lookup is PROVIDER_UNAVAILABLE', async () => {
+    const h = harness();
+    expect(await attempt(h.adapter.refund({ loadId: 'crowded:x:y', amount }, 'refund-key-1'))).toMatchObject({ code: 'UNKNOWN_LOAD' });
+    expect(h.fake.calls.length).toBe(0);
+    const inner = new InMemoryKeyLedger();
+    let down = false;
+    const flaky: KeyLedger = {
+      get: (k) => (down && k.startsWith('refund:key:') ? Promise.reject(new Error('db down')) : inner.get(k)),
+      put: (k, e) => inner.put(k, e),
+    };
+    const h2 = harness({ ledger: flaky });
+    const l = await start(h2);
+    const p = h2.fake.payIntent(ref(h2, l), 'ach');
+    h2.fake.fail(p);
+    down = true;
+    expect(await attempt(h2.adapter.refund({ loadId: l.loadId, amount }, 'refund-key-1'))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(refundCalls(h2)).toBe(0);
   });
 });

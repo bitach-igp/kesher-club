@@ -1,4 +1,4 @@
-// FundingPort contract (TST-WAL-002/003 at the port layer).
+// FundingPort contract (TST-WAL-002/003, TST-WAL-005 at the port layer).
 import { describe, expect, it } from 'vitest';
 import { money, type Money } from '@zuz/domain';
 import { FundingError, isFundingCreditPort, isHttpsUrl, type FundingCreditPort, type FundingPort, type FundingStatementPort, type SettledEntry } from './funding.ts';
@@ -16,6 +16,30 @@ export interface FundingContractOptions {
   hosted?: boolean;
   /** The adapter does the credit step (T-0704); the block runs only when this is passed. */
   credit?: FundingCreditControls;
+  /** How a load the vendor reads failed is made, and how many refund requests the vendor has seen (T-1411, TST-WAL-005). Required so no implementation can leave the rule untested. */
+  unrefundable: UnrefundableControls;
+  /** How a refund whose answer was lost is made, or why an implementation cannot (T-1411). Required for the same reason; a skip says why. */
+  lostRefund: LostRefundControls | { skip: string };
+}
+
+/** What the "never refund a failed or returned load" case needs from an implementation. All take the port `make()` built. */
+export interface UnrefundableControls {
+  /** A load that `getLoad` reads `failed`: `failed` was declined or cancelled, `returned` succeeded and was then sent back. Returns its id. */
+  loadIn: (port: FundingPort, state: 'failed' | 'returned', amount: Money) => Promise<string>;
+  /** How many refund requests (writes) the vendor has received so far. */
+  refundRequests: (port: FundingPort) => number;
+}
+
+/** What the "answer lost, then the load failed" case needs. All take the port `make()` built, except `reopen`, which gives a new one. */
+export interface LostRefundControls {
+  /** A `succeeded`, refundable load of `amount`. Returns its id. */
+  loadIn: (port: FundingPort, amount: Money) => Promise<string>;
+  /** The next refund request is made at the vendor and its answer lost, so `refund` rejects PROVIDER_UNAVAILABLE. */
+  loseNextRefundAnswer: (port: FundingPort) => void;
+  /** The vendor then reads the load `failed` (returned, or on Crowded refunded). */
+  failAtVendor: (port: FundingPort, loadId: string) => Promise<void>;
+  /** A new instance over the same vendor state with nothing in memory (a restart, another worker). */
+  reopen: (port: FundingPort) => FundingPort;
 }
 
 /** What the credit block needs from an implementation: fixtures and a view of what moved. All take the port `make()` built. */
@@ -177,6 +201,46 @@ export function fundingContract(name: string, make: () => FundingPort, opts: Fun
         expect(r.failureCode).toBeTruthy();
       });
     }
+    describe('a failed or returned load is never refunded (T-1411, REQ-WAL-005, TST-WAL-005)', () => {
+      it.each(['failed', 'returned'] as const)('never refunds a load the vendor reads failed: a %s load is VALIDATION_FAILED and no refund request reaches the vendor', async (state) => {
+        const port = make();
+        const loadId = await opts.unrefundable.loadIn(port, state, amount);
+        expect((await port.getLoad(loadId)).status).toBe('failed');
+        const before = opts.unrefundable.refundRequests(port);
+        await expect(port.refund({ loadId, amount }, `CF-full-${state}`)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+        await expect(port.refund({ loadId, amount: money(1n, 'USD') }, `CF-part-${state}`)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+        await expect(port.refund({ loadId, amount }, `CF-full-${state}`)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+        await expect(port.refund({ loadId, amount }, `CF-new-${state}`)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+        expect(opts.unrefundable.refundRequests(port)).toBe(before);
+      });
+
+      const lost = opts.lostRefund;
+      const title = 'a refund made at the vendor whose answer was lost is returned, not refused, when the load has since failed';
+      if ('skip' in lost) {
+        it.skip(`${title} (skipped: ${lost.skip})`, () => undefined);
+      } else {
+        it(title, async () => {
+          const port = make();
+          const loadId = await lost.loadIn(port, amount);
+          const asked = opts.unrefundable.refundRequests(port);
+          lost.loseNextRefundAnswer(port);
+          await expect(port.refund({ loadId, amount }, 'CF-lost-key')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+          const n = opts.unrefundable.refundRequests(port);
+          expect(n).toBe(asked + 1);
+          await lost.failAtVendor(port, loadId);
+          expect((await port.getLoad(loadId)).status).toBe('failed');
+          const p2 = lost.reopen(port);
+          const r = await p2.refund({ loadId, amount }, 'CF-lost-key');
+          expect(r.amount).toEqual(amount);
+          expect(r.loadId).toBe(loadId);
+          expect((await p2.getRefund(r.refundId)).amount).toEqual(amount);
+          expect(opts.unrefundable.refundRequests(port)).toBe(n);
+          await expect(p2.refund({ loadId, amount }, 'CF-lost-other-key')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+          expect(opts.unrefundable.refundRequests(port)).toBe(n);
+        });
+      }
+    });
+
     const credit = opts.credit;
     if (credit) {
       describe('credit step (T-0704)', () => {

@@ -8,6 +8,9 @@
 // `creditWallet` credits a settled load once; accountRef "acct_unknown" is NOT_FOUND; the controls `failNext`, `pendNext`
 // and `outageNext` shape the next credit; `creditCount(loadId)` shows how many credits a load got. Without the option
 // there is no `creditWallet`, so `isFundingCreditPort` is false.
+// Refund rule (T-1411): only a settled load is refunded, so a failed or returned one is VALIDATION_FAILED, except under a key that
+// already made a refund (its replay runs first). `refundCount(loadId?)` shows how many refunds were made; `loseNextRefundAnswer()`
+// makes the next refund and then answers PROVIDER_UNAVAILABLE in its place, as a vendor whose answer was lost.
 import { toWire, fromWire } from '@zuz/domain';
 import type { Money } from '@zuz/domain';
 import { type Clock, fixedClock, IdempotencyStore, Sequence } from './base.ts';
@@ -58,6 +61,7 @@ export class FundingSimulator implements FundingPort, FundingStatementPort, Part
   private nextCreditFailure: string | undefined;
   private nextCreditPends = false;
   private nextCreditOutage = false;
+  private nextRefundAnswerLost = false;
 
   constructor(clock: Clock = fixedClock(), opts: { credit?: boolean } = {}) {
     this.clock = clock;
@@ -77,6 +81,18 @@ export class FundingSimulator implements FundingPort, FundingStatementPort, Part
   /** Control-panel hook: the next credit call is PROVIDER_UNAVAILABLE with nothing moved. */
   outageNext(): void {
     this.nextCreditOutage = true;
+  }
+
+  /** Control-panel hook: the next refund is made and kept, then its answer is lost (PROVIDER_UNAVAILABLE); the same key later replays it. */
+  loseNextRefundAnswer(): void {
+    this.nextRefundAnswerLost = true;
+  }
+
+  /** How many refunds the simulator holds, optionally for one load. */
+  refundCount(loadId?: string): number {
+    let n = 0;
+    for (const r of this.refunds.values()) if (loadId === undefined || r.loadId === loadId) n += 1;
+    return n;
   }
 
   /** How many credits the load got (never more than one). */
@@ -201,7 +217,7 @@ export class FundingSimulator implements FundingPort, FundingStatementPort, Part
     const load = this.must(input.loadId);
     if (input.amount.minor <= 0n) throw new FundingError('VALIDATION_FAILED', 'Refund amount must be positive');
     if (input.amount.currency !== load.amount.currency) throw new FundingError('VALIDATION_FAILED', 'Refund currency differs from the load');
-    return this.refundIdem.run(idempotencyKey, async () => {
+    const made = await this.refundIdem.run(idempotencyKey, async () => {
       if (load.status !== 'succeeded') throw new FundingError('VALIDATION_FAILED', 'Only a settled load can be refunded');
       if (input.amount.minor > this.refundable(load.loadId)) throw new FundingError('VALIDATION_FAILED', 'Refund exceeds what remains of the load');
       const source = this.sources.get(load.loadId) ?? '';
@@ -216,6 +232,11 @@ export class FundingSimulator implements FundingPort, FundingStatementPort, Part
       if (refund.status === 'succeeded') this.refundSettledAt.set(refund.refundId, this.clock.now().toISOString());
       return { ...refund };
     });
+    if (this.nextRefundAnswerLost) {
+      this.nextRefundAnswerLost = false;
+      throw new FundingError('PROVIDER_UNAVAILABLE', 'Simulated lost refund answer');
+    }
+    return made;
   }
 
   async getRefund(refundId: string): Promise<Refund> {
