@@ -55,8 +55,12 @@ describe('parseSesEvent (T-1425 M1)', () => {
     expect(parseSesEvent(ROWS[5]![1])).toMatchObject({ occurredAt: MAIL_TS });
   });
 
-  it.each(['Send', 'DeliveryDelay', 'RenderingFailure', 'Open', 'Click', 'Subscription'])('%s is ignored as not_tracked', (t) => {
+  it.each(['Send', 'DeliveryDelay', 'Rendering Failure', 'Open', 'Click', 'Subscription'])('%s is ignored as not_tracked', (t) => {
     expect(parseSesEvent(body(t))).toEqual({ kind: 'ignored', reason: 'not_tracked' });
+  });
+
+  it('the unspaced RenderingFailure is also not_tracked', () => {
+    expect(parseSesEvent(body('RenderingFailure'))).toEqual({ kind: 'ignored', reason: 'not_tracked' });
   });
 
   it('a notificationType body (identity feedback) is malformed', () => {
@@ -120,7 +124,7 @@ describe('parseSesEvent never throws (T-1425 M4)', () => {
     fc.assert(fc.property(fc.string(), (s) => ['status', 'ignored'].includes(parseSesEvent(s).kind)));
   });
   it('any unknown eventType is never a failure', () => {
-    const known = new Set(['Delivery', 'Bounce', 'Complaint', 'Reject', 'Send', 'DeliveryDelay', 'RenderingFailure', 'Open', 'Click', 'Subscription']);
+    const known = new Set(['Delivery', 'Bounce', 'Complaint', 'Reject', 'Send', 'DeliveryDelay', 'Rendering Failure', 'RenderingFailure', 'Open', 'Click', 'Subscription']);
     fc.assert(
       fc.property(fc.string().filter((s) => !known.has(s)), (t) => {
         expect(parseSesEvent(body(t, bounce('Permanent')))).toEqual({ kind: 'ignored', reason: 'unknown_type' });

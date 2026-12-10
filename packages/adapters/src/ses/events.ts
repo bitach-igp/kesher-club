@@ -40,7 +40,11 @@ const isoTime = (v: unknown): string | undefined => {
   return Number.isNaN(t) ? undefined : new Date(t).toISOString();
 };
 
-const NOT_TRACKED = new Set(['Send', 'DeliveryDelay', 'RenderingFailure', 'Open', 'Click', 'Subscription']);
+// AWS lists the eventType values as "Bounce, Complaint, Delivery, Send, Reject, Open, Click, Rendering Failure,
+// DeliveryDelay, Subscription": Rendering Failure is written with a space. Both spellings are kept so neither
+// falls through to unknown_type.
+// Source: https://docs.aws.amazon.com/ses/latest/dg/event-publishing-retrieving-sns-contents.html
+const NOT_TRACKED = new Set(['Send', 'DeliveryDelay', 'Rendering Failure', 'RenderingFailure', 'Open', 'Click', 'Subscription']);
 /** The block that carries each tracked type's own timestamp. */
 const EVENT_BLOCK: Record<string, string> = { Delivery: 'delivery', Bounce: 'bounce', Complaint: 'complaint', Reject: 'reject' };
 

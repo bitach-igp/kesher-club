@@ -96,6 +96,8 @@ describe('parseEumSmsEvent refuses what it cannot trust (T-1425 M3)', () => {
     ['id that is not UUID-like', ev('TEXT_INVALID', { messageId: 'not an id' }), 'malformed'],
     ['bad timestamp', ev('TEXT_INVALID', { eventTimestamp: 'yesterday' }), 'malformed'],
     ['NaN-like timestamp', ev('TEXT_INVALID', { eventTimestamp: 1e30 }), 'malformed'],
+    ['zero timestamp', ev('TEXT_INVALID', { eventTimestamp: 0 }), 'malformed'],
+    ['negative timestamp', ev('TEXT_INVALID', { eventTimestamp: -1 }), 'malformed'],
     ['missing timestamp', ev('TEXT_INVALID', { eventTimestamp: undefined }), 'malformed'],
     ['invalid JSON', '{nope', 'malformed'],
     ['empty string', '', 'malformed'],

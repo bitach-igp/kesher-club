@@ -56,7 +56,7 @@ export function parseEumSmsEvent(message: string): DeliveryEvent {
   const id = own(json, 'messageId');
   if (typeof id !== 'string' || id.length > 128 || !EUM_MESSAGE_ID.test(id)) return { kind: 'ignored', reason: 'malformed' };
   const ts = own(json, 'eventTimestamp');
-  const date = typeof ts === 'number' && Number.isFinite(ts) ? new Date(ts) : undefined;
+  const date = typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? new Date(ts) : undefined;
   if (!date || Number.isNaN(date.getTime())) return { kind: 'ignored', reason: 'malformed' };
 
   return {
