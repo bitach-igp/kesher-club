@@ -208,7 +208,7 @@ export class PayoutService implements PayoutActivities {
 
   /** POST /payouts: the flag, the payee (ours and the vendor's), the purse, then the workflow. */
   async request(partyId: string, body: unknown, key: string, now: Date, source: PayoutSource = { kind: 'member' }): Promise<PayoutView & { newPayee: boolean }> {
-    if (!(await this.d.flags.isOn(PAYOUT_FLAG))) throw new DomainError('FEATURE_OFF', 'Payouts are not enabled yet');
+    if (!(await this.d.flags.isOn(PAYOUT_FLAG))) throw new DomainError('FEATURE_OFF', 'Payouts are not enabled');
     // An institution pays out only while its KYB decision opens payouts (T-0621).
     if (source.kind === 'institution') await this.d.kyb.require(partyId, 'payouts');
     const existing = await this.d.transfers.byKey(key);

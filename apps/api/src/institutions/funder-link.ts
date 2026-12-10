@@ -54,7 +54,7 @@ export class InstitutionFunderLink {
   }
 
   async send(staffPartyId: string, institutionId: string, memberId: string, key: string, now: Date): Promise<FunderLinkSent> {
-    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available yet');
+    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available');
     const staff = await this.d.staffOf(staffPartyId);
     if (!staff || staff.institutionId !== institutionId || (staff.role !== 'finance' && staff.role !== 'admin')) throw notFound('Institution');
     const onRoster = isUuidShape(memberId) && (await this.d.db.query(`select 1 from org.member where id = $1 and institution_id = $2 and status <> 'removed'`, [memberId, institutionId])).rowCount;
@@ -140,7 +140,7 @@ export class InstitutionFunderLink {
    * expired, then one conditional update cancels the open one; no row is 409 `no_open_link`. Nothing is sent and the address is not read.
    */
   async cancel(staffPartyId: string, institutionId: string, memberId: string, now: Date): Promise<{ status: 'cancelled' }> {
-    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available yet');
+    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available');
     const staff = await this.d.staffOf(staffPartyId);
     if (!staff || staff.institutionId !== institutionId || (staff.role !== 'finance' && staff.role !== 'admin')) throw notFound('Institution');
     const onRoster = isUuidShape(memberId) && (await this.d.db.query(`select 1 from org.member where id = $1 and institution_id = $2 and status <> 'removed'`, [memberId, institutionId])).rowCount;

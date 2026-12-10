@@ -115,7 +115,7 @@ export class CardService {
 
   /** Flag on and T2 approved, or no card. Returns the existing card when the workflow already ran. */
   async eligibility(partyId: string): Promise<{ kycSessionId: string; existing?: IssuedCard }> {
-    if (!(await this.flags.isOn(ISSUE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Virtual cards are not enabled yet');
+    if (!(await this.flags.isOn(ISSUE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Virtual cards are not enabled');
     const status = await this.kyc.status(partyId);
     if (status.approvedTier !== 'T2') throw new DomainError('FORBIDDEN', 'A virtual card needs T2 identity verification');
     const approvedSession = await this.db.query<{ session_id: string }>(`select session_id from identity.kyc_session where party_id = $1 and tier = 'T2' and status = 'approved' order by decided_at desc limit 1`, [partyId]);

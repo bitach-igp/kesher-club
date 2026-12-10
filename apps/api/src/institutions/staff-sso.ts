@@ -128,12 +128,12 @@ export class StaffSso {
   /** The flag and the configuration; a flag service that throws is off. Every operation starts here, and the callback and exchange again. */
   async requireOn(): Promise<void> {
     const on = await (async () => this.d.configured() && (await this.d.flags.isOn(ORG_SSO_FLAG)))().catch(() => false);
-    if (!on) throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available yet');
+    if (!on) throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available');
   }
 
   private institution(id: string): string {
     const inst = isUuidShape(id) ? id.toLowerCase() : '';
-    if (!inst || !Object.hasOwn(this.d.orgs, inst)) throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available yet');
+    if (!inst || !Object.hasOwn(this.d.orgs, inst)) throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available');
     return inst;
   }
 
@@ -164,7 +164,7 @@ export class StaffSso {
       const reauth = s.mode === 'link' ? ({ prompt: 'login', maxAge: 0 } as const) : {};
       url = (await this.d.port().startSso(inst, { state, redirectUri: this.d.callbackUrl, ...reauth })).url;
     } catch (e) {
-      if (e instanceof OrgIdPError && e.code === 'UNKNOWN_ORG') throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available yet');
+      if (e instanceof OrgIdPError && e.code === 'UNKNOWN_ORG') throw new DomainError('FEATURE_OFF', 'Staff sign-in through an institution IdP is not available');
       if (e instanceof OrgIdPError && e.code === 'START_CAPACITY') {
         // T-1133: the institution holds its cap of logins in flight. The caller gets the outage answer; only the metric tells them apart.
         this.metrics.put({ 'staff.sso_refused': 1 }, { reason: 'sso_start_capacity' });

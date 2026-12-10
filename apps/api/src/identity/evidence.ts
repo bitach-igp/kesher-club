@@ -95,7 +95,7 @@ export class QualificationEvidenceService {
   }
 
   async assertOn(partyId: string): Promise<void> {
-    if (!(await this.d.flags.isOn(EVIDENCE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Evidence copies are not available yet');
+    if (!(await this.d.flags.isOn(EVIDENCE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Evidence copies are not available');
   }
 
   private async lock(tx: SqlClient, partyId: string): Promise<void> {

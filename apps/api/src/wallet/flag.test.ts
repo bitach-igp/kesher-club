@@ -19,7 +19,7 @@ describe('requireWalletOn', () => {
     const e = await requireWalletOn(spy(false).flags).then(() => undefined, (x: unknown) => x);
     expect(e).toBeInstanceOf(DomainError);
     expect((e as DomainError).code).toBe('FEATURE_OFF');
-    expect((e as DomainError).message).toBe('The wallet is not enabled yet');
+    expect((e as DomainError).message).toBe('The wallet is not enabled');
   });
 
   it('hands a { partyId } context to the flag read', async () => {

@@ -172,7 +172,7 @@ export class FxService {
 
   /** POST /fx/quotes: the member's plan sets the markup; the purse must cover the amount now. Idempotent by key. */
   async quote(partyId: string, body: unknown, key: string, now: Date): Promise<FxQuoteView> {
-    if (!(await this.d.flags.isOn(FX_FLAG))) throw new DomainError('FEATURE_OFF', 'Currency conversion is not enabled yet');
+    if (!(await this.d.flags.isOn(FX_FLAG))) throw new DomainError('FEATURE_OFF', 'Currency conversion is not enabled');
     const prior = await this.quoteByKey(partyId, key);
     if (prior) return view(prior);
     const { from, to } = parse(body);
@@ -195,7 +195,7 @@ export class FxService {
 
   /** POST /fx/conversions: convert at a live quote, once per key; QUOTE_EXPIRED after 30 s. */
   async convert(partyId: string, body: unknown, key: string, now: Date): Promise<FxConversionView> {
-    if (!(await this.d.flags.isOn(FX_FLAG))) throw new DomainError('FEATURE_OFF', 'Currency conversion is not enabled yet');
+    if (!(await this.d.flags.isOn(FX_FLAG))) throw new DomainError('FEATURE_OFF', 'Currency conversion is not enabled');
     const b = (body ?? {}) as { quoteId?: unknown };
     if (typeof b.quoteId !== 'string' || !b.quoteId) throw new DomainError('VALIDATION_FAILED', 'quoteId is required');
     const existing = await this.d.transfers.byKey(key);

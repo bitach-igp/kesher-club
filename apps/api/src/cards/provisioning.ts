@@ -92,7 +92,7 @@ export class ProvisioningService {
    * handler's (REQ-AUTH-006). Nothing is stored: the token arrives by webhook once the wallet made it.
    */
   async start(partyId: string, cardId: string, wallet: Wallet, deviceId: string, clientData: Record<string, string>): Promise<ProvisioningPayload> {
-    if (!(await this.flags.isOn(PROVISIONING_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Adding the card to a wallet is not enabled yet');
+    if (!(await this.flags.isOn(PROVISIONING_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Adding the card to a wallet is not enabled');
     if (wallet !== 'apple' && wallet !== 'google') throw new DomainError('VALIDATION_FAILED', 'wallet must be apple or google');
     if (!deviceId.trim() || deviceId.length > 200) throw new DomainError('VALIDATION_FAILED', 'deviceId is required');
     const who = await this.cards.actorFor(partyId, cardId);

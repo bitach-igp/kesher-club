@@ -161,7 +161,7 @@ export class CrowdedWebhook {
     if ((kind === 'payment' || kind === 'collected' || kind === 'collect') && (await this.isMemberChapter(chapter))) {
       if (kind !== 'payment') return; // collections, intents and refunds of the member chapter: stored and ignored
       // Flag off: this throws, the row stays unprocessed and the replay job applies it once the wallet is on.
-      if (!(await this.d.flags.isOn(CROWDED_WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled yet');
+      if (!(await this.d.flags.isOn(CROWDED_WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled');
       const payment = idOf(data['paymentId']) ?? idOf(data['id']);
       const intent = idOf(data['intentId']);
       if (payment && h.funding) await h.funding(chapter, crowdedRef('crowded', chapter, payment), intent ? crowdedRef('crowded', chapter, intent) : undefined);

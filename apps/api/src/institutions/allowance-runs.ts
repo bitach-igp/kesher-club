@@ -123,7 +123,7 @@ async function ownInstitution(d: AllowanceRunDeps, req: HttpRequest): Promise<{ 
   const p = requireRole(req, 'org_staff', 'org_admin', 'org_finance');
   const institutionId = req.params['id'] ?? '';
   if ((await d.staffInstitution(p.partyId)) !== institutionId) throw new DomainError('NOT_FOUND', 'Institution not found');
-  if (!(await d.flags.isOn(INSTITUTIONS_MONEY_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled yet');
+  if (!(await d.flags.isOn(INSTITUTIONS_MONEY_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled');
   return { institutionId, partyId: p.partyId };
 }
 
@@ -182,7 +182,7 @@ export function allowanceRunHandlers(d: AllowanceRunDeps): Record<'runAllowance'
       const key = requireIdempotencyKey(req);
       const institutionId = req.params['id'] ?? '';
       if ((await d.staffInstitution(p.partyId)) !== institutionId) throw new DomainError('NOT_FOUND', 'Institution not found');
-      if (!(await d.flags.isOn(INSTITUTIONS_MONEY_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled yet');
+      if (!(await d.flags.isOn(INSTITUTIONS_MONEY_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled');
       const market = (await d.db.query<{ market: string }>('select market from org.institution where id = $1', [institutionId])).rows[0]?.market ?? '';
       const body = parseSchedule(req.body, MARKET_CURRENCY[market] ?? 'ILS');
       const hash = fingerprint(body);
@@ -268,7 +268,7 @@ export function allowanceRunHandlers(d: AllowanceRunDeps): Record<'runAllowance'
     runAllowance: route(async (req) => {
       const p = requireRole(req, 'org_finance');
       requireIdempotencyKey(req);
-      if (!(await d.flags.isOn(INSTITUTIONS_MONEY_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled yet');
+      if (!(await d.flags.isOn(INSTITUTIONS_MONEY_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled');
       const institutionId = req.params['id'] ?? '';
       if ((await d.staffInstitution(p.partyId)) !== institutionId) throw new DomainError('FORBIDDEN', 'Not finance staff of this institution');
       const b = parse(req.body);

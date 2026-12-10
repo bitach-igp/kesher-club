@@ -459,7 +459,7 @@ export class InstitutionDeposits {
   }
 
   private async requireOn(): Promise<void> {
-    if (!(await this.d.flags.isOn(DEPOSITS_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution deposits are not enabled yet');
+    if (!(await this.d.flags.isOn(DEPOSITS_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution deposits are not enabled');
   }
 
   private async requireInstitution(id: string): Promise<void> {

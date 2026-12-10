@@ -377,7 +377,7 @@ function view(r: Row): RecipientInviteView {
  */
 export function recipientInviteHandlers(invites: RecipientInviteService, flags: FeatureFlags): Record<string, Handler> {
   const gate = async () => {
-    if (!(await flags.isOn('p2p.enabled')) || !(await flags.isOn(INVITE_FLAG))) throw new DomainError('FEATURE_OFF', 'Invites are not enabled yet');
+    if (!(await flags.isOn('p2p.enabled')) || !(await flags.isOn(INVITE_FLAG))) throw new DomainError('FEATURE_OFF', 'Invites are not enabled');
   };
   return {
     createRecipientInvite: route(async (req) => {

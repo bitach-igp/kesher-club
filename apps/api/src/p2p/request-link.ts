@@ -242,7 +242,7 @@ function view(r: Row): RequestLinkView {
  */
 export function requestLinkHandlers(links: RequestLinkService, flags: FeatureFlags, webOrigin?: string): Record<string, Handler> {
   const gate = async () => {
-    if (!(await flags.isOn('p2p.enabled')) || !(await flags.isOn(LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Request links are not enabled yet');
+    if (!(await flags.isOn('p2p.enabled')) || !(await flags.isOn(LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Request links are not enabled');
   };
   return {
     createRequestLink: route(async (req) => {

@@ -373,7 +373,7 @@ export class IntentService {
       const load = await this.money.loads.request(intent.partyId, { memberPartyId: intent.payload['memberPartyId'] ?? intent.partyId, amount: intent.payload['amount'], ...choice }, key, now);
       return { transfer: (await this.transfers.byKey(key))!, load };
     }
-    if (!(await this.flags.isOn(P2P_FLAG))) throw new DomainError('FEATURE_OFF', 'Member transfers are not enabled yet');
+    if (!(await this.flags.isOn(P2P_FLAG))) throw new DomainError('FEATURE_OFF', 'Member transfers are not enabled');
     const { fromPartyId, toPartyId, amount, note } = intent.payload;
     if (fromPartyId !== undefined && fromPartyId !== intent.partyId) throw new DomainError('FORBIDDEN', 'You can approve sends from your own purse only');
     await this.money.p2p.send(intent.partyId, { toPartyId, amount, ...(note !== undefined ? { note } : {}) }, key, now);

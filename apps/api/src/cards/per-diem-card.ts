@@ -103,7 +103,7 @@ async function notice(d: PerDiemCardServiceDeps, metrics: Metrics, partyId: stri
 
 async function guard(d: PerDiemCardServiceDeps): Promise<MemberCardPort> {
   const port: unknown = d.port;
-  if (!(await d.flags.isOn(PER_DIEM_FLAG)) || !isMemberCardPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem cards are not enabled yet');
+  if (!(await d.flags.isOn(PER_DIEM_FLAG)) || !isMemberCardPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem cards are not enabled');
   return port;
 }
 

@@ -109,7 +109,7 @@ export function phoneOptOutHandlers(svc: PhoneOptOutService, flags: FeatureFlags
   return {
     recordAdminPhoneOptOut: route(async (req) => {
       const p = compliance(req);
-      if (!(await flags.isOn(OPT_OUT_FLAG, { partyId: p.partyId }))) throw new DomainError('FEATURE_OFF', 'Phone opt-outs are not enabled yet');
+      if (!(await flags.isOn(OPT_OUT_FLAG, { partyId: p.partyId }))) throw new DomainError('FEATURE_OFF', 'Phone opt-outs are not enabled');
       const r = await svc.record(parseBody(req.body), { partyId: p.partyId, role: COMPLIANCE_ROLE }, req.now);
       const view: PhoneOptOutView = { id: r.id, recordedAt: r.recordedAt };
       return r.recorded ? created(view) : ok(view);

@@ -301,7 +301,7 @@ export class FundingLinkInvites {
   }
 
   private async requireOn(): Promise<void> {
-    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available yet');
+    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available');
   }
 }
 

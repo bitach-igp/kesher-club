@@ -28,7 +28,7 @@ const FLAG_FOR_TIER = { T0: 'mcp.enabled', T1: 'mcp.write.enabled', T2: 'mcp.mon
  */
 export function toolContext(d: { accounts: Pick<AccountService, 'listAccountsBody'>; cards: Pick<CardService, 'forParty' | 'setStatus'>; intents: Pick<IntentService, 'propose'> }, now: Date): ToolContext {
   const unavailable = (what: string): never => {
-    throw new DomainError('PROVIDER_UNAVAILABLE', `${what} is not available to assistants yet`);
+    throw new DomainError('PROVIDER_UNAVAILABLE', `${what} is not available to assistants`);
   };
   const liveCard = async (partyId: string) => (await d.cards.forParty(partyId)).find((c) => c.status !== 'closed');
   return {

@@ -142,7 +142,7 @@ describe('TST-AGT-001/002: /mcp over HTTP (T-1013)', () => {
 
   it('a tool with no data source yet answers a tool error, never an empty list; a read token cannot freeze', async () => {
     const tx = (await call('read', 'tools/call', { name: 'list_transactions', arguments: {} })).body as { result: { isError: boolean; content: { text: string }[] } };
-    expect(tx.result).toMatchObject({ isError: true, content: [{ text: 'The transaction feed is not available to assistants yet' }] });
+    expect(tx.result).toMatchObject({ isError: true, content: [{ text: 'The transaction feed is not available to assistants' }] });
     const freeze = await call('read', 'tools/call', { name: 'freeze_card', arguments: {} });
     expect(freeze).toMatchObject({ status: 403, body: { error: 'insufficient_scope', scope: 'card:freeze' } });
     expect(freeze.headers?.['www-authenticate']).toContain('insufficient_scope');

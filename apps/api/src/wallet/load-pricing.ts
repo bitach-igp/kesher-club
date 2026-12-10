@@ -88,12 +88,12 @@ export function destination(d: LegsDeps, transfer: Transfer, into: 'wallet' | 'p
 export async function parse(d: ParseDeps, payerPartyId: string, body: unknown): Promise<LoadInput> {
   const b = (body ?? {}) as { memberPartyId?: unknown; amount?: unknown; method?: unknown; paymentMethodId?: unknown; purseCurrency?: unknown };
   if (typeof b.memberPartyId !== 'string' || !b.memberPartyId) throw new DomainError('VALIDATION_FAILED', 'memberPartyId is required');
-  if (b.method === 'ach' && !(await d.flags.isOn(ACH_FLAG))) throw new DomainError('FEATURE_OFF', 'Bank loads are not enabled yet');
+  if (b.method === 'ach' && !(await d.flags.isOn(ACH_FLAG))) throw new DomainError('FEATURE_OFF', 'Bank loads are not enabled');
   // `hosted` is accepted only here, behind the account gate; its request fields and consent are T-0714.
   if (b.method === 'hosted') {
     if (b.memberPartyId !== payerPartyId) throw new DomainError('FORBIDDEN', 'You can load your own purse with a hosted payment');
-    if (!d.fundingAccounts || !d.details) throw new DomainError('FEATURE_OFF', 'Hosted loads are not enabled yet');
-  } else if (b.method === 'rtp') throw new DomainError('FEATURE_OFF', 'Instant bank loads are not enabled yet');
+    if (!d.fundingAccounts || !d.details) throw new DomainError('FEATURE_OFF', 'Hosted loads are not enabled');
+  } else if (b.method === 'rtp') throw new DomainError('FEATURE_OFF', 'Instant bank loads are not enabled');
   if (typeof b.method !== 'string' || (b.method !== 'ach' && b.method !== 'hosted' && !LOAD_METHODS.includes(b.method as FundingMethod))) throw new DomainError('VALIDATION_FAILED', `method must be one of ${[...LOAD_METHODS, 'ach'].join(', ')}`);
   let amount: Money;
   try {
