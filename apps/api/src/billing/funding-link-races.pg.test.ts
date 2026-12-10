@@ -20,6 +20,7 @@ import type { Database, SqlClient } from '../db.ts';
 import { InstitutionFunderLink, type FunderLinkSent } from '../institutions/funder-link.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { PG_WAIT_MS, roundNames, tagTransaction, waitForLockWait } from '../test-pg-wait.ts';
 import { PerDiemFunderService } from '../wallet/per-diem-funder.ts';
 import { PERDIEM_ACCOUNT_REF } from '../wallet/member-accounts.ts';
 import { StaticFlags } from './capabilities.ts';
@@ -54,7 +55,7 @@ describe('T-1398 the R2 barriers match the service source', () => {
 const NOW = new Date('2026-12-10T09:00:00Z');
 const HOUR = 3_600_000;
 const PROVIDER = 'sim-t1388';
-const WAIT_MS = 5_000;
+const WAIT_MS = PG_WAIT_MS;
 const ROUND_MS = 20_000;
 
 const deferred = () => {
@@ -76,7 +77,6 @@ const holdAfter = (marker: RegExp) => {
 };
 type Held = ReturnType<typeof holdAfter>;
 const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -86,12 +86,16 @@ const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =
   }
 };
 
-/** The pool with a 15 s `lock_timeout` on every transaction and, optionally, a hook run after each statement inside it (the barrier). */
-const wrap = (base: Database, after?: (text: string) => Promise<void>): Database => ({
+/**
+ * The pool with a 15 s `lock_timeout` on every transaction, optionally a hook run after each statement inside it (the barrier) and, for a side of a forced race, the
+ * side's `name` as the transaction's `application_name` (T-1433: `waitForLockWait` counts that side's own backend and no other file's).
+ */
+const wrap = (base: Database, after?: (text: string) => Promise<void>, name?: string): Database => ({
   query: (t, p) => base.query(t, p),
   transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> =>
     base.transaction(async (raw) => {
       await raw.query(`set local lock_timeout = '15s'`);
+      if (name) await tagTransaction(raw, name);
       return fn({
         query: async <R,>(t: string, p?: readonly unknown[]) => {
           const r = await raw.query<R>(t, p);
@@ -117,21 +121,11 @@ run('T-1388 funding-link races (R2 reworked by T-1398) on real Postgres (two con
   const funderLink = (db: Database, institutionId: string): InstitutionFunderLink =>
     new InstitutionFunderLink({ db, notify, flags, audit: new AuditService(db), staffOf: async () => ({ institutionId, role: 'finance' }) });
 
-  /** Waits until a backend of `club_app` is blocked on a lock in a statement that matches `like`. */
-  const waiting = async (like: string): Promise<void> => {
-    const until = Date.now() + WAIT_MS;
-    while (Date.now() < until) {
-      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and usename = 'club_app' and pid <> pg_backend_pid() and query like $1`, [like]);
-      if (r.rows[0]!.n >= 1) return;
-      await sleep(25);
-    }
-    throw new Error(`no backend waited on a lock for ${like}`);
-  };
   /**
-   * Starts `first` and waits until it holds its barrier, then starts `second` and waits until it is blocked on a lock in a statement matching `like`;
-   * the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
+   * Starts `first` (the side named `holder`) and waits until it holds its barrier, then starts `second` (the side named `waiter`) and waits until that side's own
+   * backend is blocked by the holder's on a lock in a statement matching `like` (T-1433: `waitForLockWait`); the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
    */
-  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
+  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string, holder: string, waiter: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
     const a = quiet(first());
     let s: Promise<B> | undefined;
     try {
@@ -141,7 +135,7 @@ run('T-1388 funding-link races (R2 reworked by T-1398) on real Postgres (two con
         throw new Error('the first call settled without reaching its barrier');
       }
       s = quiet(second());
-      await waiting(like);
+      await waitForLockWait(admin, { like, waiter, holder });
     } finally {
       h.release();
     }
@@ -203,7 +197,8 @@ run('T-1388 funding-link races (R2 reworked by T-1398) on real Postgres (two con
       const [winner, loser] = order === 'dana-first' ? [dana, carol] : [carol, dana];
       const invite = await funderInvite(ben);
       const h = holdAfter(FOR_UPDATE);
-      const [won, lost] = await race(h, () => invites(wrap(app, h.hook)).accept(invite.token, winner, NOW), () => invites(wrap(app)).accept(invite.token, loser, NOW), LIKE);
+      const side = roundNames('t1388', 'winner', 'loser');
+      const [won, lost] = await race(h, () => invites(wrap(app, h.hook, side.winner)).accept(invite.token, winner, NOW), () => invites(wrap(app, undefined, side.loser)).accept(invite.token, loser, NOW), LIKE, side.winner, side.loser);
       expect(won.status).toBe('fulfilled');
       expect(lost.status).toBe('rejected');
       expect((lost as PromiseRejectedResult).reason).toBeInstanceOf(DomainError);
@@ -254,7 +249,8 @@ run('T-1388 funding-link races (R2 reworked by T-1398) on real Postgres (two con
       await activeLink(m, f3);
       const e = await enrolment(m, null);
       const h = holdAfter(SET);
-      const [set, removed] = await race(h, () => perDiem(wrap(app, h.hook)).set(m, e, f1, NOW), () => perDiem(wrap(app)).remove(m, e, NOW), REMOVE_LIKE);
+      const side = roundNames('t1388', 'set', 'remove');
+      const [set, removed] = await race(h, () => perDiem(wrap(app, h.hook, side.set)).set(m, e, f1, NOW), () => perDiem(wrap(app, undefined, side.remove)).remove(m, e, NOW), REMOVE_LIKE, side.set, side.remove);
       expect(set.status).toBe('fulfilled');
       expect((set as PromiseFulfilledResult<{ current?: { funderId: string } }>).value.current?.funderId).toBe(f1);
       expect(removed.status).toBe('fulfilled');
@@ -308,7 +304,8 @@ run('T-1388 funding-link races (R2 reworked by T-1398) on real Postgres (two con
       }
       const k3 = unique('t1388-send3');
       const h = holdAfter(/insert into billing\.funding_link_invite/);
-      const [first, second] = await race(h, () => funderLink(wrap(app, h.hook), inst).send(staff, inst, enrolmentId, k3, NOW), () => funderLink(wrap(app), inst).send(staff, inst, enrolmentId, k3, NOW), '%org.member%for update%');
+      const side = roundNames('t1388', 'first', 'second');
+      const [first, second] = await race(h, () => funderLink(wrap(app, h.hook, side.first), inst).send(staff, inst, enrolmentId, k3, NOW), () => funderLink(wrap(app, undefined, side.second), inst).send(staff, inst, enrolmentId, k3, NOW), '%org.member%for update%', side.first, side.second);
       expect([first.status, second.status]).toEqual(['fulfilled', 'fulfilled']);
       const sent = (first as PromiseFulfilledResult<FunderLinkSent>).value;
       expect(sent).toEqual({ status: 'sent', expiresAt: new Date(NOW.getTime() + 7 * 24 * HOUR).toISOString() });
