@@ -289,7 +289,14 @@ data "aws_caller_identity" "current" {}
 
 # ---- account guard rails -----------------------------------------------------------------------
 
+# T-1316: account-wide, so it waits behind var.manage_account_public_access_block (default false) until the owner has run the legacy
+# audit (docs/setup/prod-legacy.md, tools/release/prod/legacy-account-audit.sh). Prod shares this account with legacy systems: switched
+# on, the block would cut every public legacy bucket at once. Only an operator apply of this root through OrganizationAccountAccessRole
+# changes the block (T-1306's SCP exempts that role alone from s3:PutAccountPublicAccessBlock); a CI apply as zuz-deploy never does.
+# ZuZ's own buckets keep their bucket-level blocks whatever this says. This is the only account-level S3 resource in this root.
 resource "aws_s3_account_public_access_block" "this" {
+  count = var.manage_account_public_access_block ? 1 : 0
+
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true

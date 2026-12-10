@@ -154,6 +154,13 @@ The owner's order (T-1305):
    `OrganizationAccountAccessRole` there, and must run while `attach_region_scp_to_prod` is still false.
 5. Only after T-1316's audit and a before-and-after prod plan: `-var attach_region_scp_to_prod=true` (with `prod_account_joined=true`)
    attaches `zuz-guardrails` to prod.
+   The audit is `tools/release/prod/legacy-account-audit.sh --allowed-regions <the SCP's list>`, run with read-only credentials in prod,
+   and the procedure (saved plans of `envs/prod` and `envs/shared` before; the flip plan with exactly one new attachment; apply; the audit and legacy smoke checks again; a plan of `envs/prod` after, compared with the one before, and the SCP detached if they differ; the back-out) is
+   `docs/setup/prod-legacy.md`, Part 4. It sits before the first `envs/prod` apply and before this step. The S3 account public-access
+   block of `envs/prod` follows the same procedure behind `manage_account_public_access_block` (default false: the first `envs/prod`
+   apply creates no account-level control); setting it is an operator apply of `envs/prod` as `OrganizationAccountAccessRole`, whether
+   the SCP is on or not. Pause the prod pipeline's deploy-stage transition first and re-enable it only once the pipeline-vars check passes. The same sitting must add `manage_account_public_access_block = true` to prod's `/zuz/prod/pipeline/terraform-vars` (the
+   pipeline plans from it, and would otherwise plan to destroy the block), and an existing block is imported, never recreated (Part 4).
 
 **Apply order (T-1306):** `envs/staging` and `envs/prod` still default `dr_region` to a region outside `allowed_regions`, which this SCP denies: apply `envs/shared` now, but do NOT apply `envs/staging` (or `envs/prod`) until T-1308 has moved `dr_region` to eu-central-1.
 
