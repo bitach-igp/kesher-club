@@ -11,5 +11,5 @@ Steps (from repo root, PowerShell on Windows unless stated):
 8. docker exec t1348-pg psql -U postgres -d club -v ON_ERROR_STOP=1 -c "grant connect on database club to club_app"
 9. $env:TEST_PG_URL="postgres://postgres:postgres@localhost:5433/club?sslmode=disable"; $env:TEST_PG_URL_APP="postgres://club_app:ci-only-it-password@localhost:5433/club?sslmode=disable"; pnpm.cmd --filter @zuz/api exec vitest run src/wallet/closure-lock.pg.test.ts --reporter=verbose --hookTimeout=60000
 10. docker rm -f t1348-pg
-Expected: step 6 prints `ok` for every schema; step 9 shows every test passed with 0 skipped and 0 failed, and prints the line `T-1348 rounds: <n> closed-first, <m> claim-first` (n + m = 20).
+Expected: step 6 prints `ok` for every schema; step 9 shows every test passed with 0 skipped and 0 failed. It prints exactly `T-1348 rounds: 10 closed-first, 10 claim-first`. Any other split, or a zero on either side, is a failure to report, not a pass (T-1397 forces both orders).
 Report back: the console output of step 6 and the trimmed step 9 output (test names, the summary lines, the `T-1348 rounds:` line), the date; then step 10.
