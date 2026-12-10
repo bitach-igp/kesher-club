@@ -205,6 +205,12 @@ pipeline guard. `envs/prod-pipeline` composes its ARN from the partition, the pr
 It is in `guard.sh`'s guarded list, and `zuz-prod-boundary-guard` denies `zuz-deploy` any version, delete or tag change on it; it, too,
 changes only by an operator apply. A test judges every action and resource the four roles grant against its rendering.
 
+**The service roles' boundary (T-1405).** `zuz-prod-backup` and the RDS Enhanced Monitoring role carry `zuz-prod-service-role-boundary`
+(`aws_iam_policy.service_role_boundary`: `Allow *`, the same two IAM denies, the break-glass alarm deny and the pipeline guard's statements, all from the same locals as `zuz-prod-boundary`; zuz-prod-backup keeps what it had under T-1314), not `zuz-prod-boundary`, which T-1401 turns into an
+allow-list that would stop AWS Backup and the `RDSOSMetrics` log writes. It and the two roles with their policy attachments are in
+`guard.sh`'s guarded list, and `zuz-prod-boundary-guard` (`DenyServiceRoleChanges`) refuses `zuz-deploy` any retrust, policy, boundary, tag or delete
+change on them. Apply order is unchanged: `envs/prod` (which creates every boundary) before `envs/prod-pipeline`.
+
 **What `guard.sh` refuses, and what it passes.** It refuses a plan that changes a guarded address (`zuz-deploy`, `zuz-break-glass`, their
 attachments, `zuz-iam-scope` and the pipeline guard), any `aws_iam_*` change that names a guarded role (`role`, `roles`, `name`,
 `role_name` or an `arn` ending in the role), and any `aws_iam_*` change whose `role`, `roles`, `name`, `role_name` or `arn` is unknown until

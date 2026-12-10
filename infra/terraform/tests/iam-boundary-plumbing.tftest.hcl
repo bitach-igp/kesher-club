@@ -714,13 +714,19 @@ run "prod_certificate_and_database_group" {
   }
 
   plan_options {
-    target = [aws_acm_certificate.this, module.rds.aws_security_group.this, aws_iam_policy.deploy_boundary]
+    target = [aws_acm_certificate.this, module.rds.aws_security_group.this, aws_iam_policy.deploy_boundary, aws_iam_policy.service_role_boundary]
   }
 
   # A real apply knows the boundary's ARN; prod's is in prod's account (the file-level override above is staging's).
   override_resource {
     target = aws_iam_policy.deploy_boundary
     values = { arn = "arn:aws:iam::333333333333:policy/zuz-prod-boundary" }
+  }
+
+  # T-1401: the second prod boundary, for the two service roles.
+  override_resource {
+    target = aws_iam_policy.service_role_boundary
+    values = { arn = "arn:aws:iam::333333333333:policy/zuz-prod-service-role-boundary" }
   }
 }
 
@@ -752,11 +758,24 @@ run "prod_module_roles_carry_prod_boundary" {
   assert {
     condition = alltrue(flatten([
       for m in concat(
-        [module.network, module.rds, module.migrate, module.admin, module.console],
+        [module.network, module.migrate, module.admin, module.console],
         values(module.api), values(module.jit), values(module.worker),
       ) : [for b in values(m.iam_role_permissions_boundaries) : b == "arn:aws:iam::333333333333:policy/zuz-prod-boundary"]
     ]))
-    error_message = "T-1314: envs/prod passes its zuz-prod-boundary to every module role (tests/prod-iam-boundary.tftest.hcl has the rest)"
+    error_message = "T-1314: envs/prod passes its zuz-prod-boundary to every module role but RDS monitoring (tests/prod-iam-boundary.tftest.hcl has the rest)"
+  }
+
+  # T-1401: which role carries which boundary. RDS Enhanced Monitoring and the backup role carry the service-role boundary (they need what
+  # zuz-prod-boundary's allow-list and fences refuse); zuz-deploy and zuz-break-glass carry none.
+  assert {
+    condition = module.rds.iam_role_permissions_boundaries == { monitoring = "arn:aws:iam::333333333333:policy/zuz-prod-service-role-boundary" } && alltrue([
+      for k, b in {
+        flow          = module.network.iam_role_permissions_boundaries["flow"], migrate = module.migrate.iam_role_permissions_boundaries["execution"],
+        api_execution = module.api["il"].iam_role_permissions_boundaries["execution"], api_task = module.api["il"].iam_role_permissions_boundaries["task"],
+        worker_task   = module.worker["us"].iam_role_permissions_boundaries["task"], admin_execution = module.admin.iam_role_permissions_boundaries["execution"],
+      } : b == "arn:aws:iam::333333333333:policy/zuz-prod-boundary"
+    ])
+    error_message = "T-1401: RDS monitoring carries zuz-prod-service-role-boundary; the network, migrate, api, worker and admin roles carry zuz-prod-boundary"
   }
 
   assert {
@@ -765,7 +784,7 @@ run "prod_module_roles_carry_prod_boundary" {
   }
 
   assert {
-    condition     = aws_iam_role.backup.permissions_boundary == "arn:aws:iam::333333333333:policy/zuz-prod-boundary" && aws_iam_role.deploy.permissions_boundary == null
-    error_message = "T-1314: the backup role carries the boundary; zuz-deploy carries none (the explicit denies guard it)"
+    condition     = aws_iam_role.backup.permissions_boundary == "arn:aws:iam::333333333333:policy/zuz-prod-service-role-boundary" && aws_iam_role.deploy.permissions_boundary == null
+    error_message = "T-1401: the backup role carries zuz-prod-service-role-boundary; zuz-deploy carries none (the explicit denies guard it; tests/prod-iam-boundary.tftest.hcl covers zuz-break-glass)"
   }
 }
