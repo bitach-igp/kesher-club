@@ -1,0 +1,119 @@
+// T-1429 (TST-PAY-002, TST-ESIM-002): the entitlement counter's write is its check. C1 a caller's transaction, C2 giveBack, C3 an over-limit first
+// consume, C4 today's refusals and the replay kept. PGlite is one connection, so the overlapping-consume race itself is the real-Postgres probe
+// `entitlement-counter.pg.test.ts` (G1-G3).
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { money, uuidv7 } from '@zuz/domain';
+import { BillingSimulator } from '@zuz/ports';
+import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { EntitlementService, type MembershipRef } from './entitlements.ts';
+import { MembershipService } from './memberships.ts';
+import { PlanService } from './plans.ts';
+
+let db: TestDatabase;
+let svc: EntitlementService;
+let memberships: MembershipService;
+const now = new Date('2026-11-10T10:00:00Z');
+const KEY = 't.cap';
+const CAP = { [KEY]: { limit: '100', unit: 'minor' as const, period: 'month' as const } };
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  const plans = new PlanService(db);
+  svc = new EntitlementService(db, plans);
+  memberships = new MembershipService(db, plans, new BillingSimulator());
+  for (const [code, ents] of [['capped', CAP], ['nokey', { other: CAP[KEY] }]] as const) {
+    await plans.ensurePlan(code, code);
+    await plans.createVersion({ planCode: code, price: money(4_900n, 'USD'), termMonths: 10, entitlements: ents, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
+  }
+}, 60_000);
+afterAll(async () => db.close());
+
+async function member(planCode = 'capped'): Promise<MembershipRef> {
+  const memberPartyId = uuidv7();
+  return memberships.create({ idempotencyKey: `m-${memberPartyId}`, memberPartyId, funderPartyId: uuidv7(), funderEmail: 'funder@example.com', planCode }, now);
+}
+const rows = async (m: MembershipRef) => ({
+  usage: (await db.query<{ used: string }>('select used::text as used from billing.entitlement_usage where membership_id = $1', [m.id])).rows.map((r) => r.used),
+  consumption: (await db.query<{ idempotency_key: string; amount: string }>('select idempotency_key, amount::text as amount from billing.entitlement_consumption where membership_id = $1 order by idempotency_key', [m.id])).rows,
+});
+const key = () => `k-${uuidv7()}`;
+
+describe('C1 a caller\'s transaction', () => {
+  it('consume(..., db) inside a transaction that throws leaves no usage row and no consumption row', async () => {
+    const m = await member();
+    const k = key();
+    await expect(db.transaction(async (tx) => {
+      await svc.consume(m, KEY, 60n, k, now, tx);
+      throw new Error('caller failed after the consume');
+    })).rejects.toThrow('caller failed');
+    expect(await rows(m)).toEqual({ usage: [], consumption: [] });
+  });
+
+  it('the same call in a transaction that commits leaves both rows', async () => {
+    const m = await member();
+    const k = key();
+    const d = await db.transaction((tx) => svc.consume(m, KEY, 60n, k, now, tx));
+    expect(d.remaining).toBe(40n);
+    expect(await rows(m)).toEqual({ usage: ['60'], consumption: [{ idempotency_key: k, amount: '60' }] });
+  });
+});
+
+describe('C2 giveBack', () => {
+  it('hands one consumption back once: one -amount row under the return key, used lowered once, and a key never consumed writes nothing', async () => {
+    const m = await member();
+    const k = key();
+    const back = `${k}:back`;
+    await svc.consume(m, KEY, 60n, k, now);
+    await svc.giveBack(k, back);
+    await svc.giveBack(k, back);
+    const r = await rows(m);
+    expect(r.usage).toEqual(['0']);
+    expect(r.consumption).toEqual([{ idempotency_key: k, amount: '60' }, { idempotency_key: back, amount: '-60' }].sort((a, b) => (a.idempotency_key < b.idempotency_key ? -1 : 1)));
+    const stray = key();
+    await svc.giveBack(stray, `${stray}:back`);
+    expect((await rows(m)).consumption).toHaveLength(2);
+    expect((await db.query('select 1 from billing.entitlement_consumption where idempotency_key = $1', [`${stray}:back`])).rowCount).toBe(0);
+    expect((await svc.can(m, KEY, 100n, now)).allowed).toBe(true);
+  });
+});
+
+describe('C3 an over-limit first consume', () => {
+  it('101 on an empty period is LIMIT_EXCEEDED with remaining 100 and writes nothing', async () => {
+    const m = await member();
+    await expect(svc.consume(m, KEY, 101n, key(), now)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', extra: { remaining: '100', key: KEY } });
+    expect(await rows(m)).toEqual({ usage: [], consumption: [] });
+  });
+});
+
+describe('C4 today\'s refusals and the replay, kept', () => {
+  it('a plan version without the key refuses with remaining 0 and writes nothing', async () => {
+    const m = await member('nokey');
+    await expect(svc.consume(m, KEY, 1n, key(), now)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', extra: { remaining: '0', key: KEY } });
+    expect(await rows(m)).toEqual({ usage: [], consumption: [] });
+  });
+
+  it.each(['paused', 'past_due', 'cancelled', 'incomplete'] as const)('a %s membership refuses with remaining 0 and writes nothing', async (status) => {
+    const m = await member();
+    await expect(svc.consume({ ...m, status }, KEY, 1n, key(), now)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', extra: { remaining: '0', key: KEY } });
+    expect(await rows(m)).toEqual({ usage: [], consumption: [] });
+  });
+
+  it('a replay under a consumed key after the membership was paused returns the decision and does not throw', async () => {
+    const m = await member();
+    const k = key();
+    await svc.consume(m, KEY, 60n, k, now);
+    const d = await svc.consume({ ...m, status: 'paused' }, KEY, 60n, k, now);
+    expect(d).toMatchObject({ remaining: 0n, limit: 100n });
+    expect((await rows(m)).usage).toEqual(['60']);
+  });
+
+  it('60 then 41 under two keys refuses the second with remaining 40; 40 then passes and used is 100', async () => {
+    const m = await member();
+    expect((await svc.consume(m, KEY, 60n, key(), now)).remaining).toBe(40n);
+    await expect(svc.consume(m, KEY, 41n, key(), now)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', extra: { remaining: '40', key: KEY } });
+    expect((await svc.consume(m, KEY, 40n, key(), now)).remaining).toBe(0n);
+    const r = await rows(m);
+    expect(r.usage).toEqual(['100']);
+    expect(r.consumption).toHaveLength(2);
+  });
+});
