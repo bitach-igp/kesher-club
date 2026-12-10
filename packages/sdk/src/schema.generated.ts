@@ -3050,8 +3050,8 @@ export interface paths {
         readonly get?: never;
         readonly put?: never;
         /**
-         * Load a member's purse by card, Apple Pay, Google Pay or ACH
-         * @description REQ-WAL-002/003. Requires a step-up token younger than 5 minutes (REQ-AUTH-006). Starts the LoadWorkflow keyed by the Idempotency-Key.
+         * Load a member's purse by card, Apple Pay, Google Pay, ACH or a payment page
+         * @description REQ-WAL-002/003. Requires a step-up token younger than 5 minutes (REQ-AUTH-006). Starts the LoadWorkflow keyed by the Idempotency-Key. `hosted` (T-1430) loads your own purse on the bank's payment page: it needs `funding.ach` on, `consent: true` and a readable network address (taken from the connection, never the body), and answers requires_action with `action`, the page to open; a replay under the same key returns the same page while it is pending.
          */
         readonly post: operations["createLoad"];
         readonly delete?: never;
@@ -5640,6 +5640,8 @@ export interface components {
             readonly he: string;
         };
         readonly Load: {
+            /** @description Present while state is requires_action and the payer must finish on the payment page */
+            readonly action?: components["schemas"]["LoadAction"];
             readonly amount: components["schemas"]["Money"];
             readonly clientSecret?: string;
             /** @description What the purse receives when the load converts into the other currency */
@@ -5653,12 +5655,25 @@ export interface components {
             /** @enum {string} */
             readonly state: "created" | "requires_action" | "processing" | "on_hold" | "settled" | "failed";
         };
+        readonly LoadAction: {
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            /** @enum {string} */
+            readonly type: "payment_page";
+            /**
+             * Format: uri
+             * @description The payment page to open; https only. Never logged
+             */
+            readonly url: string;
+        };
         readonly LoadRequest: {
             readonly amount: components["schemas"]["Money"];
+            /** @description Required and true when method is hosted: the payer agrees to pay on the payment page. The payer's network address is read from the connection, never from the body. */
+            readonly consent?: boolean;
             /** Format: uuid */
             readonly memberPartyId: string;
             /** @enum {string} */
-            readonly method: "card" | "apple_pay" | "google_pay" | "ach";
+            readonly method: "card" | "apple_pay" | "google_pay" | "ach" | "hosted";
             readonly paymentMethodId?: string;
             /**
              * @description The purse credited; the amount's currency when absent. A different currency converts at the club rate

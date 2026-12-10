@@ -4,6 +4,7 @@
 // during a recovery hold: money coming in is never restricted (REQ-AUTH-008).
 import { requireStepUp, type StepUpService } from '../auth/step-up.ts';
 import type { FeatureFlags } from '../billing/capabilities.ts';
+import { clientIp } from '../client-ip.ts';
 import { created, ok, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
 import type { AutoReloadService } from './auto-reload.ts';
 import type { ClosureService } from './closure.ts';
@@ -17,7 +18,8 @@ export function walletHandlers(loads: LoadService, stepUp: StepUpService, flags:
       await requireWalletOn(flags);
       await requireStepUp(stepUp, req);
       const key = requireIdempotencyKey(req);
-      return created(await loads.request(p.partyId, req.body, key, req.now));
+      const payerIp = clientIp(req);
+      return created(await loads.request(p.partyId, req.body, key, req.now, payerIp ? { payerIp } : {}));
     }),
     getAutoReload: route(async (req) => {
       const p = requirePrincipal(req);
