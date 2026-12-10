@@ -459,34 +459,46 @@ export async function openUnconfirmedRefundCase(d: Pick<ClosedRefundDeps, 'db'>,
 }
 
 /**
- * A vendor return (`fail` with a vendor code) on a load whose closed-load refund transfer exists: `:closed` is left in place (the release journal or
- * finance owns that money). A failed refund opens the refund-failed case; otherwise `load_member_closed_returned`. Ids and the code only.
+ * The one opener of `load_member_closed_returned` (T-1408, REQ-WAL-005, REQ-WAL-002). Both paths call it: a return that found the load live
+ * (`before_refusal`, T-1396) and a vendor read of a load already refused `MEMBER_CLOSED` (`after_refusal`, T-1399). Severity comes from our refund
+ * at the call: `critical` when it is `submitted` or `settled` (the payer may hold the money twice), else `high`; `REFUNDED` is Crowded reporting OUR
+ * refund, so at `after_refusal` with a counted refund it returns before any statement (the T-1352 poll settles the refund), and at `before_refusal`
+ * it stays `high` (T-1351). The case reopens like every other load case (`reopenableCase`), and a `critical` call raises an open or investigating
+ * `high` row to `critical`, keeping its status, assignee and any `reopened`; severity is never lowered. Ids and codes only; nothing is posted.
  */
-export async function openClosedReturnedCase(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer, failureCode: string, now: Date): Promise<void> {
-  if (refund.state === 'failed') return escalate({ db }, load, refund, now);
-  await reopenableCase(db, {
-    kind: CLOSED_RETURNED_CASE, dedupeKey: closedReturnedCaseKey(load.id), severity: 'high', now,
-    payload: { transferId: load.id, partyId: load.toPartyId, refundTransferId: refund.id, refundState: refund.state, failureCode },
-  });
+async function openReturned(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer | undefined, failureCode: string, stage: 'before_refusal' | 'after_refusal', now: Date): Promise<void> {
+  const underWay = refund?.state === 'submitted' || refund?.state === 'settled';
+  if (stage === 'after_refusal' && failureCode === 'REFUNDED' && underWay) return;
+  const critical = underWay && failureCode !== 'REFUNDED';
+  const dedupeKey = closedReturnedCaseKey(load.id);
+  const payload = {
+    transferId: load.id, partyId: load.toPartyId,
+    ...(refund ? { refundTransferId: refund.id } : {}),
+    refundState: refund?.state ?? 'none', failureCode, stage,
+  };
+  await reopenableCase(db, { kind: CLOSED_RETURNED_CASE, dedupeKey, severity: critical ? 'critical' : 'high', payload, now });
+  if (!critical) return;
+  await db.query(
+    `update ops.case set severity = 'critical',
+       payload = $2::jsonb || case when payload ? 'reopened' then jsonb_build_object('reopened', payload->'reopened') else '{}'::jsonb end
+         || jsonb_build_object('raised', jsonb_build_object('at', $3::timestamptz, 'was', severity, 'refundState', payload->>'refundState', 'stage', payload->>'stage'))
+     where dedupe_key = $1 and status in ('open', 'investigating') and severity <> 'critical'`,
+    [dedupeKey, JSON.stringify(payload), now],
+  );
 }
 
 /**
- * A vendor `failed` read on a load already refused `MEMBER_CLOSED` (T-1399): the vendor reports the payment returned after we refused and (maybe) refunded it.
- * Opens `load_member_closed_returned` and moves nothing. Critical when our refund is settled or submitted (the payer may hold the money twice), high otherwise.
- * Crowded reports OUR refund as `failed` `REFUNDED`: while that refund is submitted or settled the read is not a second movement, so no case, and the
- * T-1352 poll stays the one path that settles the refund. `openCase` never reopens, so a repeated read does not nag. Ids and codes only.
+ * A vendor return (`fail` with a vendor code) on a load whose closed-load refund transfer exists, the load still live (`before_refusal`): `:closed` is
+ * left in place (the release journal or finance owns that money). A failed refund opens the refund-failed case; otherwise `load_member_closed_returned`.
  */
+export async function openClosedReturnedCase(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer, failureCode: string, now: Date): Promise<void> {
+  if (refund.state === 'failed') return escalate({ db }, load, refund, now);
+  await openReturned(db, load, refund, failureCode, 'before_refusal', now);
+}
+
+/** A vendor `failed` read on a load already refused `MEMBER_CLOSED` (`after_refusal`, T-1399): the same case through the same core. */
 export async function openClosedLateReturnCase(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer | undefined, failureCode: string, now: Date): Promise<void> {
-  const underWay = refund?.state === 'submitted' || refund?.state === 'settled';
-  if (failureCode === 'REFUNDED' && underWay) return;
-  await openCase(db, {
-    kind: CLOSED_RETURNED_CASE, dedupeKey: closedReturnedCaseKey(load.id), severity: underWay ? 'critical' : 'high', now,
-    payload: {
-      transferId: load.id, partyId: load.toPartyId,
-      ...(refund ? { refundTransferId: refund.id } : {}),
-      refundState: refund?.state ?? 'none', failureCode, stage: 'after_refusal',
-    },
-  });
+  await openReturned(db, load, refund, failureCode, 'after_refusal', now);
 }
 
 /** The release journal's postings: suspense +amount, partner_settlement -amount (the side the closure's refund journal credits). */
