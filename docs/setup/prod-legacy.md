@@ -96,9 +96,14 @@ ones listed under "left out" above.
 
 ## What the fence does not stop (read this)
 
-- **A new `zuz-*` role.** `zuz-deploy` may create a role named `zuz-*`, give it any permissions and assume it (`ManageZuzRoles` in
-  `zuz-iam-scope`). That new role is not under this fence, so until T-1314's permission boundary lands the fence can be walked around by
-  a reviewed `envs/prod` change that does so. T-1314 must be applied before the first pipeline deploy.
+- **A new `zuz-*` role, against legacy resources.** `zuz-deploy` may create a role named `zuz-*` and give it permissions
+  (`ManageZuzRoles` in `zuz-iam-scope`). Since T-1314 (option D, owner decision 2026-12-10) every such role must carry
+  `zuz-prod-boundary`, which stops it making any IAM write, passing or assuming `zuz-deploy` or `zuz-break-glass`, changing the break-glass alarm or doing what the
+  pipeline guard (T-0085) denies (approving or starting the prod pipeline, its projects, parameters, bucket, key and secret), so it can no
+  longer be used to rewrite this fence, `zuz-deploy` or the gate. This is the one remaining gap. It is **not yet bounded against legacy resources**: the boundary does not contain this
+  fence, the tag fence or the send fence (they exceed the 6,144-character limit of one boundary and would stop AWS Backup), so a role
+  `zuz-deploy` creates with its own policy for a legacy bucket or database could still reach it. T-1401 closes that. T-1314 must be
+  applied before the first pipeline deploy.
 - **The email identity legacy shares.** `var.domain` may be the very identity the older systems also send from (T-1318). This fence lets
   `zuz-deploy` manage that name when it equals `var.domain`, so the pipeline could delete or change it. Prod must therefore bring it in
   with `shared_ses_identity_arn` (T-1318: the send fence below denies every manage action on it) and never let `envs/prod` manage it;
@@ -290,7 +295,7 @@ Why the allow-lists are what they are (Service Authorization Reference, read 202
 
 What this part does not do: it does not stop the pipeline's `zuz-deploy` **sending** through the shared identity or number (that is the
 carve-out; the task roles do the same), and it does not rotate anything. Rotating DKIM keys or DNS records, or changing the number's
-registration, is the identity's owner's process, outside Terraform. `T-1314`'s boundary reuses `local.send_fence_statements`, so the
+registration, is the identity's owner's process, outside Terraform. `T-1401`'s boundary (the fences in it, after T-1314's IAM half) reuses `local.send_fence_statements`, so the
 boundary carries the same carve-out (its probes are that card's).
 
 Open owner question: who owns the number and the identity, legacy (ZuZ only sends, as built here), ZuZ (a later card imports them and
@@ -306,3 +311,123 @@ After the apply: `aws iam simulate-principal-policy --policy-source-arn arn:aws:
 or configuration set (`explicitDeny`), `sms-voice:SendTextMessage` on the shared number with ZuZ's SMS configuration set (not denied)
 and on another number (`explicitDeny`), and `sms-voice:ReleasePhoneNumber` and `ses:DeleteEmailIdentity` on the shared ARNs
 (`explicitDeny`).
+
+## Part 4 (T-1316): account-wide controls wait for the legacy audit
+
+Two controls act on the whole prod account, legacy systems included, so both are off until the owner has run the audit below and
+flipped their gate:
+
+| Control | Gate | Default | What it would do to legacy |
+| --- | --- | --- | --- |
+| The guardrail SCP (region allow-list, trail protection, no `PutAccountPublicAccessBlock`), T-1306 | `attach_region_scp_to_prod` in `envs/shared` | false | deny changes to a legacy resource in a region off the list; freeze a trail that is not the organization trail |
+| The S3 account public-access block | `manage_account_public_access_block` in `envs/prod` | false | stop public access to every legacy bucket that relies on a public policy, ACL or access point, all at once |
+
+Staging has no legacy systems, so its block stays unconditional. ZuZ's own buckets (the logs bucket, the web bucket, the pipeline's
+artifacts bucket) carry their own bucket-level public-access block whatever the gate says.
+
+**Who applies the account block.** T-1306's SCP exempts only `OrganizationAccountAccessRole` from the `s3:PutAccountPublicAccessBlock`
+deny, so setting `manage_account_public_access_block = true` is an operator apply of `envs/prod` through that role (T-1311). It works
+whether `attach_region_scp_to_prod` is already on or not. A CI apply as `zuz-deploy` never changes the block. The account block is the
+only account-level S3 resource in `envs/prod` (a test checks it).
+
+### The audit
+
+`tools/release/prod/legacy-account-audit.sh` only reads: it needs read-only credentials in prod (`ReadOnlyAccess`), the AWS CLI and `jq`,
+and every call it makes starts with `describe-`, `list-`, `get-` or `simulate-` (its tests prove it with a stub that refuses anything
+else). It checks every enabled region. Give it the SCP's allow-list (the same value as `allowed_regions` in `envs/shared`):
+
+```sh
+tools/release/prod/legacy-account-audit.sh --allowed-regions <region,region,...>          # exit 1 on a failing row
+tools/release/prod/legacy-account-audit.sh --allowed-regions <region,region,...> --report # print, always exit 0
+```
+
+One tab-separated row per finding: level, check, where, resource, detail.
+
+| Row | Meaning | What to do |
+| --- | --- | --- |
+| `FAIL region` | EC2 instances, Lambda functions, RDS instances, OpenSearch/Elasticsearch domains, SES identities, End User Messaging numbers or S3 buckets (placed by `get-bucket-location`) in a region off the list: the SCP would deny changes to them | move it, or add the region to `allowed_regions` (a reviewed pull request) |
+| `FAIL trail` | a CloudTrail trail that is not the organization trail: the SCP's trail protection would freeze it | make it the organization trail, or remove it, with its owner |
+| `FAIL public-access` | the account block is not fully on and a bucket has a public policy, ACL grant or an internet access point: turning the block on would cut it | fix the bucket with its owner first; only matters for `manage_account_public_access_block`. Access points are looked up in every enabled region |
+| `WARN acls-enabled` | with the account block not fully on, a bucket whose ACLs are enabled (`ObjectOwnership` is not `BucketOwnerEnforced`, or unset): `ignore_public_acls` would also cut public-read object ACLs, which the audit does not read | check those objects by hand, or turn the bucket's ACLs off |
+| `INFO account-block` | the account-level block as it is now; not a finding | record it before any change (the back-out needs it) |
+| `WARN iam-write` | a user, group or role in prod that holds IAM write rights (`iam:CreateRole`, `UpdateAssumeRolePolicy`, `PutRolePolicy`, `AttachRolePolicy`, `CreatePolicyVersion`, `CreateUser`, `CreateAccessKey` on `*`), with `can-change-OrganizationAccountAccessRole=yes` where it could change that role today | the owner reviews the list before flipping the SCP gate; not a failure, because `ProtectOrganizationAccessRole` removes that path once the SCP binds (`--strict` makes it one) |
+
+Exit codes: 0 no failing row, 1 a failing row (or any row with `--strict`), 2 a usage or read error. A read error is never taken for "no
+findings", with or without `--report`. The IAM rows are always listed. The simulation answers for the account's own policies; it does not
+model a permission boundary set elsewhere or the SCP itself, which is the point (it shows today's reach). Legacy principals reaching the
+pipeline are T-0083's audit, not this one.
+
+### Procedure
+
+For either gate:
+
+1. **Audit.** Run the script as above and read every row, including the `INFO account-block` row: it is the account-level S3 block as it is
+   now (none, or the four settings). Write it down; step 4 and the back-out need it. Resolve the `FAIL` rows with their owners. A
+   `WARN acls-enabled` row marks a bucket whose ACLs are on: the block's `ignore_public_acls` would also cut public-read **object** ACLs,
+   which the audit cannot read, so check those objects by hand (or turn the bucket's ACLs off) before the block gate.
+2. **Plan before.** `terraform plan -out before.tfplan` of `envs/prod` and of `envs/shared`, both with the gates false (the defaults).
+   Keep the files.
+3. **Apply and check** as below, for the gate you are flipping.
+4. **Check.** Run the audit again, then the owner's legacy smoke checks: Metabase reachable, Lambda invocations succeeding, mail and SMS
+   sending.
+
+**The SCP gate** (`envs/shared`, applied from club-shared). Save both plans with the same variables (the flags you use for
+`envs/prod`, for instance the `-var-file` kept outside the repository):
+
+```sh
+# 2. before the flip (gate false, the default): run once, keep the files
+( cd infra/terraform/envs/prod   && terraform plan -out ../../../../before-prod.tfplan   <envs/prod vars> )
+( cd infra/terraform/envs/shared && terraform plan -out ../../../../before-shared.tfplan <envs/shared vars> )
+
+# 3. the flip: plan, and read it
+( cd infra/terraform/envs/shared && terraform plan -out ../../../../scp.tfplan <envs/shared vars> -var attach_region_scp_to_prod=true -var prod_account_joined=true )
+terraform -chdir=infra/terraform/envs/shared show -json ../../../../scp.tfplan |
+  jq -e '[.resource_changes[] | select(.change.actions != ["no-op"])] | length == 1 and .[0].type == "aws_organizations_policy_attachment" and .[0].change.actions == ["create"]'
+```
+
+The `jq` check must print `true`: exactly one change, a new `aws_organizations_policy_attachment`, nothing else. Anything more or
+different: stop. Apply the saved `scp.tfplan`, run the audit and the legacy smoke checks (step 4), then **plan after**:
+
+```sh
+( cd infra/terraform/envs/prod && terraform plan -out ../../../../after-prod.tfplan <the same envs/prod vars as before> )
+changes() { terraform -chdir=infra/terraform/envs/prod show -json "$1" | jq -S '[.resource_changes[] | {address, actions: .change.actions}] | sort_by(.address)'; }
+diff <(changes ../../../../before-prod.tfplan) <(changes ../../../../after-prod.tfplan) && echo "prod plan unchanged"
+```
+
+(Run every command from the repository root; the plan files are saved there, and `-chdir` makes the relative paths resolve.) The two lists of `resource_changes` must be identical: the SCP has changed
+nothing that ZuZ plans in prod. If they differ, or a smoke check fails, **detach the SCP at once**: re-apply `envs/shared` with
+`attach_region_scp_to_prod=false`, run the audit and smoke checks again, and read the difference before trying again. Back out the same
+way at any later time.
+
+**The account-block gate** (`envs/prod`, an operator apply as `OrganizationAccountAccessRole`).
+
+**Before a: close the window.** Disable the transition into the prod pipeline's deploy stage (or approve no pending release) until step d
+passes.
+
+a. **Does a block exist already?** Read the `INFO account-block` row (or `aws s3control get-public-access-block --account-id <prod id>`).
+   - *None:* the apply creates it.
+   - *One exists:* import it first, so Terraform adopts it rather than creating over it:
+     `terraform import -var manage_account_public_access_block=true <the same -var flags as the plan> 'aws_s3_account_public_access_block.this[0]' <prod account id>`.
+b. **Plan** `envs/prod` with `-var manage_account_public_access_block=true`. Expected: exactly one `aws_s3_account_public_access_block.this[0]`
+   and nothing else, a create when there was no block, an in-place update (settings to true) when it was imported. Apply that saved plan.
+c. **Make the gate stick, in the same sitting.** The prod pipeline plans `envs/prod` from the values in SSM
+   `/zuz/prod/pipeline/terraform-vars` (`docs/setup/prod-pipeline.md`, "Parameters"), not from your `-var`. If the value is missing
+   there, the next pipeline plan sees the gate false and plans to **destroy** the block, and a destroy calls `DeletePublicAccessBlock`,
+   leaving the account with no block at all (or failing under the SCP). So add the line `manage_account_public_access_block = true`
+   to that parameter (read it, append the line, `aws ssm put-parameter --overwrite`), and to the GitHub environment `prod`'s
+   `TERRAFORM_VARS` wherever the deploy workflow still reads it (`docs/setup/deploy.md`).
+d. **Verify with the pipeline's own vars, not yours.** Write the parameter's value to a `*.auto.tfvars` file, plan `envs/prod` with it
+   and the release's `image_tag` and `image_digests`, and check the plan shows no change to `aws_s3_account_public_access_block.this[0]`:
+   `terraform show -json plan | jq -e '[.resource_changes[] | select(.address=="aws_s3_account_public_access_block.this[0]") | .change.actions] == [["no-op"]]'`.
+   Repeat this check after any later edit of the parameter: the parameter and the state can drift apart, and Terraform never reads the
+   parameter back. Then re-enable the deploy-stage transition.
+e. **Plan after.** A plan of `envs/prod` with the same variables as step 2 plus the gate must be empty.
+
+**Back-out of the account block: never `terraform destroy` and never set the gate false while the resource is in state.** Either deletes
+the account's block (`DeletePublicAccessBlock`), including one that existed before ZuZ. In this order: (1) operator, `terraform state rm
+'aws_s3_account_public_access_block.this[0]'` (the account keeps the block as it now stands); (2) remove the line from the SSM parameter and
+`TERRAFORM_VARS`; (3) if the settings must go back to what step 1 recorded, set them as the operator with `aws s3control
+put-public-access-block --account-id <prod id> --public-access-block-configuration ...` (or delete the block with
+`delete-public-access-block` only if step 1 recorded none), outside Terraform; (4) a plan of `envs/prod` shows no change to the block.
+
+Neither gate is flipped by a card or by CI: the owner flips them.

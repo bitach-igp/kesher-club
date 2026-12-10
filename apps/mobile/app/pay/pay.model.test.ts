@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { money } from '@zuz/domain';
-import type { Account, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
+import type { Account, LastRecipientAnswer, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
 import { available, buildQr, convertedTo, createPayModel, CONTEXT_CATEGORIES, createWhoHandoff, defaultPurse, inboxView, parseAmount, parseQr, partyIdOf, problemFor, purseOptions, recipientLabel, splitPreview, whoStepsOf, QUALIFICATION_BASES, WHO_NAME_MAX, WHO_STEPS, type PayDeps } from './pay.model.ts';
@@ -40,9 +40,13 @@ function fakePay(
     orgsFail?: unknown;
     /** T-1283: answer a failed transfer (a 201 with state failed), with this failure code. */
     failed?: { failureCode?: string };
+    /** T-1392: what GET /p2p/recipients/{partyId}/last-context answers (`{}` by default), or a function that answers it, or `fail` to throw. */
+    last?: { context?: Record<string, unknown> } | ((partyId: string) => Promise<{ context?: Record<string, unknown> }>);
+    lastFail?: unknown;
   } = {},
 ) {
   const orgCalls: number[] = [];
+  const lastCalls: string[] = [];
   let orgsFail = opts.orgsFail;
   const previews: { toPartyId: string; amount: MoneyWire }[] = [];
   const sends: { key: string; toPartyId: string; amount: string; note?: string }[] = [];
@@ -59,6 +63,12 @@ function fakePay(
     { phone: '+972500000003', partyId: CAL, canReceive: false },
   ];
   const api: PayApi = {
+    async lastRecipientContext(partyId) {
+      lastCalls.push(partyId);
+      if (opts.lastFail) throw opts.lastFail;
+      const a = typeof opts.last === 'function' ? await opts.last(partyId) : (opts.last ?? {});
+      return { partyId, ...a } as LastRecipientAnswer;
+    },
     async organizations() {
       orgCalls.push(1);
       if (orgsFail) throw orgsFail;
@@ -132,7 +142,7 @@ function fakePay(
       return r;
     },
   };
-  return { api, sends, previews, cancels, created, paid, declined, requests, lookups, orgCalls, setOrgsFail: (e: unknown) => void (orgsFail = e), setFail: (f: typeof fail) => void (fail = f) };
+  return { api, sends, previews, cancels, created, paid, declined, requests, lookups, orgCalls, lastCalls, setOrgsFail: (e: unknown) => void (orgsFail = e), setFail: (f: typeof fail) => void (fail = f) };
 }
 
 function model(api: PayApi, over: Partial<PayDeps> = {}, initial: Parameters<typeof createPayModel>[1] = {}) {
@@ -1275,5 +1285,213 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
       expect(h, k).toMatch(/[֐-׿]/);
       expect([...h.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort(), k).toEqual([...e.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort());
     }
+  });
+});
+
+// T-1392 (TST-PAY-010, client half): the wizard prefills the five fields from the sender's last send to this recipient. The values are
+// the sender's own words from the server (T-1391), re-checked here, editable, never automatic, and quiet on any failure.
+describe('send wizard, send again prefill (T-1392)', () => {
+  const caps = (f: Record<string, boolean>) => async () => ({ features: f });
+  const both = caps({ 'phase1.sendWizard': true, 'phase1.recipientContext': true });
+  const ORG_C = '66666666-6666-7666-8666-666666666666';
+  const LAST = { recipientName: 'Avi Cohen', category: 'camper', israelConnection: 'Camp in the north', qualificationBasis: 'youth_program_or_camp', organizationId: ORG_A };
+  function flow(over: Parameters<typeof fakePay>[0] = {}, capabilities: PayDeps['capabilities'] | null = both, handoff = createWhoHandoff(), initial: Parameters<typeof createPayModel>[1] = { recipient: BOB }) {
+    const f = fakePay({ last: { context: LAST }, ...over });
+    const sent: { input: Parameters<PayApi['send']>[0]; key: string }[] = [];
+    const inner = f.api.send;
+    f.api.send = async (input, key) => (sent.push({ input, key }), inner(input, key));
+    return { ...f, sent, handoff, ...model(f.api, { ...(capabilities ? { capabilities } : {}), whoHandoff: handoff }, initial) };
+  }
+  type X = ReturnType<typeof flow>;
+  /** What the who screen does on mount: the two reads start together (the ask checks the handoff before T-1186's preselect writes one). */
+  const open = async (x: X) => {
+    await x.m.loadContext();
+    await Promise.all([x.m.loadOrganizations(), x.m.loadLastContext()]);
+  };
+  const mine = (x: X) => {
+    const s = x.m.store.get();
+    return { name: s.who.name, category: s.context.category, israelConnection: s.context.israelConnection, basis: s.who.basis, organizationId: s.who.organizationId };
+  };
+  const EMPTY = { name: '', category: undefined, israelConnection: '', basis: undefined, organizationId: undefined };
+
+  it('(a) asks only with both flags on, for a member id, over a fresh who state with no handoff entry', async () => {
+    const off: (PayDeps['capabilities'] | null)[] = [caps({ 'phase1.sendWizard': true, 'phase1.recipientContext': false }), caps({ 'phase1.sendWizard': false, 'phase1.recipientContext': true }), caps({}), null, async () => Promise.reject(new TypeError('offline'))];
+    for (const c of off) {
+      const x = flow({}, c);
+      await open(x);
+      expect(x.lastCalls).toHaveLength(0);
+      expect(mine(x)).toEqual(EMPTY);
+    }
+    // An invite (no member id) and the sender themselves.
+    for (const recipient of ['+972500000009', '', ME]) {
+      const x = flow({}, both, createWhoHandoff(), { recipient });
+      await open(x);
+      expect(x.lastCalls).toHaveLength(0);
+    }
+    // A kept handoff entry: restored, never asked for, never replaced.
+    const handoff = createWhoHandoff();
+    handoff.write({ me: ME, recipient: BOB, name: 'Kept', category: 'rabbi', israelConnection: 'Kept text', basis: 'other', organizationId: ORG_A, done: false });
+    const kept = flow({}, both, handoff);
+    await open(kept);
+    expect(kept.lastCalls).toHaveLength(0);
+    expect(mine(kept)).toEqual({ name: 'Kept', category: 'rabbi', israelConnection: 'Kept text', basis: 'other', organizationId: ORG_A });
+    // Asked once per recipient, with the member id.
+    const on = flow();
+    await open(on);
+    await on.m.loadLastContext();
+    expect(on.lastCalls).toEqual([BOB]);
+    expect(on.handoff.read(ME, BOB)).toBeDefined(); // T-1186's preselect wrote it, which is why the ask comes first
+  });
+
+  it('(b) fills the five fields from a valid answer, marks no step collected and sends nothing', async () => {
+    const x = flow();
+    await open(x);
+    expect(mine(x)).toEqual({ name: 'Avi Cohen', category: 'camper', israelConnection: 'Camp in the north', basis: 'youth_program_or_camp', organizationId: ORG_A });
+    expect(x.m.store.get().who).toMatchObject({ collected: false, prefilled: true });
+    expect(x.sent).toHaveLength(0);
+    expect(x.router.current()).toBe('/pay');
+    // Every step is answered, yet only the sender's Next moves on, and the sheet still refuses until then.
+    await x.m.load();
+    x.m.setAmount('50');
+    await x.m.send();
+    expect(x.sent).toHaveLength(0);
+    expect(x.m.store.get().error).toEqual({ key: 'pay.who.refused' });
+  });
+
+  it('(b) re-checks each value: an unknown category or basis, an unlisted organization and over-long text are left empty, never truncated', async () => {
+    const x = flow({ last: { context: { recipientName: 'N'.repeat(WHO_NAME_MAX + 1), category: 'astronaut', israelConnection: 'c'.repeat(281), qualificationBasis: 'inheritance', organizationId: ORG_C } } });
+    await open(x);
+    expect(x.lastCalls).toHaveLength(1);
+    expect(mine(x)).toEqual({ ...EMPTY, organizationId: ORG_A }); // the only organization stays preselected (T-1186); the answer's is not listed
+    expect(x.m.store.get().who.prefilled).toBe(false);
+    // The cap itself is allowed, and one bad field does not stop the others.
+    const y = flow({ last: { context: { recipientName: 'N'.repeat(WHO_NAME_MAX), category: 'astronaut', israelConnection: 'c'.repeat(280), qualificationBasis: 'other', organizationId: 7 } } });
+    await open(y);
+    expect(mine(y)).toEqual({ name: 'N'.repeat(WHO_NAME_MAX), category: undefined, israelConnection: 'c'.repeat(280), basis: 'other', organizationId: ORG_A });
+    // With two organizations nothing is preselected, so the answer's organization is the one applied, and only once the list is ready.
+    const two = flow({ orgs: [{ id: ORG_A, name: 'Org A' }, { id: ORG_B, name: 'Org B' }], last: { context: { organizationId: ORG_B } } });
+    await two.m.loadContext();
+    await two.m.loadLastContext();
+    expect(two.lastCalls).toHaveLength(1);
+    expect(mine(two).organizationId).toBeUndefined();
+    await two.m.loadOrganizations();
+    expect(mine(two).organizationId).toBe(ORG_B);
+  });
+
+  it('(b) drops server text that carries a control, bidi or newline character, as typed input would be cleaned; it is never repaired', async () => {
+    for (const bad of ['Avi\u202eCohen', 'Avi\nCohen', 'Avi\u0000Cohen', 'Avi\u200bCohen']) {
+      const x = flow({ last: { context: { recipientName: bad, israelConnection: bad, category: 'camper' } } });
+      await open(x);
+      expect(mine(x)).toEqual({ ...EMPTY, category: 'camper', organizationId: ORG_A });
+    }
+    const name = flow({ last: { context: { recipientName: 'Avi\u202eCohen', israelConnection: 'Camp in the north' } } });
+    await open(name);
+    expect(mine(name)).toMatchObject({ name: '', israelConnection: 'Camp in the north' });
+    const conn = flow({ last: { context: { recipientName: 'Avi Cohen', israelConnection: 'Camp\nnorth' } } });
+    await open(conn);
+    expect(mine(conn)).toMatchObject({ name: 'Avi Cohen', israelConnection: '' });
+  });
+
+  it('(c) every prefilled field is editable and the edit is what the send carries, under the one key', async () => {
+    const x = flow();
+    await open(x);
+    x.m.setWhoName('Avi C.');
+    x.m.setQualificationBasis('volunteering');
+    x.m.goWhoNext();
+    expect(x.router.current()).toBe(`/pay/amount?to=${BOB}&amount=&currency=ILS`);
+    const s = flow({}, both, x.handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
+    await s.m.load();
+    await s.m.loadContext();
+    await s.m.send();
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0]!.key).toBe('key-1');
+    expect(s.sent[0]!.input).toMatchObject({ toPartyId: BOB, recipientContext: { recipientName: 'Avi C.', category: 'camper', israelConnection: 'Camp in the north', qualificationBasis: 'volunteering', organizationId: ORG_A } });
+    // The server was asked once, on the who screen, not again on the sheet.
+    expect(x.lastCalls.length + s.lastCalls.length).toBe(1);
+  });
+
+  it('(d) the sender\'s words win, per field, and a restored handoff value is never replaced', async () => {
+    let release!: (v: { context: Record<string, unknown> }) => void;
+    const x = flow({ last: () => new Promise((r) => (release = r)) });
+    await x.m.loadContext();
+    const pending = x.m.loadLastContext();
+    await x.m.loadOrganizations();
+    x.m.setWhoName('My own');
+    x.m.setContextCategory('rabbi');
+    release({ context: LAST });
+    await pending;
+    expect(mine(x)).toEqual({ name: 'My own', category: 'rabbi', israelConnection: 'Camp in the north', basis: 'youth_program_or_camp', organizationId: ORG_A });
+    // A field the sender typed and then cleared is still theirs.
+    const y = flow({ last: () => new Promise((r) => (release = r)) });
+    await y.m.loadContext();
+    const p2 = y.m.loadLastContext();
+    y.m.setWhoName('x');
+    y.m.setWhoName('');
+    release({ context: LAST });
+    await p2;
+    expect(mine(y).name).toBe('');
+  });
+
+  it('(e) an answer that arrives after the recipient changed is discarded; a new recipient never shows the old values', async () => {
+    let release!: (v: { context: Record<string, unknown> }) => void;
+    const x = flow({ last: () => new Promise((r) => (release = r)) });
+    await x.m.loadContext();
+    const pending = x.m.loadLastContext();
+    await x.m.loadOrganizations();
+    x.m.setRecipient(CAL);
+    release({ context: LAST });
+    await pending;
+    expect(mine(x)).toEqual({ ...EMPTY, organizationId: ORG_A });
+    expect(x.m.store.get().who.prefilled).toBe(false);
+    // Values prefilled for Bob go when the recipient changes, unless the sender edited them; and the new recipient is asked.
+    const y = flow({ last: (id) => Promise.resolve(id === BOB ? { context: LAST } : { context: { recipientName: 'Cal' } }) });
+    await open(y);
+    y.m.setContextConnection('Edited by me');
+    y.m.setRecipient(CAL);
+    expect(mine(y)).toEqual({ name: '', category: undefined, israelConnection: 'Edited by me', basis: undefined, organizationId: ORG_A });
+    expect(y.m.store.get().who.prefilled).toBe(false);
+    await y.m.loadLastContext();
+    expect(y.lastCalls).toEqual([BOB, CAL]);
+    expect(y.m.store.get().who.name).toBe('Cal');
+  });
+
+  it('(f) a 404, any other error, a network failure or an empty answer leaves the form as on a first send, with no error, notice or retry', async () => {
+    const cases: Parameters<typeof fakePay>[0][] = [{ lastFail: problem('FEATURE_OFF', 404) }, { lastFail: problem('PROVIDER_UNAVAILABLE', 503) }, { lastFail: new TypeError('offline') }, { last: {} }, { last: { context: {} } }];
+    for (const c of cases) {
+      const x = flow(c);
+      await open(x);
+      await x.m.loadLastContext();
+      expect(x.lastCalls).toHaveLength(1);
+      expect(mine(x)).toEqual({ ...EMPTY, organizationId: ORG_A });
+      expect(x.m.store.get().error).toBeUndefined();
+      expect(x.m.store.get().notice).toBeUndefined();
+      expect(x.m.store.get().who.prefilled).toBe(false);
+    }
+  });
+
+  it('(g) the prefilled text stays in memory: no route parameter carries it, and the model adds no log or console call', async () => {
+    const x = flow();
+    await open(x);
+    x.m.goWhoNext();
+    const route = x.router.current();
+    expect(route).not.toMatch(/Avi|Camp|camper|youth|volunteer/i);
+    expect(route).toBe(`/pay/amount?to=${BOB}&amount=&currency=ILS`);
+    const src = fs.readFileSync(new URL('./pay.model.ts', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/console\./);
+    expect(src).not.toMatch(/localStorage|AsyncStorage|SecureStore/);
+  });
+
+  it('(h) the notice copy: both languages, the same placeholders, none of the words counsel has not answered', () => {
+    expect(COPY.en['pay.who.prefilled']).toBe('Filled in from your last payment to this person. Check it and change anything that is different.');
+    expect(COPY.he['pay.who.prefilled']).toMatch(/[֐-׿]/);
+    const he = /(^|[^֐-׿])(מס|קבלה|קבלות|תרומה|תרומות)([^֐-׿]|$)/;
+    for (const locale of ['en', 'he'] as const) {
+      const v = COPY[locale]['pay.who.prefilled'];
+      expect(v).not.toMatch(/donat|\btax|receipt|zuz|crowded|stripe|nefesh|jnf|idf/i);
+      expect(v).not.toMatch(he);
+      expect(v).not.toMatch(/\{/);
+    }
+    const pick = (l: 'en' | 'he') => Object.keys(COPY[l]).filter((k) => k.startsWith('pay.who.')).sort();
+    expect(pick('he')).toEqual(pick('en'));
   });
 });
