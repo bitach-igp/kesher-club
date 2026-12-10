@@ -751,12 +751,29 @@ run "the_service_role_boundary_is_the_ceiling_and_the_iam_denies" {
   # service-role boundary keeps them, the very same statements (the same locals) as zuz-prod-boundary renders.
   assert {
     condition = alltrue([
-      for sid in ["DenyBreakGlassAlarm", "ArtifactKey"] : alltrue([
-        for a in ["effect", "actions", "resources", "condition"] :
-        jsonencode([for s in data.aws_iam_policy_document.service_role_boundary.statement : s[a] if s.sid == sid]) == jsonencode([for s in data.aws_iam_policy_document.deploy_boundary.statement : s[a] if s.sid == sid])
-      ])
+      for a in ["effect", "actions", "resources", "condition"] :
+      jsonencode([for s in data.aws_iam_policy_document.service_role_boundary.statement : s[a] if s.sid == "DenyBreakGlassAlarm"]) == jsonencode([for s in data.aws_iam_policy_document.deploy_boundary.statement : s[a] if s.sid == "DenyBreakGlassAlarm"])
     ])
-    error_message = "the service-role boundary's DenyBreakGlassAlarm and ArtifactKey equal zuz-prod-boundary's (shared locals); it carries the pipeline guard whole, zuz-prod-boundary the data statements the allow-list does not already refuse"
+    error_message = "the service-role boundary's DenyBreakGlassAlarm equals zuz-prod-boundary's (shared locals)"
+  }
+
+  # T-1406: every statement of the pipeline guard, as zuz-deploy carries it (the policy zuz-prod-pipeline-guard renders), is in the service-role
+  # boundary once, with the same effect, actions, resources and condition. The comparison is whole, not two named statements.
+  assert {
+    condition = length(jsondecode(aws_iam_role_policy.deploy_pipeline_guard.policy).Statement) == length(local.pipeline_guard_statements) && alltrue([
+      for g in jsondecode(aws_iam_role_policy.deploy_pipeline_guard.policy).Statement : (
+        length([for s in data.aws_iam_policy_document.service_role_boundary.statement : s if s.sid == g.Sid]) == 1 &&
+        alltrue([
+          for s in [one([for s in data.aws_iam_policy_document.service_role_boundary.statement : s if s.sid == g.Sid])] : (
+            s.effect == g.Effect &&
+            toset(s.actions) == toset(flatten([g.Action])) &&
+            toset(s.resources) == toset(flatten([g.Resource])) &&
+            jsonencode({ for t in distinct([for c in s.condition : c.test]) : t => merge([for c in s.condition : { (c.variable) = tolist(c.values) } if c.test == t]...) }) == jsonencode(try(g.Condition, {}))
+          )
+        ])
+      )
+    ])
+    error_message = "every statement of zuz-prod-pipeline-guard is in the service-role boundary, once, with the same effect, actions, resources and condition"
   }
 
   assert {
@@ -766,8 +783,8 @@ run "the_service_role_boundary_is_the_ceiling_and_the_iam_denies" {
         { Sid = s.sid, Effect = s.effect, Action = tolist(s.actions), Resource = tolist(s.resources) },
         length(s.condition) == 0 ? {} : { Condition = { for c in s.condition : c.test => { (c.variable) = tolist(c.values) } } },
       )]
-    }), "/\\s/", "")) <= 6144
-    error_message = "the service-role boundary fits the 6,144-character managed-policy cap (rendered without white space)"
+    }), "/\\s/", "")) <= 6144 - 400
+    error_message = "the service-role boundary fits the 6,144-character managed-policy cap with 400 characters to spare (T-1314's margin; rendered without white space, about 5,160 today)"
   }
 
   assert {
@@ -1783,5 +1800,127 @@ run "boundary_model_broken_without_the_rds_master_secret_carve_out" {
   assert {
     condition     = length(output.mismatches) == 1 && strcontains(output.mismatches[0], "secret:rds!db-")
     error_message = "exactly the master-secret read is refused (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# T-1406: every action and resource of the pipeline guard (the list zuz-prod-pipeline-guard renders), as a probe generated from that list, is
+# refused by the service-role boundary. Allow * has no ceiling to refuse them, so each is refused by a Deny of its own: a dropped guard statement
+# lets its probes through. (GuardAndApproverPolicyDetach has an ArnEquals condition the evaluator does not model; the statement-by-statement
+# comparison above covers it.)
+run "service_role_boundary_refuses_every_probe_the_pipeline_guard_refuses" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling = true
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.service_role_boundary_statements : merge(
+        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
+        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
+      ) if s.sid != "GuardAndApproverPolicyDetach"]
+    })
+    probes = { for p in flatten([
+      for g in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.pipeline_guard_statements : [
+        for a in flatten([g.Action]) : [
+          for r in flatten([g.Resource]) : {
+            key      = "${g.Sid}/${a}/${r}"
+            action   = replace(a, "*", "")
+            resource = replace(replace(r, "*", "x"), "?", "A")
+            denied   = true
+            context  = merge({ "aws:ResourceTag/Project" = ["zuz"] }, try(g.Condition["ForAnyValue:StringEquals"], {}))
+          }
+        ]
+      ] if g.Sid != "GuardAndApproverPolicyDetach"
+    ]) : p.key => p }
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "the service-role boundary refuses everything the pipeline guard refuses (let through: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = output.probe_count > 100
+    error_message = "the pipeline guard's actions and resources became probes (got ${output.probe_count})"
+  }
+}
+
+# Broken: the service-role boundary with one guard statement dropped (BuildProjects) lets exactly that statement's probes through.
+run "service_role_boundary_broken_without_one_guard_statement" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling = true
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.service_role_boundary_statements : merge(
+        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
+        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
+      ) if s.sid != "GuardAndApproverPolicyDetach" && !contains(["BuildProjects"], s.sid)]
+    })
+    probes = { for p in flatten([
+      for g in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.pipeline_guard_statements : [
+        for a in flatten([g.Action]) : [
+          for r in flatten([g.Resource]) : {
+            key      = "${g.Sid}/${a}/${r}"
+            action   = replace(a, "*", "")
+            resource = replace(replace(r, "*", "x"), "?", "A")
+            denied   = true
+            context  = merge({ "aws:ResourceTag/Project" = ["zuz"] }, try(g.Condition["ForAnyValue:StringEquals"], {}))
+          }
+        ]
+      ] if g.Sid != "GuardAndApproverPolicyDetach"
+    ]) : p.key => p }
+  }
+
+  assert {
+    condition     = length(output.mismatches) > 0 && alltrue([for m in output.mismatches : startswith(m, "BuildProjects/")])
+    error_message = "exactly the dropped statement's probes are let through (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: the same with a conditioned statement dropped (ArtifactKey, which carries the key-alias condition).
+run "service_role_boundary_broken_without_the_artifact_key_statement" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling = true
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.service_role_boundary_statements : merge(
+        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
+        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
+      ) if s.sid != "GuardAndApproverPolicyDetach" && !contains(["ArtifactKey"], s.sid)]
+    })
+    probes = { for p in flatten([
+      for g in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.pipeline_guard_statements : [
+        for a in flatten([g.Action]) : [
+          for r in flatten([g.Resource]) : {
+            key      = "${g.Sid}/${a}/${r}"
+            action   = replace(a, "*", "")
+            resource = replace(replace(r, "*", "x"), "?", "A")
+            denied   = true
+            context  = merge({ "aws:ResourceTag/Project" = ["zuz"] }, try(g.Condition["ForAnyValue:StringEquals"], {}))
+          }
+        ]
+      ] if g.Sid != "GuardAndApproverPolicyDetach"
+    ]) : p.key => p }
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 3 && alltrue([for m in output.mismatches : startswith(m, "ArtifactKey/")])
+    error_message = "exactly the three key actions are let through (got: ${join(", ", output.mismatches)})"
   }
 }
