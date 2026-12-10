@@ -1486,13 +1486,13 @@ resource "terraform_data" "break_glass_principals_not_in_prod" {
 }
 
 # Each element is one anchored club-shared Identity Center permission-set role pattern: club-shared's account, the
-# aws-reserved/sso.amazonaws.com/ path (an optional region segment, or a * for it), AWSReservedSSO_<set name>_ and then a * or the 16 hex
-# of the provisioning id. The set name holds no *, so a pattern cannot name every permission set. Anything else is refused.
+# aws-reserved/sso.amazonaws.com/ path (an optional region segment, or a * for it), AWSReservedSSO_<set name>_ and then the provisioning id as 16 ? (or its 16 hex).
+# The id is never a *: ZuzAdmin_* also matches ZuzAdmin_X_<id>, another set (T-1379). The set name holds no *, so a pattern cannot name every set.
 resource "terraform_data" "break_glass_principals_are_sso_roles" {
   lifecycle {
     precondition {
-      condition     = alltrue([for a in var.break_glass_principal_arns : can(regex("^arn:[a-z-]+:iam::${var.shared_account_id}:role/aws-reserved/sso\\.amazonaws\\.com/(\\*|\\*/|[a-z0-9-]+/)?AWSReservedSSO_[A-Za-z0-9+=,.@-]+_(\\*|[0-9a-f]{16})$", a))])
-      error_message = "break_glass_principal_arns must each be arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/<optional region>/AWSReservedSSO_<set>_<id> (a * may stand for the region segment or the id; the set name may not contain _ or *): an Identity Center permission-set role of club-shared."
+      condition     = alltrue([for a in var.break_glass_principal_arns : can(regex("^arn:[a-z-]+:iam::${var.shared_account_id}:role/aws-reserved/sso\\.amazonaws\\.com/(\\*|\\*/|[a-z0-9-]+/)?AWSReservedSSO_[A-Za-z0-9+=,.@-]+_([0-9a-f]{16}|\\?{16})$", a))])
+      error_message = "break_glass_principal_arns must each be arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/<optional region>/AWSReservedSSO_<set>_<id> (a * may stand for the region segment; the id is 16 ? or the 16 hex, never a *, which would also match another set named <set>_X; the set name may not contain _ or *): an Identity Center permission-set role of club-shared."
     }
   }
 }
