@@ -119,6 +119,7 @@ function run(fixtures, args = ['--allowed-regions', ALLOWED], { errors = {} } = 
 }
 
 const rows = (out) => out.split('\n').filter(Boolean).map((l) => l.split('\t'));
+const findings = (out) => rows(out).filter((c) => c[0] !== 'INFO'); // INFO rows report state, they are not findings
 // Every run in this file goes through here so that none can slip past the read-only check.
 function audited(fixtures, args, opts) {
   const r = run(fixtures, args, opts);
@@ -156,7 +157,7 @@ test('the script text names no mutating AWS verb', () => {
 maybe('a clean account exits 0 with no rows, having made read calls only', () => {
   const r = audited(baseFixtures());
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), '');
+  assert.deepEqual(findings(r.stdout), []);
   assert.ok(r.calls.length > 5);
 });
 
@@ -202,7 +203,7 @@ maybe('(a) the same resources inside the allowed regions are not findings', () =
   fx['rds_describe-db-instances__eu-central-1'] = { DBInstances: [{ DBInstanceIdentifier: 'legacy-mariadb' }] };
   const r = audited(fx);
   assert.equal(r.status, 0, r.stdout);
-  assert.equal(r.stdout.trim(), '');
+  assert.deepEqual(findings(r.stdout), []);
 });
 
 maybe('(a) an S3 bucket is placed by get-bucket-location: outside the list fails; null (us-east-1) and EU (eu-west-1) pass', () => {
@@ -294,6 +295,59 @@ maybe('(c) a bucket with no policy (NoSuchBucketPolicy) is not an error and not 
     errors: { 's3api_get-bucket-policy-status__legacy-site': 'An error occurred (NoSuchBucketPolicy) when calling the GetBucketPolicyStatus operation: The bucket policy does not exist' },
   });
   assert.equal(r.status, 0, r.stderr);
+});
+
+maybe('(c) an access point is found in any enabled region, not only the home region', () => {
+  const fx = baseFixtures();
+  blockOff(fx);
+  fx[`s3control_list-access-points__${OUTSIDE}`] = { AccessPointList: [{ Name: 'legacy-ap-west', Bucket: 'legacy-site', NetworkOrigin: 'Internet' }] };
+  const r = audited(fx);
+  assert.equal(r.status, 1, r.stderr);
+  const row = rows(r.stdout).find((c) => c[1] === 'public-access' && c.join(' ').includes('legacy-ap-west'));
+  assert.ok(row, r.stdout);
+  assert.equal(row[2], OUTSIDE);
+});
+
+maybe('(c) with the block not fully on, a bucket with ACLs enabled is a warning (object ACLs are not read); BucketOwnerEnforced is not', () => {
+  const fx = baseFixtures();
+  blockOff(fx);
+  fx['s3api_list-buckets'] = { Buckets: [{ Name: 'legacy-site' }, { Name: 'legacy-enforced' }] };
+  fx['s3api_get-bucket-location__legacy-enforced'] = { LocationConstraint: 'eu-west-1' };
+  fx['s3api_get-bucket-ownership-controls__legacy-site'] = { OwnershipControls: { Rules: [{ ObjectOwnership: 'ObjectWriter' }] } };
+  fx['s3api_get-bucket-ownership-controls__legacy-enforced'] = { OwnershipControls: { Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }] } };
+  const r = audited(fx);
+  assert.equal(r.status, 0, r.stderr);
+  const w = rows(r.stdout).filter((c) => c[1] === 'acls-enabled');
+  assert.equal(w.length, 1, r.stdout);
+  assert.equal(w[0][0], 'WARN');
+  assert.match(w[0].join(' '), /legacy-site/);
+  assert.match(w[0].join(' '), /ObjectWriter/);
+  // no ownership controls at all (the older default) means ACLs are on
+  const fx2 = baseFixtures();
+  blockOff(fx2);
+  const none = audited(fx2, undefined, { errors: { 's3api_get-bucket-ownership-controls__legacy-site': 'An error occurred (OwnershipControlsNotFoundError) when calling the GetBucketOwnershipControls operation' } });
+  assert.equal(none.status, 0, none.stderr);
+  assert.ok(rows(none.stdout).some((c) => c[1] === 'acls-enabled'));
+});
+
+maybe('the current account-level block is always reported (INFO), so the owner can record it before changing it', () => {
+  const full = audited(baseFixtures());
+  const f = rows(full.stdout).find((c) => c[1] === 'account-block');
+  assert.ok(f && f[0] === 'INFO');
+  assert.match(f[4], /BlockPublicAcls=true IgnorePublicAcls=true BlockPublicPolicy=true RestrictPublicBuckets=true/);
+  const fx = baseFixtures();
+  fx['s3control_get-public-access-block'] = { PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: false, BlockPublicPolicy: true, RestrictPublicBuckets: false } };
+  const part = rows(audited(fx).stdout).find((c) => c[1] === 'account-block');
+  assert.match(part[4], /IgnorePublicAcls=false/);
+  const none = audited(baseFixtures(), undefined, { errors: { 's3control_get-public-access-block': 'An error occurred (NoSuchPublicAccessBlockConfiguration) when calling the GetPublicAccessBlock operation' } });
+  assert.match(rows(none.stdout).find((c) => c[1] === 'account-block')[4], /^none/);
+});
+
+maybe('--allowed-regions is validated and trimmed: a bad name exits 2 before any call; spaces around names are tolerated', () => {
+  const bad = audited(baseFixtures(), ['--allowed-regions', 'eu-west-1,not a region']);
+  assert.equal(bad.status, 2);
+  assert.equal(bad.calls.length, 0);
+  assert.equal(audited(baseFixtures(), ['--allowed-regions', 'eu-west-1, eu-central-1 ,us-east-1']).status, 0);
 });
 
 // ---- (d) IAM write rights ------------------------------------------------------------------------------------------------------------

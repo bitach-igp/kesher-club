@@ -16,9 +16,12 @@
 #   FAIL region         (a) a resource of a covered type lives in a region outside the allow-list (the SCP would deny its changes)
 #   FAIL trail          (b) a CloudTrail trail that is not the organization trail (the SCP would freeze it)
 #   FAIL public-access  (c) the account public-access block is not fully on and a bucket has a public policy, ACL or access point
+#   WARN acls-enabled   (c) with the account block not fully on: a bucket whose ACLs are enabled (ObjectOwnership is not BucketOwnerEnforced). The
+#                       block's ignore_public_acls would also cut public-read OBJECT ACLs, which this audit cannot see: check those by hand.
+#   INFO account-block  the account block as it is now (none, partial or fully on), so the owner can record it before any change
 #   WARN iam-write      (d) a user, group or role that holds IAM write rights, and whether it could change OrganizationAccountAccessRole
 #                       today (before the SCP binds; T-1306's ProtectOrganizationAccessRole removes that path). Always listed.
-# Exit: 0 no FAIL row (WARN rows alone pass); 1 a FAIL row, or any row with --strict; 2 usage or read error.
+# INFO rows are not findings. Exit: 0 no FAIL row (WARN rows alone pass); 1 a FAIL row, or any row with --strict; 2 usage or read error.
 set -euo pipefail
 
 ALLOWED=""
@@ -45,7 +48,14 @@ done
 command -v aws >/dev/null 2>&1 || { echo "legacy-account-audit: the AWS CLI is not installed" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "legacy-account-audit: jq is not installed" >&2; exit 2; }
 
-IFS=',' read -r -a ALLOWED_LIST <<<"$ALLOWED"
+IFS=',' read -r -a RAW_LIST <<<"$ALLOWED"
+ALLOWED_LIST=()
+for r in "${RAW_LIST[@]}"; do
+  r="${r#"${r%%[![:space:]]*}"}"
+  r="${r%"${r##*[![:space:]]}"}"
+  [[ "$r" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || { echo "legacy-account-audit: not a region name: '$r' (--allowed-regions takes a comma-separated list such as the SCP's allowed_regions)" >&2; exit 2; }
+  ALLOWED_LIST+=("$r")
+done
 HOME_REGION="${ALLOWED_LIST[0]}" # global services are called through the first allowed region
 
 is_allowed() {
@@ -102,7 +112,17 @@ FAILS=0
 WARNS=0
 row() { # level check where resource detail
   printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5"
-  if [ "$1" = FAIL ]; then FAILS=$((FAILS + 1)); else WARNS=$((WARNS + 1)); fi
+  case "$1" in FAIL) FAILS=$((FAILS + 1)) ;; WARN) WARNS=$((WARNS + 1)) ;; esac
+}
+
+# emit_ids <check> <where> <label> <jq expr yielding ids> <json> <detail>: one FAIL row per id. A jq failure stops the run (exit 2).
+emit_ids() {
+  local ids id
+  ids="$(jq -r "$4" <<<"$5")" || exit 2
+  while IFS= read -r id; do
+    [ -n "$id" ] && row FAIL "$1" "$2" "$3 $id" "$6"
+  done <<<"$ids"
+  return 0
 }
 
 identity="$(aws_ro sts get-caller-identity --region "$HOME_REGION")" || exit 2
@@ -117,17 +137,17 @@ mapfile -t ENABLED < <(jq -r '.Regions[].RegionName' <<<"$regions_json")
 for region in "${ENABLED[@]}"; do
   is_allowed "$region" && continue
   out="$(aws_ro ec2 describe-instances --region "$region")" || exit 2
-  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "ec2 instance $id" "outside the allowed regions"; done < <(jq -r '.Reservations[]?.Instances[]?.InstanceId' <<<"$out")
+  emit_ids region "$region" "ec2 instance" '.Reservations[]?.Instances[]?.InstanceId' "$out" "outside the allowed regions"
   out="$(aws_ro lambda list-functions --region "$region")" || exit 2
-  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "lambda function $id" "outside the allowed regions"; done < <(jq -r '.Functions[]?.FunctionName' <<<"$out")
+  emit_ids region "$region" "lambda function" '.Functions[]?.FunctionName' "$out" "outside the allowed regions"
   out="$(aws_ro rds describe-db-instances --region "$region")" || exit 2
-  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "rds instance $id" "outside the allowed regions"; done < <(jq -r '.DBInstances[]?.DBInstanceIdentifier' <<<"$out")
+  emit_ids region "$region" "rds instance" '.DBInstances[]?.DBInstanceIdentifier' "$out" "outside the allowed regions"
   out="$(aws_ro opensearch list-domain-names --region "$region")" || exit 2
-  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "opensearch domain $id" "outside the allowed regions (Elasticsearch domains are listed here too)"; done < <(jq -r '.DomainNames[]?.DomainName' <<<"$out")
+  emit_ids region "$region" "opensearch domain" '.DomainNames[]?.DomainName' "$out" "outside the allowed regions (Elasticsearch domains are listed here too)"
   out="$(aws_ro sesv2 list-email-identities --region "$region")" || exit 2
-  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "ses identity $id" "outside the allowed regions"; done < <(jq -r '.EmailIdentities[]?.IdentityName' <<<"$out")
+  emit_ids region "$region" "ses identity" '.EmailIdentities[]?.IdentityName' "$out" "outside the allowed regions"
   out="$(aws_ro pinpoint-sms-voice-v2 describe-phone-numbers --region "$region")" || exit 2
-  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "end user messaging number $id" "outside the allowed regions"; done < <(jq -r '.PhoneNumbers[]?.PhoneNumberId' <<<"$out")
+  emit_ids region "$region" "end user messaging number" '.PhoneNumbers[]?.PhoneNumberId' "$out" "outside the allowed regions"
 done
 
 buckets_json="$(aws_ro s3api list-buckets --region "$HOME_REGION")" || exit 2
@@ -149,10 +169,13 @@ done
 while IFS=$'\t' read -r arn name home; do
   [ -n "$arn" ] || continue
   row FAIL trail "$home" "trail $name" "not the organization trail: the SCP's trail protection would freeze it ($arn)"
-done < <(printf '%s' "$trails" | sort -u)
+done <<<"$(printf '%s' "$trails" | sort -u)"
 
 # ---- (c) the account public-access block versus public buckets -------------------------------------------------------------------------
 pab="$(aws_ro_or_empty NoSuchPublicAccessBlockConfiguration s3control get-public-access-block --account-id "$account" --region "$HOME_REGION")" || exit 2
+state="$(jq -r 'if .PublicAccessBlockConfiguration == null then "none: no account-level block is set (record this before changing it)"
+  else .PublicAccessBlockConfiguration as $c | "present: BlockPublicAcls=\($c.BlockPublicAcls) IgnorePublicAcls=\($c.IgnorePublicAcls) BlockPublicPolicy=\($c.BlockPublicPolicy) RestrictPublicBuckets=\($c.RestrictPublicBuckets) (record this before changing it)" end' <<<"$pab")" || exit 2
+row INFO account-block "-" "account $account" "$state"
 if jq -e '.PublicAccessBlockConfiguration | (.BlockPublicAcls == true and .IgnorePublicAcls == true and .BlockPublicPolicy == true and .RestrictPublicBuckets == true)' <<<"$pab" >/dev/null 2>&1; then
   : # fully on already: turning it on changes nothing
 else
@@ -166,17 +189,27 @@ else
     if jq -e '[.Grants[]?.Grantee.URI // empty | select(endswith("/global/AllUsers") or endswith("/global/AuthenticatedUsers"))] | length > 0' <<<"$acl" >/dev/null; then
       row FAIL public-access "-" "s3 bucket $bucket" "public ACL grant: the account block would cut it"
     fi
+    own="$(aws_ro_or_empty OwnershipControlsNotFoundError s3api get-bucket-ownership-controls --bucket "$bucket" --region "$HOME_REGION")" || exit 2
+    ownership="$(jq -r '.OwnershipControls.Rules[0].ObjectOwnership // "none"' <<<"$own")" || exit 2
+    if [ "$ownership" != BucketOwnerEnforced ]; then
+      row WARN acls-enabled "-" "s3 bucket $bucket" "ACLs are enabled (ObjectOwnership=${ownership}): ignore_public_acls would also cut public-read object ACLs, which this audit does not read; check the objects by hand"
+    fi
   done
-  aps="$(aws_ro s3control list-access-points --account-id "$account" --region "$HOME_REGION")" || exit 2
-  while IFS=$'\t' read -r apname apbucket; do
-    [ -n "$apname" ] || continue
-    row FAIL public-access "-" "s3 access point $apname" "internet-facing access point on bucket $apbucket: the account block would cut it"
-  done < <(jq -r '.AccessPointList[]? | select(.NetworkOrigin == "Internet") | [.Name, (.Bucket // "-")] | @tsv' <<<"$aps")
+  # Access points are regional: look in every enabled region.
+  for region in "${ENABLED[@]}"; do
+    aps="$(aws_ro s3control list-access-points --account-id "$account" --region "$region")" || exit 2
+    aplist="$(jq -r '.AccessPointList[]? | select(.NetworkOrigin == "Internet") | [.Name, (.Bucket // "-")] | @tsv' <<<"$aps")" || exit 2
+    while IFS=$'\t' read -r apname apbucket; do
+      [ -n "$apname" ] || continue
+      row FAIL public-access "$region" "s3 access point $apname" "internet-facing access point on bucket $apbucket: the account block would cut it"
+    done <<<"$aplist"
+  done
 fi
 
 # ---- (d) principals with IAM write rights --------------------------------------------------------------------------------------------
 details="$(aws_ro iam get-account-authorization-details --filter User Group Role --region "$HOME_REGION")" || exit 2
 oaar_arn="arn:${partition}:iam::${account}:role/${OAAR_NAME}"
+principals="$(jq -r '([.UserDetailList[]?.Arn] + [.GroupDetailList[]?.Arn] + [.RoleDetailList[]? | select((.Path // "/") | startswith("/aws-service-role/") | not) | .Arn])[]' <<<"$details")" || exit 2
 while IFS= read -r arn; do
   [ -n "$arn" ] || continue
   sim="$(aws_ro iam simulate-principal-policy --policy-source-arn "$arn" --action-names "${IAM_WRITE_ACTIONS[@]}" --resource-arns '*' --region "$HOME_REGION")" || exit 2
@@ -185,7 +218,7 @@ while IFS= read -r arn; do
   sim2="$(aws_ro iam simulate-principal-policy --policy-source-arn "$arn" --action-names "${OAAR_ACTIONS[@]}" --resource-arns "$oaar_arn" --region "$HOME_REGION")" || exit 2
   if [ "$(jq '[.EvaluationResults[]? | select(.EvalDecision == "allowed")] | length' <<<"$sim2")" -gt 0 ]; then can=yes; else can=no; fi
   row WARN iam-write "-" "$arn" "holds ${held}; can-change-${OAAR_NAME}=${can} (before the SCP binds)"
-done < <(jq -r '([.UserDetailList[]?.Arn] + [.GroupDetailList[]?.Arn] + [.RoleDetailList[]? | select((.Path // "/") | startswith("/aws-service-role/") | not) | .Arn])[]' <<<"$details")
+done <<<"$principals"
 
 echo "legacy-account-audit: ${FAILS} failing, ${WARNS} warning row(s)" >&2
 if [ "$REPORT" = 1 ]; then exit 0; fi

@@ -342,7 +342,9 @@ One tab-separated row per finding: level, check, where, resource, detail.
 | --- | --- | --- |
 | `FAIL region` | EC2 instances, Lambda functions, RDS instances, OpenSearch/Elasticsearch domains, SES identities, End User Messaging numbers or S3 buckets (placed by `get-bucket-location`) in a region off the list: the SCP would deny changes to them | move it, or add the region to `allowed_regions` (a reviewed pull request) |
 | `FAIL trail` | a CloudTrail trail that is not the organization trail: the SCP's trail protection would freeze it | make it the organization trail, or remove it, with its owner |
-| `FAIL public-access` | the account block is not fully on and a bucket has a public policy, ACL grant or an internet access point: turning the block on would cut it | fix the bucket with its owner first; only matters for `manage_account_public_access_block` |
+| `FAIL public-access` | the account block is not fully on and a bucket has a public policy, ACL grant or an internet access point: turning the block on would cut it | fix the bucket with its owner first; only matters for `manage_account_public_access_block`. Access points are looked up in every enabled region |
+| `WARN acls-enabled` | with the account block not fully on, a bucket whose ACLs are enabled (`ObjectOwnership` is not `BucketOwnerEnforced`, or unset): `ignore_public_acls` would also cut public-read object ACLs, which the audit does not read | check those objects by hand, or turn the bucket's ACLs off |
+| `INFO account-block` | the account-level block as it is now; not a finding | record it before any change (the back-out needs it) |
 | `WARN iam-write` | a user, group or role in prod that holds IAM write rights (`iam:CreateRole`, `UpdateAssumeRolePolicy`, `PutRolePolicy`, `AttachRolePolicy`, `CreatePolicyVersion`, `CreateUser`, `CreateAccessKey` on `*`), with `can-change-OrganizationAccountAccessRole=yes` where it could change that role today | the owner reviews the list before flipping the SCP gate; not a failure, because `ProtectOrganizationAccessRole` removes that path once the SCP binds (`--strict` makes it one) |
 
 Exit codes: 0 no failing row, 1 a failing row (or any row with `--strict`), 2 a usage or read error. A read error is never taken for "no
@@ -350,22 +352,50 @@ findings", with or without `--report`. The IAM rows are always listed. The simul
 model a permission boundary set elsewhere or the SCP itself, which is the point (it shows today's reach). Legacy principals reaching the
 pipeline are T-0083's audit, not this one.
 
-### Procedure (same for either gate)
+### Procedure
 
-1. **Audit.** Run the script as above and read every row. Resolve the `FAIL` rows with their owners.
-2. **Plan before.** `terraform plan -out before.tfplan` of `envs/prod` and of `envs/shared`, both with the gate false (the defaults). Keep
-   the files.
-3. **Plan the flip.**
-   - SCP: `envs/shared` with `-var attach_region_scp_to_prod=true` (and `prod_account_joined=true`). The plan must show exactly one new
-     `aws_organizations_policy_attachment` and nothing else. Anything more: stop.
-   - Account block: `envs/prod` with `-var manage_account_public_access_block=true`. The plan must show exactly one new
-     `aws_s3_account_public_access_block.this[0]` and nothing else.
-4. **Apply** that saved plan (the SCP from club-shared; the block as an operator through `OrganizationAccountAccessRole`).
-5. **Check.** Run the audit again, then the owner's legacy smoke checks: Metabase reachable, Lambda invocations succeeding, mail and SMS
+For either gate:
+
+1. **Audit.** Run the script as above and read every row, including the `INFO account-block` row: it is the account-level S3 block as it is
+   now (none, or the four settings). Write it down; step 4 and the back-out need it. Resolve the `FAIL` rows with their owners. A
+   `WARN acls-enabled` row marks a bucket whose ACLs are on: the block's `ignore_public_acls` would also cut public-read **object** ACLs,
+   which the audit cannot read, so check those objects by hand (or turn the bucket's ACLs off) before the block gate.
+2. **Plan before.** `terraform plan -out before.tfplan` of `envs/prod` and of `envs/shared`, both with the gates false (the defaults).
+   Keep the files.
+3. **Apply and check** as below, for the gate you are flipping.
+4. **Check.** Run the audit again, then the owner's legacy smoke checks: Metabase reachable, Lambda invocations succeeding, mail and SMS
    sending.
-6. **Plan after.** A plan of `envs/prod` with the same variables as in step 2 must equal the one from step 2 (for the SCP gate: the
-   SCP changed nothing ZuZ plans; for the block gate: add `-var manage_account_public_access_block=true` and the plan must be empty).
-7. **Back out.** Re-apply with the gate false. For the SCP that detaches `zuz-guardrails` from prod; for the block it removes the
-   Terraform-managed block (the account returns to the setting it had before: none or whatever the owner records).
+
+**The SCP gate** (`envs/shared`, applied from club-shared). Plan with `-var attach_region_scp_to_prod=true` (and
+`prod_account_joined=true`): it must show exactly one new `aws_organizations_policy_attachment` and nothing else; anything more, stop.
+Apply that saved plan. Back out by re-applying with the gate false (it detaches `zuz-guardrails` from prod).
+
+**The account-block gate** (`envs/prod`, an operator apply as `OrganizationAccountAccessRole`).
+
+a. **Does a block exist already?** Read the `INFO account-block` row (or `aws s3control get-public-access-block --account-id <prod id>`).
+   - *None:* the apply creates it.
+   - *One exists:* import it first, so Terraform adopts it rather than creating over it:
+     `terraform import -var manage_account_public_access_block=true <the same -var flags as the plan> 'aws_s3_account_public_access_block.this[0]' <prod account id>`.
+b. **Plan** `envs/prod` with `-var manage_account_public_access_block=true`. Expected: exactly one `aws_s3_account_public_access_block.this[0]`
+   and nothing else, a create when there was no block, an in-place update (settings to true) when it was imported. Apply that saved plan.
+c. **Make the gate stick, in the same sitting.** The prod pipeline plans `envs/prod` from the values in SSM
+   `/zuz/prod/pipeline/terraform-vars` (`docs/setup/prod-pipeline.md`, "Parameters"), not from your `-var`. If the value is missing
+   there, the next pipeline plan sees the gate false and plans to **destroy** the block, and a destroy calls `DeletePublicAccessBlock`,
+   leaving the account with no block at all (or failing under the SCP). So add the line `manage_account_public_access_block = true`
+   to that parameter (read it, append the line, `aws ssm put-parameter --overwrite`), and to the GitHub environment `prod`'s
+   `TERRAFORM_VARS` wherever the deploy workflow still reads it (`docs/setup/deploy.md`).
+d. **Verify with the pipeline's own vars, not yours.** Write the parameter's value to a `*.auto.tfvars` file, plan `envs/prod` with it
+   and the release's `image_tag` and `image_digests`, and check the plan shows no change to `aws_s3_account_public_access_block.this[0]`:
+   `terraform show -json plan | jq -e '[.resource_changes[] | select(.address=="aws_s3_account_public_access_block.this[0]") | .change.actions] == [["no-op"]]'`.
+   Repeat this check after any later edit of the parameter: the parameter and the state can drift apart, and Terraform never reads the
+   parameter back.
+e. **Plan after.** A plan of `envs/prod` with the same variables as step 2 plus the gate must be empty.
+
+**Back-out of the account block: never `terraform destroy` and never set the gate false while the resource is in state.** Either deletes
+the account's block (`DeletePublicAccessBlock`), including one that existed before ZuZ. In this order: (1) operator, `terraform state rm
+'aws_s3_account_public_access_block.this[0]'` (the account keeps the block as it now stands); (2) remove the line from the SSM parameter and
+`TERRAFORM_VARS`; (3) if the settings must go back to what step 1 recorded, set them as the operator with `aws s3control
+put-public-access-block --account-id <prod id> --public-access-block-configuration ...` (or delete the block with
+`delete-public-access-block` only if step 1 recorded none), outside Terraform; (4) a plan of `envs/prod` shows no change to the block.
 
 Neither gate is flipped by a card or by CI: the owner flips them.
