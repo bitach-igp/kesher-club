@@ -59,14 +59,11 @@ describe('sendFunderLink (T-1376, TST-INS-030)', () => {
     expect(seen).toHaveLength(2);
   });
 
-  // KNOWN GAP, found by T-1413 and left for a follow-up card: the SDK's `parseProblem` keeps only type/title/status/code/detail/traceId, so the
-  // API's `reason` and `expiresAt` extras never reach `answerOfError` and these answers read as `error` over the wire. `it.fails` passes while the
-  // gap is open and turns red the day it is fixed: then change these to plain `it`.
-  it.fails('(9) a 409 reason link_open with expiresAt comes back as link_open with that date', async () => {
+  it('(9) a 409 reason link_open with expiresAt comes back as link_open with that date', async () => {
     expect(await refuse(409, { code: 'IDEMPOTENCY_CONFLICT', reason: 'link_open', expiresAt: EXPIRES })).toEqual({ ok: true, value: { kind: 'link_open', expiresAt: EXPIRES } });
   });
 
-  it.fails('(9) a 422 reason no_parent_email comes back as no_parent_email', async () => {
+  it('(9) a 422 reason no_parent_email comes back as no_parent_email', async () => {
     expect(await refuse(422, { code: 'VALIDATION_FAILED', reason: 'no_parent_email' })).toEqual({ ok: true, value: { kind: 'no_parent_email' } });
   });
 
