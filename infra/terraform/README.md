@@ -106,6 +106,15 @@ through the same DNS records (T-1307).
    `zuz-deploy`, `zuz-break-glass` and the guard. Only T-1314's `zuz-prod-boundary` with `DenyUnboundedRoles` and `DenyIamWrites`
    closes it, so **T-1314 must be applied before the first prod pipeline deploy**, as well as this change (both by an operator).
 
+   **Prod's legacy fence (T-1312).** Prod also runs older systems (databases, Lambdas, the `bpay-terraform-state` bucket, email and SMS
+   identities), and `PowerUserAccess` reaches all of them. `zuz-deploy` therefore has a third inline policy, `zuz-prod-legacy-fence`
+   (`aws_iam_role_policy.deploy_legacy_fence`, applied by an operator with the rest of the guarded set): a Deny per service (S3, RDS,
+   OpenSearch, Lambda, DynamoDB, Secrets Manager, SSM, CloudWatch Logs, and the manage actions of SES and SMS) on every resource not
+   named the way ZuZ names its own (`zuz-*`, `zuz/*`, `/zuz/*`, the SES identity `var.domain`). No legacy resource is listed in the code.
+   `docs/setup/prod-legacy.md` has the inventory, the name rule and how to see a denial; `tests/prod-legacy-fence.tftest.hcl` judges the
+   rendering and broken versions of it with a test-only model (`tests/fence-evaluator`). The three inline policies share IAM's 10,240-character
+   limit on the role; the test asserts they fit.
+
    **The guarded set (T-0089, T-0076 decision (e)).** In `envs/staging` the guarded set is `zuz-deploy-record` and its policy (the only
    role that may write staging's deploy record), `zuz-deploy` and its policies (`zuz-iam-scope`, `zuz-deploy-guard`) and the
    permissions boundary `zuz-deploy-boundary` (`aws_iam_policy.deploy_boundary`, T-0039). It is created, and every later change to it

@@ -1319,6 +1319,139 @@ resource "aws_iam_role_policy" "deploy_iam" {
   policy = data.aws_iam_policy_document.deploy_iam.json
 }
 
+# ---- legacy fence (T-1312) -------------------------------------------------------------------------------------------------------
+# Prod is the existing account, and it also runs legacy systems (Metabase, MariaDB, Elasticsearch, Lambdas, EC2, the bpay-terraform-state
+# bucket, SES and SMS identities). zuz-deploy holds PowerUserAccess on *, so a reviewed envs/prod change, or anything that reaches the
+# role (the prod pipeline's deploy build), could read or delete them. This inline policy is a default deny by NAME: in each service below,
+# an action on a resource that is not named as ZuZ names its own is denied. No list of legacy resources lives in the code (the legacy
+# names appear only as test probes), so a new legacy resource is fenced from the day it exists. docs/setup/prod-legacy.md has the step 0
+# inventory, the name rule a new ZuZ resource must follow, and how to see a denial in CloudTrail.
+#
+# What is NOT fenced, deliberately (all in docs/setup/prod-legacy.md): List*/Describe* calls and every other action whose resource is `*`
+# (Terraform's refresh needs them, and a name rule cannot judge them); EC2, VPC, ELB, ECS, KMS and other tag-scoped services (T-1313);
+# ses:Send* and sms-voice:SendTextMessage (T-1318: phone numbers have generated ids, so a name rule would deny ZuZ's own send).
+# Accounts and regions: the ZuZ patterns pin var.account_id and take any region (the stack, DR, SES and EUM regions differ).
+# Elasticsearch/OpenSearch (es), Lambda and DynamoDB are services ZuZ does not use: every action on them is denied outside the ZuZ names,
+# the `*`-resource ones included (the list calls that would name a legacy resource). The `Action` lists of the other services are written
+# as verb prefixes; each was checked against the Service Authorization Reference so it matches no list/describe action ZuZ's Terraform
+# calls (tests/prod-legacy-fence.tftest.hcl probes the ones it uses). A few `*`-resource account-level writes match the prefixes too and
+# are denied as well (ses:PutAccount*, sms-voice:Set*SpendLimitOverride, s3:PutStorageLensConfiguration, rds:CreateDBProxy ...): ZuZ
+# uses none of them.
+# The statements are a local so T-1314's permission boundary reuses them; the role is zuz-deploy's own, so (DenyGuardedRoles) the fence
+# can be changed only by an operator apply, as zuz-iam-scope and the pipeline guard are.
+locals {
+  legacy_fence_arn = "arn:${data.aws_partition.current.partition}"
+  legacy_fence_in  = { for svc in ["rds", "es", "lambda", "dynamodb", "secretsmanager", "ssm", "logs", "ses", "sms-voice"] : svc => "arn:${data.aws_partition.current.partition}:${svc}:*:${var.account_id}" }
+
+  legacy_fence_statements = [
+    {
+      sid = "LegacyS3"
+      actions = [
+        "s3:GetBucket*", "s3:PutBucket*", "s3:DeleteBucket*", "s3:CreateBucket*", "s3:UpdateBucket*", "s3:ListBucket*",
+        "s3:GetObject*", "s3:PutObject*", "s3:DeleteObject*", "s3:UpdateObject*", "s3:RestoreObject", "s3:Replicate*",
+        "s3:Get*Configuration", "s3:Put*Configuration", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload",
+        "s3:BypassGovernanceRetention", "s3:TagResource", "s3:UntagResource",
+      ]
+      not_resources = ["${local.legacy_fence_arn}:s3:::zuz-*"]
+    },
+    {
+      # The two default groups are what a create names when the module sets no option group; they are AWS's, not a legacy resource's.
+      sid = "LegacyRds"
+      actions = [
+        "rds:Create*", "rds:Delete*", "rds:Modify*", "rds:Restore*", "rds:Start*", "rds:Stop*", "rds:Reboot*", "rds:Promote*",
+        "rds:Failover*", "rds:Switchover*", "rds:Copy*", "rds:Download*", "rds:Enable*", "rds:Disable*", "rds:Add*", "rds:Remove*",
+        "rds:ListTagsForResource",
+      ]
+      not_resources = ["${local.legacy_fence_in["rds"]}:*:zuz-*", "${local.legacy_fence_in["rds"]}:pg:default.*", "${local.legacy_fence_in["rds"]}:og:default:*"]
+    },
+    {
+      sid           = "LegacyElasticsearch"
+      actions       = ["es:*"]
+      not_resources = ["${local.legacy_fence_in["es"]}:domain/zuz-*"]
+    },
+    {
+      sid           = "LegacyLambda"
+      actions       = ["lambda:*"]
+      not_resources = ["${local.legacy_fence_in["lambda"]}:function:zuz-*"]
+    },
+    {
+      sid           = "LegacyDynamoDb"
+      actions       = ["dynamodb:*"]
+      not_resources = ["${local.legacy_fence_in["dynamodb"]}:table/zuz-*"]
+    },
+    {
+      # RDS's own managed master secret (rds!db-<id>) is not ZuZ-named: it is created by RDS with the instance, in an operator apply.
+      sid = "LegacySecrets"
+      actions = [
+        "secretsmanager:CreateSecret", "secretsmanager:Delete*", "secretsmanager:DescribeSecret", "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue", "secretsmanager:Put*", "secretsmanager:Replicate*", "secretsmanager:Restore*",
+        "secretsmanager:Rotate*", "secretsmanager:Tag*", "secretsmanager:Untag*", "secretsmanager:Update*",
+      ]
+      not_resources = ["${local.legacy_fence_in["secretsmanager"]}:secret:zuz/*"]
+    },
+    {
+      sid = "LegacyParameters"
+      actions = [
+        "ssm:GetParameter*", "ssm:PutParameter", "ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
+      ]
+      not_resources = ["${local.legacy_fence_in["ssm"]}:parameter/zuz/*"]
+    },
+    {
+      # Log groups under ZuZ's own prefixes only, never /aws/*: /zuz/* is the services', flow logs' and VPN's, and aws-waf-logs-zuz-* is
+      # the one /aws-style form envs/prod plans (WAF fixes the prefix). RDS's log exports, ECS Container Insights and CodeBuild's groups
+      # (/aws/rds/instance/zuz-*, /aws/ecs/containerinsights/zuz-*, /aws/codebuild/zuz-*) are created by those services or by another root,
+      # not by this one, so they are not carved out: an operator changes them.
+      sid = "LegacyLogs"
+      actions = [
+        "logs:CreateLogG*", "logs:CreateLogS*", "logs:CreateExportTask", "logs:DeleteLogG*", "logs:DeleteLogS*", "logs:DeleteRet*",
+        "logs:DeleteS*", "logs:DeleteM*", "logs:DeleteDat*", "logs:PutL*", "logs:PutRet*", "logs:PutSu*", "logs:PutM*", "logs:PutDat*",
+        "logs:GetLogE*", "logs:GetLogG*", "logs:GetLogR*", "logs:GetQ*", "logs:FilterLogEvents", "logs:Start*", "logs:Unmask",
+        "logs:Tag*", "logs:Untag*", "logs:AssociateKmsKey", "logs:DisassociateKmsKey",
+      ]
+      not_resources = [for g in ["/zuz/*", "aws-waf-logs-zuz-*"] : "${local.legacy_fence_in["logs"]}:log-group:${g}"]
+    },
+    {
+      # Manage actions only: ses:Send* is T-1318's (the identity is shared with legacy).
+      sid           = "LegacySesManage"
+      actions       = ["ses:Create*", "ses:Delete*", "ses:Put*", "ses:Update*", "ses:Associate*", "ses:Disassociate*", "ses:Replicate*", "ses:TagResource", "ses:UntagResource"]
+      not_resources = ["${local.legacy_fence_in["ses"]}:identity/${var.domain}", "${local.legacy_fence_in["ses"]}:configuration-set/zuz-*"]
+    },
+    {
+      # A pool's ARN carries a generated id, not a name, so no pool matches zuz-*: every pool change is an operator's, as is a number's.
+      sid = "LegacySmsManage"
+      actions = [
+        "sms-voice:Create*", "sms-voice:Delete*", "sms-voice:Put*", "sms-voice:Update*", "sms-voice:Set*", "sms-voice:Associate*",
+        "sms-voice:Disassociate*", "sms-voice:Request*", "sms-voice:Release*", "sms-voice:TagResource", "sms-voice:UntagResource",
+      ]
+      not_resources = ["${local.legacy_fence_in["sms-voice"]}:configuration-set/zuz-*", "${local.legacy_fence_in["sms-voice"]}:pool/zuz-*"]
+    },
+  ]
+}
+
+data "aws_iam_policy_document" "legacy_fence" {
+  dynamic "statement" {
+    for_each = local.legacy_fence_statements
+    content {
+      sid           = statement.value.sid
+      effect        = "Deny"
+      actions       = statement.value.actions
+      not_resources = statement.value.not_resources
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "deploy_legacy_fence" {
+  name   = "zuz-prod-legacy-fence"
+  role   = aws_iam_role.deploy.name
+  policy = data.aws_iam_policy_document.legacy_fence.json
+}
+
+output "legacy_fence_statements" {
+  description = "The legacy fence's statements (sid, actions, not_resources), for the test that judges them and for T-1314's boundary."
+  value       = local.legacy_fence_statements
+}
+
 # T-0085: the prod pipeline's guard, inline on zuz-deploy. The pipeline's deploy build reaches this role (through zuz-github-ci-prod),
 # and PowerUserAccess plus IAM on zuz-* roles would otherwise let a reviewed envs/prod change rewrite the gate it passed through:
 # approve, edit or start the pipeline, re-point its roles, or change what Verify reads. The same statements as
