@@ -10,7 +10,7 @@
 // CI's `postgres` job runs it. (c) and (c') hold one side with a barrier and confirm the wait in `pg_stat_activity`; each describe ends with a "both orders ran" check. A probe whose expected outcome does not hold is a FINDING (see `phase1-races.pg.test.ts`): report it, fix it in a card.
 // The closure runs through its OWN app on its own wrapped `Database` (same pool), so a barrier pauses only the closure's transaction. "Waiting" is
 // observed in `pg_stat_activity` (bounded 5 s), never slept for. Every transaction sets a 15 s `lock_timeout`, so a hang fails instead of stalling CI.
-// Run it on a fresh database each time: the simulator's account ids repeat, so stale `ops.external_ref` rows from an earlier run fail it.
+// The simulators' ids carry a per-run prefix (`freshSimulatorIds`), so a database kept between runs is fine.
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DomainError, money, Secret, uuidv7 } from '@zuz/domain';
@@ -32,6 +32,7 @@ import { settleKey, type LoadInput } from './loads.ts';
 import { MemberAccountService, PERDIEM_ACCOUNT_REF, PER_DIEM_FLAG } from './member-accounts.ts';
 import { MEMBER_CLOSED } from './member-closed.ts';
 import { creditPerDiem, type PerDiemCreditOutcome } from './per-diem-credit.ts';
+import { freshSimulatorIds } from '../test-sim-ids.ts';
 import { PAYMENT_REF } from './per-diem-leg.ts';
 import { legKey, MOVE_FLAG, runPerDiemMove, type PerDiemMoveOutcome } from './per-diem-move.ts';
 
@@ -215,6 +216,7 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     expect((await app.query<{ u: string }>('select current_user as u')).rows[0]!.u).toBe('club_app');
     signing = await generateSigningKey();
     host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
+    freshSimulatorIds([host, bank]);
     host.registry.register('member-account', PROVIDER, () => bank);
     host.registry.bind({ capability: 'member-account', market: 'US', provider: PROVIDER, mode: 'sandbox' });
     institutionId = uuidv7(NOW);
