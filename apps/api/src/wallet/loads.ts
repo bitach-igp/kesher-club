@@ -37,7 +37,7 @@ import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
 import { anyClosed, MEMBER_CLOSED } from './member-closed.ts';
-import { ClosedRaceLost, closedGuard, closedKey, closedRefundKey, failGuard, isClosedLoad, MemberClosedError, openClosedReturnedCase, refuseClosed, returnGuard, type ClosedVendor } from './load-closed.ts';
+import { ClosedRaceLost, closedGuard, closedKey, countedRefund, failGuard, isClosedLoad, MemberClosedError, openClosedReturnedCase, refuseClosed, returnGuard, type ClosedVendor } from './load-closed.ts';
 import { contactRef, ensureFundingAccount, fundingAccountKey, type FundingDetails } from './load-accounts.ts';
 import { openReturnedCase, openUnknownLoadCase, unknownLoadOpen } from './load-cases.ts';
 import { creditAttemptState, creditKey, creditMayHaveMoved, creditStep, recordCreditBegan, recordCreditOutcome, type CreditOutcome } from './load-credit.ts';
@@ -325,7 +325,8 @@ export class LoadService implements LoadActivities {
     // Once branch 3 has started a refund (a transfer keyed `closedRefundKey`), the release journal or finance owns that money, so a vendor return
     // keeps the suspense booking too and opens a case instead; only branch 2 (no refund transfer) is reversed. Returns whether a refund was seen.
     const decide = async (): Promise<boolean> => {
-      let refund = code === MEMBER_CLOSED ? undefined : await this.d.transfers.byKey(closedRefundKey(transfer.id));
+      // A refund found `created` was never sent: it is cancelled here, counts as none, and the return reverses `:closed` itself (T-1396).
+      let refund = code === MEMBER_CLOSED ? undefined : await countedRefund(this.d.transfers, transfer, now);
       const keys = [holdKey(workflowId), releaseKey(workflowId), ...(code === MEMBER_CLOSED || refund ? [] : [closedKey(workflowId)])];
       if (refund) await openClosedReturnedCase(this.d.db, current, refund, code, now);
       for (const key of keys) {
@@ -336,7 +337,7 @@ export class LoadService implements LoadActivities {
           reversals.push(await this.d.ledger.reverse(posted.rows[0].id, `${key}:reversal`, key === closedKey(workflowId) ? { guard: returnGuard(current) } : {}));
         } catch (e) {
           if (!(e instanceof ClosedRaceLost)) throw e;
-          refund = await this.d.transfers.byKey(closedRefundKey(transfer.id));
+          refund = await countedRefund(this.d.transfers, transfer, now);
           if (refund) await openClosedReturnedCase(this.d.db, current, refund, code, now);
         }
       }
