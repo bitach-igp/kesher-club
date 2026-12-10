@@ -167,6 +167,9 @@ describe('routing on the session', () => {
     // A funder's invite (T-0309) comes back the same way and keeps the signed-in member.
     expect(resumable(['(auth)', 'join'], { token: 'tok/2' })).toBe('/(auth)/join?token=tok%2F2');
     expect([guard(false, ['(auth)', 'join']), guard(true, ['(auth)', 'join'])]).toEqual([undefined, undefined]);
+    // A funding link (T-1373) comes back the same way and keeps the signed-in member.
+    expect(resumable(['(auth)', 'link'], { token: 'tok/3' })).toBe('/(auth)/link?token=tok%2F3');
+    expect([guard(false, ['(auth)', 'link']), guard(true, ['(auth)', 'link'])]).toEqual([undefined, undefined]);
     expect([resumable(['(auth)', 'invite'], {}), resumable(['(auth)', 'sign-in'], { token: 'x' })]).toEqual([undefined, undefined]);
     expect([guard(false, ['(auth)', 'invite']), guard(true, ['(auth)', 'invite'])]).toEqual([undefined, undefined]);
     const deps = createRootDeps(config);
