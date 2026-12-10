@@ -3656,6 +3656,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/p2p/recipients/{partyId}/last-context": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The caller's own last send-wizard values for one recipient, for a send-again prefill
+         * @description REQ-PAY-010 (T-1391). Bearer, `p2p.enabled`, and both `phase1.sendWizard` and `phase1.recipientContext` (404 FEATURE_OFF unless all are on, per caller, as GET /p2p/organizations); a staff token answers 403 FORBIDDEN; a `partyId` that is not a UUID answers 422 VALIDATION_FAILED with `field: partyId`. Answers the five values of the CALLER's most recently sent send to that party (a p2p send past `created` holding both context rows), never another member's, each re-checked against today's lists and rules: a value no longer offered or no longer valid is left out, never an error. `{}` when there is nothing to answer, whatever the reason; nothing tells the recipient's status or whether they exist. The name and the connection are the sender's own untrusted words, sealed at rest, never logged. Moves nothing and changes nothing: it is a prefill, never a send. No Idempotency-Key and no step-up: it is a read.
+         */
+        readonly get: operations["getLastRecipientContext"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/p2p/recipients/resolve": {
         readonly parameters: {
             readonly query?: never;
@@ -5526,6 +5546,15 @@ export interface components {
             readonly current?: components["schemas"]["KycSession"];
             /** @enum {string} */
             readonly status: "none" | "pending" | "approved" | "rejected" | "review";
+        };
+        /** @description T-1391. The sender's own last wizard values for one recipient: the same five fields as RecipientContext, each present only when it still passes today's lists and rules (so a prefill is never a value POST /transfers would refuse). Untrusted text, sealed at rest, never logged. No transfer id, amount or date. */
+        readonly LastRecipientContext: {
+            readonly category?: components["schemas"]["RecipientCategory"];
+            readonly israelConnection?: string;
+            readonly organizationId?: string;
+            /** @enum {string} */
+            readonly qualificationBasis?: "military_service" | "yeshiva_or_seminary_study" | "university_study" | "religious_service" | "youth_program_or_camp" | "volunteering" | "other";
+            readonly recipientName?: string;
         };
         readonly LedgerCorrection: {
             readonly approvals: number;
@@ -12407,6 +12436,31 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RecipientInviteClaim"];
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly getLastRecipientContext: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly partyId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The caller's last values for that recipient, or an empty object */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly context?: components["schemas"]["LastRecipientContext"];
+                    };
                 };
             };
             readonly default: components["responses"]["Problem"];

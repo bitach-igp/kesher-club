@@ -48,6 +48,7 @@ import { fxHandlers } from './fx/handlers.ts';
 import { FxService } from './fx/service.ts';
 import { kycHandlers } from './kyc/handlers.ts';
 import { p2pHandlers } from './p2p/handlers.ts';
+import { LastRecipientContextReader } from './p2p/last-context.ts';
 import { P2pHoldService } from './p2p/holds.ts';
 import { P2pLimitService } from './p2p/limits.ts';
 import { payoutHandlers } from './payouts/handlers.ts';
@@ -397,6 +398,8 @@ function buildServices(o: AppOptions) {
   const tokenEndpoint = new TokenEndpoint(o.db, o.signingKey, oauthConfig);
   // A send to a member who receives in the other currency prices at the club rate with their plan's markup (REQ-PAY-006).
   const p2p = new P2pSendService({ db: o.db, ledger, accounts, transfers, limits: p2pLimits, holds: p2pHolds, kyc, identity, notify: notifyPort, preferences, rates, markups: fx, flags, pii, ...(o.recipientContextThresholds ? { contextThresholds: o.recipientContextThresholds } : {}), ...(o.sendWizardOrganizations ? { wizardOrganizations: o.sendWizardOrganizations } : {}) });
+  // T-1391: the sender's last wizard values for one recipient (send again); reads the organizations configured now.
+  const lastRecipientContext = new LastRecipientContextReader({ db: o.db, pii, organizations: o.sendWizardOrganizations ?? [] });
   // An approved agent intent runs the member's own send or load (T-1008, T-1009), so the intents come after them, and the JIT after the intents.
   const intents = new IntentService(o.db, transfers, stepUp, { p2p, loads }, flags, undefined, identity);
   const jit = new JitService({ db: o.db, port: cardIssuing, ledger, accounts, memberships, entitlements, plans, flags, intents, fx: { rates, markups: fx } });
@@ -429,7 +432,7 @@ function buildServices(o: AppOptions) {
   // webhook-replay job never marks an event the job applied as failed.
   const billingMode = o.registry.bindingFor('billing', o.market)?.mode;
   if (billingMode && billingMode !== 'sim') webhooks.bind(BILLING_WEBHOOK_PROVIDER, { verifier: billingWebhookVerifier(billingPort, flags), process: stripeEventProcessor(inbound) });
-  return { clock, identity, tokens, otp, passkeys, authEvents, authEventDelivery, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, erasure, p2pLimits, p2p, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, fundingLinks, fundingLinkInvites, households, transactions };
+  return { clock, identity, tokens, otp, passkeys, authEvents, authEventDelivery, social, socialLinks, stepUp, ceremonyRate, recovery, ledger, accounts, plans, entitlements, memberships, transfers, approvals, audit, flags, orders, roster, invites, intents, inbound, webhooks, crowdedWebhook, usBanking, usFunding, usCollections, outbound, kyc, cards, jit, provisioning, settlement, physical, loads, autoReload, closure, erasure, p2pLimits, p2p, lastRecipientContext, requests, fx, payouts, collections, rates, preferences, displayNames, fundingDetails, recipientProfile, referral, qualification, evidence, recipients, recipientInvites, phoneOptOuts, requestLinks, oauthConfig, cimd, authorize, consent, tokenEndpoint, institutionCredit, institutionKyb, kybGate, applications, team, deprovision, staffSso, payoutAccounts, deposits, planCatalogue, funderInvites, fundingLinks, fundingLinkInvites, households, transactions };
 }
 
 /** T-0043: in prod, the reason a flag cannot be turned on (its port is a simulator), else undefined. */
@@ -476,7 +479,7 @@ export function createApp(o: AppOptions): App {
     // T-1370: the institution sends the roster's parent one sealed sign-up link (T-1369 accepts it).
     ...funderLinkHandlers(new InstitutionFunderLink({ db: o.db, notify: o.registry.resolve<NotifyPort>('notify', o.market), flags: s.flags, audit: s.audit, staffOf })),
     ...walletHandlers(s.loads, s.stepUp, s.flags, s.autoReload, s.closure),
-    ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients, o.sendWizardOrganizations),
+    ...p2pHandlers(s.p2p, s.stepUp, s.flags, s.requests, s.recipients, o.sendWizardOrganizations, s.lastRecipientContext),
     ...recipientInviteHandlers(s.recipientInvites, s.flags),
     ...phoneOptOutHandlers(s.phoneOptOuts, s.flags),
     ...requestLinkHandlers(s.requestLinks, s.flags, o.requestLinkWebOrigin),

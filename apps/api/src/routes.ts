@@ -90,6 +90,7 @@ export const ROUTES: readonly Route[] = [
   { method: 'POST', path: '/transfers/preview', operationId: 'previewTransfer' },
   { method: 'POST', path: '/p2p/recipients/resolve', operationId: 'resolveRecipient' },
   { method: 'GET', path: '/p2p/organizations', operationId: 'listSendOrganizations' },
+  { method: 'GET', path: '/p2p/recipients/{partyId}/last-context', operationId: 'getLastRecipientContext' },
   { method: 'POST', path: '/p2p/recipient-invites', operationId: 'createRecipientInvite' },
   { method: 'GET', path: '/p2p/recipient-invites', operationId: 'listRecipientInvites' },
   { method: 'POST', path: '/p2p/recipient-invites/{id}/claim', operationId: 'claimRecipientInvite' },
