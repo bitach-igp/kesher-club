@@ -97,9 +97,9 @@ export function guard(signedIn: boolean, segments: readonly string[], resume?: s
     const here = segments.length === 0 || inAuth || segments.some((x) => x.startsWith('+') || x.startsWith('[')) ? (resume ?? '/') : `/${segments.join('/')}`;
     return `${CONSENT_HREF}?returnTo=${encodeURIComponent(here)}`;
   }
-  // An invite link is read signed out and accepted signed in (T-0626), and a funder's invite (T-0309) is read and
+  // An invite link is read signed out and accepted signed in (T-0626), and a funder's invite (T-0309) and a funding link (T-1373) are read and
   // accepted signed in, and the profile step (T-1102) follows sign-in: the auth screens that keep a member.
-  if (inAuth && (segments[1] === 'invite' || segments[1] === 'join' || segments[1] === 'consent' || segments[1] === 'profile')) return undefined;
+  if (inAuth && (segments[1] === 'invite' || segments[1] === 'join' || segments[1] === 'link' || segments[1] === 'consent' || segments[1] === 'profile')) return undefined;
   const nowhere = segments.length === 0 || segments[0]!.startsWith('+') || segments[0]!.startsWith('[');
   return inAuth || nowhere ? (resume ?? HOME_HREF) : undefined;
 }
@@ -114,7 +114,7 @@ export function resumable(segments: readonly string[], params: Readonly<Record<s
   if (segments[0] === 'connect' && id) return `/connect/${encodeURIComponent(id)}`;
   const token = params['token'];
   const link = segments[1];
-  return segments[0] === '(auth)' && (link === 'invite' || link === 'join') && token ? `/(auth)/${link}?token=${encodeURIComponent(token)}` : undefined;
+  return segments[0] === '(auth)' && (link === 'invite' || link === 'join' || link === 'link') && token ? `/(auth)/${link}?token=${encodeURIComponent(token)}` : undefined;
 }
 
 export function RootLayoutView({ deps, router, segments, params = {}, ready = true, restoring = false, children }: { deps: RootDeps; router: Router; segments: readonly string[]; params?: Readonly<Record<string, string | undefined>>; ready?: boolean; /** True while the launch restores the stored session (T-1251): the screen stays mounted but covered, and no redirect is made. */ restoring?: boolean; children?: ReactNode }) {
