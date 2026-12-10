@@ -279,7 +279,7 @@ describe('POST /per-diem/{id}/funder (T-1362)', () => {
     expect([refused.status, code(refused)]).toEqual([422, 'VALIDATION_FAILED']);
     expect(await column(e)).toBeNull();
     expect((await setF(on, m, e, f4.partyId)).status).toBe(200);
-    expect(await links.end(linkId, m.partyId, NOW)).toBe('ended');
+    expect((await links.end(linkId, m.partyId, NOW)).result).toBe('ended');
     expect(await column(e)).toBe(f4.partyId);
     expect(((await getF(on, m, e)).body as { current: { funderId: string } }).current.funderId).toBe(f4.partyId);
     expect(((await funded(f4)).body as { items: unknown[] }).items).toHaveLength(1);

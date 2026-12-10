@@ -1228,6 +1228,38 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
+  /funding-links:
+    get:
+      operationId: listFundingLinks
+      summary: The caller's active funding links, in both directions
+      description: >-
+        REQ-WAL-015 (T-1371). `funders` are the caller's active links as the member (who may be offered on their per-diem); `funded`
+        are those where the caller is the funder. Newest first, at most 100 each. `name` is the other party's display name (first
+        name and last initial), absent when unset. Never a party id, phone, email, plan, balance or enrolment: a link carries no money
+        view. Behind wallet.funderLink (404 FEATURE_OFF).
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: The links
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundingLinks" }
+        default: { $ref: "#/components/responses/Problem" }
+  /funding-links/{id}:
+    delete:
+      operationId: endFundingLink
+      summary: End a funding link; either party may
+      description: >-
+        REQ-WAL-015 (T-1371). Either party of the link. 204 when it ended now and when the caller's own link was already ended. A link
+        the caller is not a party to, and an unknown or malformed id, answer 404 NOT_FOUND alike. Ending a link does not end a per-diem
+        view the member already confirmed: only the member's removal of the funder or the enrolment ending does. It touches no invite,
+        membership or card. Behind wallet.funderLink (404 FEATURE_OFF). Needs no Idempotency-Key and no step-up: ending only narrows.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "204": { description: Ended }
+        "404": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
   /funder-invites/{id}/resend:
     post:
       operationId: resendFunderInvite
@@ -2609,6 +2641,39 @@ paths:
                   enrolmentId: { type: string, format: uuid }
                   status: { type: string, enum: [open, owner_rejected] }
                   created: { type: boolean }
+        default: { $ref: "#/components/responses/Problem" }
+  /institutions/{id}/members/{memberId}/funder-link:
+    post:
+      operationId: sendMemberFunderLink
+      summary: Send the roster's parent email one sealed sign-up link for a student
+      description: >-
+        REQ-INS-030, REQ-WAL-015 (T-1370), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only;
+        anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed enrolment get 404 alike
+        and nothing is sent. `memberId` is the roster row. Requires an Idempotency-Key, scoped to the sending staff member (the same key
+        for another student is 409); no step-up and no body: the address is the roster's and is never accepted, returned or logged. The
+        email carries a link open for 7 days; the parent signs up, passes the T1 identity check and accepts (T-1369), which only makes
+        them someone the student may confirm as funder. 422 VALIDATION_FAILED with `reason`: `not_joined` (the student has not joined)
+        or `no_parent_email`. 409 IDEMPOTENCY_CONFLICT with `reason`: `has_funder` (a recorded funder, a membership funder or an active
+        funding link) or `link_open` (with `expiresAt`: one open link per enrolment; a new one can be sent after it expires).
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: memberId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201":
+          description: The link was sent (a replay of the same key answers the same body and sends nothing)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, expiresAt]
+                properties:
+                  status: { type: string, enum: [sent] }
+                  expiresAt: { type: string, format: date-time }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
   /institutions/{id}/statement:
     get:
@@ -5360,6 +5425,19 @@ components:
         linkId: { type: string, format: uuid }
         role: { type: string, enum: [member, funder], description: The caller's side of the link }
         otherName: { type: string, description: The other party's display name, absent when unset }
+    FundingLinkSide:
+      type: object
+      required: [linkId, since]
+      properties:
+        linkId: { type: string, format: uuid }
+        name: { type: string, description: The other party's display name, absent when unset }
+        since: { type: string, format: date-time }
+    FundingLinks:
+      type: object
+      required: [funders, funded]
+      properties:
+        funders: { type: array, items: { $ref: "#/components/schemas/FundingLinkSide" }, description: Links where the caller is the member }
+        funded: { type: array, items: { $ref: "#/components/schemas/FundingLinkSide" }, description: Links where the caller is the funder }
     FunderInvitePreview:
       type: object
       required: [funderName, memberName, planCode, planName, price, termMonths, status]
