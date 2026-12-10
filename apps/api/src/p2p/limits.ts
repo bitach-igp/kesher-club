@@ -4,7 +4,7 @@
 // Risk usage is the sum of this month's P2P sends that did not fail, read from ops.transfer, so nothing
 // drifts. LIMIT_EXCEEDED carries the remaining amount and which cap bound it.
 import { DomainError, money, type Currency, type Money } from '@zuz/domain';
-import type { EntitlementService } from '../billing/entitlements.ts';
+import type { EntitlementService, MembershipRef } from '../billing/entitlements.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import type { PlanService } from '../billing/plans.ts';
 import type { Database, SqlClient } from '../db.ts';
@@ -89,7 +89,7 @@ export class P2pLimitService {
   /**
    * The monthly risk limit once more, under the sender's wallet lock (T-0544): this month's sends counted in creation order up to and
    * including this one. Two sends begun in parallel both passed the first check; counted in order, the later one sees the earlier one
-   * and is refused when together they exceed the limit, whichever posts first. The plan's own entitlement counter is not rechecked (F17).
+   * and is refused when together they exceed the limit, whichever posts first. The plan's counter is consumed in the same transaction by `recheck` (T-1431).
    */
   async recheckRisk(tx: SqlClient, partyId: string, transfer: { id: string; createdAt: string; amount: Money }, now: Date): Promise<void> {
     // Every read goes through the posting transaction's own connection (the caller holds it open).
@@ -119,13 +119,35 @@ export class P2pLimitService {
     return d;
   }
 
-  /** Records the plan's usage after a send settles; a no-op when the plan has no P2P entitlement. */
-  async consume(partyId: string, amount: Money, idempotencyKey: string, now: Date): Promise<void> {
+  /** The active membership whose plan names the P2P entitlement, else undefined. Read before the posting transaction (through `this.db`: nothing inside the guard may use it). */
+  async planFor(partyId: string): Promise<MembershipRef | undefined> {
     const m = await this.memberships.forMember(partyId);
-    if (!m || m.status !== 'active') return;
+    if (!m || m.status !== 'active') return undefined;
     const plan = await this.plans.get(m.planCode, m.planVersion);
-    if (!plan?.entitlements[P2P_ENTITLEMENT]) return;
-    await this.entitlements.consume(m, P2P_ENTITLEMENT, amount.minor, idempotencyKey, now);
+    return plan?.entitlements[P2P_ENTITLEMENT] ? m : undefined;
+  }
+
+  /**
+   * The guard of the post and of the hold, under the sender's wallet lock: the monthly risk limit first (unchanged), then, when the sender has a plan
+   * that names the entitlement, the plan's usage is consumed on the posting transaction (T-1431). The usage row commits with the journal or not at all.
+   * A LIMIT_EXCEEDED from the counter is rethrown, never caught here or by the caller's transaction: it must roll the journal back (see `EntitlementService.consume`).
+   */
+  async recheck(tx: SqlClient, transfer: { id: string; createdAt: string; amount: Money; fromPartyId?: string | undefined }, plan: MembershipRef | undefined, usageKey: string, now: Date): Promise<void> {
+    await this.recheckRisk(tx, transfer.fromPartyId!, transfer, now);
+    if (!plan) return;
+    try {
+      await this.entitlements.consume(plan, P2P_ENTITLEMENT, transfer.amount.minor, usageKey, now, tx);
+    } catch (e) {
+      if (e instanceof DomainError && e.code === 'LIMIT_EXCEEDED') {
+        throw new DomainError('LIMIT_EXCEEDED', `Only ${String(e.extra['remaining'])} ${transfer.amount.currency} minor units may be sent this month`, { remaining: e.extra['remaining'], currency: transfer.amount.currency, limitedBy: 'entitlement' });
+      }
+      throw e;
+    }
+  }
+
+  /** A cancelled hold hands its usage back once (`{usageKey}:return`); a send that consumed nothing is a no-op. */
+  giveBack(usageKey: string): Promise<void> {
+    return this.entitlements.giveBack(usageKey, `${usageKey}:return`);
   }
 
   private async usedThisMonth(partyId: string, currency: Currency, now: Date): Promise<bigint> {

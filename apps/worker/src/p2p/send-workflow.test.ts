@@ -102,7 +102,6 @@ describe('the run (TST-PAY-001, TST-PAY-005)', () => {
         }
         return send.settle(t, j, n);
       },
-      recordUsage: (t, w, n) => send.recordUsage(t, w, n),
       notify: (t, w, n) => send.notify(t, w, n),
       shouldHold: (t) => send.shouldHold(t),
       hold: (t, w, n) => send.hold(t, w, n),
@@ -153,7 +152,6 @@ describe('a converted run (TST-PAY-006)', () => {
         }
         return send.settle(t, j, n);
       },
-      recordUsage: (t, w, n) => send.recordUsage(t, w, n),
       notify: (t, w, n) => send.notify(t, w, n),
       shouldHold: (t) => send.shouldHold(t),
       hold: (t, w, n) => send.hold(t, w, n),
