@@ -452,6 +452,25 @@ export async function openClosedReturnedCase(db: Pick<ClosedDeps, 'db'>['db'], l
   });
 }
 
+/**
+ * A vendor `failed` read on a load already refused `MEMBER_CLOSED` (T-1399): the vendor reports the payment returned after we refused and (maybe) refunded it.
+ * Opens `load_member_closed_returned` and moves nothing. Critical when our refund is settled or submitted (the payer may hold the money twice), high otherwise.
+ * Crowded reports OUR refund as `failed` `REFUNDED`: while that refund is submitted or settled the read is not a second movement, so no case, and the
+ * T-1352 poll stays the one path that settles the refund. `openCase` never reopens, so a repeated read does not nag. Ids and codes only.
+ */
+export async function openClosedLateReturnCase(db: Pick<ClosedDeps, 'db'>['db'], load: Transfer, refund: Transfer | undefined, failureCode: string, now: Date): Promise<void> {
+  const underWay = refund?.state === 'submitted' || refund?.state === 'settled';
+  if (failureCode === 'REFUNDED' && underWay) return;
+  await openCase(db, {
+    kind: CLOSED_RETURNED_CASE, dedupeKey: closedReturnedCaseKey(load.id), severity: underWay ? 'critical' : 'high', now,
+    payload: {
+      transferId: load.id, partyId: load.toPartyId,
+      ...(refund ? { refundTransferId: refund.id } : {}),
+      refundState: refund?.state ?? 'none', failureCode, stage: 'after_refusal',
+    },
+  });
+}
+
 /** The release journal's postings: suspense +amount, partner_settlement -amount (the side the closure's refund journal credits). */
 async function releasePostings(d: Pick<ClosedDeps, 'accounts'>, minor: bigint, currency: Transfer['amount']['currency']): Promise<Posting[]> {
   return [
