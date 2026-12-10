@@ -5,17 +5,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { PayApi } from '../../src/api.ts';
+import { ApiProvider, type Api, type PayApi } from '../../src/api.ts';
 import { COPY, LocaleProvider, type Locale } from '../../src/i18n.ts';
-import { memoryRouter } from '../../src/navigation.ts';
+import { memoryRouter, RouterProvider } from '../../src/navigation.ts';
 import { createPayModel } from './pay.model.ts';
 import { createRequestLinkModel, type RequestLinkApi, type RequestLinkItem } from './request-link.model.ts';
-import { RequestLinkView } from './request-link.tsx';
+import RequestLinkScreen, { RequestLinkView } from './request-link.tsx';
 import { RecipientView } from './recipient.tsx';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
 const BASE = 'https://app.example.test';
 const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
 const problem = (code: string, status: number) => Object.assign(new Error(code), { code, status });
@@ -76,6 +79,48 @@ describe('RequestLinkView', () => {
     await act(async () => undefined);
     expect(screen.getByTestId('request-link-unavailable').textContent).toBe(COPY.en['pay.link.unavailable']);
     for (const id of ['request-link-create', 'request-link-amount', 'request-link-note', 'request-link-currency', 'request-link-again', 'request-link-list']) expect(screen.queryByTestId(id), id).toBeNull();
+  });
+
+  it('T-1394: before the first list read answers, only the title and a skeleton show: no form, no footer', async () => {
+    const api: RequestLinkApi = { create: async () => ({ ...link(), token: TOKEN }), list: () => new Promise(() => undefined), cancel: async () => link(), claim: async () => Promise.reject(problem('NOT_FOUND', 404)) };
+    const model = createRequestLinkModel({ links: api, router: memoryRouter('/'), linkBase: BASE, share: async () => undefined });
+    render(
+      <LocaleProvider value="en">
+        <RequestLinkView model={model} />
+      </LocaleProvider>,
+    );
+    await act(async () => undefined);
+    expect(screen.getByText(COPY.en['pay.link.title'])).toBeTruthy();
+    for (const id of ['request-link-create', 'request-link-amount', 'request-link-note', 'request-link-currency', 'request-link-unavailable']) expect(screen.queryByTestId(id), id).toBeNull();
+  });
+
+  it('T-1394: FEATURE_OFF shows only the off line, in Hebrew too; a list shows the form', async () => {
+    mountLinks('he', { off: true });
+    await act(async () => undefined);
+    expect(screen.getByTestId('request-link-unavailable').textContent).toBe(COPY.he['pay.link.unavailable']);
+    expect(screen.queryByTestId('request-link-create')).toBeNull();
+    cleanup();
+    mountLinks('en');
+    await act(async () => undefined);
+    for (const id of ['request-link-create', 'request-link-amount', 'request-link-note', 'request-link-currency']) expect(screen.getByTestId(id), id).toBeTruthy();
+    expect(screen.queryByTestId('request-link-unavailable')).toBeNull();
+  });
+
+  it('T-1394: a build with no web base URL shows the same off line as an info banner, not a danger alert', async () => {
+    vi.stubEnv('EXPO_PUBLIC_LEGAL_BASE_URL', '');
+    render(
+      <LocaleProvider value="en">
+        <ApiProvider value={{} as unknown as Api}>
+          <RouterProvider value={memoryRouter('/')}>
+            <RequestLinkScreen />
+          </RouterProvider>
+        </ApiProvider>
+      </LocaleProvider>,
+    );
+    const banner = screen.getByTestId('request-link-unavailable');
+    expect(banner.textContent).toBe(COPY.en['pay.link.unavailable']);
+    expect(banner.getAttribute('role')).not.toBe('alert');
+    expect(screen.queryByTestId('request-link-create')).toBeNull();
   });
 
   it('a too-many-links answer is a plain error and keeps the form', async () => {

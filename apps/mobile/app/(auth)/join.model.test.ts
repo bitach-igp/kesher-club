@@ -19,7 +19,7 @@ class Problem extends Error {
 
 const preview = (over: Partial<FunderInvitePreview> = {}): FunderInvitePreview => ({ funderName: 'Ben E.', memberName: 'Dana Example', planCode: 'demo-club-us', planName: 'Demo Club US', price: { minor: '4900', currency: 'USD' }, termMonths: 10, status: 'open', ...over });
 
-function setup(opts: { signedIn?: boolean; previews?: (FunderInvitePreview | Error)[]; accepts?: Error[]; token?: string | undefined } = {}) {
+function setup(opts: { signedIn?: boolean; previews?: (FunderInvitePreview | Error)[]; accepts?: Error[]; token?: string | undefined; capabilities?: () => Promise<{ features: Record<string, boolean> }> } = {}) {
   const calls: string[] = [];
   const routed: string[] = [];
   const previews = [...(opts.previews ?? [preview()])];
@@ -39,7 +39,7 @@ function setup(opts: { signedIn?: boolean; previews?: (FunderInvitePreview | Err
     },
   };
   const router = { push: (h: string) => void routed.push(`push:${h}`), replace: (h: string) => void routed.push(`replace:${h}`), back: () => undefined };
-  const model = createJoinModel({ api, router, token: 'token' in opts ? opts.token : 'tok-1234567890abcdef', signedIn: () => opts.signedIn ?? true });
+  const model = createJoinModel({ api, router, token: 'token' in opts ? opts.token : 'tok-1234567890abcdef', signedIn: () => opts.signedIn ?? true, ...(opts.capabilities ? { capabilities: opts.capabilities } : {}) });
   return { model, calls, routed };
 }
 
@@ -102,5 +102,35 @@ describe('T-0309 M04 accepts a funder invite', () => {
     const gone = setup({ previews: [new Problem('NOT_FOUND', 404)] });
     await gone.model.load();
     expect([gone.model.store.get().mode, gone.model.store.get().error]).toEqual(['error', 'join.invalid']);
+  });
+});
+
+describe('T-1394 TST-BIL-003 join knows billing is off before any action', () => {
+  it('billing.stripe false or missing lands on off with no error and never previews', async () => {
+    for (const features of [{ 'billing.stripe': false }, {}]) {
+      const off = setup({ capabilities: async () => ({ features }) });
+      await off.model.load();
+      expect(off.model.store.get()).toMatchObject({ mode: 'off', error: undefined });
+      expect(off.calls).toEqual([]);
+    }
+  });
+
+  it('billing.stripe true previews as today; a failed capabilities read changes nothing', async () => {
+    const on = setup({ capabilities: async () => ({ features: { 'billing.stripe': true } }) });
+    await on.model.load();
+    expect(on.model.store.get().mode).toBe('open');
+    expect(on.calls).toEqual(['preview:tok-1234567890abcdef']);
+    const broken = setup({ capabilities: () => Promise.reject(new Error('down')) });
+    await broken.model.load();
+    expect(broken.model.store.get().mode).toBe('open');
+    expect(broken.calls).toEqual(['preview:tok-1234567890abcdef']);
+  });
+
+  it('signed out still lands on signin without reading capabilities', async () => {
+    let reads = 0;
+    const out = setup({ signedIn: false, capabilities: async () => (reads++, { features: {} }) });
+    await out.model.load();
+    expect(out.model.store.get().mode).toBe('signin');
+    expect(reads).toBe(0);
   });
 });

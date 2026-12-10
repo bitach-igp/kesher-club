@@ -90,6 +90,13 @@ describe('ReferralView', () => {
     for (const id of ['referral-code', 'referral-share', 'referral-rotate', 'referral-make', 'referral-counts']) expect(screen.queryByTestId(id)).toBeNull();
   });
 
+  it('shows the Hebrew off line and no control while the flag is off', async () => {
+    mount('he', { code: null, signUps: 0, verified: 0, firstTransfer: 0 }, { off: true });
+    await act(async () => undefined);
+    expect(screen.getByTestId('referral-unavailable').textContent).toBe(COPY.he['referral.unavailable']);
+    for (const id of ['referral-make', 'referral-share', 'referral-rotate']) expect(screen.queryByTestId(id), id).toBeNull();
+  });
+
   it('renders the Hebrew copy', async () => {
     mount('he', { code: 'KM7Q2XDA', signUps: 0, verified: 0, firstTransfer: 0 });
     await act(async () => undefined);
