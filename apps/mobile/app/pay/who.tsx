@@ -2,6 +2,7 @@
 // T-1186 adds step 4, the qualification basis (the sender's statement, said so in plain words), and step 5, the organization, loaded from the API
 // with the only one preselected and still shown; an empty or failed list is a visible state with a retry. The amount and confirm follow, as ever.
 // All of it is the sender's own words, shown back as plain text and never interpreted; the example hints are hint text, never filled in.
+// T-1392: when the sender has paid this person before, the answers are offered again in the same fields (plain text, editable, one notice line).
 // The model still exposes the five as ordered steps (`WHO_STEPS`), so a later design can split the screen.
 import { useEffect } from 'react';
 import { Banner, Button, Card, ListRow, Screen, TextField, Txt } from '../../src/components/index.ts';
@@ -18,7 +19,7 @@ export function WhoView({ model }: { model: PayModel }) {
   const s = useStore(model.store);
   const locale = useLocale();
   useEffect(() => {
-    void model.loadContext().then(() => model.loadOrganizations());
+    void model.loadContext().then(() => Promise.all([model.loadOrganizations(), model.loadLastContext()]));
     void model.resolveRecipient();
   }, [model]);
   const ready = whoStepsOf(s).every((x) => x.valid);
@@ -41,6 +42,11 @@ export function WhoView({ model }: { model: PayModel }) {
       }
     >
       {s.error ? <Banner tone="danger" body={t(s.error.key, locale, s.error.vars)} testID="who-error" /> : null}
+      {s.who.prefilled ? (
+        <Txt variant="caption" tone="secondary" testID="who-prefilled">
+          {t('pay.who.prefilled', locale)}
+        </Txt>
+      ) : null}
       <Card testID="who-name-step">
         <Txt variant="caption" tone="secondary">
           {t('pay.who.step', locale, { n: 1, total: 5 })}
