@@ -530,7 +530,7 @@ module "rds" {
   deletion_protection = var.deletion_protection
   skip_final_snapshot = !var.deletion_protection
 
-  permissions_boundary_arn = aws_iam_policy.service_role_boundary.arn # T-1405: the Enhanced Monitoring role writes the account-wide RDSOSMetrics log group
+  permissions_boundary_arn = aws_iam_policy.service_role_boundary.arn # T-1401: the Enhanced Monitoring role writes the account-wide RDSOSMetrics log group
 }
 
 # ---- database preparation (T-0044) ---------------------------------------------------------------
@@ -1147,7 +1147,7 @@ data "aws_iam_policy_document" "backup_trust" {
 resource "aws_iam_role" "backup" {
   name                 = "${local.name}-backup"
   assume_role_policy   = data.aws_iam_policy_document.backup_trust.json
-  permissions_boundary = aws_iam_policy.service_role_boundary.arn # T-1405: AWS Backup needs ec2, dynamodb, rds and the awsbackup:* names
+  permissions_boundary = aws_iam_policy.service_role_boundary.arn # T-1401: AWS Backup needs ec2, dynamodb, rds and the awsbackup:* names; zuz-prod-boundary would refuse them
 }
 
 resource "aws_iam_role_policy_attachment" "backup" {
@@ -1369,9 +1369,14 @@ resource "aws_iam_role_policy" "deploy_iam" {
 # own policies give, minus what is denied here, so a role zuz-deploy creates cannot make an IAM write (no inline "*" policy on a task
 # role, no retrusting) or pass or assume zuz-deploy or zuz-break-glass. iam:PassRole on other roles and IAM reads stay (the backup role's
 # restore policy passes roles).
-# NOT in the boundary yet: the legacy, tag and send fences. They cannot fit one managed policy (6,144 characters; they total about 13,500)
-# and, as they stand, would stop AWS Backup (snapshots named awsbackup:*, the copy into the shared account's zuz-locked vault). Until the
-# follow-up card lands, a created role is bounded against IAM escalation but not against legacy resources.
+# T-1401 (owner decision 2026-12-10, "option 1 with a positive allow-list"): the fences cannot be copied into a boundary (a managed policy is at
+# most 6,144 characters; the three fences and the pipeline guard total about 14,000, and AWS Backup's snapshot names and cross-account copy
+# would break under them). So zuz-prod-boundary is an allow-list: one Allow of only the services some ZuZ runtime role uses
+# (local.boundary_allow_actions; every other service, EC2 to Route 53, is outside the ceiling and so refused), plus the IAM and pipeline
+# denies and a compact name or tag fence for each allowed service that could touch a legacy resource. zuz-prod-backup and the RDS Enhanced
+# Monitoring role need services outside the list (ec2, dynamodb, rds, the account-wide RDSOSMetrics log group), so they carry
+# zuz-prod-service-role-boundary instead: Allow *, the IAM denies, nothing else. zuz-prod-boundary-guard keeps zuz-deploy from changing
+# either role or moving a zuz-* role to a boundary it does not belong on.
 # Guarded set: the boundary and its guard policy are created and changed only by an operator apply; zuz-deploy has no iam:CreatePolicy,
 # and zuz-prod-boundary-guard denies it the rest.
 
@@ -1384,7 +1389,7 @@ locals {
   guarded_role_arns           = [for n in ["zuz-deploy", "zuz-break-glass"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
   # T-1315: the boundary of the prod pipeline's own roles (envs/prod-pipeline), which cannot carry zuz-prod-boundary (see below).
   pipeline_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-pipeline-boundary"
-  # T-1405: the boundary of the two roles an AWS service assumes (zuz-prod-backup, the RDS Enhanced Monitoring role), below.
+  # T-1401: the boundary of the two service roles that cannot live under zuz-prod-boundary's allow-list (below).
   service_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-service-role-boundary"
   service_role_arns    = [for n in ["${local.name}-backup", "${local.name}-rds-monitoring"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
   boundary_policy_arns = [local.deploy_boundary_arn, local.pipeline_boundary_arn, local.service_boundary_arn, local.boundary_guard_policy_arn]
@@ -1397,50 +1402,74 @@ locals {
   boundary_deploy_role_actions = ["iam:PassRole", "sts:AssumeRole", "sts:TagSession"]
 }
 
+# The services the ZuZ runtime roles use, and nothing more (T-1401 audit, tests/prod-iam-boundary.tftest.hcl pins the list):
+#   ecr             the ECS task execution roles' managed policy (AmazonECSTaskExecutionRolePolicy: image pulls; the repositories are club-shared's)
+#   logs            the same policy (CreateLogStream, PutLogEvents), the VPC flow-log role
+#   secretsmanager  the execution roles' secret injection (the services' and the migrate task's)
+#   kms             the execution roles' decrypt of those secrets and of the log key
+#   ses, sms-voice  module.ses's task policy (SendEmail, SendTextMessage on the task roles)
+# Not here, on purpose: s3, ssm, rds and rds-db (no runtime role uses them; the name fences for them stay in local.legacy_fence_zuz_names, and
+# a test refuses to let one into the list without its fence), ec2, elasticloadbalancing, ecs, backup, dynamodb, events, codepipeline,
+# codebuild, iam, sts and the rest. A new runtime need for one of them is an operator edit of this list, with its fence.
+locals {
+  boundary_allow_actions = ["ecr:*", "logs:*", "secretsmanager:*", "kms:*", "ses:*", "sms-voice:*"]
+
+  boundary_guard_by_sid = { for g in local.pipeline_guard_statements : g.Sid => g }
+  # The pipeline guard's data statements (parameters, artifact bucket, GitHub token secret, key alias) as one Deny, built from the very same
+  # list zuz-prod-pipeline-guard renders. The pipeline guard's other statements name services outside the allow-list (codepipeline,
+  # codebuild, iam, sts, events, codeconnections), which the ceiling already refuses.
+  boundary_pipeline_data_sids = ["PipelineParameters", "ArtifactBucket", "GitHubTokenSecret", "ArtifactKeyAlias"]
+
+  # RDS's managed master secret (rds!db-<id>) is not a ZuZ name, but the migrate task's execution role reads it at run time; a bounded role
+  # may too (zuz-deploy's own fence still refuses it). The exemption from LegacySecrets is for reads only: RdsSecretsReadOnly denies every
+  # other action on these secrets. Residual, in docs/setup/prod-legacy.md: a legacy RDS-managed master secret can be read (not changed).
+  boundary_rds_secret   = "${local.legacy_fence_in["secretsmanager"]}:secret:rds!db-*"
+  boundary_secret_names = concat(local.legacy_fence_zuz_names.secretsmanager, [local.boundary_rds_secret])
+
+  boundary_statements = concat(
+    [
+      { sid = "Ceiling", effect = "Allow", actions = local.boundary_allow_actions, resources = ["*"] },
+      { sid = "DenyIamWrites", effect = "Deny", actions = local.boundary_iam_write_actions, resources = ["*"] },
+      { sid = "DenyDeployRoles", effect = "Deny", actions = local.boundary_deploy_role_actions, resources = local.guarded_role_arns },
+      { sid = "DenyBreakGlassAlarm", effect = "Deny", actions = local.break_glass_alarm_actions, resources = local.break_glass_alarm_rule_arns },
+      {
+        sid       = "DenyPipelineData"
+        effect    = "Deny"
+        actions   = distinct(flatten([for k in local.boundary_pipeline_data_sids : local.boundary_guard_by_sid[k].Action]))
+        resources = distinct(flatten([for k in local.boundary_pipeline_data_sids : local.boundary_guard_by_sid[k].Resource]))
+      },
+      {
+        sid       = "ArtifactKey"
+        effect    = "Deny"
+        actions   = local.boundary_guard_by_sid["ArtifactKey"].Action
+        resources = local.boundary_guard_by_sid["ArtifactKey"].Resource
+        conditions = flatten([
+          for op, m in local.boundary_guard_by_sid["ArtifactKey"].Condition : [for k, v in m : { test = op, variable = k, values = v }]
+        ])
+      },
+      { sid = "LegacySecrets", effect = "Deny", actions = ["secretsmanager:*"], not_resources = local.boundary_secret_names },
+      { sid = "RdsSecretsReadOnly", effect = "Deny", not_actions = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"], resources = [local.boundary_rds_secret] },
+      { sid = "LegacyLogs", effect = "Deny", actions = ["logs:*"], not_resources = local.legacy_fence_zuz_names.logs },
+      { sid = "SendFenceAll", effect = "Deny", actions = ["ses:*", "sms-voice:*"], not_resources = local.send_fence_allowed },
+    ],
+    [for s in local.send_fence_statements : s if s.sid == "SendFenceManage"],
+    [for s in local.tag_fence_tag_statements : merge({ effect = "Deny" }, s) if s.sid == "TagKms"],
+  )
+}
+
 data "aws_iam_policy_document" "deploy_boundary" {
   # tfsec:ignore:aws-iam-no-policy-wildcards A permissions boundary is a ceiling, not a grant: it allows nothing a role's own policies do not.
-  statement {
-    sid       = "Ceiling"
-    effect    = "Allow"
-    actions   = ["*"]
-    resources = ["*"]
-  }
-
-  statement {
-    sid       = "DenyIamWrites"
-    effect    = "Deny"
-    actions   = local.boundary_iam_write_actions
-    resources = ["*"]
-  }
-
-  statement {
-    sid       = "DenyDeployRoles"
-    effect    = "Deny"
-    actions   = local.boundary_deploy_role_actions
-    resources = local.guarded_role_arns
-  }
-
-  # What a role zuz-deploy creates, trusts to itself and assumes (PowerUserAccess allows sts:AssumeRole) would escape, since these denies
-  # live on zuz-deploy alone: the break-glass alarm (zuz-iam-scope's DenyBreakGlassAlarm) and the T-0085 pipeline guard, the very same
-  # statements (local.pipeline_guard_statements, the list zuz-prod-pipeline-guard renders). The runtime roles use none of these actions:
-  # none starts or approves a pipeline, runs a CodeBuild project, writes /zuz/prod/pipeline/* or the artifact bucket, key or secret, or
-  # assumes break-glass; AWS Backup's service role touches none of them.
-  statement {
-    sid       = "DenyBreakGlassAlarm"
-    effect    = "Deny"
-    actions   = local.break_glass_alarm_actions
-    resources = local.break_glass_alarm_rule_arns
-  }
-
   dynamic "statement" {
-    for_each = local.pipeline_guard_statements
+    for_each = local.boundary_statements
     content {
-      sid       = statement.value.Sid
-      effect    = statement.value.Effect
-      actions   = statement.value.Action
-      resources = statement.value.Resource
+      sid           = statement.value.sid
+      effect        = statement.value.effect
+      actions       = try(statement.value.actions, null)
+      not_actions   = try(statement.value.not_actions, null)
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
       dynamic "condition" {
-        for_each = flatten([for op, m in try(statement.value.Condition, {}) : [for k, v in m : { test = op, variable = k, values = v }]])
+        for_each = try(statement.value.conditions, [])
         content {
           test     = condition.value.test
           variable = condition.value.variable
@@ -1453,7 +1482,7 @@ data "aws_iam_policy_document" "deploy_boundary" {
 
 resource "aws_iam_policy" "deploy_boundary" {
   name        = "zuz-prod-boundary"
-  description = "Permissions boundary of every zuz-* role envs/prod creates and zuz-deploy creates or changes (T-1314): no IAM write, no pass or assume of zuz-deploy or zuz-break-glass. Operator apply only."
+  description = "Permissions boundary of every zuz-* role envs/prod creates and zuz-deploy creates or changes (T-1314, T-1401): an allow-list of services, no IAM write, no pass or assume of zuz-deploy or zuz-break-glass, the pipeline's data and the legacy fences. Operator apply only."
   policy      = data.aws_iam_policy_document.deploy_boundary.json
   tags        = local.tags
 }
@@ -1495,7 +1524,7 @@ resource "aws_iam_policy" "pipeline_boundary" {
   tags        = local.tags
 }
 
-# T-1405: the boundary of the two roles an AWS service assumes, zuz-prod-backup (AWS Backup: ec2, dynamodb, rds, the awsbackup:* snapshot
+# T-1401: the boundary of the two roles an AWS service assumes, zuz-prod-backup (AWS Backup: ec2, dynamodb, rds, the awsbackup:* snapshot
 # names, the copy into the shared account's vault) and the RDS Enhanced Monitoring role (the account-wide RDSOSMetrics log group), which
 # need what zuz-prod-boundary's allow-list and fences refuse. The same ceiling and IAM denies as the pipeline's boundary (the same two locals),
 # plus the break-glass alarm and the pipeline guard (the same locals as zuz-prod-boundary); nothing else. Nothing but AWS Backup and RDS can assume either role, zuz-prod-boundary-guard's DenyServiceRoleChanges keeps zuz-deploy
@@ -1673,14 +1702,31 @@ output "pipeline_boundary_statements" {
 }
 
 output "deploy_boundary_statements" {
-  description = "The statements of zuz-prod-boundary as rendered into its document (sid, effect, actions, resources, conditions), for the test that judges them."
+  description = "The statements of zuz-prod-boundary as rendered into its document (sid, effect, actions or not_actions, resources or not_resources, conditions), for the test that judges them."
   value = [for s in data.aws_iam_policy_document.deploy_boundary.statement : {
-    sid        = s.sid
-    effect     = s.effect
-    actions    = tolist(s.actions)
-    resources  = tolist(s.resources)
-    conditions = [for c in s.condition : { test = c.test, variable = c.variable, values = tolist(c.values) }]
+    sid           = s.sid
+    effect        = s.effect
+    actions       = s.actions == null ? [] : tolist(s.actions)
+    not_actions   = s.not_actions == null ? [] : tolist(s.not_actions)
+    resources     = s.resources == null ? [] : tolist(s.resources)
+    not_resources = s.not_resources == null ? [] : tolist(s.not_resources)
+    conditions    = [for c in s.condition : { test = c.test, variable = c.variable, values = tolist(c.values) }]
   }]
+}
+
+output "deploy_boundary_document" {
+  description = "zuz-prod-boundary as one policy document (minified JSON of the rendered statements), for the size bound and for the evaluator's probes."
+  value = jsonencode({
+    Version = "2012-10-17"
+    Statement = [for s in data.aws_iam_policy_document.deploy_boundary.statement : merge(
+      { Sid = s.sid, Effect = s.effect },
+      try(length(s.actions), 0) == 0 ? {} : { Action = tolist(s.actions) },
+      try(length(s.not_actions), 0) == 0 ? {} : { NotAction = tolist(s.not_actions) },
+      try(length(s.resources), 0) == 0 ? {} : { Resource = tolist(s.resources) },
+      try(length(s.not_resources), 0) == 0 ? {} : { NotResource = tolist(s.not_resources) },
+      length(s.condition) == 0 ? {} : { Condition = { for c in s.condition : c.test => { (c.variable) = tolist(c.values) } } },
+    )]
+  })
 }
 
 output "service_role_boundary_arn" {
@@ -1697,6 +1743,11 @@ output "service_role_boundary_statements" {
     resources  = tolist(s.resources)
     conditions = [for c in s.condition : { test = c.test, variable = c.variable, values = tolist(c.values) }]
   }]
+}
+
+output "pipeline_guard_statements" {
+  description = "The T-0085 pipeline guard's statements (the list zuz-prod-pipeline-guard renders), for the test that judges the boundary against them."
+  value       = local.pipeline_guard_statements
 }
 
 output "deploy_boundary_guard_statements" {
@@ -1728,6 +1779,16 @@ locals {
   legacy_fence_arn = "arn:${data.aws_partition.current.partition}"
   legacy_fence_in  = { for svc in ["rds", "es", "lambda", "dynamodb", "secretsmanager", "ssm", "logs", "ses", "sms-voice"] : svc => "arn:${data.aws_partition.current.partition}:${svc}:*:${var.account_id}" }
 
+  # T-1401: what counts as a ZuZ name, per service, written once: zuz-deploy's fence below and zuz-prod-boundary's name fences (the
+  # services in the boundary's allow-list) both read these, so the two cannot drift.
+  legacy_fence_zuz_names = {
+    s3             = ["${local.legacy_fence_arn}:s3:::zuz-*"]
+    rds            = ["${local.legacy_fence_in["rds"]}:*:zuz-*", "${local.legacy_fence_in["rds"]}:pg:default.*", "${local.legacy_fence_in["rds"]}:og:default:*"]
+    secretsmanager = ["${local.legacy_fence_in["secretsmanager"]}:secret:zuz/*"]
+    ssm            = ["${local.legacy_fence_in["ssm"]}:parameter/zuz/*"]
+    logs           = [for g in ["/zuz/*", "aws-waf-logs-zuz-*"] : "${local.legacy_fence_in["logs"]}:log-group:${g}"]
+  }
+
   legacy_fence_statements = [
     {
       sid = "LegacyS3"
@@ -1737,7 +1798,7 @@ locals {
         "s3:Get*Configuration", "s3:Put*Configuration", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload",
         "s3:BypassGovernanceRetention", "s3:TagResource", "s3:UntagResource",
       ]
-      not_resources = ["${local.legacy_fence_arn}:s3:::zuz-*"]
+      not_resources = local.legacy_fence_zuz_names.s3
     },
     {
       # The two default groups are what a create names when the module sets no option group; they are AWS's, not a legacy resource's.
@@ -1749,7 +1810,7 @@ locals {
         # IAM database login: the resource carries a generated instance id, so no name matches and every login is refused.
         "rds-db:connect",
       ]
-      not_resources = ["${local.legacy_fence_in["rds"]}:*:zuz-*", "${local.legacy_fence_in["rds"]}:pg:default.*", "${local.legacy_fence_in["rds"]}:og:default:*"]
+      not_resources = local.legacy_fence_zuz_names.rds
     },
     {
       sid       = "LegacyElasticsearch"
@@ -1775,7 +1836,7 @@ locals {
         "secretsmanager:Rotate*", "secretsmanager:Tag*", "secretsmanager:Untag*", "secretsmanager:Update*",
         "secretsmanager:RemoveRegionsFromReplication", "secretsmanager:StopReplicationToReplica", "secretsmanager:CancelRotateSecret",
       ]
-      not_resources = ["${local.legacy_fence_in["secretsmanager"]}:secret:zuz/*"]
+      not_resources = local.legacy_fence_zuz_names.secretsmanager
     },
     {
       sid = "LegacyParameters"
@@ -1783,7 +1844,7 @@ locals {
         "ssm:GetParameter*", "ssm:PutParameter", "ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
         "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
       ]
-      not_resources = ["${local.legacy_fence_in["ssm"]}:parameter/zuz/*"]
+      not_resources = local.legacy_fence_zuz_names.ssm
     },
     {
       # Log groups under ZuZ's own prefixes only, never /aws/*: /zuz/* is the services', flow logs' and VPN's, and aws-waf-logs-zuz-* is
@@ -1797,7 +1858,7 @@ locals {
         "logs:GetLogE*", "logs:GetLogG*", "logs:GetLogR*", "logs:GetQ*", "logs:FilterLogEvents", "logs:Start*", "logs:Unmask",
         "logs:Tag*", "logs:Untag*", "logs:AssociateKmsKey", "logs:DisassociateKmsKey",
       ]
-      not_resources = [for g in ["/zuz/*", "aws-waf-logs-zuz-*"] : "${local.legacy_fence_in["logs"]}:log-group:${g}"]
+      not_resources = local.legacy_fence_zuz_names.logs
     },
     {
       # Manage actions only: ses:Send* is T-1318's (the identity is shared with legacy).

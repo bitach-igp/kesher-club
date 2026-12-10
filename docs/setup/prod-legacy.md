@@ -97,13 +97,28 @@ ones listed under "left out" above.
 ## What the fence does not stop (read this)
 
 - **A new `zuz-*` role, against legacy resources.** `zuz-deploy` may create a role named `zuz-*` and give it permissions
-  (`ManageZuzRoles` in `zuz-iam-scope`). Since T-1314 (option D, owner decision 2026-12-10) every such role must carry
-  `zuz-prod-boundary`, which stops it making any IAM write, passing or assuming `zuz-deploy` or `zuz-break-glass`, changing the break-glass alarm or doing what the
-  pipeline guard (T-0085) denies (approving or starting the prod pipeline, its projects, parameters, bucket, key and secret), so it can no
-  longer be used to rewrite this fence, `zuz-deploy` or the gate. This is the one remaining gap. It is **not yet bounded against legacy resources**: the boundary does not contain this
-  fence, the tag fence or the send fence (they exceed the 6,144-character limit of one boundary and would stop AWS Backup), so a role
-  `zuz-deploy` creates with its own policy for a legacy bucket or database could still reach it. T-1401 closes that. T-1314 must be
-  applied before the first pipeline deploy.
+  (`ManageZuzRoles` in `zuz-iam-scope`). Since T-1314 every such role must carry `zuz-prod-boundary`, and since T-1401 (owner decision
+  2026-12-10, "option 1 with a positive allow-list") that boundary is an **allow-list**: one `Allow` of `ecr`, `logs`, `secretsmanager`,
+  `kms`, `ses` and `sms-voice` (the services the runtime roles use; the audit is in `specs/tasks/T-1401.md`), so a role created under it
+  can use no other service at all (no S3, RDS, SSM, DynamoDB, Lambda, EC2, Route 53, SQS, no pipeline, no IAM, no `sts:AssumeRole`).
+  Inside the list: secrets and log groups only by ZuZ name (the same patterns as this fence, `local.legacy_fence_zuz_names`), SES and SMS
+  only through the send allow-list (`local.send_fence_allowed`; the shared identity and number are send-only, `SendFenceManage`), KMS only
+  on keys tagged `Project = zuz` (`TagKms`); plus `DenyIamWrites`, `DenyDeployRoles`, `DenyBreakGlassAlarm`, `DenyPipelineData` and
+  `ArtifactKey` (the pipeline's parameters, bucket, secret and key). The tests hold the boundary to every probe of this fence and of the
+  send fence (`tests/prod-legacy-fence.tftest.hcl`). It is about 3,900 characters of the 6,144 allowed.
+  `zuz-prod-backup` and the RDS Enhanced Monitoring role carry `zuz-prod-service-role-boundary` instead (`Allow *`, the IAM denies):
+  AWS Backup needs ec2, dynamodb, rds, `awsbackup:*` snapshot names and the copy into the shared account's vault, and Enhanced Monitoring
+  writes the account-wide `RDSOSMetrics` log group. `zuz-prod-boundary-guard` refuses `zuz-deploy` any change to those two roles (trust,
+  policies, boundary, tags), so no other principal can use their exemption; an operator applies them (`guard.sh` refuses a plan that touches them).
+  Residuals, stated plainly: (1) the migrate task's execution role reads RDS's managed master secret (`rds!db-<id>`), which is not a ZuZ
+  name, so the boundary's secret fence carves out `secret:rds!db-*` for reads only (`RdsSecretsReadOnly` denies every action but
+  `GetSecretValue` and `DescribeSecret` on them: no policy change, rotation, overwrite or delete); a legacy RDS-managed master secret matches
+  the pattern too, so it can be read, not changed, and the KMS tag fence stops that read only if the secret uses a customer key without the
+  `Project` tag (UNVERIFIED against AWS). (2) A principal that holds
+  `backup:StartBackupJob` can still pass `zuz-prod-backup` to back up a legacy RDS instance into the zuz vault; this already existed and is
+  not made worse. (3) `kms:CreateKey` and tag-on-create are not in the boundary (zuz-deploy's own tag fence still denies them). (4) Adding
+  a service to the allow-list (a document store needs `s3`, say) is an operator edit of `local.boundary_allow_actions` and must bring its
+  name fence (`local.legacy_fence_zuz_names` has s3, rds, ssm ready; a test refuses the list without it). T-1314 must be applied before the first pipeline deploy.
 - **The email identity legacy shares.** `var.domain` may be the very identity the older systems also send from (T-1318). This fence lets
   `zuz-deploy` manage that name when it equals `var.domain`, so the pipeline could delete or change it. Prod must therefore bring it in
   with `shared_ses_identity_arn` (T-1318: the send fence below denies every manage action on it) and never let `envs/prod` manage it;
@@ -295,8 +310,8 @@ Why the allow-lists are what they are (Service Authorization Reference, read 202
 
 What this part does not do: it does not stop the pipeline's `zuz-deploy` **sending** through the shared identity or number (that is the
 carve-out; the task roles do the same), and it does not rotate anything. Rotating DKIM keys or DNS records, or changing the number's
-registration, is the identity's owner's process, outside Terraform. `T-1401`'s boundary (the fences in it, after T-1314's IAM half) reuses `local.send_fence_statements`, so the
-boundary carries the same carve-out (its probes are that card's).
+registration, is the identity's owner's process, outside Terraform. `T-1401`'s boundary reuses `local.send_fence_allowed` and `SendFenceManage` (verbatim), so the
+boundary carries the same carve-out (its probes are this file's, run against the boundary too).
 
 Open owner question: who owns the number and the identity, legacy (ZuZ only sends, as built here), ZuZ (a later card imports them and
 moves the manage rights), or a split (ZuZ gets its own and this part goes away). Until it is answered, treat both as legacy's.

@@ -192,13 +192,13 @@ assume itself or `zuz-break-glass` (trust, inline and attached policies, boundar
 That is not yet a full self-deny: until T-1314 is applied, `zuz-deploy` can still write an inline `"Action": "*"` policy on another
 `zuz-*` role, create a new unguarded `zuz-*` role, and then retrust or assume it. T-1314's `zuz-prod-boundary` on every role `envs/prod`
 creates, with `DenyUnboundedRoles`, closes that retrust and assume route. **T-1326 and T-1314 must both be applied by an operator before the
-first prod pipeline deploy.** T-1314 (option D: the boundary denies IAM writes, passing or assuming the two guarded roles, the break-glass alarm changes and this pipeline guard's statements; only the legacy, tag and send fences join it later, with T-1401) is built, but until it is applied the first prod deploy waits for it. Until it is applied, the approver's reading of the `infra/` diff (Verify flags it in `SENSITIVE_PATHS`) and
+first prod pipeline deploy.** T-1314 (the boundary denies IAM writes, passing or assuming the two guarded roles and the break-glass alarm changes) and T-1401 (it becomes an allow-list of services, with the pipeline's data, the legacy and send fences and the Project tag on KMS) are built, but until they are applied the first prod deploy waits for them. Until it is applied, the approver's reading of the `infra/` diff (Verify flags it in `SENSITIVE_PATHS`) and
 of the plan the deploy prints is the only control on inline grants.
 
 **The pipeline's own roles have their own boundary (T-1315).** The four `zuz-prod-pipeline-*` roles (pipeline service, verify build,
 deploy build, starter) are created by the operator's apply of `envs/prod-pipeline`, not by `zuz-deploy`. They cannot carry
-`zuz-prod-boundary`: its pipeline guard denies approving or starting the pipeline, running its CodeBuild projects, and writing its
-parameters, bucket, key and secret, which is exactly what those roles do. They carry `zuz-prod-pipeline-boundary` instead
+`zuz-prod-boundary`: it allows only ecr, logs, secretsmanager, kms, ses and sms-voice (so no codepipeline or codebuild) and denies writing
+the pipeline's parameters, bucket, key and secret, which is exactly what those roles do. They carry `zuz-prod-pipeline-boundary` instead
 (`aws_iam_policy.pipeline_boundary`, created by `envs/prod` before `envs/prod-pipeline`): `Allow *` minus every IAM write and minus
 passing or assuming `zuz-deploy` and `zuz-break-glass`, the same two lists as `zuz-prod-boundary` (shared locals), and none of the
 pipeline guard. `envs/prod-pipeline` composes its ARN from the partition, the prod account and the name, and reads it with a data source.
