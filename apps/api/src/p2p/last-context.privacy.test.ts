@@ -169,6 +169,8 @@ describe("(b) the recipient's own records are never read", () => {
 
 describe('(c) the reader reads only the four ops tables', () => {
   const ALLOWED = ['ops.transfer', 'ops.transfer_event', 'ops.transfer_recipient_context', 'ops.transfer_send_wizard'];
+  // Schemas: the directories under db/migrations, plus `ops`. The reader's own aliases must not collide with one.
+  const SCHEMAS = [...new Set([...fs.readdirSync(new URL('../../../../db/migrations/', import.meta.url)), 'ops'])];
   // The imports as they are today. recipient-profile.ts is imported for constants and one pure text helper only (`CONNECTION_MAX`,
   // `RECIPIENT_CATEGORIES`, `freeText`): it reads no table. pii and db are type-only, so the reader holds no runtime handle but `this.d`.
   const IMPORTS = [
@@ -186,11 +188,14 @@ describe('(c) the reader reads only the four ops tables', () => {
   const tablesNamed = (s: string) => [...body(s).matchAll(/\b(?:from|join)\s+(?!lateral\b)([a-z_]\w*(?:\.\w+)?)/gi)].map((m) => m[1]!.toLowerCase());
   const keywords = (s: string) => [...body(s).matchAll(/\b(?:from|join)\s/gi)].length;
 
+  const plant_onComma = () => `${READER}\nconst q = \`select 1 from ops.transfer t join ops.transfer_send_wizard w on w.transfer_id = t.id, ops.risk_limit k\`;\n`;
+
   /** Every way the module text can break the rule; an empty list is a pass. */
   function violations(s: string): string[] {
     const out: string[] = [];
     if (/identity\./i.test(s)) out.push('identity. reference');
     const b = body(s);
+    // Refusing every `"` is deliberate: the reader has none today (JSDoc is stripped), and any future one must come with an update to this guard.
     if (b.includes('"')) out.push('double quote (a quoted identifier)');
     if (b.includes('${')) out.push('interpolation');
     if (/\b(?:require|import)\s*\(/.test(b)) out.push('dynamic import');
@@ -198,6 +203,8 @@ describe('(c) the reader reads only the four ops tables', () => {
     for (const t of named) if (!ALLOWED.includes(t)) out.push(`table ${t}`);
     if (keywords(s) - (b.match(/\blateral\b/gi)?.length ?? 0) !== named.length) out.push('a from/join keyword without a plain table name');
     if (/\b(?:from|join)\s+[\w.]+(?:\s+(?:as\s+)?\w+)?\s*,/i.test(b)) out.push('comma join');
+    // Any schema-qualified name anywhere (after an `on` clause comma, say) must be one of the four tables.
+    for (const m of b.matchAll(new RegExp(`\\b(?:${SCHEMAS.join('|')})\\.\\w+`, 'gi'))) if (!ALLOWED.includes(m[0].toLowerCase())) out.push(`qualified name ${m[0]}`);
     if (JSON.stringify(importsOf(s)) !== JSON.stringify(IMPORTS)) out.push('imports differ');
     return out;
   }
@@ -220,7 +227,13 @@ describe('(c) the reader reads only the four ops tables', () => {
     expect(violations(READER)).toEqual([]);
   });
 
+  it("the reader's aliases do not collide with a schema name", () => {
+    expect(SCHEMAS).toEqual(expect.arrayContaining(['ops', 'identity', 'ledger']));
+    for (const alias of ['t', 'c', 'w', 'e', 'ce', 'd', 'this', 'r', 'o']) expect(SCHEMAS).not.toContain(alias);
+  });
+
   it('the scanners refuse each planted break', () => {
+    expect(violations(plant_onComma())).toContain('qualified name ops.risk_limit');
     const plant = (extra: string) => `${READER}\n${extra}\n`;
     expect(violations(plant("const q = 'select 1 from identity.recipient_profile';"))).toContain('identity. reference');
     expect(violations(plant("const q = 'select 1 from \"identity\".\"qualification\"';"))).toEqual(expect.arrayContaining(['double quote (a quoted identifier)']));
