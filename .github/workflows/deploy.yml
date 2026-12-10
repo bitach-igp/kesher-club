@@ -229,7 +229,7 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    # The OIDC subject of zuz-github-staging-deploy's trust is environment:staging.
+    # zuz-github-staging-deploy trusts this file on environment:staging from main (infra/terraform/modules/oidc).
     environment: staging
     env:
       ENVIRONMENT: staging
@@ -258,7 +258,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The deploy job's OIDC subject is `environment:<name>`, which does not name a branch, so the main-only rule is checked here too.
+      # The OIDC subject names this workflow and the ref (infra/terraform/modules/oidc); the main-only rule stays as a second guard here too.
       # CI_ROLE (the non-prod role) is read only to be compared: neither deploy role may equal it.
       - name: Check the inputs, the variables and the secrets
         env:
@@ -326,8 +326,8 @@ jobs:
         with:
           node-version: 22
 
-      # Terraform's backend and its dns provider use these credentials; its aws providers assume zuz-deploy from them. For prod the
-      # role is the prod CI role (subject environment:prod), for staging zuz-github-staging-deploy (T-0090), the only role that reaches
+      # Terraform's backend and its dns provider use these credentials; its aws providers assume zuz-deploy from them. The prod CI
+      # role trusts no GitHub subject (T-0078), so staging uses zuz-github-staging-deploy (T-0090), the only role that reaches
       # envs/staging.tfstate and zuz-deploy-record.
       - name: Assume the CI role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
