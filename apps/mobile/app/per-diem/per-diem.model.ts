@@ -331,12 +331,10 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     const id = confirmed.enrolmentId;
     store.patch({ funderBusy: true, funderError: undefined });
     try {
-      await deps.perDiem.removeFunder(id);
+      const v = await deps.perDiem.removeFunder(id);
       funderSeq++;
       funderPending.clear();
-      const f = store.get().funder;
-      store.patch({ funder: { candidates: f?.candidates ?? [] }, confirming: undefined, funderBusy: false });
-      await readFunder(id, true);
+      store.patch({ funder: toFunderState(v), confirming: undefined, funderBusy: false });
     } catch (e) {
       if (isOff(e)) return store.patch({ funder: undefined, confirming: undefined, funderBusy: false });
       store.patch({ funderBusy: false, funderError: refusal(e) });

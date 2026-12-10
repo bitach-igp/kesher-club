@@ -2283,10 +2283,35 @@ paths:
     delete:
       operationId: removePerDiemFunder
       summary: Stop my funder seeing my per-diem
-      description: REQ-WAL-014. Clears the enrolment's funder; 204 whether or not one was set. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
+      description: REQ-WAL-014. Clears the enrolment's funder. Waits for a confirm already in progress on the same enrolment. removed is true when this call cleared a funder, false when none was set (a retry after a lost answer is 200 removed false, not an error). current is absent - no funder is set at the remove's commit. candidates, with their names and verified status, are read after the commit, as getPerDiemFunder reads them. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
       parameters: [{ $ref: "#/components/parameters/Id" }]
       responses:
-        "204": { description: Removed }
+        "200":
+          description: Whether a funder was removed, and the funder choice after it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed, candidates]
+                properties:
+                  removed: { type: boolean }
+                  current:
+                    type: object
+                    required: [funderId, verified]
+                    properties:
+                      funderId: { type: string, format: uuid }
+                      name: { type: string }
+                      verified: { type: boolean }
+                  candidates:
+                    type: array
+                    items:
+                      type: object
+                      required: [funderId, source, verified]
+                      properties:
+                        funderId: { type: string, format: uuid }
+                        name: { type: string }
+                        source: { type: string, enum: [membership, funder_invite, institution_link] }
+                        verified: { type: boolean }
         default: { $ref: "#/components/responses/Problem" }
   /per-diem/{id}/card/status:
     post:

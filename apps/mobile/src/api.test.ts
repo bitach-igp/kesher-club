@@ -256,7 +256,8 @@ describe('per-diem binding (T-1355)', () => {
     expect(stepUps()).toBe(0);
     await api.perDiem.setFunder('e1', 'f1', 'k-12345678');
     expect(stepUps()).toBe(1);
-    await api.perDiem.removeFunder('e1');
+    const removed = await api.perDiem.removeFunder('e1');
+    expect(removed).toEqual(view);
     expect(stepUps()).toBe(1);
     expect(seen.map((x) => [x.method, x.url, x.body])).toEqual([
       ['GET', '/v1/per-diem/e1/funder', undefined],
