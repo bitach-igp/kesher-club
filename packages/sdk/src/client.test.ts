@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { fromWire, toWire, money } from '@zuz/domain';
-import { ApiError, createClient, operationHeaders } from './client.ts';
+import { ApiError, createClient, operationHeaders, type Schemas } from './client.ts';
 import fs from 'node:fs';
 
 interface Call {
@@ -223,5 +223,87 @@ describe('sdk client', () => {
     const generated = fs.readFileSync(new URL('./schema.generated.ts', import.meta.url), 'utf8');
     const yaml = fs.readFileSync(new URL('../../../contracts/openapi.yaml', import.meta.url), 'utf8');
     for (const op of yaml.matchAll(/operationId: (\w+)/g)) expect(generated, `missing ${op[1]}`).toContain(`${op[1]}:`);
+  });
+});
+
+describe('problem extension members (T-1418, TST-INS-030)', () => {
+  const BASE = 'https://api.zuz.example/v1';
+  const ID = '11111111-1111-4111-8111-111111111111';
+  const T = 'https://api.zuz.example/errors/x';
+  const failWith = async (status: number, body: unknown): Promise<ApiError> => {
+    const { fetch } = fakeFetch(() => ({ status, problem: true, body }));
+    const api = createClient({ baseUrl: BASE, fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su' });
+    try {
+      await api.post('/transfers', { body: { toPartyId: ID, amount: toWire(money(100n, 'ILS')) } });
+    } catch (e) {
+      return e as ApiError;
+    }
+    throw new Error('unreachable');
+  };
+  const failRaw = async (status: number, text: string): Promise<ApiError> => {
+    const f = (async () => new Response(text, { status, headers: { 'content-type': 'application/problem+json' } })) as typeof fetch;
+    const api = createClient({ baseUrl: BASE, fetch: f });
+    try {
+      await api.get('/me/capabilities');
+    } catch (e) {
+      return e as ApiError;
+    }
+    throw new Error('unreachable');
+  };
+
+  it('S1 keeps reason and expiresAt on a 409', async () => {
+    const err = await failWith(409, { type: T, title: 'Conflict', status: 409, code: 'IDEMPOTENCY_CONFLICT', reason: 'link_open', expiresAt: '2026-12-17T09:00:00.000Z' });
+    expect(err.problem['reason']).toBe('link_open');
+    expect(err.problem['expiresAt']).toBe('2026-12-17T09:00:00.000Z');
+    expect(err.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(err.status).toBe(409);
+  });
+
+  it('S2 keeps reason, field, problems and nested members as sent', async () => {
+    const extras = { reason: 'no_parent_email', field: 'lastName', problems: ['iban', 'holderName'], nested: { x: { y: [1] } } };
+    const err = await failWith(422, { type: T, title: 'Invalid', status: 422, code: 'VALIDATION_FAILED', ...extras });
+    expect(err.problem['reason']).toEqual(extras.reason);
+    expect(err.problem['field']).toEqual(extras.field);
+    expect(err.problem['problems']).toEqual(extras.problems);
+    expect(err.problem['nested']).toEqual(extras.nested);
+  });
+
+  it('S3 a contract-declared extra keeps its generated type; the rest read as unknown', async () => {
+    const balance = toWire(money(500n, 'ILS'));
+    const err = await failWith(422, { type: T, title: 'Funds', status: 422, code: 'INSUFFICIENT_FUNDS', balance });
+    expect(err.problem.balance).toEqual(balance);
+    expectTypeOf(err.problem.balance).toEqualTypeOf<Schemas['Money'] | undefined>();
+    expectTypeOf(err.problem['reason']).toEqualTypeOf<unknown>();
+  });
+
+  it('S4 the body cannot override the known members with the wrong type', async () => {
+    const err = await failWith(403, { code: 'FORBIDDEN', status: 'x', type: 5, title: null, detail: 7, traceId: {} });
+    expect(err.problem.status).toBe(403);
+    expect(err.problem.status).toBe(err.status);
+    expect(err.problem.type).toBe('about:blank');
+    expect(err.problem.title).toBe('403');
+    expect('detail' in err.problem).toBe(false);
+    expect('traceId' in err.problem).toBe(false);
+    expect(err.message).toBe('403');
+  });
+
+  it('S5 a __proto__ member in the body is not kept and pollutes nothing', async () => {
+    const err = await failRaw(400, '{"type":"about:blank","title":"t","status":400,"code":"VALIDATION_FAILED","__proto__":{"polluted":true}}');
+    expect(Object.getPrototypeOf(err.problem)).toBe(Object.prototype);
+    expect(Object.hasOwn(err.problem, '__proto__')).toBe(false);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+  });
+
+  it.each(['null', '[1]', '"down"', '{"reason":"x"}'])('S6 a non-problem body %s becomes the fallback with no extras', async (text) => {
+    const err = await failRaw(503, text);
+    expect(err.code).toBe('PROVIDER_UNAVAILABLE');
+    expect(err.problem.title).toBe('Unexpected response');
+    expect(Object.hasOwn(err.problem, 'reason')).toBe(false);
+  });
+
+  it('S7 POST /transfers 409 reason start_new_send reaches the caller', async () => {
+    const err = await failWith(409, { type: T, title: 'Conflict', status: 409, code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send', transferId: ID });
+    expect(err.status).toBe(409);
+    expect(err.problem['reason']).toBe('start_new_send');
   });
 });

@@ -6,6 +6,8 @@ import type { components, paths } from './schema.generated.ts';
 
 export type Schemas = components['schemas'];
 export type Problem = Schemas['Problem'];
+/** A problem as received: the generated members keep their types, extension members (RFC 9457 section 3.2: `reason`, `field`, `expiresAt`, ...) read as `unknown`. */
+export type ApiProblem = Problem & { readonly [extension: string]: unknown };
 type Paths = paths;
 export type Path = keyof Paths;
 export type HttpMethod = 'get' | 'post' | 'patch' | 'delete';
@@ -39,10 +41,10 @@ export interface RequestOptions<P extends Path, M extends HttpMethod> {
 
 export class ApiError extends Error {
   readonly status: number;
-  readonly problem: Problem;
+  readonly problem: ApiProblem;
   constructor(
     status: number,
-    problem: Problem,
+    problem: ApiProblem,
   ) {
     super(problem.detail ?? problem.title);
     this.status = status;
@@ -197,10 +199,23 @@ function interpolate(path: string, params: Record<string, string>): string {
   });
 }
 
-function parseProblem(status: number, text: string): Problem {
+function parseProblem(status: number, text: string): ApiProblem {
   try {
-    const p = JSON.parse(text) as Partial<Problem>;
-    if (p && typeof p.code === 'string') return { type: p.type ?? 'about:blank', title: p.title ?? String(status), status: p.status ?? status, code: p.code, ...(p.detail !== undefined ? { detail: p.detail } : {}), ...(p.traceId !== undefined ? { traceId: p.traceId } : {}) };
+    const p: unknown = JSON.parse(text);
+    if (p !== null && typeof p === 'object' && !Array.isArray(p) && typeof (p as { code?: unknown }).code === 'string') {
+      const src = p as Record<string, unknown>;
+      // Extension members are copied key by key into a fresh literal (never Object.assign or spread from the parsed
+      // object); `__proto__` is skipped, and the known members are written after, so the body cannot retype them.
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(src)) if (k !== '__proto__') out[k] = src[k];
+      if (typeof src['detail'] !== 'string') delete out['detail'];
+      if (typeof src['traceId'] !== 'string') delete out['traceId'];
+      out['type'] = typeof src['type'] === 'string' ? src['type'] : 'about:blank';
+      out['title'] = typeof src['title'] === 'string' ? src['title'] : String(status);
+      out['status'] = typeof src['status'] === 'number' && Number.isInteger(src['status']) ? src['status'] : status;
+      out['code'] = src['code'];
+      return out as ApiProblem;
+    }
   } catch {
     // fall through: a non-problem body (gateway HTML, empty) still becomes a typed error
   }
