@@ -202,23 +202,58 @@ evidence below is what settles it before the gate flips.
 creates `zuz-prod-external-trust` unattached and binds nothing. Only then does the flip plan below show exactly one change, the new
 attachment, so the `jq` check of `docs/setup/prod-legacy.md` ("exactly one change") holds.
 
-**Evidence before the gate flips (staging already carries the same statements, T-1271 and T-1298).** In the staging account (an operator
-role, read-only is enough), in staging's region, show that service `AssumeRole` calls succeed with no AccessDenied, one service at a time.
-CloudTrail's `lookup-events` reads 90 days of management events in one region; if a service has no event in the window, trigger it first
-(force a new ECS deployment of a staging service; an on-demand Backup job; wait for flow-log and monitoring delivery).
+**Evidence before the gate flips (staging already carries the same statements, T-1271 and T-1298).** The staging loop below proves something
+only if staging's RCP, **including `DenyServiceAssumeRoleFromOutsideOrganization` (T-1298)**, was attached for the whole window it reads. T-1298
+may be built but not applied, in which case the loop prints `OK` for nothing. So first, from club-shared (the management account; the
+Organizations API and its CloudTrail events are global, in us-east-1), prove it:
+
+1. The policy is attached to staging (its name on main is `zuz-staging-external-trust`):
+   `aws organizations list-policies-for-target --target-id <staging account id> --filter RESOURCE_CONTROL_POLICY --query 'Policies[].[Id,Name]' --output text`
+   must list `zuz-staging-external-trust`; note its id, `<policy id>`.
+2. The attached content has the statement:
+   `aws organizations describe-policy --policy-id <policy id> --query 'Policy.Content' --output text | jq -e '[.Statement[].Sid] | index("DenyServiceAssumeRoleFromOutsideOrganization") != null'`
+   must print `true`.
+3. The window starts no earlier than the later of the policy's `AttachPolicy` event on staging and its last `UpdatePolicy` event, and no
+   `DetachPolicy` of it on staging came after:
 
 ```sh
-SINCE=$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)   # GNU date
-for svc in ecs-tasks backup vpc-flow-logs monitoring.rds; do
-  echo "== $svc.amazonaws.com"
+ev() {  # $1 event name; prints the eventTime of every event about <policy id> (and, for attach and detach, staging), newest first
+  aws cloudtrail lookup-events --region us-east-1 --lookup-attributes AttributeKey=EventName,AttributeValue="$1" --max-items 1000 \
+    --query 'Events[].CloudTrailEvent' --output json |
+    jq -r --arg p "<policy id>" --arg t "<staging account id>" '.[] | fromjson
+      | select(.eventSource == "organizations.amazonaws.com" and .errorCode == null and .requestParameters.policyId == $p
+               and ((.requestParameters.targetId // $t) == $t)) | .eventTime' | sort -r
+}
+ev AttachPolicy; ev UpdatePolicy; ev DetachPolicy
+SINCE=<the later of the newest AttachPolicy time and the newest UpdatePolicy time, if any>   # e.g. 2026-12-01T09:30:00Z
+```
+
+   `AttachPolicy` must print at least one time, and the newest `DetachPolicy` time (if any) must be older than the newest `AttachPolicy`.
+   CloudTrail's `lookup-events` reads 90 days only: if the attach is older, take the time from the organization trail's bucket instead.
+4. **A run without this proof is a STOP: do not flip the prod gate.** (Policy not attached, statement missing from the content, no
+   `AttachPolicy` event found, or an event time that cannot be established.)
+
+Then, in the staging account (an operator role, read-only is enough), in staging's region, show that service `AssumeRole` calls succeed
+with no AccessDenied, one role at a time, from `SINCE` on. Looking events up by each role's name (not one `AssumeRole` sweep) keeps
+ECS events from crowding Backup and monitoring out of the result. If a role has no event since `SINCE`, trigger it first (force a new ECS
+deployment of a staging service; an on-demand Backup job; wait for flow-log and monitoring delivery). The role's `ResourceName` in
+CloudTrail is its ARN; if a lookup by ARN returns nothing for a role you know was assumed, try the bare role name, and if both are empty
+treat it as no evidence (a STOP), never as a pass.
+
+```sh
+for pair in ecs-tasks:zuz-staging-api-<key>-task ecs-tasks:zuz-staging-api-<key>-execution backup:zuz-staging-backup \
+            vpc-flow-logs:zuz-staging-vpc-flow-logs monitoring.rds:zuz-staging-rds-monitoring; do
+  svc=${pair%%:*}; role=${pair#*:}
+  echo "== $svc.amazonaws.com -> $role"
   aws cloudtrail lookup-events --region <staging region> --start-time "$SINCE" \
-    --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRole --max-items 1000 --query 'Events[].CloudTrailEvent' --output json |
-    jq -r --arg s "$svc.amazonaws.com" '.[] | fromjson | select(.userIdentity.type == "AWSService" and .userIdentity.invokedBy == $s)
+    --lookup-attributes AttributeKey=ResourceName,AttributeValue="arn:aws:iam::<staging account id>:role/$role" --max-items 500 \
+    --query 'Events[].CloudTrailEvent' --output json |
+    jq -r --arg s "$svc.amazonaws.com" '.[] | fromjson | select(.eventName == "AssumeRole" and .userIdentity.type == "AWSService" and .userIdentity.invokedBy == $s)
       | (.errorCode // "OK")' | sort | uniq -c
 done
 ```
 
-Each service must print `OK` with a count above zero and no `AccessDenied` line. A line other than `OK` is a stop. `codebuild` and
+Each role must print `OK` with a count above zero and no `AccessDenied` line. A line other than `OK` is a stop. `codebuild` and
 `codepipeline` have no counterpart in staging (it has no pipeline; `envs/staging` only reads CodeBuild), so staging cannot show them:
 prod's post-attach probe (c) below covers them (start a pipeline run, then the same lookup in prod for `codebuild.amazonaws.com` and
 `codepipeline.amazonaws.com`), with the back-out ready before the run starts. Do not flip the gate if any staging row shows AccessDenied.
@@ -231,7 +266,7 @@ one new `aws_organizations_policy_attachment`; apply; run the probes below; plan
 --role-session-name probe` gets AccessDenied "explicit deny in a resource control policy" (the trust already refuses it; the message
 tells the RCP is the layer); (c) wait a few minutes, then force a new ECS deployment of an api service (execution and task roles), run an
 on-demand Backup job (`zuz-prod-backup`), check RDS Enhanced Monitoring and VPC flow logs keep arriving, and start a pipeline run
-(`zuz-prod-pipeline`, `-verify`, `-deploy`, `-start`); the loop above, run in prod for all six services, shows `OK` and no AccessDenied;
+(`zuz-prod-pipeline`, `-verify`, `-deploy`, `-start`); the loop above (prod's role names, no `SINCE` proof needed: the attach is the apply just made), run in prod for all six services, shows `OK` and no AccessDenied;
 (d) a club-shared Identity Center session still assumes `zuz-break-glass` (the rehearsal of `docs/setup/prod-pipeline.md`). Open, as for
 staging: whether a service's `sts:AssumeRole` carries `aws:SourceAccount` and `aws:SourceOrgID` and whether an RCP governs it at all; the
 evidence and (c) settle it. **Back-out:**

@@ -417,7 +417,7 @@ way at any later time.
 
 **The RCP gate** (`envs/shared`, applied from club-shared; T-1301). The same procedure as the SCP gate with `attach_rcp_to_prod` (also
 needs `prod_account_joined=true`; independent of the SCP gate). First confirm no legacy role in prod is named `zuz-*` and the roles'
-trusts match the inventory (`docs/setup/release.md`, "Prod's external-trust RCP"). The merged card is applied with the gate off first (the policy exists, unattached), so the flip plan below holds to exactly one change; and the staging CloudTrail evidence of `release.md` ("Evidence before the gate flips") must be in hand. Plan before as in step 2, then:
+trusts match the inventory (`docs/setup/release.md`, "Prod's external-trust RCP"). The merged card is applied with the gate off first (the policy exists, unattached), so the flip plan below holds to exactly one change; and the staging CloudTrail evidence of `release.md` ("Evidence before the gate flips") must be in hand. That evidence counts only with its precondition proved from club-shared: staging's `zuz-staging-external-trust`, with `DenyServiceAssumeRoleFromOutsideOrganization` in its content, attached before the window it reads; without that proof it is a STOP. Plan before as in step 2, then:
 
 ```sh
 ( cd infra/terraform/envs/shared && terraform plan -out ../../../../rcp.tfplan <envs/shared vars> -var attach_rcp_to_prod=true -var prod_account_joined=true )
