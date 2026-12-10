@@ -10,7 +10,7 @@ import { createPlansModel, planCard, type CardSheet } from './plans.model.ts';
 const US: OfferedPlan = { planCode: 'demo-club-us', name: 'Demo Club US', version: 1, market: 'US', price: { minor: '4900', currency: 'USD' }, termMonths: 10, monthlyPrice: { minor: '490', currency: 'USD' }, entitlements: { 'esim.dataGb': { limit: '5', unit: 'gb', period: 'month' }, 'p2p.monthlySendMinor': { limit: '100', unit: 'minor', period: 'month' } }, fxMarkupBps: 75 };
 const IL: OfferedPlan = { ...US, planCode: 'demo-club-il', name: 'Demo Club Israel', market: 'IL', price: { minor: '18000', currency: 'ILS' }, monthlyPrice: { minor: '1800', currency: 'ILS' }, entitlements: { 'concierge.calls': { limit: '3', unit: 'calls', period: 'term' } } };
 
-function setup(opts: { tier?: 'T1' | 'T2'; sheet?: 'completed' | 'cancelled' } = {}) {
+function setup(opts: { tier?: 'T1' | 'T2'; sheet?: 'completed' | 'cancelled'; capabilities?: () => Promise<{ features: Record<string, boolean> }> } = {}) {
   const pushed: string[] = [];
   const secrets: string[] = [];
   const funder: Pick<FunderApi, 'plans' | 'setupSheet'> = {
@@ -24,9 +24,23 @@ function setup(opts: { tier?: 'T1' | 'T2'; sheet?: 'completed' | 'cancelled' } =
       return opts.sheet ?? 'completed';
     },
   };
-  const model = createPlansModel({ funder, kyc, sheet, router: { push: (h) => void pushed.push(h), replace: () => undefined, back: () => undefined } });
+  const model = createPlansModel({ funder, kyc, sheet, router: { push: (h) => void pushed.push(h), replace: () => undefined, back: () => undefined }, ...(opts.capabilities ? { capabilities: opts.capabilities } : {}) });
   return { model, pushed, secrets };
 }
+
+describe('T-1273 plans know billing is off up front', () => {
+  it('billing.stripe off in the capabilities is the off state, with no plans, card or Continue; on, or an unreadable answer, is unchanged', async () => {
+    const off = setup({ tier: 'T1', capabilities: async () => ({ features: { 'billing.stripe': false } }) });
+    await off.model.load();
+    expect(off.model.store.get()).toMatchObject({ mode: 'off', plans: [] });
+    const on = setup({ tier: 'T1', capabilities: async () => ({ features: { 'billing.stripe': true } }) });
+    await on.model.load();
+    expect(on.model.store.get().mode).toBe('ready');
+    const broken = setup({ tier: 'T1', capabilities: () => Promise.reject(new Error('down')) });
+    await broken.model.load();
+    expect(broken.model.store.get().mode).toBe('ready');
+  });
+});
 
 describe('T-0308 plans in funder mode', () => {
   it('shows the offered plans in bigint with the monthly price, and only the entitlements the app can put in words', async () => {

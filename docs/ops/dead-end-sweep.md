@@ -55,19 +55,19 @@ Verdicts: `ok` (the screen's own code was read in full), `skimmed` (only its but
 
 ## Funder screens (T-1273)
 
-Date: 2026-12-10. Owner answer (a), `docs/ops/phase-1-decisions.md` E1: "membership" stays the product word; only `funder.off` and `family.off` were reworded (English and Hebrew; the Hebrew is unreviewed). Every file in `apps/mobile/app/funder/*.tsx` was read in full, and each navigation target was checked against `app/`. Nothing was rendered.
+Date: 2026-12-10. Owner answer (a), `docs/ops/phase-1-decisions.md` E1: "membership" stays the product word; only `funder.off` and `family.off` were reworded (English and Hebrew; the Hebrew is unreviewed). `funder.off` says membership billing is waived and nothing is charged. `family.off` is the neutral "The family view is not available.", because the family and member screens go off on `FEATURE_OFF` from `/households/*`, which comes from `wallet.enabled`, not from billing. Every file in `apps/mobile/app/funder/*.tsx` was read in full, and each navigation target was checked against `app/`. Nothing was rendered.
 
 | Route | File | Buttons and links | What each reaches | Verdict |
 |---|---|---|---|---|
-| `/funder/plans` | `app/funder/plans.tsx` | Market, choose plan, save card, Continue, Retry | Continue goes to `/kyc` when unverified, otherwise asks for a plan and a saved card, then `/funder/invite`; the off state now says billing is waived and nothing is charged | fixed in T-1273 |
-| `/funder/invite` | `app/funder/invite.tsx` | Kind, Send, Send again, Cancel | Stays on the screen; the list shows each invite's state | ok |
-| `/funder/family` | `app/funder/family.tsx` | Show in other currency, Memberships and billing, Add money, Open, Send again, Invite | `/fund/add-money`, `/funder/member`, `/funder/billing`, `/funder/plans` all exist; the off state now says the view is not shown while billing is waived | fixed in T-1273 |
-| `/funder/member` | `app/funder/member.tsx` | Show in other currency, card rows, Retry | Card rows go to `/funder/controls`; the off state reuses `family.off` | fixed in T-1273 |
+| `/funder/plans` | `app/funder/plans.tsx` | Market, choose plan, save card, Continue, Retry | Before: plans and prices loaded with no flag gate, and Save card and Continue showed while `billing.stripe` was off; the off state came only after a tap. Now the model reads the member's capabilities first and shows the off line (`funder.off`) with no plans, card or Continue when `billing.stripe` is not true (a failed read changes nothing). Continue goes to `/kyc` when unverified, otherwise `/funder/invite` | fixed in T-1273 |
+| `/funder/invite` | `app/funder/invite.tsx` | Kind, Send, Send again, Cancel | Before: Send showed `funder.off` as an error banner under a live form. Now the model shows the off line instead of the form when `billing.stripe` is not true or the list answers `FEATURE_OFF`; a refusal on Send itself still shows the banner | fixed in T-1273 |
+| `/funder/family` | `app/funder/family.tsx` | Show in other currency, Memberships and billing, Add money, Open, Send again, Invite | `/fund/add-money`, `/funder/member`, `/funder/billing`, `/funder/plans` all exist. The off state (from `wallet.enabled`) now reads "The family view is not available." | fixed in T-1273 |
+| `/funder/member` | `app/funder/member.tsx` | Show in other currency, card rows, Retry | Card rows go to `/funder/controls`. The off state (from `wallet.enabled`) reuses `family.off`, now neutral | fixed in T-1273 |
 | `/funder/controls` | `app/funder/controls.tsx` | Toggles, Hand back, Freeze, Unfreeze | Stays on the screen; the error state shows a banner | ok |
 | `/funder/billing` | `app/funder/billing.tsx` | Cancel, confirm, keep, Retry | Stays on the screen; empty and error states have copy; the off state now says billing is waived and nothing is charged | fixed in T-1273 |
 | `/funder/link-invite` | `app/funder/link-invite.tsx` | Kind, Send, Verify, Cancel | Verify goes to `/kyc`, which exists | ok |
 
-No real dead end was found in the funder screens: every route they push exists, no action shows while its capability is off, and no raw key is printed. The rows marked fixed in T-1273 are fixed by the rewording of the two off-state promises.
+Every route the funder screens push exists and no raw key is printed. The off states of `/funder/plans` and `/funder/invite` are now known up front from the existing capabilities read (no new API); the family, member and billing screens learn it from their first call, which already answers with the off state instead of content.
 
 ## Found, not fixed here
 
