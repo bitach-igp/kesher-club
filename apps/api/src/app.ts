@@ -91,7 +91,7 @@ import { PlanService } from './billing/plans.ts';
 import { PlanCatalogue, planCatalogueHandlers } from './billing/plan-catalogue.ts';
 import { FunderInvites, funderInviteHandlers } from './billing/funder-invites.ts';
 import { FundingLinkInvites, fundingLinkInviteHandlers } from './billing/funding-link-invites.ts';
-import { FundingLinks } from './billing/funding-links.ts';
+import { FundingLinks, fundingLinkHandlers } from './billing/funding-links.ts';
 import { HouseholdService, householdHandlers } from './wallet/household.ts';
 import { TransactionService, transactionHandlers } from './wallet/transactions.ts';
 import { EntitlementService } from './billing/entitlements.ts';
@@ -548,6 +548,7 @@ export function createApp(o: AppOptions): App {
     ...planCatalogueHandlers(s.planCatalogue),
     ...funderInviteHandlers(s.funderInvites),
     ...fundingLinkInviteHandlers(s.fundingLinkInvites),
+    ...fundingLinkHandlers(new FundingLinks({ db: o.db, flags: s.flags }), o.db, s.displayNames, s.audit),
     ...householdHandlers(s.households),
     ...transactionHandlers(s.transactions),
     ...institutionAdminHandlers(new InstitutionAdmin(o.db, s.identity, s.approvals, s.audit)),
