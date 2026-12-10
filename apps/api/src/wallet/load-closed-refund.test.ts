@@ -270,6 +270,15 @@ describe('TST-WAL-005: a pending refund of a closed member\'s load is followed t
     const stale = await app.services.loads.stale(later(48 * HOUR), 10 * 60_000, 1000);
     expect(stale.map((t) => t.id)).not.toContain(m.rt.id);
     expect(stale.every((t) => t.kind !== 'refund')).toBe(true);
+    // A held load's 6-hour recheck answers as before: a closed member's ACH load the vendor holds (`on_hold`) is asked again only HELD_RECHECK_MS after its marker.
+    const partyId = await register('+12125550817');
+    const held = await pulled(app.services.loads, partyId, { method: 'ach', pm: 'pm_bank', minor: 4_000n });
+    await app.services.closure.close(partyId, NOW);
+    expect((await app.services.loads.applyVendorLoad(held.vendorLoadId, NOW))!.state).toBe('submitted');
+    const staleIds = async (at: Date) => (await app.services.loads.stale(at, 60_000, 1000)).map((t) => t.id);
+    expect(await staleIds(later(HOUR))).not.toContain(held.transfer.id);
+    expect(await staleIds(later(6 * HOUR - 1))).not.toContain(held.transfer.id);
+    expect(await staleIds(later(6 * HOUR))).toContain(held.transfer.id);
   });
 
   it('order: the refund never read comes first, then the one read longest ago; a read never moves the marker backwards', async () => {
