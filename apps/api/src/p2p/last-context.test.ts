@@ -378,3 +378,44 @@ describe('(g) no oracle about the recipient', () => {
     expect(JSON.stringify(after.body)).toBe(JSON.stringify(before.body));
   });
 });
+
+describe('(h) the read changes nothing, and a prefill is never a send', () => {
+  const totals = async () => ({
+    transfers: await count('select count(*)::int as n from ops.transfer'),
+    events: await count('select count(*)::int as n from ops.transfer_event'),
+    context: await count('select count(*)::int as n from ops.transfer_recipient_context'),
+    wizard: await count('select count(*)::int as n from ops.transfer_send_wizard'),
+    journals: await count('select count(*)::int as n from ledger.journal'),
+    postings: await count('select count(*)::int as n from ledger.posting'),
+    refs: await count('select count(*)::int as n from ops.external_ref'),
+  });
+
+  it('a read leaves every row count unchanged; the following send with the five values is the ordinary T-1183 send; the prefill alone does not satisfy the wizard rule', async () => {
+    const x = await register(`+97250139${String(2900 + ++n)}`);
+    const y = await register(`+97250139${String(3000 + n)}`);
+    await fund(x, 100_000n);
+    await idOf(await sendFive(x, y, five({ recipientName: 'Prefill Me' }), at(0)));
+    const before = await totals();
+    const read = await get(x, y.partyId);
+    expect(read.status).toBe(200);
+    expect(await totals()).toEqual(before);
+    const ctx = (read.body as { context: Record<string, string> }).context;
+    expect(Object.keys(ctx)).toHaveLength(5);
+
+    // Reading is not sending: a send naming no context is still refused by the wizard rule, and creates nothing.
+    const bare = await send(x, { toPartyId: y.partyId, amount: ils('5000') }, at(1));
+    expect(bare.status).toBe(422);
+    expect(bare.body).toMatchObject({ code: 'VALIDATION_FAILED', field: 'recipientContext.recipientName' });
+    expect(await totals()).toEqual(before);
+
+    // The five values sent back are an ordinary send: one transfer, one row in each context table, the usual journal.
+    const again = await send(x, { toPartyId: y.partyId, amount: ils('5000'), recipientContext: ctx }, at(1));
+    expect(again.status).toBe(201);
+    expect(again.body).toMatchObject({ state: 'settled', recipientContext: ctx });
+    const after = await totals();
+    expect(after.transfers).toBe(before.transfers + 1);
+    expect(after.context).toBe(before.context + 1);
+    expect(after.wizard).toBe(before.wizard + 1);
+    expect(after.journals).toBeGreaterThan(before.journals);
+  });
+});
