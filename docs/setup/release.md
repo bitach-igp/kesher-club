@@ -973,7 +973,18 @@ Every successful release writes the digests its tag points to, once, to an SSM p
 
 ## Draft pull requests and the public repository (T-1407)
 
-Agents open DRAFT pull requests and CI skips them; the main session marks one ready (`ready_for_review` starts the full run) only after the reviewer approves. The repository is public, and the owner set: approval required for fork pull request workflows from outside collaborators, secret scanning and push protection on. Leave the repository variable `CI_RUNS_ON` unset while the repo is public (a fork PR would run on that runner).
+Agents open DRAFT pull requests and CI skips them; the main session marks one ready (`ready_for_review` starts the full run) only after the reviewer approves.
+
+The repository is public, so a fork can open a pull request. A fork PR runs the fork's own copy of `ci.yml`, which it can write as it likes, for example `runs-on: [self-hosted, linux, x64, zuz-serial]`. Nothing in this repository's workflow files can stop that. The control is that no self-hosted runner can be reached from this public repo. Owner steps:
+
+1. Settings > Actions > Runners, at the repository and at the organization: find the T-1203 runner (`zuz-serial`).
+2. Either remove it (deregister), or restrict its runner group: organization Settings > Actions > Runner groups > the group > untick "Allow public repositories" (and keep the group to selected repositories that are private).
+3. Settings > Actions > General > "Fork pull request workflows from outside collaborators" > "Require approval for all outside collaborators", so a fork PR waits for a maintainer.
+4. Secret scanning and push protection on.
+
+Secondary, and only a convenience: leave the repository variable `CI_RUNS_ON` unset, so this repository's own jobs use free hosted runners. It does not protect against a fork, because the fork's workflow does not read it.
+
+Fork PRs can read `vars.*`. Repository variables such as AWS account ids and role ARNs are therefore effectively public. Never put a secret in a variable; secrets go in Actions secrets, and the workflows that read them (`terraform-plan.yml`, `preview.yml`) guard on the head repository being this one. `ci.yml` reads no secret, assumes no role and grants no `id-token: write`, and a test holds that.
 
 ## Release a commit
 

@@ -442,7 +442,27 @@ test('T-1407: ci.yml triggers on opened, synchronize, reopened and ready_for_rev
   const header = ciText.slice(0, ciText.indexOf('\nname: ci'));
   assert.match(header, /T-1407/);
   assert.match(header, /CI_RUNS_ON/);
-  assert.match(header, /must not be set while the repo is public/);
+  // the control is that no self-hosted runner is reachable from this public repo, not an unset variable (a fork PR runs its own ci.yml)
+  assert.match(header, /no self-hosted runner/i);
+  assert.match(header, /fork/i);
+  assert.match(header, /runner group/);
+  assert.match(header, /Allow public repositories/);
+  assert.match(header, /Require approval for all outside collaborators/);
+  assert.match(header, /vars\.\*/);
+  assert.match(header, /never go in `vars`/);
+  assert.doesNotMatch(header, /must not be set while the repo is public/, 'CI_RUNS_ON unset is not the control');
+});
+
+test('T-1407: ci.yml uses no secret, grants no id-token: write, and keeps github.base_ref out of inline shell', () => {
+  const code = ciText.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.doesNotMatch(code, /secrets\./, 'a fork PR runs its own ci.yml; this one must read no secret');
+  assert.doesNotMatch(code, /id-token\s*:\s*write/, 'no OIDC token for any job');
+  const oasdiff = ciText.split('\n').filter((l) => /git show/.test(l));
+  assert.equal(oasdiff.length, 1);
+  assert.match(oasdiff[0], /"origin\/\$BASE_REF:contracts\/openapi\.yaml"/);
+  assert.match(ciText, /^ {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}$/m);
+  const stray = code.split('\n').filter((l) => !/^\s*BASE_REF:/.test(l) && /github\.base_ref/.test(l));
+  assert.deepEqual(stray, [], 'github.base_ref only appears as the BASE_REF env value');
 });
 
 test('T-1407: no workflow in this repository uses pull_request_target', () => {

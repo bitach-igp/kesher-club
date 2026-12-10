@@ -16,8 +16,15 @@
 # `github.event.pull_request.draft != true` beside the agent-branch test and every other job needs `changes`, so a draft runs no job. `ready_for_review`
 # is a trigger, so marking a PR ready starts a full run whose checks report on it (`synchronize` covers pushes to a ready PR). The test is
 # `!= true`, not `== false`: a workflow_dispatch run has no pull_request payload and must still run.
-# PUBLIC REPO: CI_RUNS_ON (the self-hosted runner variable, T-1203) must not be set while the repo is public: a fork PR would run its own
-# code on that runner. Leave it unset; hosted runners are free for a public repo. No job here reads a secret or assumes a role.
+# PUBLIC REPO (T-1407): a fork PR runs the FORK's own copy of this file, so nothing written here can restrain it: it can set
+# `runs-on: [self-hosted, linux, x64, zuz-serial]` directly. The control is therefore that no self-hosted runner can be reached from this
+# public repo: deregister the T-1203 runner, or put it in a runner group that does not allow public repositories (owner steps:
+# Settings > Actions > Runners at the repo and the org, remove the runner or untick "Allow public repositories" under org Settings >
+# Actions > Runner groups). Add Settings > Actions > General > "Require approval for all outside collaborators" so a fork PR waits for a
+# maintainer. Details: docs/setup/release.md, "Draft pull requests and the public repository".
+# Secondary: leave the repository variable CI_RUNS_ON unset, so this repo's own jobs use hosted runners (free for a public repo). That
+# only steers this file; it stops no fork. A fork PR can also read `vars.*`: repository variables (account ids, role ARNs) are effectively
+# public, and a secret must never go in `vars`. No job here reads a secret, assumes a role or grants id-token: write (tools/release/ci-workflow.test.mjs).
 name: ci
 on:
   pull_request:
@@ -128,8 +135,10 @@ jobs:
       # oasdiff pinned 2026-12-07 to v1.42.0, the release `stable` pointed at (was :latest, T-0091).
       - name: Breaking-change check against the base branch (PRs only)
         if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git show "origin/${{ github.base_ref }}:contracts/openapi.yaml" > /tmp/base-openapi.yaml
+          git show "origin/$BASE_REF:contracts/openapi.yaml" > /tmp/base-openapi.yaml
           docker run --rm -v /tmp/base-openapi.yaml:/base.yaml:ro -v "$PWD/contracts/openapi.yaml:/rev.yaml:ro" \
             -v "$PWD/contracts/oasdiff-ignore.txt:/ignore.txt:ro" \
             tufin/oasdiff:v1.42.0 breaking /base.yaml /rev.yaml --fail-on ERR --err-ignore /ignore.txt
