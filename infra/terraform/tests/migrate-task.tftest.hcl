@@ -89,3 +89,17 @@ run "migrate_task" {
     error_message = "the execution role reads exactly the master secret and the four passwords"
   }
 }
+
+# T-1401's split (T-1404): the execution role's grants are listed for the permission-boundary tests.
+run "grants_are_listed" {
+  command = plan
+
+  module {
+    source = "./modules/migrate-task"
+  }
+
+  assert {
+    condition     = length(output.iam_role_grants) == 2 && alltrue([for g in output.iam_role_grants : g.role == "execution" && g.sid != null])
+    error_message = "the execution role's secret read and key decrypt are listed, with a sid that is never null"
+  }
+}

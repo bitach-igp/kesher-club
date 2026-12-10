@@ -35,3 +35,11 @@ output "environment" {
   description = "The container's plain environment (secrets travel separately, as ARNs)."
   value       = var.environment
 }
+
+output "iam_role_grants" {
+  description = "T-1401: what the execution role's inline policy and the task role's policy (task_policy_json) grant (role, sid, actions, resources), for the test that judges every grant against zuz-prod-boundary. The execution role's managed policy is AWS's and is not listed."
+  value = concat(
+    [for s in data.aws_iam_policy_document.execution.statement : { role = "execution", sid = s.sid == null ? "" : s.sid, actions = tolist(s.actions), resources = tolist(s.resources) }],
+    var.task_policy_json == null ? [] : [for s in jsondecode(var.task_policy_json).Statement : { role = "task", sid = try(s.Sid, ""), actions = flatten([s.Action]), resources = flatten([s.Resource]) }],
+  )
+}

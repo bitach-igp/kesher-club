@@ -97,3 +97,21 @@ run "worker_without_ingress" {
     error_message = "workers have no inbound path"
   }
 }
+
+# T-1401's split (T-1404): the execution role's grants and the task role's (from task_policy_json) are listed for the permission-boundary tests.
+run "grants_are_listed" {
+  command = plan
+
+  module {
+    source = "./modules/ecs-service"
+  }
+
+  variables {
+    task_policy_json = jsonencode({ Version = "2012-10-17", Statement = [{ Sid = "Send", Effect = "Allow", Action = ["ses:SendEmail"], Resource = ["arn:aws:ses:us-east-1:111111111111:identity/zuz.example"] }] })
+  }
+
+  assert {
+    condition     = toset([for g in output.iam_role_grants : g.role]) == toset(["execution", "task"]) && length(output.iam_role_grants) == 3 && one([for g in output.iam_role_grants : g.actions if g.role == "task"]) == ["ses:SendEmail"]
+    error_message = "the execution role's two grants and the task role's one are listed"
+  }
+}
