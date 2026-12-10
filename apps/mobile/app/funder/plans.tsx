@@ -21,7 +21,7 @@ export const simulatorCardSheet: CardSheet = { present: async (clientSecret) => 
 export function usePlansModel(): PlansModel {
   const api = useApi();
   const router = useRouter();
-  return useMemo(() => createPlansModel({ funder: api.funder, kyc: api.kyc, sheet: simulatorCardSheet, router }), [api, router]);
+  return useMemo(() => createPlansModel({ funder: api.funder, kyc: api.kyc, sheet: simulatorCardSheet, router, capabilities: () => api.club.getCapabilities() }), [api, router]);
 }
 
 export default function FunderPlansScreen() {

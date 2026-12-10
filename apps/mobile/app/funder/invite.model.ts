@@ -16,7 +16,8 @@ export interface InviteForm {
 }
 
 export interface FunderInviteState {
-  mode: 'loading' | 'ready' | 'error';
+  /** `off`: billing is off for this build; the form is replaced by the plain not-available line. */
+  mode: 'loading' | 'ready' | 'error' | 'off';
   planCode: string;
   form: InviteForm;
   sent: FunderInvite[];
@@ -31,6 +32,8 @@ export interface FunderInviteState {
 export interface FunderInviteDeps {
   funder: Pick<FunderApi, 'invite' | 'invites' | 'resend' | 'cancel'>;
   newKey: () => string;
+  /** Optional read of the member's capabilities (T-1173): `billing.stripe` not true means the billing surface is off, known up front. A failed read changes nothing. */
+  capabilities?: (() => Promise<{ features: Record<string, boolean> }>) | undefined;
 }
 
 /** "+972 50-123 4567" → "+972501234567"; undefined unless international form. */
@@ -93,9 +96,11 @@ export function createFunderInviteModel(deps: FunderInviteDeps, planCode: string
     async load() {
       store.patch({ mode: 'loading', error: undefined });
       try {
+        if (deps.capabilities && (await deps.capabilities().then((c) => c.features['billing.stripe'] !== true, () => false))) return store.patch({ mode: 'off', error: undefined });
         await refresh();
         store.patch({ mode: 'ready' });
       } catch (e) {
+        if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });
         store.patch({ mode: 'error', error: problemFor(e) });
       }
     },
