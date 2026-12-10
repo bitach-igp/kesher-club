@@ -248,6 +248,8 @@ variables {
     service_role_delete_policy_bounded        = { action = "iam:DeleteRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-backup", denied = true, context = { "iam:PermissionsBoundary" = ["arn:aws:iam::333333333333:policy/zuz-prod-service-role-boundary"] } }
     service_role_put_boundary_bounded         = { action = "iam:PutRolePermissionsBoundary", resource = "arn:aws:iam::333333333333:role/zuz-prod-backup", denied = true, context = { "iam:PermissionsBoundary" = ["arn:aws:iam::333333333333:policy/zuz-prod-service-role-boundary"] } }
     service_role_tag                          = { action = "iam:TagRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-rds-monitoring", denied = true }
+    service_role_delete_backup                = { action = "iam:DeleteRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-backup", denied = true }
+    service_role_delete_monitoring            = { action = "iam:DeleteRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-rds-monitoring", denied = true }
     service_role_untag                        = { action = "iam:UntagRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-backup", denied = true }
     service_role_read_stays_open              = { action = "iam:GetRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-backup", denied = false }
     service_boundary_new_version              = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-service-role-boundary", denied = true }
@@ -668,8 +670,8 @@ run "the_service_role_boundary_is_the_ceiling_and_the_iam_denies" {
   }
 
   assert {
-    condition     = toset([for s in data.aws_iam_policy_document.service_role_boundary.statement : s.sid]) == toset(["Ceiling", "DenyIamWrites", "DenyDeployRoles"]) && length(data.aws_iam_policy_document.service_role_boundary.statement) == 3
-    error_message = "exactly Ceiling, DenyIamWrites and DenyDeployRoles: no allow-list, no fence, nothing the service roles need is refused"
+    condition     = toset([for s in data.aws_iam_policy_document.service_role_boundary.statement : s.sid]) == toset(concat(["Ceiling", "DenyIamWrites", "DenyDeployRoles", "DenyBreakGlassAlarm"], [for s in local.pipeline_guard_statements : s.Sid])) && length(data.aws_iam_policy_document.service_role_boundary.statement) == 4 + length(local.pipeline_guard_statements)
+    error_message = "exactly Ceiling, DenyIamWrites, DenyDeployRoles, DenyBreakGlassAlarm and the pipeline guard's statements: no allow-list, no fence, nothing the service roles need is refused"
   }
 
   assert {
@@ -677,7 +679,7 @@ run "the_service_role_boundary_is_the_ceiling_and_the_iam_denies" {
       for s in data.aws_iam_policy_document.service_role_boundary.statement :
       toset(s.actions) == toset(["*"]) && toset(s.resources) == toset(["*"]) && length(s.condition) == 0 && s.not_actions == null && s.not_resources == null
       if s.effect == "Allow"
-    ]) && alltrue([for s in data.aws_iam_policy_document.service_role_boundary.statement : length(s.condition) == 0])
+    ])
     error_message = "one Allow of * on *, no conditions: a ceiling that grants nothing"
   }
 
@@ -693,14 +695,37 @@ run "the_service_role_boundary_is_the_ceiling_and_the_iam_denies" {
     error_message = "the service-role boundary's DenyIamWrites and DenyDeployRoles equal zuz-prod-boundary's and the pipeline boundary's (shared locals, the text is written once)"
   }
 
+  # T-1405 review: zuz-prod-backup had the alarm and pipeline-guard denies under T-1314; AWS Backup's managed restore policy is broad, so the
+  # service-role boundary keeps them, the very same statements (the same locals) as zuz-prod-boundary renders.
+  assert {
+    condition = alltrue([
+      for sid in concat(["DenyBreakGlassAlarm"], [for s in local.pipeline_guard_statements : s.Sid]) : alltrue([
+        for a in ["effect", "actions", "resources", "condition"] :
+        jsonencode([for s in data.aws_iam_policy_document.service_role_boundary.statement : s[a] if s.sid == sid]) == jsonencode([for s in data.aws_iam_policy_document.deploy_boundary.statement : s[a] if s.sid == sid])
+      ])
+    ])
+    error_message = "the service-role boundary's DenyBreakGlassAlarm and pipeline-guard statements equal zuz-prod-boundary's (shared locals)"
+  }
+
+  assert {
+    condition = length(replace(jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in data.aws_iam_policy_document.service_role_boundary.statement : merge(
+        { Sid = s.sid, Effect = s.effect, Action = tolist(s.actions), Resource = tolist(s.resources) },
+        length(s.condition) == 0 ? {} : { Condition = { for c in s.condition : c.test => { (c.variable) = tolist(c.values) } } },
+      )]
+    }), "/\\s/", "")) <= 6144
+    error_message = "the service-role boundary fits the 6,144-character managed-policy cap (rendered without white space)"
+  }
+
   assert {
     condition     = contains(local.boundary_policy_arns, aws_iam_policy.service_role_boundary.arn) && contains(split("\n", file("modules/prod-pipeline/scripts/guard.sh")), "  aws_iam_policy.service_role_boundary") && length(local.boundary_policy_arns) == 4
     error_message = "zuz-prod-service-role-boundary is in zuz-prod-boundary-guard's policy list (boundary_policy_arns) and in guard.sh's guarded list"
   }
 
   assert {
-    condition     = length(output.service_role_boundary_statements) == 3
-    error_message = "the service-role boundary exposes its three statements for the probes"
+    condition     = length(output.service_role_boundary_statements) == 4 + length(local.pipeline_guard_statements)
+    error_message = "the service-role boundary exposes its statements for the probes"
   }
 }
 
@@ -716,21 +741,74 @@ run "service_role_boundary_allows_what_backup_and_monitoring_do" {
     ceiling = true
     policy_json = jsonencode({
       Version = "2012-10-17"
-      Statement = [for s in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.service_role_boundary_statements : {
-        Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources
-      }]
+      Statement = [for s in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.service_role_boundary_statements : merge(
+        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
+        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
+      ) if s.sid != "GuardAndApproverPolicyDetach"]
     })
-    probes = var.service_probes
+    # What backup and monitoring do, plus the pipeline and alarm probes (denied) and the runtime stay-open probes of zuz-prod-boundary's set.
+    probes = merge(var.service_probes, var.boundary_probes)
   }
 
   assert {
     condition     = length(output.mismatches) == 0
-    error_message = "every backup and monitoring probe is allowed and the three IAM probes are denied (wrong: ${join(", ", output.mismatches)})"
+    error_message = "every backup and monitoring probe is allowed; the IAM, pipeline-guard and alarm probes are denied (wrong: ${join(", ", output.mismatches)})"
   }
 
   assert {
-    condition     = output.probe_count == 12
-    error_message = "the service probe set is the one this file lists (12)"
+    condition     = output.probe_count == 12 + 31
+    error_message = "the service probe set (12) and the boundary probe set (31) are the ones this file lists"
+  }
+}
+
+# Broken: a service-role boundary without the pipeline guard and the alarm deny lets a backup job's role touch the pipeline and the alarm.
+run "service_role_boundary_broken_without_the_pipeline_guard" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling = true
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.service_role_boundary_statements : {
+        Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources
+      } if contains(["Ceiling", "DenyIamWrites", "DenyDeployRoles"], s.sid)]
+    })
+    probes = merge(var.service_probes, var.boundary_probes)
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(sort([for k, p in var.boundary_probes : k if p.denied && !startswith(k, "iam_") && k != "assume_break_glass"]))
+    error_message = "exactly the pipeline guard's and the alarm's probes are let through (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: the pipeline guard without the alarm deny lets it through the alarm rules alone.
+run "service_role_boundary_broken_without_the_break_glass_alarm" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling = true
+    policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [for s in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.service_role_boundary_statements : merge(
+        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
+        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
+      ) if s.sid != "DenyBreakGlassAlarm" && s.sid != "GuardAndApproverPolicyDetach"]
+    })
+    probes = merge(var.service_probes, var.boundary_probes)
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["alarm_rule_delete", "alarm_rule_retarget"])
+    error_message = "exactly the alarm probes are let through (got: ${join(", ", output.mismatches)})"
   }
 }
 
@@ -751,7 +829,7 @@ run "service_role_broken_on_zuz_prod_boundary" {
 
   assert {
     condition     = jsonencode(output.mismatches) == jsonencode(sort([for k, p in var.service_probes : k if !p.denied]))
-    error_message = "exactly the nine probes the service roles need are refused (got: ${join(", ", output.mismatches)})"
+    error_message = "exactly the nine probes the service roles need are refused (the three teeth probes are denied by IAM denies anyway) (got: ${join(", ", output.mismatches)})"
   }
 }
 
@@ -874,7 +952,7 @@ run "zuz_deploy_cannot_create_an_unbounded_role_or_change_the_boundary" {
       for s in data.aws_iam_policy_document.deploy_boundary_guard.statement : s.actions if s.sid == "DenyServiceRoleChanges"
       ])) == toset([
       "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRolePolicy",
-      "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole",
+      "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole", "iam:DeleteRole",
       ]) && toset(one([
         for s in data.aws_iam_policy_document.deploy_boundary_guard.statement : s.resources if s.sid == "DenyServiceRoleChanges"
     ])) == toset(local.service_role_arns) && length(one([for s in data.aws_iam_policy_document.deploy_boundary_guard.statement : s.condition if s.sid == "DenyServiceRoleChanges"])) == 0
@@ -1143,12 +1221,12 @@ run "guard_model_broken_without_the_service_role_changes_statement" {
 
   assert {
     condition     = jsonencode(output.mismatches) == jsonencode(sort([for k, p in var.guard_probes : k if startswith(k, "service_role_") && p.denied]))
-    error_message = "exactly the service-role change probes (retrust, policy, attach, detach, boundary, tag, untag) are let through (got: ${join(", ", output.mismatches)})"
+    error_message = "exactly the service-role change probes (retrust, policy, attach, detach, boundary, tag, untag, delete) are let through (got: ${join(", ", output.mismatches)})"
   }
 
   assert {
-    condition     = length(output.mismatches) == 9
-    error_message = "nine service-role change probes exist and all are caught (got ${length(output.mismatches)})"
+    condition     = length(output.mismatches) == 11
+    error_message = "eleven service-role change probes exist and all are caught (got ${length(output.mismatches)})"
   }
 }
 
