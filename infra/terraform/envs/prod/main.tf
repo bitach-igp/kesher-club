@@ -1586,6 +1586,14 @@ locals {
       conditions = [{ test = "ForAnyValue:StringEquals", variable = "aws:TagKeys", values = ["Project"] }]
     },
     {
+      # ec2:DeleteTags with no Tags parameter deletes every user tag, Project included, and then aws:TagKeys is absent from the request, so
+      # TagProjectRemove cannot see it. Terraform always names the keys it removes.
+      sid        = "TagEc2DeleteAllTags"
+      actions    = ["ec2:DeleteTags"]
+      resources  = ["*"]
+      conditions = [{ test = "Null", variable = "aws:TagKeys", values = ["true"] }]
+    },
+    {
       # Everything on a KMS key but the reads (Describe/Get/List: metadata, never the key's use) is judged on the key's tag. CreateKey has
       # resource "*", so key/* does not match it (TagRequiredOnCreate); aliases are not keys (the alias actions also name the key).
       sid         = "TagKms"
@@ -1706,7 +1714,7 @@ locals {
   # The two policy documents, as built below.
   tag_fence_policies = {
     "zuz-prod-tag-fence" = concat(
-      [for s in slice(local.tag_fence_tag_statements, 0, 7) : merge({ effect = "Deny" }, s)],
+      [for s in slice(local.tag_fence_tag_statements, 0, 8) : merge({ effect = "Deny" }, s)],
       [
         {
           # zuz-deploy has no iam:CreatePolicyVersion and so on (an Allow would be needed): this is the explicit Deny, in case T-1314 or a
@@ -1725,7 +1733,7 @@ locals {
         },
       ],
     )
-    "zuz-prod-service-fence" = [for s in concat(slice(local.tag_fence_tag_statements, 7, length(local.tag_fence_tag_statements)), local.tag_fence_name_statements) : merge({ effect = "Deny" }, s)]
+    "zuz-prod-service-fence" = [for s in concat(slice(local.tag_fence_tag_statements, 8, length(local.tag_fence_tag_statements)), local.tag_fence_name_statements) : merge({ effect = "Deny" }, s)]
   }
 }
 

@@ -342,6 +342,11 @@ variables {
     zuz_kms_alias_create_alias                 = { action = "kms:CreateAlias", resource = "arn:aws:kms:eu-west-1:111111111111:alias/zuz-prod-rds", denied = false }
     kms_describe_legacy_stays_open             = { action = "kms:DescribeKey", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = false }
     kms_list_keys_stays_open                   = { action = "kms:ListKeys", resource = "*", denied = false }
+    cloudfront_tag_new_distribution            = { action = "cloudfront:TagResource", resource = "arn:aws:cloudfront::111111111111:distribution/ENEWDIST0000", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    acm_tag_new_certificate                    = { action = "acm:AddTagsToCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000ee", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    acm_import_new_certificate_stays_open      = { action = "acm:ImportCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000ee", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    kms_tag_new_key                            = { action = "kms:TagResource", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000ff", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_delete_all_tags_zuz_instance           = { action = "ec2:DeleteTags", resource = "arn:aws:ec2:eu-west-1:111111111111:instance/i-0123456789abcdef1", denied = true, context = { "aws:ResourceTag/Project" = ["zuz"] } }
     zuz_acm_request                            = { action = "acm:RequestCertificate", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
     zuz_acm_delete                             = { action = "acm:DeleteCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000dd", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
     acm_describe_legacy_stays_open             = { action = "acm:DescribeCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000bb", denied = false }
@@ -352,10 +357,10 @@ variables {
     zuz_cloudfront_origin_access_control       = { action = "cloudfront:CreateOriginAccessControl", resource = "*", denied = false }
     zuz_cloudfront_response_headers_policy     = { action = "cloudfront:UpdateResponseHeadersPolicy", resource = "arn:aws:cloudfront::111111111111:response-headers-policy/00000000-0000-0000-0000-000000000001", denied = false }
     cloudfront_get_legacy_stays_open           = { action = "cloudfront:GetDistribution", resource = "arn:aws:cloudfront::111111111111:distribution/E1LEGACY00000", denied = false }
-    zuz_backup_plan_create                     = { action = "backup:CreateBackupPlan", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    backup_create_plan_untagged_new_resource   = { action = "backup:CreateBackupPlan", resource = "arn:aws:backup:eu-west-1:111111111111:backup-plan:new-plan-id", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
     zuz_backup_plan_update                     = { action = "backup:UpdateBackupPlan", resource = "arn:aws:backup:eu-west-1:111111111111:backup-plan:zuz-plan-id", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
     zuz_backup_selection_create                = { action = "backup:CreateBackupSelection", resource = "arn:aws:backup:eu-west-1:111111111111:backup-plan:zuz-plan-id", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
-    zuz_backup_vault_create                    = { action = "backup:CreateBackupVault", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_backup_vault_create                    = { action = "backup:CreateBackupVault", resource = "arn:aws:backup:eu-west-1:111111111111:backup-vault:zuz-prod", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
     zuz_backup_vault_policy                    = { action = "backup:PutBackupVaultAccessPolicy", resource = "arn:aws:backup:eu-west-1:111111111111:backup-vault:zuz-prod", denied = false }
     zuz_backup_vault_dr_notifications          = { action = "backup:PutBackupVaultNotifications", resource = "arn:aws:backup:eu-west-1:111111111111:backup-vault:zuz-prod-dr", denied = false }
     zuz_elb_lb_create                          = { action = "elasticloadbalancing:CreateLoadBalancer", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
@@ -942,8 +947,8 @@ run "tag_model_faithful_rendering" {
   }
 
   assert {
-    condition     = output.probe_count == 198
-    error_message = "the probe set is the one this file lists (198)"
+    condition     = output.probe_count == 203
+    error_message = "the probe set is the one this file lists (203)"
   }
 
   # The statement that catches each kind of probe, and only that one (the rest of a request's story is the other statements' job).
@@ -1145,5 +1150,30 @@ run "tag_model_does_not_judge_what_it_does_not_know" {
   assert {
     condition     = length(output.mismatches) == output.probe_count
     error_message = "an unmodelled condition judges no probe"
+  }
+}
+
+# `ec2:DeleteTags` with no Tags parameter removes every user tag, and aws:TagKeys is then absent from the request: without the Null
+# statement the Project key can be stripped from a ZuZ resource that way.
+run "tag_model_broken_without_the_delete_all_tags_statement" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : merge(
+      { Sid = s.sid, Effect = s.effect },
+      try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions },
+      try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources },
+      { for k, v in { Condition = { for t in distinct([for c in coalesce(try(s.conditions, null), []) : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } } : k => v if length(coalesce(try(s.conditions, null), [])) > 0 },
+    ) if s.sid != "TagEc2DeleteAllTags"] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["ec2_delete_all_tags_zuz_instance"])
+    error_message = "exactly the probe that strips every tag is allowed (got: ${join(", ", output.mismatches)})"
   }
 }

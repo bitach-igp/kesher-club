@@ -207,14 +207,37 @@ and `zuz-prod-service-fence` (KMS, ACM, CloudFront, Backup plans by tag; ELB, EC
   identities, key groups, public keys.
 - Other ways onto a legacy host: `ssm:StartSession`, `ssm:SendCommand`, `ec2-instance-connect:SendSSHPublicKey` (not in this fence).
 - A pure create names no resource, so a name-service create is checked only for the tag, not for a legacy-looking name.
+- `RunInstances` / `CreateFleet` with an existing legacy network interface (ENI) is judged on the interface's tag only if the request names it as a resource; not closed here.
+- Public and Marketplace AMIs (no tag, no account) are refused by the tag rule; ZuZ uses its own images.
+- AWS-managed KMS keys (`alias/aws/*`) carry no tag, so `zuz-deploy` is refused their use. A `kms:ResourceAliases` exemption is the option; `envs/prod` uses none today.
+- `ecs:Put*` and `cloudwatch:Put*` are denied on the name rule, which also denies their `Resource: *` actions (`PutAccountSetting`, `PutMetricData`); unused today.
+- `ec2:DeleteTags` with no `Tags` removes every user tag and `aws:TagKeys` is then absent: refused by its own statement (`TagEc2DeleteAllTags`, `Null aws:TagKeys`).
 - `aws_default_security_group` adopts the VPC's untagged default group: its first tagging is an operator apply (the tag-hijack rule
   refuses it from the pipeline).
 
+### Creates the pipeline WILL be refused (operator apply needed)
+
+KMS keys, ACM certificates, CloudFront distributions and Backup plans are tagged by their own service's tag action, and none of them has a
+create-action key (`ec2:CreateAction` is EC2 only). The fence cannot tell tagging a new object from tagging someone else's, so it denies
+both. The Service Authorization Reference authorises these creates on: `backupPlan*` for `backup:CreateBackupPlan` (and `backupVault*` for
+`CreateBackupVault`), `certificate*` for `acm:AddTagsToCertificate` and `acm:ImportCertificate`, nothing for `acm:RequestCertificate` and
+`cloudfront:CreateDistribution` (KMS not fetched here). The tag step on the new object is the part refused (probes
+`zuz_backup_plan_create`, `acm_tag_new_certificate`, `cloudfront_tag_new_distribution`, `kms_tag_new_key`, all `denied`).
+
+Impact:
+
+- `aws_acm_certificate.this` and `.edge` use `create_before_destroy`: a certificate replacement through the pipeline is refused at the
+  create, so it fails safely before anything is destroyed. The certificate stays as it is until an operator applies the replacement.
+- New KMS keys, CloudFront distributions and Backup plans are created by an operator apply (with the operator's own role). After that the
+  pipeline changes them, because they carry `Project = zuz`.
+
+After the first operator apply, in the IAM policy simulator check that `zuz-deploy` CAN update and use the ZuZ-tagged ACM certificate
+(`acm:AddTagsToCertificate` is refused only on a certificate not tagged `zuz`, `acm:DescribeCertificate` and `acm:DeleteCertificate` allowed),
+CloudFront distribution (`cloudfront:UpdateDistribution`) and Backup plan (`backup:UpdateBackupPlan`), and that it CANNOT do the same on an
+untagged one.
+
 ### Unverified against AWS (check in the first operator apply and the simulator)
 
-- Tagging at create for KMS keys, ACM certificates, CloudFront distributions and Backup plans needs the service's tag action on a
-  resource that does not exist yet; there is no create-action key, so the fence treats it as a tag write on an untagged resource and may
-  refuse it. If so an operator creates these once, and the pipeline changes the tagged ones.
 - The resource IAM evaluates for creates and for multi-resource actions (the evaluator in `tests/fence-evaluator` is our reading of IAM).
 - ECS, ELB and WAF create-time tagging uses names that are known, so it should pass.
 
