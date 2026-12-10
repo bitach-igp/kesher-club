@@ -1,8 +1,9 @@
 // P2P send (T-0505, REQ-PAY-001/002/005): a verified member sends money to another verified member as a
 // book transfer. The transfer's key is the member's Idempotency-Key and the SendWorkflow's id, so two
 // POSTs with one key are one transfer (REQ-PAY-005). The workflow posts one balanced journal, the
-// sender's wallet to the recipient's wallet, keyed `{key}:settle`, settles the transfer, records the
-// plan's usage, and tells the recipient within seconds. A first send over ₪500 to a new counterparty
+// sender's wallet to the recipient's wallet, keyed `{key}:settle`, settles the transfer and tells the
+// recipient within seconds. The plan's usage is consumed with the journal that moves (or reserves) the money
+// (T-1431): an over-plan send fails before anything moves, and a settled send is never answered with an error. A first send over ₪500 to a new counterparty
 // (REQ-PAY-003, T-0506) instead reserves the money and waits two hours in pending_hold, cancellable; the
 // worker resumes the same run when the time passes. Requests or splits (REQ-PAY-004) are a later card.
 //
@@ -109,8 +110,6 @@ export interface SendActivities {
   /** The book transfer: one journal, wallet → wallet (through fx_position when converting), keyed by the workflow id. */
   post(transfer: Transfer, workflowId: string, now: Date): Promise<{ journalId: string }>;
   settle(transfer: Transfer, journalId: string, now: Date): Promise<Transfer>;
-  /** The plan's P2P usage, idempotent by the workflow id. */
-  recordUsage(transfer: Transfer, workflowId: string, now: Date): Promise<void>;
   /** The recipient's notification, idempotent by the workflow id. */
   notify(transfer: Transfer, workflowId: string, now: Date): Promise<void>;
   /** REQ-PAY-003: a first send over the threshold to a new counterparty waits. */
@@ -151,12 +150,15 @@ export async function runSend(a: SendActivities, input: SendInput, workflowId: s
     const { journalId } = await a.post(t, workflowId, now);
     t = await a.settle(t, journalId, now);
   }
-  await a.recordUsage(t, workflowId, now);
-  await a.notify(t, workflowId, now);
-  return { workflowId, transfer: t, replayed, notified: true, held: false };
+  // The money has moved: nothing from here on may turn the answer into an error. A failed notification is not re-driven (T-1431, O2).
+  const notified = await a.notify(t, workflowId, now).then(() => true, () => false);
+  return { workflowId, transfer: t, replayed, notified, held: false };
 }
 
 export { settleKey };
+
+/** The idempotency key of a send's plan usage, in the journal's transaction (and the consumption row a cancel gives back). */
+export const usageKey = (workflowId: string): string => `${workflowId}:usage`;
 
 interface Deps {
   db: Database;
@@ -368,7 +370,10 @@ export class P2pSendService implements SendActivities {
 
   /** POST /transfers/{id}/cancel: only a held send, only by its sender (REQ-PAY-003). */
   async cancel(partyId: string, transferId: string, now: Date): Promise<TransferView> {
-    return view(await this.d.holds.cancel(transferId, partyId, now));
+    const t = await this.d.holds.cancel(transferId, partyId, now);
+    // Also on a repeated cancel: a cancel that died before the give-back is completed by its retry (idempotent per return key).
+    if (t.state === 'cancelled') await this.d.limits.giveBack(usageKey(t.idempotencyKey));
+    return view(t);
   }
 
   // ---- activities ----
@@ -417,6 +422,7 @@ export class P2pSendService implements SendActivities {
 
   async post(transfer: Transfer, workflowId: string, now: Date): Promise<{ journalId: string }> {
     const from = await this.d.accounts.memberAccount(transfer.fromPartyId!, 'wallet', transfer.amount.currency);
+    const plan = await this.d.limits.planFor(transfer.fromPartyId!);
     try {
       // The sender's wallet is locked and checked again inside the posting transaction (T-0544): the pre-checks in send() are an
       // early answer, this is the one that holds when two requests race. The monthly risk limit is counted again under the same lock.
@@ -429,7 +435,7 @@ export class P2pSendService implements SendActivities {
           postings: await this.legs(transfer, from),
           metadata: { workflowId, fromPartyId: transfer.fromPartyId, toPartyId: transfer.toPartyId, ...conversionMetadata(transfer) },
         },
-        (tx) => this.d.limits.recheckRisk(tx, transfer.fromPartyId!, transfer, now),
+        (tx) => this.d.limits.recheck(tx, transfer, plan, usageKey(workflowId), now),
       );
       return { journalId: journal.id };
     } catch (e) {
@@ -480,8 +486,9 @@ export class P2pSendService implements SendActivities {
     return this.d.holds.shouldHold(transfer.fromPartyId!, transfer.toPartyId!, transfer.amount);
   }
 
-  hold(transfer: Transfer, workflowId: string, now: Date): Promise<Transfer> {
-    return this.d.holds.hold(transfer, workflowId, now, (tx) => this.d.limits.recheckRisk(tx, transfer.fromPartyId!, transfer, now));
+  async hold(transfer: Transfer, workflowId: string, now: Date): Promise<Transfer> {
+    const plan = await this.d.limits.planFor(transfer.fromPartyId!);
+    return this.d.holds.hold(transfer, workflowId, now, (tx) => this.d.limits.recheck(tx, transfer, plan, usageKey(workflowId), now));
   }
 
   /** A converted hold releases here, at the price fixed when it began; a same-currency one through the hold service. */
@@ -502,10 +509,6 @@ export class P2pSendService implements SendActivities {
     // A pending row already left its hold (a release that died before it settled): the journal above is the one already posted, and only the settle is left.
     const released = transfer.state === 'pending' ? transfer : await this.d.transfers.apply(transfer.id, 'release_hold', now, { reason: 'hold expired' });
     return this.d.transfers.apply(released.id, 'settle', now, { journalId: journal.id });
-  }
-
-  recordUsage(transfer: Transfer, workflowId: string, now: Date): Promise<void> {
-    return this.d.limits.consume(transfer.fromPartyId!, transfer.amount, `${workflowId}:usage`, now);
   }
 
   /** P2P sends left submitted, or pending (a release that did not finish), longer than `olderThanMs`: the worker's sweep finishes them with the same keys. */
