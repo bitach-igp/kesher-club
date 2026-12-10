@@ -30,7 +30,7 @@ export interface LinkDeps {
 }
 
 /** Tokens are url-safe; anything else is never sent. */
-const TOKEN_SHAPE = /^[A-Za-z0-9_-]{8,256}$/;
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{16,64}$/; // the server's shape (funding-link-invites.ts); anything else never calls
 
 export interface LinkModel {
   store: Store<LinkState>;
@@ -77,6 +77,8 @@ export function createLinkModel(deps: LinkDeps): LinkModel {
       } catch (e) {
         store.patch({ busy: false });
         if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off' });
+        // Any other 404: the link no longer exists for this person; a retry would only repeat it.
+        if (errorIs(e, { status: 404 })) return store.patch({ mode: 'error', error: 'link.error' });
         if (errorIs(e, { code: 'FORBIDDEN' }) || errorIs(e, { status: 403 })) return store.patch({ mode: 'verify' });
         if (errorIs(e, { status: 422 })) return store.patch({ mode: 'own' });
         if (errorIs(e, { status: 409 })) {

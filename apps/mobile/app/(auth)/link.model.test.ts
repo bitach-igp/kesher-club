@@ -95,6 +95,11 @@ describe('T-1373 the funding link screen model', () => {
     await off.model.load();
     await off.model.accept();
     expect(modeOf(off.model)).toBe('off');
+    const gone = setup({ accepts: [problem('NOT_FOUND', 404)] });
+    await gone.model.load();
+    await gone.model.accept();
+    expect([modeOf(gone.model), gone.model.store.get().error]).toEqual(['error', 'link.error']);
+
     const offAtPreview = setup({ previews: [problem('FEATURE_OFF', 404)] });
     await offAtPreview.model.load();
     expect(modeOf(offAtPreview.model)).toBe('off');
@@ -123,7 +128,7 @@ describe('T-1373 the funding link screen model', () => {
   });
 
   it('a malformed or missing token never calls the API', async () => {
-    for (const token of [undefined, '', 'short', 'a b c d e f g h', '../../etc/passwd', 'x'.repeat(300)]) {
+    for (const token of [undefined, '', 'short', 'a b c d e f g h', '../../etc/passwd', 'x'.repeat(15), 'x'.repeat(65), 'x'.repeat(300)]) {
       const { model, calls } = setup({ token });
       await model.load();
       await model.accept();
