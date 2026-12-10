@@ -1,6 +1,6 @@
 // StripeFundingAdapter passes fundingContract against the fake Stripe (T-0301, REQ-WAL-002/003).
 import { describe, expect, it } from 'vitest';
-import { money } from '@zuz/domain';
+import { money, type Money } from '@zuz/domain';
 import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { fundingContract, fundingStatementContract } from '@zuz/ports/contracts';
 import { FakeStripe } from './fake-stripe.ts';
@@ -16,10 +16,59 @@ function harness(clock: AdvanceableClock = fixedClock() as AdvanceableClock) {
 }
 
 const fakes = new WeakMap<object, FakeStripe>();
+
+/**
+ * A fetch wrapper per port (T-1411), armed by the tests: lose the answer of the next POST /v1/refunds (the fake still makes the
+ * refund), answer 503 for the PaymentIntent read or the refund listing, or force the listing's page size.
+ */
+interface Wrap {
+  loseNextRefundAnswer: boolean;
+  failPaymentIntentRead: boolean;
+  failRefundListing: boolean;
+  forceListLimit: number | undefined;
+}
+const wraps = new WeakMap<object, Wrap>();
+const clockOfFake = new WeakMap<FakeStripe, AdvanceableClock>();
+const down = () => Promise.resolve(new Response(JSON.stringify({ error: { type: 'api_error', message: 'down' } }), { status: 503, headers: { 'content-type': 'application/json' } }));
+
+function wrappedPort(fake: FakeStripe, clock: AdvanceableClock): StripeFundingAdapter {
+  const wrap: Wrap = { loseNextRefundAnswer: false, failPaymentIntentRead: false, failRefundListing: false, forceListLimit: undefined };
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'GET' && /^\/v1\/payment_intents\/[^/]+$/.test(url.pathname) && wrap.failPaymentIntentRead) return down();
+    if (method === 'GET' && url.pathname === '/v1/refunds') {
+      if (wrap.failRefundListing) return down();
+      if (wrap.forceListLimit !== undefined) {
+        url.searchParams.set('limit', String(wrap.forceListLimit));
+        return fake.fetch(url.href, init);
+      }
+    }
+    if (method === 'POST' && url.pathname === '/v1/refunds' && wrap.loseNextRefundAnswer) {
+      wrap.loseNextRefundAnswer = false;
+      await fake.fetch(input, init);
+      return down();
+    }
+    return fake.fetch(input, init);
+  }) as typeof fetch;
+  const port = new StripeFundingAdapter({ secretKey, webhookSecret, fetch: fetchImpl, clock });
+  wraps.set(port, wrap);
+  clockOfFake.set(fake, clock);
+  fakes.set(port, fake);
+  return port;
+}
+
 const make = () => {
-  const h = harness();
-  fakes.set(h.port, h.fake);
-  return h.port;
+  const clock = fixedClock() as AdvanceableClock;
+  return wrappedPort(new FakeStripe({ secretKey, webhookSecret, clock }), clock);
+};
+const refundPosts = (fake: FakeStripe) => fake.calls.filter((c) => c.method === 'POST' && c.path === '/v1/refunds').length;
+let loadSeq = 0;
+/** T-1411: a failed load is a cancelled 3DS intent; a returned one is a bank debit that settled and was then sent back. */
+const returnedLoad = async (port: StripeFundingAdapter, amount: Money, pm = 'pm_us_bank_ok'): Promise<string> => {
+  const l = await port.createLoad({ customerId: 'c', method: 'ach', amount, paymentMethodId: pm }, `S-ach-${++loadSeq}`);
+  fakes.get(port)!.settlePaymentIntent(l.loadId, 'succeeded');
+  return l.loadId;
 };
 
 fundingContract('stripe', make, {
@@ -29,6 +78,31 @@ fundingContract('stripe', make, {
   achPaymentMethod: 'pm_us_bank_ok',
   succeededWebhook: async (port, loadId) => fakes.get(port)!.settlePaymentIntent(loadId),
   norefundPaymentMethod: 'pm_card_norefund',
+  unrefundable: {
+    loadIn: async (port, state, amt) => {
+      const fake = fakes.get(port)!;
+      if (state === 'failed') {
+        const l = await port.createLoad({ customerId: 'c', method: 'card', amount: amt, paymentMethodId: 'pm_card_3ds' }, `S-3ds-${++loadSeq}`);
+        fake.settlePaymentIntent(l.loadId, 'failed');
+        return l.loadId;
+      }
+      const id = await returnedLoad(port as StripeFundingAdapter, amt);
+      fake.settlePaymentIntent(id, 'returned');
+      return id;
+    },
+    refundRequests: (port) => refundPosts(fakes.get(port)!),
+  },
+  lostRefund: {
+    loadIn: (port, amt) => returnedLoad(port as StripeFundingAdapter, amt),
+    loseNextRefundAnswer: (port) => {
+      wraps.get(port)!.loseNextRefundAnswer = true;
+    },
+    failAtVendor: async (port, loadId) => {
+      fakes.get(port)!.settlePaymentIntent(loadId, 'returned');
+    },
+    // A new instance over the same fake and clock, with no wrapper armed: what a restart or another worker has.
+    reopen: (port) => wrappedPort(fakes.get(port)!, clockOfFake.get(fakes.get(port)!)!),
+  },
 });
 
 /** Stripe serialises amounts as JSON integers; built from bigint so no number literal is money. */
@@ -202,5 +276,56 @@ describe('StripeFundingAdapter specifics', () => {
     await expect(port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_mystery' }, 'k')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     const odd = JSON.stringify({ id: 'evt_o', type: 'payment_intent.succeeded', data: { object: { id: 'pi_x', amount: stripeInt(100n), currency: 'usd', status: 'teleported', metadata: { method: 'card' } } } });
     await expect(port.parseWebhook(fake.sign(odd), odd)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+  });
+});
+
+describe('StripeFundingAdapter refund of a failed load (T-1411, TST-WAL-005)', () => {
+  const amount = money(10_000n, 'USD');
+  const setup = () => {
+    const clock = fixedClock() as AdvanceableClock;
+    const fake = new FakeStripe({ secretKey, webhookSecret, clock });
+    const port = wrappedPort(fake, clock);
+    return { fake, port, wrap: wraps.get(port)!, clock };
+  };
+
+  it('a refund of a succeeded load reads the PaymentIntent once and lists nothing before the post (C3)', async () => {
+    const { fake, port } = setup();
+    const l = await port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_card_ok' }, 'k-ok-0001');
+    const before = fake.calls.length;
+    await port.refund({ loadId: l.loadId, amount }, 'rk-ok-0001');
+    expect(fake.calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual([`GET /v1/payment_intents/${l.loadId}`, 'POST /v1/refunds']);
+  });
+
+  it('an outage on the PaymentIntent read is PROVIDER_UNAVAILABLE and no refund is posted (C2)', async () => {
+    const { fake, port, wrap } = setup();
+    const l = await port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_card_ok' }, 'k-out-0001');
+    wrap.failPaymentIntentRead = true;
+    await expect(port.refund({ loadId: l.loadId, amount }, 'rk-out-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(refundPosts(fake)).toBe(0);
+  });
+
+  it('an outage on the refund listing of a returned load is PROVIDER_UNAVAILABLE, not a refusal, and no refund is posted (C2)', async () => {
+    const { fake, port, wrap } = setup();
+    const id = await returnedLoad(port, amount);
+    fake.settlePaymentIntent(id, 'returned');
+    wrap.failRefundListing = true;
+    await expect(port.refund({ loadId: id, amount }, 'rk-list-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(refundPosts(fake)).toBe(0);
+  });
+
+  it('the listing pages: the refund under the key is found on a later page, and the other keys are refused (C2)', async () => {
+    const { fake, port, clock } = setup();
+    const id = await returnedLoad(port, amount);
+    const mine = await port.refund({ loadId: id, amount: money(1_000n, 'USD') }, 'rk-page-mine');
+    await port.refund({ loadId: id, amount: money(2_000n, 'USD') }, 'rk-page-other1');
+    await port.refund({ loadId: id, amount: money(3_000n, 'USD') }, 'rk-page-other2');
+    fake.settlePaymentIntent(id, 'returned');
+    const posts = refundPosts(fake);
+    const fresh = wrappedPort(fake, clock);
+    wraps.get(fresh)!.forceListLimit = 1;
+    expect(await fresh.refund({ loadId: id, amount: money(1_000n, 'USD') }, 'rk-page-mine')).toEqual(mine);
+    expect(fake.calls.filter((c) => c.method === 'GET' && c.path === '/v1/refunds')).toHaveLength(3);
+    await expect(fresh.refund({ loadId: id, amount: money(1_000n, 'USD') }, 'rk-page-none')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(refundPosts(fake)).toBe(posts);
   });
 });

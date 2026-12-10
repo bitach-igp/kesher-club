@@ -139,7 +139,23 @@ export interface Refund {
 export interface FundingPort {
   createLoad(input: { customerId: string; method: FundingMethod; amount: Money; paymentMethodId?: string; hosted?: HostedLoadInput; metadata?: Readonly<Record<string, string>> }, idempotencyKey: string): Promise<Load>;
   getLoad(loadId: string): Promise<Load>;
-  /** Returns up to the load's remaining amount to its source. Same key → the same refund. */
+  /**
+   * Returns up to the load's remaining amount to its source. Same key → the same refund, across a lost answer and a new instance.
+   *
+   * A load the vendor reads `failed` (declined, cancelled, or returned: it succeeded and the bank or card network sent it back;
+   * on Crowded also already refunded or reversed) is never refunded under a key that has not already refunded it (REQ-WAL-005,
+   * T-1411): `FundingError('VALIDATION_FAILED')`, for the full amount or any part, and no refund request reaches the vendor.
+   * The order inside `refund`: (1) the key's in-memory replay; (2) the implementation's own read of the vendor's load; (3) only
+   * when that read is `failed`, the lookup of a refund already made under this key, at the vendor or in a durable record the
+   * implementation keeps (found: that refund is returned, whatever its status; not found: VALIDATION_FAILED); (4) otherwise the
+   * refund request. The lookup keeps the refusal from undoing a refund the vendor already made whose answer was lost: a refusal
+   * is final for callers (the refund transfer fails, no journal posts). An outage on the read or the lookup is
+   * `PROVIDER_UNAVAILABLE`, with no refund request sent and nothing refused.
+   *
+   * Callers: `apps/api` asks only for a load its own records hold live and settled (T-1396's sendGate and no-ref gate;
+   * ClosureService reads settled loads), and may re-ask with the same key after `PROVIDER_UNAVAILABLE`. The refusal covers what
+   * the vendor knows before we do.
+   */
   refund(input: { loadId: string; amount: Money }, idempotencyKey: string): Promise<Refund>;
   getRefund(refundId: string): Promise<Refund>;
   /** Verifies and maps a vendor webhook (payment_intent.succeeded etc.). Duplicate ids return the same event. */
