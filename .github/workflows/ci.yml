@@ -7,6 +7,10 @@
 # Path-scoped (T-1202): the `changes` job lists what a PR touches (tools/release/ci-changes.mjs) and each job runs only when
 # its inputs changed; a docs-only PR runs lint, trace and Semgrep alone (Semgrep runs on every PR: p/secrets reads handoff/ too). A change to this file or the classifier, or any non-PR run, runs everything.
 # A skipped job reports `skipped`, which the merge gate (T-0098) counts as passing only when `changes` itself succeeded.
+# Agent PRs skip CI (T-1424, owner decision 2026-12-10, "Skip CI on agent PRs", to cut Actions minutes): a pull request whose head branch
+# starts with `claude/` runs no job (`changes` and Semgrep carry the `if`; every other job needs `changes`). Those PRs are gated locally and
+# merged at once, so the local gate is the gate. A workflow_dispatch run has an empty head_ref and still runs: start it by hand from the
+# Actions tab on such a branch when CI is wanted.
 name: ci
 on:
   pull_request:
@@ -23,6 +27,7 @@ jobs:
   # changes. A checkout that is not a merge commit runs everything; a failed diff or classifier fails the job.
   changes:
     name: changes
+    if: ${{ !startsWith(github.head_ref, 'claude/') }}
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -123,6 +128,7 @@ jobs:
 
   semgrep:
     name: Semgrep
+    if: ${{ !startsWith(github.head_ref, 'claude/') }}
     # Not path-scoped (owner decision, #540 review): p/secrets scans the whole tree, docs and handoff/ included.
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
