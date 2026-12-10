@@ -8,7 +8,7 @@
 // money in it; M15 shows what the recipient receives from the server's preview (T-0518), which prices
 // exactly as the send does, and the sent sheet shows both amounts from the transfer itself.
 import { format, fromWire, isUuidShape, money, toWire, type Currency, type Money } from '@zuz/domain';
-import { errorIs, type Account, type LastRecipientAnswer, type LastRecipientContext, type MoneyWire, type PayApi, type PaymentRequest, type QualificationBasis, type RecipientCategory, type SendOrganization, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
+import { errorIs, problemOf, type Account, type LastRecipientAnswer, type LastRecipientContext, type MoneyWire, type PayApi, type PaymentRequest, type QualificationBasis, type RecipientCategory, type SendOrganization, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
 import type { Camera, Contacts } from '../../src/device.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -773,7 +773,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         await this.load().catch(() => undefined);
       } catch (e) {
         // A refusal about the context names its field (never the text): this is the member's to fill, not a generic failure.
-        const field = errorIs(e, { code: 'VALIDATION_FAILED' }) ? ((e as { problem?: { field?: unknown }; field?: unknown }).problem?.field ?? (e as { field?: unknown }).field) : undefined;
+        const field = errorIs(e, { code: 'VALIDATION_FAILED' }) ? problemOf(e)?.['field'] : undefined;
         if (typeof field === 'string' && field.startsWith('recipientContext')) {
           // T-1185: the wizard's `who` step collected the context and the sheet shows no card for it, so say what is missing and offer the way back. The key is kept for a retry.
           if (s.who.collected) {
@@ -786,7 +786,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         }
         // T-1283: the one 409 the server marks `start_new_send` can never finish under this key: drop it (the next tap mints one new key, the
         // typed answers stay). Every other 409 keeps the key, as the same send may still be in flight.
-        const reason = (e as { problem?: { reason?: unknown }; reason?: unknown }).problem?.reason ?? (e as { reason?: unknown }).reason;
+        const reason = problemOf(e)?.['reason'];
         if (reason === 'start_new_send' && errorIs(e, { status: 409 })) return store.patch({ busy: false, confirmKey: undefined, error: { key: 'pay.send.restart' } });
         fail(e);
       }

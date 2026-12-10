@@ -1,8 +1,9 @@
 // T-0120: the SDK binding sends this install's device id with both steps of every passkey ceremony, and
 // the enrolment's purpose, so the server can key the challenge, the device row and later refreshes by it.
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
 import { createClient } from '@zuz/sdk';
-import { errorIs, sdkApi, surfaceOn } from './api.ts';
+import { errorIs, problemOf, sdkApi, surfaceOn } from './api.ts';
 import { COPY, t as copy, type CopyKey } from './i18n.ts';
 import { memorySession } from './session.ts';
 
@@ -392,5 +393,39 @@ describe('funding-link binding (T-1372)', () => {
         expect(v, `${locale}:${k}`).not.toMatch(/soon|בקרוב|crowded|stripe|pay\b|charge/i);
       }
     }
+  });
+});
+
+// T-1419: one reader for a refusal's extras.
+describe('problemOf (T-1419)', () => {
+  it('reads the extension members of a real refusal through the mobile binding', async () => {
+    const seen: Record<string, string>[] = [];
+    const fetch = (async (_url: URL, init?: RequestInit) => {
+      seen.push(Object.fromEntries(new Headers(init?.headers).entries()));
+      return new Response(JSON.stringify({ type: 'about:blank', title: 'IDEMPOTENCY_CONFLICT', status: 409, code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' }), { status: 409, headers: { 'content-type': 'application/problem+json' } });
+    }) as typeof globalThis.fetch;
+    const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch, getStepUpToken: () => 'STEP-UP' });
+    const api = sdkApi(client, memorySession('install-7f3a'), { esim: { usage: unused }, concierge: { start: unused } } as unknown as Parameters<typeof sdkApi>[2]);
+    const err = await api.pay.send({ toPartyId: '22222222-2222-7222-8222-222222222222', amount: { minor: '5000', currency: 'ILS' } } as never, 'idem-key-t1419-0001').then(() => undefined, (e: unknown) => e);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!['idempotency-key']).toBe('idem-key-t1419-0001');
+    expect(seen[0]!['x-step-up']).toBe('STEP-UP');
+    expect(problemOf(err)?.['reason']).toBe('start_new_send');
+    expect(problemOf(err)?.code).toBe('IDEMPOTENCY_CONFLICT');
+  });
+
+  it('is undefined for anything that is not an ApiError', () => {
+    for (const e of [undefined, null, 'x', new Error('x'), Object.assign(new Error('x'), { reason: 'start_new_send' }), { problem: { reason: 'start_new_send' } }]) {
+      expect(problemOf(e)).toBeUndefined();
+    }
+  });
+
+  it('source pin: the readers carry no cast and use problemOf', () => {
+    const read = (p: string) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+    const cast = /problem\?: \{|as \{ (reason|field)|\)\.(reason|field)\b/;
+    expect(cast.test('(e as { problem?: { reason?: unknown } }).problem?.reason')).toBe(true);
+    const models = ['../app/pay/pay.model.ts', '../app/per-diem/per-diem.model.ts', '../app/(auth)/profile.model.ts', '../app/settings/name.model.ts'];
+    for (const f of [...models, './api.ts']) expect(cast.test(read(f)), f).toBe(false);
+    for (const f of models) expect(read(f), f).toContain('problemOf(');
   });
 });
