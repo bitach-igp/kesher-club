@@ -1507,8 +1507,12 @@ paths:
   /loads:
     post:
       operationId: createLoad
-      summary: Load a member's purse by card, Apple Pay, Google Pay or ACH
-      description: REQ-WAL-002/003. Requires a step-up token younger than 5 minutes (REQ-AUTH-006). Starts the LoadWorkflow keyed by the Idempotency-Key.
+      summary: Load a member's purse by card, Apple Pay, Google Pay, ACH or a payment page
+      description: >-
+        REQ-WAL-002/003. Requires a step-up token younger than 5 minutes (REQ-AUTH-006). Starts the LoadWorkflow keyed by the Idempotency-Key.
+        `hosted` (T-1430) loads your own purse on the bank's payment page: it needs `funding.ach` on, `consent: true` and a readable network address
+        (taken from the connection, never the body), and answers requires_action with `action`, the page to open; a replay under the same key returns the same page
+        while it is pending.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
         - { $ref: "#/components/parameters/StepUp" }
@@ -6692,9 +6696,17 @@ components:
       properties:
         memberPartyId: { type: string, format: uuid }
         amount: { $ref: "#/components/schemas/Money" }
-        method: { type: string, enum: [card, apple_pay, google_pay, ach] }
+        method: { type: string, enum: [card, apple_pay, google_pay, ach, hosted] }
         paymentMethodId: { type: string }
         purseCurrency: { type: string, enum: [USD, ILS], description: The purse credited; the amount's currency when absent. A different currency converts at the club rate }
+        consent: { type: boolean, description: "Required and true when method is hosted: the payer agrees to pay on the payment page. The payer's network address is read from the connection, never from the body." }
+    LoadAction:
+      type: object
+      required: [type, url]
+      properties:
+        type: { type: string, enum: [payment_page] }
+        url: { type: string, format: uri, pattern: "^https://", description: The payment page to open; https only. Never logged }
+        expiresAt: { type: string, format: date-time }
     Load:
       type: object
       required: [id, state, amount]
@@ -6704,6 +6716,7 @@ components:
         amount: { $ref: "#/components/schemas/Money" }
         holdUntil: { type: string, format: date }
         clientSecret: { type: string }
+        action: { $ref: "#/components/schemas/LoadAction", description: Present while state is requires_action and the payer must finish on the payment page }
         credited: { $ref: "#/components/schemas/Money", description: What the purse receives when the load converts into the other currency, after the purse owner's plan markup }
         rateVersion: { type: integer, description: The club rate version the load converted at }
     TransferPreview:

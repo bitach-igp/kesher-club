@@ -3,7 +3,7 @@
 // fetches a fresh one on its own. The convert key is minted per quote, so a retry at the same quote is
 // one conversion and a fresh quote is a fresh key.
 import { format, fromWire, money, toWire, type Currency, type Money } from '@zuz/domain';
-import { errorIs, type Account, type FxApi, type FxConversion } from '../../src/api.ts';
+import { errorIs, problemMoney, type Account, type FxApi, type FxConversion } from '../../src/api.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import { hold, secondsLeft, type HeldQuote } from '../../src/quote-lock.ts';
@@ -59,10 +59,12 @@ export const fmt = (m: Money | { minor: string; currency: string }, locale: Loca
 export const markupPercent = (bps: number): string => `${(bps / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
 
 export function problemFor(e: unknown, locale: Locale): Problem | 'stepUp' | 'expired' {
-  const err = e as { available?: string; currency?: string };
   if (errorIs(e, { code: 'STEP_UP_REQUIRED' })) return 'stepUp';
   if (errorIs(e, { code: 'QUOTE_EXPIRED' })) return 'expired';
-  if (errorIs(e, { code: 'INSUFFICIENT_FUNDS' })) return { key: 'fx.insufficient', vars: { available: err.available && (err.currency === 'USD' || err.currency === 'ILS') ? format(money(BigInt(err.available), err.currency), intlLocale(locale)) : '' } };
+  if (errorIs(e, { code: 'INSUFFICIENT_FUNDS' })) {
+    const m = problemMoney(e, 'available');
+    return m ? { key: 'fx.insufficient', vars: { available: format(m, intlLocale(locale)) } } : { key: 'fx.insufficientNoAmount' };
+  }
   if (errorIs(e, { code: 'VALIDATION_FAILED' })) return { key: 'fx.amount.invalid' };
   if (errorIs(e, { code: 'FEATURE_OFF' }) || errorIs(e, { status: 503 })) return { key: 'common.error.unavailable' };
   return { key: 'common.error.generic' };

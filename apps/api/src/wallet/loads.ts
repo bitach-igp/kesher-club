@@ -1,7 +1,7 @@
 // Loads (T-0501, REQ-WAL-002; T-0502, REQ-WAL-003): a member tops up a purse by card, Apple Pay or
 // Google Pay, or by ACH when funding.ach is on, through the FundingPort. Every load is a transfer of
 // kind 'load' driven by the LoadWorkflow (SEQ-02), whose id is the member's Idempotency-Key; the vendor
-// pull carries that same key, so a rerun after any failure finds the pull it already made. Money lands
+// pull carries that same key, so a rerun after any failure finds the pull it already made: a rerun of a linked load reads it (`getLoad`) instead of pulling again, and a key reused for another load is refused (T-1421). Money lands
 // only when the vendor confirms: the workflow posts one journal, partner_settlement → wallet, keyed
 // `{workflowId}:settle`, so a webhook arriving after a synchronous success, or twice, changes nothing
 // (REQ-LED-003). An ACH load the bank holds posts partner_settlement → pending under `{workflowId}:hold`
@@ -22,9 +22,10 @@
 //
 // `runLoad` is the deterministic workflow body, pure over `LoadActivities`, so Temporal (ADR-002) can
 // host it unchanged; `LoadService` is both the activities and the HTTP-facing entry. The vendor's
-// client secret leaves in the response and is never stored or logged.
+// client secret leaves in the response and is never stored or logged. A hosted load (T-1430) carries the payer's consent from the body and
+// their IP from the connection, and answers with the vendor's payment page.
 import { DomainError, fromWire, toWire, type Currency, type Posting } from '@zuz/domain';
-import { FundingError, type FundingAccountPort, type FundingCreditPort, type FundingPort, type Load as VendorLoad } from '@zuz/ports';
+import { FundingError, isHttpsUrl, isPublicIp, type FundingAccountPort, type FundingCreditPort, type FundingPort, type Load as VendorLoad } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import type { Database } from '../db.ts';
@@ -32,6 +33,7 @@ import type { RateService } from '../fx/rates.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostedJournal, PostgresLedger } from '../ledger/post.ts';
 import { entityOf, linkRef, refOf } from '../ops/external-ref.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
@@ -60,6 +62,27 @@ export type { CreditOutcome };
 // The funding-account step and the pricing, legs and parsing moved to load-accounts.ts and load-pricing.ts (T-0767); the public names stay exported from here.
 export { fundingAccountKey };
 export type { FundingDetails };
+
+const FAMILY_MARKER = 'load_method_family';
+const KEY_REUSED = () => new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another load');
+/** card, Apple Pay and Google Pay are one family, ACH and RTP another, and hosted (the payer picks on the vendor's page) its own. */
+const methodFamily = (m: LoadInput['method']): 'card' | 'bank' | 'hosted' => {
+  switch (m) {
+    case 'card':
+    case 'apple_pay':
+    case 'google_pay':
+      return 'card';
+    case 'ach':
+    case 'rtp':
+      return 'bank';
+    case 'hosted':
+      return 'hosted';
+    default: {
+      const never: never = m;
+      throw new Error(`unknown load method ${String(never)}`);
+    }
+  }
+};
 
 /** The answer `parse` gives a payer who does not fund the member, so a refusal says nothing about the member's account. */
 const CLOSED_ANSWER = 'You can load your own purse or one you fund';
@@ -116,9 +139,14 @@ export class LoadService implements LoadActivities {
   }
 
   /** POST /loads: the gate, the eligibility, then the workflow, synchronously, so the payment sheet's secret can go back. */
-  async request(payerPartyId: string, body: unknown, key: string, now: Date): Promise<LoadView> {
+  async request(payerPartyId: string, body: unknown, key: string, now: Date, from?: { payerIp?: string }): Promise<LoadView> {
     if (!(await this.d.flags.isOn(WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled');
-    const input = await this.parse(payerPartyId, body);
+    let input = await this.parse(payerPartyId, body);
+    if (input.method === 'hosted') {
+      // The payer's address is the connection's, and the one both vendors accept (`isPublicIp`): refused here, before anything is made or asked.
+      if (from?.payerIp === undefined || !isPublicIp(from.payerIp)) throw new DomainError('VALIDATION_FAILED', 'Your network address could not be read; try again');
+      input = { ...input, hosted: { payerIp: from.payerIp, userConsented: true } };
+    }
     // A closed member or payer (T-1349): the unfunded-member answer, before the account gate so a hosted load makes no vendor call either.
     if (await this.closedParty(input)) throw new DomainError('FORBIDDEN', CLOSED_ANSWER);
     // The account gate runs before the transfer begins: a refused member leaves nothing behind.
@@ -137,8 +165,31 @@ export class LoadService implements LoadActivities {
     const conversion = found ? undefined : await this.price(input, now);
     const kind = input.kind ?? 'load';
     const t = found ?? (await this.d.transfers.create({ idempotencyKey: workflowId, kind, fromPartyId: input.payerPartyId, toPartyId: input.memberPartyId, amount: input.amount, ...(conversion ? { conversion } : {}) }, now));
+    // The order is fixed (T-1421), on the transfer held, found or created (a lost create race hands back the winner's): the kind, then the
+    // payer, member and amount, and only then the method family, so a refused request never writes the family marker.
     if (t.kind !== kind) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+    if (t.fromPartyId !== input.payerPartyId || t.toPartyId !== input.memberPartyId || t.amount.minor !== input.amount.minor || t.amount.currency !== input.amount.currency) throw KEY_REUSED();
+    // First writer wins; a transfer with no marker (made before T-1421, or whose run stopped after the create) takes the next request's family.
+    const family = methodFamily(input.method);
+    if (!(await putMarker(this.d.db, { kind: FAMILY_MARKER, subjectId: t.id, value: family })) && (await getMarker(this.d.db, FAMILY_MARKER, t.id)) !== family) throw KEY_REUSED();
     return t;
+  }
+
+  linkedLoad(transfer: Transfer): Promise<string | undefined> {
+    return this.vendorLoadOf(transfer.id);
+  }
+
+  /** A replay's read of the load it is linked to: the vendor's answer must be the transfer's own amount; an unknown load is a 409, with no pull and no case. */
+  async readLoad(transfer: Transfer, loadId: string): Promise<VendorLoad> {
+    let load: VendorLoad;
+    try {
+      load = await this.d.port.getLoad(loadId);
+    } catch (e) {
+      if (e instanceof FundingError && e.code === 'UNKNOWN_LOAD') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This load could not be found at the funding provider');
+      throw mapFundingError(e);
+    }
+    if (load.amount.minor !== transfer.amount.minor || load.amount.currency !== transfer.amount.currency) throw new DomainError('VALIDATION_FAILED', 'The vendor load differs from the transfer');
+    return load;
   }
 
   /** True when the member or payer of a plain load is closed; an institution deposit's payee is not a member and is not checked. */
@@ -155,7 +206,7 @@ export class LoadService implements LoadActivities {
     // A hosted load is paid by the payer's contact at the vendor (`c:<id>`), not by our party id; every other method keeps the party id.
     const customerId = input.method === 'hosted' ? await this.contactRef(input.payerPartyId) : input.payerPartyId;
     try {
-      return await this.d.port.createLoad({ customerId, method: input.method, amount: input.amount, ...(input.paymentMethodId ? { paymentMethodId: input.paymentMethodId } : {}) }, workflowId);
+      return await this.d.port.createLoad({ customerId, method: input.method, amount: input.amount, ...(input.paymentMethodId ? { paymentMethodId: input.paymentMethodId } : {}), ...(input.method === 'hosted' && input.hosted ? { hosted: input.hosted } : {}) }, workflowId);
     } catch (e) {
       if (e instanceof FundingError && e.code === 'DECLINED') throw e;
       throw mapFundingError(e);
@@ -372,7 +423,7 @@ export class LoadService implements LoadActivities {
         const { eventId, body } = eventIdOf(rawBody);
         try {
           const { eventId: id, load } = await this.d.port.parseWebhook(headers, rawBody);
-          const { clientSecret: _secret, ...rest } = load;
+          const { clientSecret: _secret, action: _action, ...rest } = load;
           return { ok: true, eventId: id, payload: { eventId: id, load: { ...rest, amount: toWire(load.amount) } } };
         } catch (e) {
           if (e instanceof FundingError && e.code === 'BAD_SIGNATURE') return { ok: false, eventId, payload: body, reason: 'bad signature' };
@@ -533,12 +584,17 @@ export class LoadService implements LoadActivities {
 
   view(run: Omit<LoadRun, 'replayed'>): LoadView {
     const t = run.transfer;
+    const state = loadState(t, run.awaiting);
+    // The payment page, only while the payer must finish on it, and only an https url; any other is the vendor's fault (the next replay asks again).
+    const action = state === 'requires_action' ? run.action : undefined;
+    if (action && !isHttpsUrl(action.url)) throw new DomainError('PROVIDER_UNAVAILABLE', 'The funding provider sent an unusable payment page');
     return {
       id: t.id,
-      state: loadState(t, run.awaiting),
+      state,
       amount: toWire(t.amount),
       ...(t.state === 'pending_hold' && t.holdReleasesAt ? { holdUntil: t.holdReleasesAt.slice(0, 10) } : {}),
       ...(run.clientSecret ? { clientSecret: run.clientSecret } : {}),
+      ...(action ? { action: { type: action.type, url: action.url, ...(action.expiresAt ? { expiresAt: action.expiresAt } : {}) } } : {}),
       ...(t.conversion ? { credited: toWire(t.conversion.received), rateVersion: t.conversion.rateVersion } : {}),
     };
   }

@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { money } from '@zuz/domain';
+import { ApiError, createClient, type ApiProblem } from '@zuz/sdk';
 import type { Account, LastRecipientAnswer, MoneyWire, PaidPaymentRequest, PayApi, PaymentRequest, Split, Transfer, TransferPreview } from '../../src/api.ts';
 import { COPY } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
@@ -21,6 +22,16 @@ const ORG_A = '44444444-4444-7444-8444-444444444444';
 const ORG_B = '55555555-5555-7555-8555-555555555555';
 const NOW = new Date('2026-11-10T09:00:00Z');
 const problem = (code: string, status: number, extra: Record<string, unknown> = {}) => Object.assign(new Error(code), { code, status, ...extra });
+// T-1419: a refusal as the SDK throws it, the extras as extension members of the problem.
+const refusal = (code: ApiProblem['code'], status: number, extra: Record<string, unknown> = {}) => new ApiError(status, { type: 'about:blank', title: code, status, code, ...extra });
+// T-1423: a refusal thrown by the SDK itself (the server's exact problem shape), caught from POST /transfers.
+async function sdkRefusal(status: number, body: Record<string, unknown>): Promise<ApiError> {
+  const fetch = (async () => new Response(JSON.stringify({ type: 'about:blank', title: String(body['code']), status, detail: 'd', traceId: 't', ...body }), { status, headers: { 'content-type': 'application/problem+json' } })) as unknown as typeof globalThis.fetch;
+  const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su', newIdempotencyKey: () => 'key-12345678' });
+  const e = await client.post('/transfers', { body: { toPartyId: BOB, amount: { minor: '5000', currency: 'ILS' } } as never, idempotencyKey: 'key-12345678' }).then(() => undefined, (x: unknown) => x);
+  expect(e).toBeInstanceOf(ApiError);
+  return e as ApiError;
+}
 const ils = (minor: string) => ({ minor, currency: 'ILS' as const });
 const usd = (minor: string) => ({ minor, currency: 'USD' as const });
 const purse = (currency: 'ILS' | 'USD', minor: string): Account => ({ id: `acc-${currency}`, currency, settled: { minor, currency }, holds: { minor: '0', currency }, available: { minor, currency } });
@@ -183,10 +194,25 @@ describe('pure helpers', () => {
     expect(available([], 'ILS')).toEqual(money(0n, 'ILS'));
   });
 
+  it('P1-P3, P5: the SDK-built refusals read as copy with the server\'s amount, or without one', async () => {
+    const r = sdkRefusal;
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '100000', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪1,000.00' } });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '2500', currency: 'ILS', limitedBy: 'entitlement' }), 'he')).toEqual({ key: 'pay.amount.overLimitPlan', vars: { remaining: '25.00 ₪' } });
+    expect(problemFor(await r(422, { code: 'INSUFFICIENT_FUNDS', available: '900', currency: 'ILS' }), 'en')).toEqual({ key: 'pay.amount.insufficient', vars: { available: '₪9.00' } });
+    expect(problemFor(await r(422, { code: 'INSUFFICIENT_FUNDS', available: '1234', currency: 'USD' }), 'en')).toEqual({ key: 'pay.amount.insufficient', vars: { available: '$12.34' } });
+    // P2
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '0', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪0.00' } });
+    // P3
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', limitedBy: 'entitlement' }), 'en')).toEqual({ key: 'pay.amount.overLimitPlanNoAmount' });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: '2500', key: 'p2p.monthly' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+    expect(problemFor(await r(422, { code: 'LIMIT_EXCEEDED', remaining: 'abc', currency: 'ILS' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+    expect(problemFor(await r(422, { code: 'INSUFFICIENT_FUNDS' }), 'en')).toEqual({ key: 'pay.amount.insufficientNoAmount' });
+    // P5: top-level extras on a plain error are not what the SDK throws
+    expect(problemFor(problem('LIMIT_EXCEEDED', 422, { remaining: '100000', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimitNoAmount' });
+  });
+
   it('turns server refusals into copy with the server\'s numbers', () => {
-    expect(problemFor(problem('LIMIT_EXCEEDED', 422, { remaining: '100000', currency: 'ILS', limitedBy: 'risk' }), 'en')).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪1,000.00' } });
-    expect(problemFor(problem('LIMIT_EXCEEDED', 422, { remaining: '2500', currency: 'ILS', limitedBy: 'entitlement' }), 'he')).toEqual({ key: 'pay.amount.overLimitPlan', vars: { remaining: '25.00 ₪' } });
-    expect(problemFor(problem('INSUFFICIENT_FUNDS', 422, { available: '900', currency: 'ILS' }), 'en')).toEqual({ key: 'pay.amount.insufficient', vars: { available: '₪9.00' } });
     expect(problemFor(problem('STEP_UP_REQUIRED', 401), 'en')).toBe('stepUp');
     expect(problemFor(problem('NOT_FOUND', 404), 'en')).toEqual({ key: 'pay.confirm.recipientGone' });
     expect(problemFor(problem('FORBIDDEN', 403), 'en')).toEqual({ key: 'pay.confirm.unverified' });
@@ -254,11 +280,18 @@ describe('the send flow (M13 → M15)', () => {
     const { api, sends, setFail } = fakePay({ available: '500000' });
     const { m } = model(api, { locale: 'en' }, { recipient: BOB, amountText: '1200' });
     await m.load();
-    setFail(() => problem('LIMIT_EXCEEDED', 422, { remaining: '100000', currency: 'ILS', limitedBy: 'risk' }));
+    const limit = await sdkRefusal(422, { code: 'LIMIT_EXCEEDED', remaining: '100000', currency: 'ILS', limitedBy: 'risk' });
+    setFail(() => limit);
     await m.send();
     expect(m.store.get().error).toEqual({ key: 'pay.amount.overLimit', vars: { remaining: '₪1,000.00' } });
     expect(m.store.get().confirmKey).toBe('key-1');
-    setFail(() => problem('INSUFFICIENT_FUNDS', 422, { available: '900', currency: 'ILS' }));
+    const plan = await sdkRefusal(422, { code: 'LIMIT_EXCEEDED', remaining: '2500', currency: 'ILS', limitedBy: 'entitlement' });
+    setFail(() => plan);
+    await m.send();
+    expect(m.store.get().error).toEqual({ key: 'pay.amount.overLimitPlan', vars: { remaining: '₪25.00' } });
+    expect(m.store.get().confirmKey).toBe('key-1');
+    const funds = await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '900', currency: 'ILS' });
+    setFail(() => funds);
     await m.send();
     expect(m.store.get().error).toEqual({ key: 'pay.amount.insufficient', vars: { available: '₪9.00' } });
     expect(sends).toEqual([]);
@@ -670,7 +703,7 @@ describe('recipient context step (T-1105)', () => {
 
   it('the API saying a context is required turns the step to required, flags the category, and the send goes through once it is filled, under the same key', async () => {
     const f = recording();
-    f.setFail((input) => (input.amount.minor === '5000' && !('recipientContext' in input) ? problem('VALIDATION_FAILED', 422, { problem: { field: 'recipientContext' } }) : undefined));
+    f.setFail((input) => (input.amount.minor === '5000' && !('recipientContext' in input) ? refusal('VALIDATION_FAILED', 422, { field: 'recipientContext' }) : undefined));
     const m = await ready(f, on);
     await m.send();
     expect(m.store.get()).toMatchObject({ busy: false, result: undefined, error: undefined, context: { enabled: true, required: true, problem: 'category' } });
@@ -687,7 +720,7 @@ describe('recipient context step (T-1105)', () => {
 
   it('a refusal naming the statement flags that field and keeps what was typed; it never shows the text', async () => {
     const f = recording();
-    f.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field: 'recipientContext.israelConnection' } }));
+    f.setFail(() => refusal('VALIDATION_FAILED', 422, { field: 'recipientContext.israelConnection' }));
     const m = await ready(f, on);
     m.setContextCategory('other');
     m.setContextConnection('my words');
@@ -951,7 +984,7 @@ describe('send wizard, who the money is for (T-1185)', () => {
       await basisAndOrg(a);
       a.m.goWhoNext();
       const x = flow(both, handoff, { recipient: BOB, amountText: '50', currency: 'ILS' });
-      x.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field } }));
+      x.setFail(() => refusal('VALIDATION_FAILED', 422, { field }));
       await x.m.load();
       await x.m.loadContext();
       await x.m.send();
@@ -975,7 +1008,7 @@ describe('send wizard, who the money is for (T-1185)', () => {
 
   it('with the wizard off the same refusal maps as today', async () => {
     const x = flow(undefined, createWhoHandoff(), { recipient: BOB, amountText: '50', currency: 'ILS' });
-    x.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field: 'recipientContext.recipientName' } }));
+    x.setFail(() => refusal('VALIDATION_FAILED', 422, { field: 'recipientContext.recipientName' }));
     await x.m.load();
     await x.m.send();
     expect(x.m.store.get().error).toBeUndefined();
@@ -1135,7 +1168,7 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
       const a = flow();
       await answer(a);
       const s = await sheet(a);
-      s.setFail(() => problem('VALIDATION_FAILED', 422, { problem: { field, detail: 'Avi Cohen Camp in the north' } }));
+      s.setFail(() => refusal('VALIDATION_FAILED', 422, { field, detail: 'Avi Cohen Camp in the north' }));
       await s.m.send();
       expect(s.m.store.get().who.problem).toBe(step);
       expect(JSON.stringify(s.m.store.get().error)).not.toMatch(/Avi|Camp/);
@@ -1175,7 +1208,7 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
     await answer(a);
     const s = await sheet(a);
     let conflicts = 1;
-    s.setFail(() => (conflicts-- > 0 ? problem('IDEMPOTENCY_CONFLICT', 409, { problem: { code: 'IDEMPOTENCY_CONFLICT', reason: 'start_new_send' } }) : undefined));
+    s.setFail(() => (conflicts-- > 0 ? refusal('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }) : undefined));
     await s.m.send();
     expect(s.m.store.get()).toMatchObject({ busy: false, confirmKey: undefined, error: { key: 'pay.send.restart' }, result: undefined });
     expect(s.m.store.get().notice).toBeUndefined();
@@ -1187,16 +1220,28 @@ describe('send wizard, the basis and the organization (T-1186)', () => {
     expect(s.sends).toHaveLength(1);
   });
 
-  it('T-1283: the reason is read from the top level too, and any other reason keeps the key', async () => {
+  it('T-1419: any other reason keeps the key; start_new_send drops it only on a 409', async () => {
     const a = flow();
     await answer(a);
     const s = await sheet(a);
-    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'something_else' }));
+    s.setFail(() => refusal('IDEMPOTENCY_CONFLICT', 409, { reason: 'something_else' }));
     await s.m.send();
     expect(s.m.store.get()).toMatchObject({ confirmKey: 'key-1', error: { key: 'pay.inbox.gone' } });
-    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }));
+    s.setFail(() => refusal('VALIDATION_FAILED', 422, { reason: 'start_new_send' }));
+    await s.m.send();
+    expect(s.m.store.get().confirmKey).toBe('key-1');
+    s.setFail(() => refusal('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }));
     await s.m.send();
     expect(s.m.store.get()).toMatchObject({ confirmKey: undefined, error: { key: 'pay.send.restart' } });
+  });
+
+  it('T-1419: an error that is not an ApiError carries no extras: a top-level reason keeps the key', async () => {
+    const a = flow();
+    await answer(a);
+    const s = await sheet(a);
+    s.setFail(() => problem('IDEMPOTENCY_CONFLICT', 409, { reason: 'start_new_send' }));
+    await s.m.send();
+    expect(s.m.store.get()).toMatchObject({ confirmKey: 'key-1', error: { key: 'pay.inbox.gone' } });
   });
 
   it('T-1283: a 201 with state failed is never "sent": RESTART_REQUIRED shows pay.send.restart, any other failure pay.send.failed, the key is dropped and the answers kept', async () => {

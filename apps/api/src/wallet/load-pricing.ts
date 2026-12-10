@@ -86,15 +86,17 @@ export function destination(d: LegsDeps, transfer: Transfer, into: 'wallet' | 'p
 }
 
 export async function parse(d: ParseDeps, payerPartyId: string, body: unknown): Promise<LoadInput> {
-  const b = (body ?? {}) as { memberPartyId?: unknown; amount?: unknown; method?: unknown; paymentMethodId?: unknown; purseCurrency?: unknown };
+  const b = (body ?? {}) as { memberPartyId?: unknown; amount?: unknown; method?: unknown; paymentMethodId?: unknown; purseCurrency?: unknown; consent?: unknown };
   if (typeof b.memberPartyId !== 'string' || !b.memberPartyId) throw new DomainError('VALIDATION_FAILED', 'memberPartyId is required');
   if (b.method === 'ach' && !(await d.flags.isOn(ACH_FLAG))) throw new DomainError('FEATURE_OFF', 'Bank loads are not enabled');
-  // `hosted` is accepted only here, behind the account gate; its request fields and consent are T-0714.
+  // `hosted` is accepted only here, behind funding.ach (B2) and the account gate; consent is T-1430; the payer's IP is read from the connection by the route.
   if (b.method === 'hosted') {
     if (b.memberPartyId !== payerPartyId) throw new DomainError('FORBIDDEN', 'You can load your own purse with a hosted payment');
+    if (!(await d.flags.isOn(ACH_FLAG))) throw new DomainError('FEATURE_OFF', 'Payment-page loads are not enabled');
     if (!d.fundingAccounts || !d.details) throw new DomainError('FEATURE_OFF', 'Hosted loads are not enabled');
+    if (b.consent !== true) throw new DomainError('VALIDATION_FAILED', 'Confirm that you agree to pay on the payment page', { field: 'consent' });
   } else if (b.method === 'rtp') throw new DomainError('FEATURE_OFF', 'Instant bank loads are not enabled');
-  if (typeof b.method !== 'string' || (b.method !== 'ach' && b.method !== 'hosted' && !LOAD_METHODS.includes(b.method as FundingMethod))) throw new DomainError('VALIDATION_FAILED', `method must be one of ${[...LOAD_METHODS, 'ach'].join(', ')}`);
+  if (typeof b.method !== 'string' || (b.method !== 'ach' && b.method !== 'hosted' && !LOAD_METHODS.includes(b.method as FundingMethod))) throw new DomainError('VALIDATION_FAILED', `method must be one of ${[...LOAD_METHODS, 'ach', 'hosted'].join(', ')}`);
   let amount: Money;
   try {
     amount = fromWire(b.amount as { minor: string; currency: string });

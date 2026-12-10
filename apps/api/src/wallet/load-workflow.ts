@@ -2,7 +2,7 @@
 // `LoadActivities` so Temporal, ADR-002, can host it unchanged) and `applyVendorState`. `loads.ts` re-exports every name here; its
 // header comment tells the whole load story. Moved verbatim: no behaviour change.
 import type { Currency, Money, toWire } from '@zuz/domain';
-import { FundingError, type FundingMethod, type Load as VendorLoad } from '@zuz/ports';
+import { FundingError, type FundingMethod, type HostedLoadInput, type Load as VendorLoad, type LoadAction } from '@zuz/ports';
 import type { Transfer } from '../transfers/service.ts';
 
 export const WALLET_FLAG = 'wallet.enabled';
@@ -32,6 +32,14 @@ export interface LoadInput {
   purse?: Currency;
   /** An institution's ACH pull (T-0617): payer and payee are the institution, and it lands in its own account. */
   kind?: 'deposit';
+  /**
+   * A hosted load's payer address (read from the connection, never the body) and consent (T-1430); `pull` sends it to the vendor. Not stored on
+   * the transfer and not compared by the key-reuse check. PERSONAL DATA under Temporal: `payerIp` is the payer's IP address. Today `runLoad` runs
+   * in process and this input is not persisted; once Temporal hosts the same body (ADR-002, when the money flags turn on) the workflow input, and
+   * so the IP, lands in workflow history. The card that moves loads onto Temporal must either encrypt the payload (a payload codec) or hand the IP
+   * to the `pull` activity outside the workflow input, and state the history retention.
+   */
+  hosted?: HostedLoadInput;
 }
 
 /** The OpenAPI `Load`. */
@@ -41,6 +49,8 @@ export interface LoadView {
   amount: ReturnType<typeof toWire>;
   holdUntil?: string;
   clientSecret?: string;
+  /** A hosted load's payment page, while the payer must finish on it (T-1430). */
+  action?: { type: 'payment_page'; url: string; expiresAt?: string };
   /** What the purse is credited, when the load converts. */
   credited?: ReturnType<typeof toWire>;
   /** The club rate version the load converted at. */
@@ -53,6 +63,10 @@ export interface LoadActivities {
   submit(transfer: Transfer, now: Date): Promise<Transfer>;
   /** The vendor pull, keyed by the workflow id: safe to repeat. */
   pull(input: LoadInput, workflowId: string): Promise<VendorLoad>;
+  /** The vendor load this transfer is already linked to, if a run linked one. */
+  linkedLoad(transfer: Transfer): Promise<string | undefined>;
+  /** Reads a linked vendor load (`getLoad`): a replay asks the vendor where it stands and never pulls again. */
+  readLoad(transfer: Transfer, loadId: string): Promise<VendorLoad>;
   /** Remembers which vendor load belongs to the transfer so its webhooks find it. */
   link(transfer: Transfer, load: VendorLoad): Promise<void>;
   settle(transfer: Transfer, load: VendorLoad, workflowId: string, now: Date): Promise<Transfer>;
@@ -71,28 +85,36 @@ export interface LoadRun {
   awaiting?: 'action' | 'vendor';
   /** For the payment sheet; in the response only. */
   clientSecret?: string;
+  /** For a hosted load: the vendor's payment page; in the response only. */
+  action?: LoadAction;
   /** True when the run found a transfer a previous run had already finished. */
   replayed: boolean;
 }
 
 /**
  * The workflow body. created → submitted → (vendor) → settled | failed | pending_hold, or left
- * submitted while the vendor is still working; a rerun resumes from wherever the record stands.
+ * submitted while the vendor is still working; a rerun resumes from wherever the record stands. A rerun of a load already linked to a
+ * vendor load reads it and never calls `createLoad` or links again (T-1421); one never linked pulls, under the same key.
  */
 export async function runLoad(a: LoadActivities, input: LoadInput, workflowId: string, now: Date): Promise<LoadRun> {
   let t = await a.begin(input, workflowId, now);
   if (t.state === 'settled' || t.state === 'failed' || t.state === 'cancelled' || t.state === 'reversed' || t.state === 'pending_hold') return { workflowId, transfer: t, replayed: true };
   const replayed = t.state !== 'created';
   if (t.state === 'created') t = await a.submit(t, now);
+  const linked = replayed ? await a.linkedLoad(t) : undefined;
   let load: VendorLoad;
-  try {
-    load = await a.pull(input, workflowId);
-  } catch (e) {
-    if (e instanceof FundingError && e.code === 'DECLINED') return { workflowId, transfer: await a.fail(t, e.code, now), replayed };
-    // Anything else (outage, bad input) leaves the transfer submitted: the same key reruns the pull.
-    throw e;
+  if (linked) {
+    load = await a.readLoad(t, linked);
+  } else {
+    try {
+      load = await a.pull(input, workflowId);
+    } catch (e) {
+      if (e instanceof FundingError && e.code === 'DECLINED') return { workflowId, transfer: await a.fail(t, e.code, now), replayed };
+      // Anything else (outage, bad input) leaves the transfer submitted: the same key reruns the pull.
+      throw e;
+    }
+    await a.link(t, load);
   }
-  await a.link(t, load);
   return { ...(await applyVendorState(a, t, load, workflowId, now)), replayed };
 }
 
@@ -110,7 +132,7 @@ export async function applyVendorState(a: LoadActivities, t: Transfer, load: Ven
     case 'on_hold':
       return { workflowId, transfer: t.state === 'pending_hold' || !load.holdUntil ? t : await a.hold(t, load.holdUntil, now) };
     case 'requires_action':
-      return { workflowId, transfer: t, awaiting: 'action', ...(load.clientSecret ? { clientSecret: load.clientSecret } : {}) };
+      return { workflowId, transfer: t, awaiting: 'action', ...(load.clientSecret ? { clientSecret: load.clientSecret } : {}), ...(load.action ? { action: load.action } : {}) };
     case 'processing':
       return { workflowId, transfer: t, awaiting: 'vendor' };
   }

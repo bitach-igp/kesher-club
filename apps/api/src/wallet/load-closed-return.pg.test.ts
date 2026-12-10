@@ -7,12 +7,13 @@
 // advisory lock is added (P8 in `identity/phase1-races.pg.test.ts` reads the sources). S0 pins the source text the barriers and waits depend on and runs without Postgres.
 // Runs only when TEST_PG_URL (owner: seeds, `pg_stat_activity`, reads) and TEST_PG_URL_APP (`club_app`: every service under test) name a migrated Postgres 16.
 // Each side runs on its OWN wrapped `Database` over one pool, so a barrier pauses only its transaction. "Waiting" is observed in `pg_stat_activity` (bounded 5 s),
-// never slept for. Every transaction sets a 15 s `lock_timeout`. Every party and key is fresh per run.
+// never slept for: the waiting side's own backend (its per-round `application_name`), blocked by the holding side's (T-1432; vitest runs the other `*.pg.test.ts`
+// files at the same time on the same database). Every transaction sets a 15 s `lock_timeout`. Every party and key is fresh per run.
 import { randomBytes, randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DomainError, money, Secret, uuidv7 } from '@zuz/domain';
-import { fixedClock, Sequence, type AdvanceableClock } from '@zuz/ports';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createApp, type App } from '../app.ts';
 import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
@@ -21,6 +22,7 @@ import { StaticFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { freshSimulatorIds } from '../test-sim-ids.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
 import type { Transfer } from '../transfers/service.ts';
 import { CLOSED_REFUND_FAILED_CASE, CLOSED_RETURNED_CASE, ClosedRaceLost, closedKey, closedRefundCaseKey, closedRefundKey, closedReturnedCaseKey } from './load-closed.ts';
@@ -138,12 +140,17 @@ const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =
   }
 };
 
-/** The pool with a 15 s `lock_timeout` on every transaction and, optionally, a hook run after each statement inside it (the barrier or the crash). */
-const wrap = (base: Database, after?: (text: string, params: readonly unknown[] | undefined) => Promise<void>): Database => ({
+/**
+ * The pool with a 15 s `lock_timeout` on every transaction and, optionally, a hook run after each statement inside it (the barrier or the crash). Every
+ * transaction also sets `application_name` to the side's `name` (T-1432), so `pg_stat_activity` tells this side's backend from every other `club_app`
+ * backend, including those of the other `*.pg.test.ts` files that vitest runs at the same time against the same database.
+ */
+const wrap = (base: Database, name: string, after?: (text: string, params: readonly unknown[] | undefined) => Promise<void>): Database => ({
   query: (t, p) => base.query(t, p),
   transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> =>
     base.transaction(async (raw) => {
       await raw.query(`set local lock_timeout = '15s'`);
+      await raw.query(`select set_config('application_name', $1, true)`, [name]);
       return fn({
         query: async <R,>(t: string, p?: readonly unknown[]) => {
           const r = await raw.query<R>(t, p);
@@ -181,9 +188,9 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
   const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
   const flags = new StaticFlags(undefined, { 'wallet.enabled': true });
 
-  /** One app per side, on its own wrapped `Database`; they share the one pool, the simulator host and the signing key. */
-  const sideApp = (hook?: (text: string, params: readonly unknown[] | undefined) => Promise<void>): App => {
-    const db = wrap(app, hook);
+  /** One app per side, on its own wrapped `Database` named `name`; they share the one pool, the simulator host and the signing key. */
+  const sideApp = (name: string, hook?: (text: string, params: readonly unknown[] | undefined) => Promise<void>): App => {
+    const db = wrap(app, name, hook);
     return createApp({ db, registry: host.registry, market: 'US', signingKey: signing, issuer: 'https://api.zuz.example', clock: () => NOW, flags, pii, identity: new PostgresIdentityRepository(db, pii) });
   };
   const one = async <T,>(sql: string, p: unknown[]): Promise<T | undefined> => (await admin.query<T>(sql, p)).rows[0];
@@ -191,21 +198,30 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
   const journals = (key: string): Promise<number> => n('select count(*)::int as n from ledger.journal where idempotency_key = $1', [key]);
   const stateOf = async (id: string): Promise<string> => (await one<{ s: string }>('select state::text as s from ops.transfer where id = $1', [id]))!.s;
 
-  /** Waits until a backend of `club_app` is blocked on a lock in a statement that matches `like`. */
-  const waiting = async (like: string): Promise<void> => {
+  /**
+   * Waits until the `waiter` side's own backend (its `application_name`) is blocked on a lock in a statement that matches `like`, and a backend of the `holder`
+   * side is among the pids blocking it (`pg_blocking_pids`). Matching on the statement alone (T-1410 as merged) also counted a `club_app` backend of another
+   * `*.pg.test.ts` file waiting in its own `TransferService.apply`: the barrier then opened before this round's waiter had reached the row, and the order was
+   * not forced (T-1432).
+   */
+  const waiting = async (like: string, waiter: string, holder: string): Promise<void> => {
     const until = Date.now() + WAIT_MS;
     while (Date.now() < until) {
-      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and usename = 'club_app' and pid <> pg_backend_pid() and query like $1`, [like]);
+      const r = await admin.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity w
+          where w.wait_event_type = 'Lock' and w.usename = 'club_app' and w.application_name = $2 and w.query like $1
+            and exists (select 1 from pg_stat_activity h where h.application_name = $3 and h.usename = 'club_app' and h.pid = any(pg_blocking_pids(w.pid)))`,
+        [like, waiter, holder]);
       if (r.rows[0]!.n >= 1) return;
       await sleep(25);
     }
-    throw new Error(`no backend waited on a lock for ${like}`);
+    throw new Error(`${waiter} did not wait on ${holder} for a lock in ${like}`);
   };
   /**
-   * Starts `first` and waits until it holds its barrier, then starts `second` and waits until it is blocked on a lock in a statement matching `like`; the barrier is
-   * opened in `finally` whatever happens.
+   * Starts `first` (the side named `holder`) and waits until it holds its barrier, then starts `second` (the side named `waiter`) and waits until that side's own
+   * backend is blocked by the holder's on a lock in a statement matching `like`; the barrier is opened in `finally` whatever happens.
    */
-  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
+  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string, holder: string, waiter: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
     const a = quiet(first());
     let s: Promise<B> | undefined;
     try {
@@ -215,7 +231,7 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
         throw new Error('the first call settled without reaching its barrier');
       }
       s = quiet(second());
-      await waiting(like);
+      await waiting(like, waiter, holder);
     } finally {
       h.release();
     }
@@ -263,7 +279,7 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
   const preState = async (): Promise<Fixture> => {
     const partyId = uuidv7(NOW);
     await new PostgresIdentityRepository(admin, pii).createUser({ partyId, phone: `+97250${randomInt(1_000_000, 10_000_000)}`, status: 'active', roles: [], createdAt: NOW.toISOString() });
-    const base = sideApp();
+    const base = sideApp(`t1410-${randomBytes(4).toString('hex')}-pre`);
     const svc = base.services.loads;
     const workflowId = `t1410-load-${uuidv7()}`;
     const input: LoadInput = { payerPartyId: partyId, memberPartyId: partyId, method: 'card', amount: money(5_000n, 'USD'), paymentMethodId: 'pm_ok' };
@@ -271,7 +287,7 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
     const vendor = await svc.pull(input, workflowId);
     await svc.link(submitted, vendor);
     expect((await base.services.closure.close(partyId, NOW)).state).toBe('closed');
-    const crash = sideApp(async (t, p) => {
+    const crash = sideApp(`t1410-${randomBytes(4).toString('hex')}-crash`, async (t, p) => {
       if (STATE_UPDATE.test(collapse(t)) && p?.[1] === 'submitted') throw new Error('t1410 crash before the refund submit commits');
     });
     await expect(crash.services.loads.applyVendorLoad(vendor.loadId, NOW)).rejects.toThrow('t1410 crash before the refund submit commits');
@@ -296,18 +312,25 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
   const refExists = (refundId: string): Promise<number> => n(`select count(*)::int as n from ops.external_ref where entity_type = 'refund' and entity_id = $1`, [refundId]);
   const cancelledRows = (refundId: string): Promise<number> => n(`select count(*)::int as n from ops.transfer_event where transfer_id = $1 and to_state = 'cancelled'`, [refundId]);
 
+  /** The two sides' `application_name`s, fresh per round (8 random hex characters), so no other backend can carry them. */
+  const sides = (): { a: string; r: string } => {
+    const tag = randomBytes(4).toString('hex');
+    return { a: `t1410-${tag}-refund`, r: `t1410-${tag}-return` };
+  };
+
   /** P1: A (the refund's gated `submit`) is held after its update; R (the return) waits on the refund row, then finds the refund `submitted`. */
   const sendFirstRound = async (): Promise<void> => {
     const f = await preState();
     const h = afterUpdateTo('submitted');
     const rejections: Rejection[] = [];
-    const a = sideApp(h.hook);
-    const r = sideApp();
+    const side = sides();
+    const a = sideApp(side.a, h.hook);
+    const r = sideApp(side.r);
     let ret: Promise<unknown> | undefined;
     // A's closing `fail(MEMBER_CLOSED)` waits for R, so it meets the load R has already failed (`IDEMPOTENCY_CONFLICT`, then `closingFail`'s `load_moved`).
     spyApply(a, rejections, { before: async (id, event) => (id === f.load.id && event === 'fail' ? void (await settled(ret)) : undefined) });
     const refund = vi.spyOn(host.simulators.funding, 'refund');
-    const [aRes, rRes] = await race(h, () => a.services.loads.applyVendorLoad(f.vendorLoadId, NOW), () => (ret = r.services.loads.fail(f.load, 'RETURNED', NOW)), WAIT_LIKES[0]!);
+    const [aRes, rRes] = await race(h, () => a.services.loads.applyVendorLoad(f.vendorLoadId, NOW), () => (ret = r.services.loads.fail(f.load, 'RETURNED', NOW)), WAIT_LIKES[0]!, side.a, side.r);
     noLockFailure(aRes, rRes);
     for (const t of [(aRes as PromiseFulfilledResult<Transfer | undefined>).value, (rRes as PromiseFulfilledResult<Transfer>).value]) expect(t).toMatchObject({ state: 'failed', failureCode: 'RETURNED' });
     expect(await stateOf(f.load.id)).toBe('failed');
@@ -333,13 +356,14 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
     const f = await preState();
     const h = afterUpdateTo('cancelled');
     const rejections: Rejection[] = [];
-    const r = sideApp(h.hook);
-    const a = sideApp();
+    const side = sides();
+    const r = sideApp(side.r, h.hook);
+    const a = sideApp(side.a);
     let ret: Promise<unknown> | undefined;
     // A's lost `submit` records its reason and waits for R before it rethrows, so `raceLost` reads the load as R left it.
     spyApply(a, rejections, { afterReject: async (x) => (x.event === 'submit' && x.reason !== undefined ? void (await settled(ret)) : undefined) });
     const refund = vi.spyOn(host.simulators.funding, 'refund');
-    const [rRes, aRes] = await race(h, () => (ret = r.services.loads.fail(f.load, 'RETURNED', NOW)), () => a.services.loads.applyVendorLoad(f.vendorLoadId, NOW), WAIT_LIKES[0]!);
+    const [rRes, aRes] = await race(h, () => (ret = r.services.loads.fail(f.load, 'RETURNED', NOW)), () => a.services.loads.applyVendorLoad(f.vendorLoadId, NOW), WAIT_LIKES[0]!, side.r, side.a);
     noLockFailure(rRes, aRes);
     for (const t of [(aRes as PromiseFulfilledResult<Transfer | undefined>).value, (rRes as PromiseFulfilledResult<Transfer>).value]) expect(t).toMatchObject({ state: 'failed', failureCode: 'RETURNED' });
     const lost = rejections.filter((x) => x.transferId === f.refund.id && x.event === 'submit');
@@ -364,10 +388,8 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
     expect((await app.query<{ u: string }>('select current_user as u')).rows[0]!.u).toBe('club_app');
     signing = await generateSigningKey();
     host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
-    // The simulator numbers its loads and refunds from 1 on every run, and `ops.external_ref` outlives the run: a fresh prefix keeps a second run on the same database from
-    // finding the first run's transfers by vendor id.
-    const tag = randomBytes(4).toString('hex');
-    Object.assign(host.simulators.funding, { ids: new Sequence(`ld${tag}`), refundIds: new Sequence(`re${tag}`) });
+    // The simulator numbers its ids from 1 on every run and `ops.external_ref` outlives the run: a per-run prefix keeps a second run off the first run's transfers.
+    freshSimulatorIds([host]);
   }, 60_000);
   afterEach(() => {
     vi.restoreAllMocks();

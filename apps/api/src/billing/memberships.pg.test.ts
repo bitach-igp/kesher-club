@@ -6,6 +6,7 @@ import { money, uuidv7 } from '@zuz/domain';
 import type { BillingPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { freshSimulatorIds } from '../test-sim-ids.ts';
 import { MembershipService } from './memberships.ts';
 import { PlanService } from './plans.ts';
 
@@ -22,6 +23,7 @@ run('one open membership per member on real Postgres', () => {
   beforeAll(async () => {
     db = createPgDatabase(url!, { max: 10 });
     const host = new SimulatorHost();
+    freshSimulatorIds([host]);
     billing = host.registry.resolve<BillingPort>('billing', 'US');
     const plans = new PlanService(db);
     memberships = new MembershipService(db, plans, billing);
