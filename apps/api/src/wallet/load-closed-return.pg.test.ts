@@ -12,7 +12,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DomainError, money, Secret, uuidv7 } from '@zuz/domain';
-import { fixedClock, Sequence, type AdvanceableClock } from '@zuz/ports';
+import { fixedClock, type AdvanceableClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { createApp, type App } from '../app.ts';
 import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
@@ -21,6 +21,7 @@ import { StaticFlags } from '../billing/capabilities.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { freshSimulatorIds } from '../test-sim-ids.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
 import type { Transfer } from '../transfers/service.ts';
 import { CLOSED_REFUND_FAILED_CASE, CLOSED_RETURNED_CASE, ClosedRaceLost, closedKey, closedRefundCaseKey, closedRefundKey, closedReturnedCaseKey } from './load-closed.ts';
@@ -364,10 +365,8 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
     expect((await app.query<{ u: string }>('select current_user as u')).rows[0]!.u).toBe('club_app');
     signing = await generateSigningKey();
     host = new SimulatorHost(fixedClock(NOW.toISOString()) as AdvanceableClock);
-    // The simulator numbers its loads and refunds from 1 on every run, and `ops.external_ref` outlives the run: a fresh prefix keeps a second run on the same database from
-    // finding the first run's transfers by vendor id.
-    const tag = randomBytes(4).toString('hex');
-    Object.assign(host.simulators.funding, { ids: new Sequence(`ld${tag}`), refundIds: new Sequence(`re${tag}`) });
+    // The simulator numbers its ids from 1 on every run and `ops.external_ref` outlives the run: a per-run prefix keeps a second run off the first run's transfers.
+    freshSimulatorIds([host]);
   }, 60_000);
   afterEach(() => {
     vi.restoreAllMocks();

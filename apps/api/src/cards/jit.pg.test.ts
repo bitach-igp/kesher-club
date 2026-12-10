@@ -9,6 +9,7 @@ import { generateSigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { createApp, type App } from '../app.ts';
 import { dispatch } from '../server.ts';
+import { freshSimulatorIds } from '../test-sim-ids.ts';
 import { holdKey } from './jit.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 
@@ -45,6 +46,7 @@ run('club_jit on real Postgres', () => {
     jit = createPgDatabase(jitUrl!, { max: 4 });
     expect((await jit.query<{ u: string }>(`select current_user as u`)).rows[0]!.u).toBe('club_jit');
     const host = new SimulatorHost();
+    freshSimulatorIds([host]);
     sim = host.registry.resolve<CardIssuingPort>('card-issuing', 'IL') as CardIssuingSimulator;
     const common = { registry: host.registry, market: 'IL' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'card.virtual': true }) };
     // Seed as the owner: a T2 member with a virtual card and a funded wallet, as the full app does.
