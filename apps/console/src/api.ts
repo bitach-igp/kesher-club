@@ -136,7 +136,7 @@ export function memberApi(baseUrl: string, accessToken: string, opts: { fetch?: 
 /** The problem's `problems` list, when the API named what was wrong (an account, a missing step). */
 export const problemsOf = (e: unknown): string[] | undefined => {
   if (!(e instanceof ApiError)) return undefined;
-  const p = (e.problem as unknown as Record<string, unknown>)['problems'] ?? (e.problem as unknown as Record<string, unknown>)['missing'];
+  const p = e.problem['problems'] ?? e.problem['missing'];
   return Array.isArray(p) ? p.filter((x): x is string => typeof x === 'string') : undefined;
 };
 

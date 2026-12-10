@@ -23,7 +23,7 @@ export const showCard = (role: MyInstitution['role'], features: Readonly<Record<
 
 /** What an API refusal means for the card; 404 and FEATURE_OFF hide it. */
 export function answerOfError(e: ApiError): FunderLinkAnswer {
-  const p = e.problem as unknown as Record<string, unknown>;
+  const p = e.problem;
   const reason = p['reason'];
   const expiresAt = typeof p['expiresAt'] === 'string' ? p['expiresAt'] : undefined;
   if (e.status === 404 || e.code === 'FEATURE_OFF') return { kind: 'hidden' };
