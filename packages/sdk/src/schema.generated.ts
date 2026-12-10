@@ -3940,7 +3940,7 @@ export interface paths {
         readonly post: operations["setPerDiemFunder"];
         /**
          * Stop my funder seeing my per-diem
-         * @description REQ-WAL-014. Clears the enrolment's funder; 204 whether or not one was set. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
+         * @description REQ-WAL-014. Clears the enrolment's funder. Waits for a confirm already in progress on the same enrolment. removed is true when this call cleared a funder, false when none was set (a retry after a lost answer is 200 removed false, not an error). current is absent - no funder is set at the remove's commit. candidates, with their names and verified status, are read after the commit, as getPerDiemFunder reads them. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
          */
         readonly delete: operations["removePerDiemFunder"];
         readonly options?: never;
@@ -12925,12 +12925,30 @@ export interface operations {
         };
         readonly requestBody?: never;
         readonly responses: {
-            /** @description Removed */
-            readonly 204: {
+            /** @description Whether a funder was removed, and the funder choice after it */
+            readonly 200: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    readonly "application/json": {
+                        readonly candidates: readonly {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            /** @enum {string} */
+                            readonly source: "membership" | "funder_invite" | "institution_link";
+                            readonly verified: boolean;
+                        }[];
+                        readonly current?: {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            readonly verified: boolean;
+                        };
+                        readonly removed: boolean;
+                    };
+                };
             };
             readonly default: components["responses"]["Problem"];
         };

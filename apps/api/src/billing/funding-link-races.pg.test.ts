@@ -1,15 +1,16 @@
 // T-1388 (TST-WAL-015, TST-INS-030; REQ-WAL-015, REQ-INS-030): the locks that decide who may see a member's money, on two real Postgres connections as
 // `club_app`. PGlite runs one transaction at a time, so `funding-link-accept.test.ts`, `per-diem-funder.test.ts` and `funder-link-cancel.test.ts` can only
 // drive the two sides of each race one after the other; here a row lock orders them. R1: two accepts of one invite (`billing.funding_link_invite for
-// update`). R2: the member's confirm against their remove (ACCEPTED: opposite `is null` / `is not null` predicates, so neither call waits). R3: a
-// same-key send racing its own first call at the enrolment cap (`org.member for update`, then the in-lock key re-check before the cap). Test and handoff
-// only: no service changes and no advisory lock is added (P8 in `identity/phase1-races.pg.test.ts` reads the sources). A probe whose expected outcome does
+// update`). R2: the member's confirm against their remove (T-1398: the remove locks the row whatever its funder, so it waits for an in-flight confirm and removes it). R3: a
+// same-key send racing its own first call at the enrolment cap (`org.member for update`, then the in-lock key re-check before the cap). Probe and handoff
+// (T-1398 changed the remove's lock, not the audit chain): no advisory lock is added (P8 in `identity/phase1-races.pg.test.ts` reads the sources). A probe whose expected outcome does
 // not hold is a FINDING (see `phase1-races.pg.test.ts`): report it, fix it in a card.
 // Runs only when TEST_PG_URL (owner: seeds, `pg_stat_activity`) and TEST_PG_URL_APP (`club_app`: every service under test) name a migrated Postgres 16;
 // CI's `postgres` job runs it. The side that is held runs on its OWN wrapped `Database` (same pool), so a barrier pauses only its transaction. "Waiting" is
 // observed in `pg_stat_activity` (bounded 5 s), never slept for. Every transaction sets a 15 s `lock_timeout`, so a hang fails instead of stalling CI.
 // Every party, token and key is fresh per run, so a rerun on one database does not collide.
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DomainError, uuidv7 } from '@zuz/domain';
 import { NotifySimulator } from '@zuz/ports';
@@ -29,6 +30,26 @@ const url = process.env['TEST_PG_URL'];
 /** CI's `postgres` job sets both: the owner URL (seeds, `pg_stat_activity`) and `club_app`'s (the services under test). */
 const appUrl = process.env['TEST_PG_URL_APP'];
 const run = url && appUrl ? describe : describe.skip;
+
+/** The barriers below match the SQL of `per-diem-funder.ts` by text: an edit to it must fail here, in every run, not leave a barrier that never fires. */
+const SET = /update org\.member m set funder_party_id = \$1 /;
+const REMOVE = /update org\.member set funder_party_id = null where id = \$1/;
+const REMOVE_LIKE = 'select funder_party_id from org.member where id = $1 and member_party_id = $2 and status in (%) for update';
+describe('T-1398 the R2 barriers match the service source', () => {
+  it('SET matches the set\'s update only, REMOVE the remove\'s update only (neither the remove\'s select ... for update), and the like prefix is in the source', () => {
+    const src = readFileSync(new URL('../wallet/per-diem-funder.ts', import.meta.url), 'utf8');
+    const sql = [...src.matchAll(/`((?:select|update)[^`]*)`/g)].map((m) => m[1]!.replace(/\s+/g, ' ').trim());
+    const sets = sql.filter((t) => SET.test(t));
+    const removes = sql.filter((t) => REMOVE.test(t));
+    expect(sets).toHaveLength(1);
+    expect(sets[0]).toMatch(/^update org\.member m set funder_party_id = \$1 where m\.id = \$2/);
+    expect(removes).toEqual(['update org.member set funder_party_id = null where id = $1']);
+    const forUpdate = sql.filter((t) => /for update$/.test(t));
+    expect(forUpdate).toHaveLength(1);
+    expect(SET.test(forUpdate[0]!) || REMOVE.test(forUpdate[0]!)).toBe(false);
+    expect(src).toContain(REMOVE_LIKE.slice(0, REMOVE_LIKE.indexOf('(%)')));
+  });
+});
 
 const NOW = new Date('2026-12-10T09:00:00Z');
 const HOUR = 3_600_000;
@@ -81,7 +102,7 @@ const wrap = (base: Database, after?: (text: string) => Promise<void>): Database
     }),
 });
 
-run('T-1388 funding-link races on real Postgres (two connections as club_app)', () => {
+run('T-1388 funding-link races (R2 reworked by T-1398) on real Postgres (two connections as club_app)', () => {
   let app: PgDatabase;
   let admin: PgDatabase;
   const flags = new StaticFlags(undefined, { 'wallet.funderLink': true, 'wallet.perDiem': true });
@@ -197,14 +218,10 @@ run('T-1388 funding-link races on real Postgres (two connections as club_app)', 
     it('the reverse order on a fresh invite: Carol is held, Dana waits; Carol holds the link and Dana gets the same 409', () => twoAccepts('carol-first'), 60_000);
   });
 
-  describe('R2 a member confirming a funder against removing one (ACCEPTED, like P4 in phase1-races)', () => {
-    // Measured on Postgres 16: neither call waits on a lock. `set` writes only `where funder_party_id is null` and `remove` only touches a row
-    // `where funder_party_id is not null` (its `for update` subquery filters first), and each statement judges that on its own snapshot, where the
-    // other side's write is still uncommitted. The predicates are opposite, so the second call never matches the row the first one holds: it settles
-    // while the first is still held, as a clean ordering of the two calls. ACCEPTED: each outcome is serialisable and the column always agrees with
-    // the audit trail, so there is nothing to wait for and nothing to fix.
-    const SET = /update org\.member m set funder_party_id = \$1 /;
-    const REMOVE = /update org\.member m set funder_party_id = null /;
+  describe('R2 a member confirming a funder against removing one (T-1398: the remove waits for the confirm)', () => {
+    // (a) The remove's first statement is `select ... for update` with no funder predicate, so it waits on the row lock of an uncommitted `set(F1)`,
+    // then reads F1 and removes it. (b) A remove held after its update still holds the row lock; `set(F3)` sees F1 on its snapshot and is refused
+    // with 409 `funder_set`: a clean ordering, which the member's model answers by reloading. The column always agrees with the newest audit row.
     /** The audit trail of an enrolment, oldest first. */
     const trail = (enrolmentId: string) => admin.query<{ action: string; funder: string }>(`select action, payload->>'funderId' as funder from audit.entry where subject = $1 and action like 'per_diem.funder.%' order by seq`, [enrolmentId]).then((r) => r.rows);
     const column = async (enrolmentId: string): Promise<string | null> => (await one<{ funder_party_id: string | null }>('select funder_party_id from org.member where id = $1', [enrolmentId]))!.funder_party_id;
@@ -231,20 +248,28 @@ run('T-1388 funding-link races on real Postgres (two connections as club_app)', 
       return [r!, s];
     };
 
-    it('(a) the column is null: M confirms F1 and is held after her update; M removes and settles at once, a no-op; released: the column is F1 and the only audit row is confirmed (F1)', async () => {
+    it('(a) the column is null: M confirms F1 and is held after her update; M removes and waits on the row lock; released: the column is null, audits confirmed (F1) then removed (F1), the remove answers removed true with no current', async () => {
       const [m, f1, f3] = [party(), party(), party()];
       await activeLink(m, f1);
       await activeLink(m, f3);
       const e = await enrolment(m, null);
       const h = holdAfter(SET);
-      const [set, removed] = await serialised(h, () => perDiem(wrap(app, h.hook)).set(m, e, f1, NOW), () => perDiem(wrap(app)).remove(m, e, NOW));
-      expect([set.status, removed.status]).toEqual(['fulfilled', 'fulfilled']);
-      expect(await column(e)).toBe(f1);
-      expect(await trail(e)).toEqual([{ action: 'per_diem.funder.confirmed', funder: f1 }]);
+      const [set, removed] = await race(h, () => perDiem(wrap(app, h.hook)).set(m, e, f1, NOW), () => perDiem(wrap(app)).remove(m, e, NOW), REMOVE_LIKE);
+      expect(set.status).toBe('fulfilled');
+      expect((set as PromiseFulfilledResult<{ current?: { funderId: string } }>).value.current?.funderId).toBe(f1);
+      expect(removed.status).toBe('fulfilled');
+      const body = (removed as PromiseFulfilledResult<{ removed: boolean; current?: unknown }>).value;
+      expect(body.removed).toBe(true);
+      expect(body).not.toHaveProperty('current');
+      expect(await column(e)).toBeNull();
+      expect(await trail(e)).toEqual([
+        { action: 'per_diem.funder.confirmed', funder: f1 },
+        { action: 'per_diem.funder.removed', funder: f1 },
+      ]);
       await agrees(e);
     }, 60_000);
 
-    it('(b) the column is F1: M removes and is held after her update; M confirms F3 and settles at once, 409 funder_set; released: the column is null and the only audit row is removed (F1)', async () => {
+    it('(b) the column is F1: M removes and is held after her update; M confirms F3 and settles at once, 409 funder_set; released: the column is null, the only audit row is removed (F1), and the remove answers removed true', async () => {
       const [m, f1, f3] = [party(), party(), party()];
       await activeLink(m, f1);
       await activeLink(m, f3);
@@ -252,6 +277,7 @@ run('T-1388 funding-link races on real Postgres (two connections as club_app)', 
       const h = holdAfter(REMOVE);
       const [removed, set] = await serialised(h, () => perDiem(wrap(app, h.hook)).remove(m, e, NOW), () => perDiem(wrap(app)).set(m, e, f3, NOW));
       expect(removed.status).toBe('fulfilled');
+      expect((removed as PromiseFulfilledResult<{ removed: boolean }>).value.removed).toBe(true);
       expect(set.status).toBe('rejected');
       expect((set as PromiseRejectedResult).reason).toBeInstanceOf(DomainError);
       expect((set as PromiseRejectedResult).reason).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
