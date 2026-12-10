@@ -33,6 +33,7 @@ Read `AGENTS.md` and `CLAUDE.md` first. This skill is the loop, not the rules.
 
 ## Merge gate (all must hold)
 - Every required check green (re-run once if flaky; never merge on red or pending).
+- Agent PRs (head branch `claude/...`) skip CI (T-1424, owner decision 2026-12-10): `ci.yml` runs no job for them, so there are no checks to wait for. The local gate is the gate: run `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm trace` (plus `pnpm db:lint` after a migration) and paste the commands and counts in the PR body. A run started by hand (`workflow_dispatch`) on the branch still runs CI. A PR from any other branch keeps the rule above.
 - Reviewer said APPROVE on the final diff (re-review after any fix commit).
 - Any real-Postgres handoff for the card has a `## Result` with a passing outcome in `handoff/done/` on the branch (a `## Blocked` section is not a pass).
 - Up to date with main (update-branch, then wait for CI again).
