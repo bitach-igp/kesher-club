@@ -56,10 +56,17 @@ export function LinkView({ model }: { model: LinkModel }) {
       </Screen>
     );
   }
-  if (s.mode === 'expired' || s.mode === 'used' || s.mode === 'own' || s.mode === 'off' || s.mode === 'done') {
+  if (s.mode === 'expired' || s.mode === 'used' || s.mode === 'off' || s.mode === 'done') {
     return (
       <Screen title={title} testID={`screen-link-${s.mode}`}>
         <EmptyState title={title} body={t(`link.${s.mode}`, locale)} action={<Button label={t('common.continue', locale)} variant="secondary" onPress={() => router.replace('/')} />} />
+      </Screen>
+    );
+  }
+  if (s.mode === 'own') {
+    return (
+      <Screen title={title} testID="screen-link-own">
+        <EmptyState title={title} body={t(s.kind === 'from_funder' ? 'link.own.funder' : 'link.own.institution', locale)} action={<Button label={t('common.continue', locale)} variant="secondary" onPress={() => router.replace('/')} />} />
       </Screen>
     );
   }
@@ -67,7 +74,7 @@ export function LinkView({ model }: { model: LinkModel }) {
   const sentence =
     s.kind === 'from_institution'
       ? t('link.fromInstitution', locale, { member: s.memberName ?? '', institution: s.institutionName ?? '' })
-      : t('link.fromFunder', locale, { funder: s.funderName ?? '' });
+      : t('link.fromFunder', locale, { funder: s.funderName?.trim() ? s.funderName : t('link.someone', locale) });
   return (
     <Screen title={title} testID="screen-link-open" footer={<Button label={t('link.accept', locale)} onPress={() => void model.accept()} loading={s.busy} testID="link-accept" />}>
       {s.error ? <Banner tone="danger" body={t(s.error, locale)} testID="link-error" /> : null}

@@ -43,7 +43,7 @@ const emptyForm = (kind: ContactKind): InviteForm => ({ memberName: '', kind, co
 /** The answers the screen reads as sentences; 422 is a field error and is handled in `send`. */
 export function problemFor(e: unknown): CopyKey {
   if (errorIs(e, { code: 'FEATURE_OFF' })) return 'link.off';
-  if (errorIs(e, { status: 409 }) || errorIs(e, { code: 'IDEMPOTENCY_CONFLICT' })) return 'linkInvite.duplicate';
+  if (errorIs(e, { status: 409 }) || errorIs(e, { code: 'IDEMPOTENCY_CONFLICT' })) return 'linkInvite.openExists';
   if (errorIs(e, { code: 'RATE_LIMITED' }) || errorIs(e, { status: 429 })) return 'linkInvite.rateLimited';
   if (errorIs(e, { status: 503 })) return 'common.error.unavailable';
   return 'common.error.generic';
@@ -101,7 +101,10 @@ export function createLinkInviteModel(deps: LinkInviteDeps): LinkInviteModel {
         if (errorIs(e, { status: 422 }) || errorIs(e, { code: 'VALIDATION_FAILED' })) {
           return store.patch({ busy: false, problems: [s.form.kind === 'phone' ? 'funder.invite.phone.invalid' : 'funder.invite.email.invalid'] });
         }
-        store.patch({ busy: false, error: problemFor(e) });
+        const error = problemFor(e);
+        store.patch({ busy: false, error });
+        // The open invite the line points to belongs in the list; best effort, as after a success.
+        if (error === 'linkInvite.openExists') await refresh().catch(() => undefined);
       }
     },
 

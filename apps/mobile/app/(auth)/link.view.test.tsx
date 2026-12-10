@@ -13,7 +13,7 @@ afterEach(cleanup);
 type Preview = Awaited<ReturnType<FundingLinkApi['preview']>>;
 const settle = () => act(async () => undefined);
 
-function mount(locale: Locale, preview: Preview) {
+function mount(locale: Locale, preview: Preview, opts: { acceptFails?: Error } = {}) {
   const calls: string[] = [];
   const api: Pick<FundingLinkApi, 'preview' | 'accept'> = {
     async preview() {
@@ -21,6 +21,7 @@ function mount(locale: Locale, preview: Preview) {
     },
     async accept(_t, key) {
       calls.push(`accept:${key}`);
+      if (opts.acceptFails) throw opts.acceptFails;
       return {} as Awaited<ReturnType<FundingLinkApi['accept']>>;
     },
   };
@@ -63,6 +64,30 @@ describe('LinkView', () => {
       expect(document.body.textContent).not.toMatch(/[$₪€]\s?\d|\d\s?[$₪€]/);
       expect(document.body.textContent).not.toMatch(/\blink\.[a-z]/);
     });
+  }
+
+  for (const locale of ['en', 'he'] as const) {
+    for (const kind of ['from_funder', 'from_institution'] as const) {
+      it(`${locale}: own after a ${kind} preview shows its own line`, async () => {
+        mount(locale, from({ kind, funderName: 'Ben', institutionName: 'Yeshiva', memberName: 'Dana' }), { acceptFails: Object.assign(new Error('x'), { code: 'VALIDATION_FAILED', status: 422 }) });
+        await settle();
+        fireEvent.click(screen.getByTestId('link-accept'));
+        await settle();
+        const key = kind === 'from_funder' ? 'link.own.funder' : 'link.own.institution';
+        expect(screen.getByTestId('screen-link-own').textContent).toContain(COPY[locale][key]);
+        expect(document.body.textContent).not.toMatch(/\blink\.[a-z]/);
+      });
+    }
+
+    for (const funderName of [undefined, '', '   ']) {
+      it(`${locale}: a funder's link with ${JSON.stringify(funderName)} as a name starts with the neutral Someone`, async () => {
+        mount(locale, from(funderName === undefined ? {} : { funderName }));
+        await settle();
+        const text = screen.getByTestId('link-sentence').textContent ?? '';
+        expect(text).toBe(t('link.fromFunder', locale, { funder: COPY[locale]['link.someone'] }));
+        expect(text.startsWith(' ')).toBe(false);
+      });
+    }
   }
 
   it('a link needing verification shows the verify sentence and a button to /kyc, and no Accept', async () => {
