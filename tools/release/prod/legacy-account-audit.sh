@@ -115,6 +115,17 @@ row() { # level check where resource detail
   case "$1" in FAIL) FAILS=$((FAILS + 1)) ;; WARN) WARNS=$((WARNS + 1)) ;; esac
 }
 
+# jq_true <filter> <json>: status 0 when the filter yields true, 1 when false, and the script stops with 2 when jq itself fails (bad JSON).
+jq_true() {
+  local rc=0
+  jq -e "$1" <<<"$2" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1 | 4) return 1 ;;
+    *) echo "legacy-account-audit: read error: could not parse an AWS answer (jq exit ${rc})" >&2; exit 2 ;;
+  esac
+}
+
 # emit_ids <check> <where> <label> <jq expr yielding ids> <json> <detail>: one FAIL row per id. A jq failure stops the run (exit 2).
 emit_ids() {
   local ids id
@@ -126,12 +137,14 @@ emit_ids() {
 }
 
 identity="$(aws_ro sts get-caller-identity --region "$HOME_REGION")" || exit 2
-account="$(jq -r '.Account' <<<"$identity")"
-partition="$(jq -r '.Arn | split(":")[1]' <<<"$identity")"
+account="$(jq -r '.Account' <<<"$identity")" || exit 2
+partition="$(jq -r '.Arn | split(":")[1]' <<<"$identity")" || exit 2
 [ -n "$account" ] && [ "$account" != null ] || { echo "legacy-account-audit: no account id in the caller identity" >&2; exit 2; }
 
 regions_json="$(aws_ro ec2 describe-regions --region "$HOME_REGION")" || exit 2
-mapfile -t ENABLED < <(jq -r '.Regions[].RegionName' <<<"$regions_json")
+enabled_list="$(jq -r '.Regions[].RegionName' <<<"$regions_json")" || exit 2
+mapfile -t ENABLED <<<"$enabled_list"
+[ -n "${ENABLED[0]:-}" ] || { echo "legacy-account-audit: no enabled regions came back from ec2 describe-regions" >&2; exit 2; }
 
 # ---- (a) resources outside the allowed regions ------------------------------------------------------------------------------------------
 for region in "${ENABLED[@]}"; do
@@ -151,12 +164,13 @@ for region in "${ENABLED[@]}"; do
 done
 
 buckets_json="$(aws_ro s3api list-buckets --region "$HOME_REGION")" || exit 2
-mapfile -t BUCKETS < <(jq -r '.Buckets[]?.Name' <<<"$buckets_json")
+bucket_list="$(jq -r '.Buckets[]?.Name' <<<"$buckets_json")" || exit 2
+mapfile -t BUCKETS <<<"$bucket_list"
 for bucket in "${BUCKETS[@]}"; do
   [ -n "$bucket" ] || continue
   loc="$(aws_ro s3api get-bucket-location --bucket "$bucket" --region "$HOME_REGION")" || exit 2
   # GetBucketLocation answers null for us-east-1 and the legacy name EU for eu-west-1.
-  bregion="$(jq -r '.LocationConstraint // "us-east-1" | if . == "" then "us-east-1" elif . == "EU" then "eu-west-1" else . end' <<<"$loc")"
+  bregion="$(jq -r '.LocationConstraint // "us-east-1" | if . == "" then "us-east-1" elif . == "EU" then "eu-west-1" else . end' <<<"$loc")" || exit 2
   is_allowed "$bregion" || row FAIL region "$bregion" "s3 bucket $bucket" "outside the allowed regions"
 done
 
@@ -164,7 +178,8 @@ done
 trails=""
 for region in "${ENABLED[@]}"; do
   out="$(aws_ro cloudtrail describe-trails --region "$region")" || exit 2
-  trails+="$(jq -r '.trailList[]? | select(.IsOrganizationTrail != true) | [.TrailARN, .Name, (.HomeRegion // "-")] | @tsv' <<<"$out")"$'\n'
+  t="$(jq -r '.trailList[]? | select(.IsOrganizationTrail != true) | [.TrailARN, .Name, (.HomeRegion // "-")] | @tsv' <<<"$out")" || exit 2
+  trails+="$t"$'\n'
 done
 while IFS=$'\t' read -r arn name home; do
   [ -n "$arn" ] || continue
@@ -176,17 +191,18 @@ pab="$(aws_ro_or_empty NoSuchPublicAccessBlockConfiguration s3control get-public
 state="$(jq -r 'if .PublicAccessBlockConfiguration == null then "none: no account-level block is set (record this before changing it)"
   else .PublicAccessBlockConfiguration as $c | "present: BlockPublicAcls=\($c.BlockPublicAcls) IgnorePublicAcls=\($c.IgnorePublicAcls) BlockPublicPolicy=\($c.BlockPublicPolicy) RestrictPublicBuckets=\($c.RestrictPublicBuckets) (record this before changing it)" end' <<<"$pab")" || exit 2
 row INFO account-block "-" "account $account" "$state"
-if jq -e '.PublicAccessBlockConfiguration | (.BlockPublicAcls == true and .IgnorePublicAcls == true and .BlockPublicPolicy == true and .RestrictPublicBuckets == true)' <<<"$pab" >/dev/null 2>&1; then
+if jq_true '.PublicAccessBlockConfiguration | (.BlockPublicAcls == true and .IgnorePublicAcls == true and .BlockPublicPolicy == true and .RestrictPublicBuckets == true)' "$pab"; then
   : # fully on already: turning it on changes nothing
 else
   for bucket in "${BUCKETS[@]}"; do
     [ -n "$bucket" ] || continue
     st="$(aws_ro_or_empty NoSuchBucketPolicy s3api get-bucket-policy-status --bucket "$bucket" --region "$HOME_REGION")" || exit 2
-    if [ "$(jq -r '.PolicyStatus.IsPublic // false' <<<"$st")" = true ]; then
+    is_public="$(jq -r '.PolicyStatus.IsPublic // false' <<<"$st")" || exit 2
+    if [ "$is_public" = true ]; then
       row FAIL public-access "-" "s3 bucket $bucket" "public bucket policy: the account block would cut it"
     fi
     acl="$(aws_ro s3api get-bucket-acl --bucket "$bucket" --region "$HOME_REGION")" || exit 2
-    if jq -e '[.Grants[]?.Grantee.URI // empty | select(endswith("/global/AllUsers") or endswith("/global/AuthenticatedUsers"))] | length > 0' <<<"$acl" >/dev/null; then
+    if jq_true '[.Grants[]?.Grantee.URI // empty | select(endswith("/global/AllUsers") or endswith("/global/AuthenticatedUsers"))] | length > 0' "$acl"; then
       row FAIL public-access "-" "s3 bucket $bucket" "public ACL grant: the account block would cut it"
     fi
     own="$(aws_ro_or_empty OwnershipControlsNotFoundError s3api get-bucket-ownership-controls --bucket "$bucket" --region "$HOME_REGION")" || exit 2
@@ -213,10 +229,10 @@ principals="$(jq -r '([.UserDetailList[]?.Arn] + [.GroupDetailList[]?.Arn] + [.R
 while IFS= read -r arn; do
   [ -n "$arn" ] || continue
   sim="$(aws_ro iam simulate-principal-policy --policy-source-arn "$arn" --action-names "${IAM_WRITE_ACTIONS[@]}" --resource-arns '*' --region "$HOME_REGION")" || exit 2
-  held="$(jq -r '[.EvaluationResults[]? | select(.EvalDecision == "allowed") | .EvalActionName] | join(",")' <<<"$sim")"
+  held="$(jq -r '[.EvaluationResults[]? | select(.EvalDecision == "allowed") | .EvalActionName] | join(",")' <<<"$sim")" || exit 2
   [ -n "$held" ] || continue
   sim2="$(aws_ro iam simulate-principal-policy --policy-source-arn "$arn" --action-names "${OAAR_ACTIONS[@]}" --resource-arns "$oaar_arn" --region "$HOME_REGION")" || exit 2
-  if [ "$(jq '[.EvaluationResults[]? | select(.EvalDecision == "allowed")] | length' <<<"$sim2")" -gt 0 ]; then can=yes; else can=no; fi
+  if jq_true '[.EvaluationResults[]? | select(.EvalDecision == "allowed")] | length > 0' "$sim2"; then can=yes; else can=no; fi
   row WARN iam-write "-" "$arn" "holds ${held}; can-change-${OAAR_NAME}=${can} (before the SCP binds)"
 done <<<"$principals"
 

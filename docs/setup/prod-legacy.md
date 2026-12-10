@@ -366,9 +366,34 @@ For either gate:
 4. **Check.** Run the audit again, then the owner's legacy smoke checks: Metabase reachable, Lambda invocations succeeding, mail and SMS
    sending.
 
-**The SCP gate** (`envs/shared`, applied from club-shared). Plan with `-var attach_region_scp_to_prod=true` (and
-`prod_account_joined=true`): it must show exactly one new `aws_organizations_policy_attachment` and nothing else; anything more, stop.
-Apply that saved plan. Back out by re-applying with the gate false (it detaches `zuz-guardrails` from prod).
+**The SCP gate** (`envs/shared`, applied from club-shared). Save both plans with the same variables (the flags you use for
+`envs/prod`, for instance the `-var-file` kept outside the repository):
+
+```sh
+# 2. before the flip (gate false, the default): run once, keep the files
+( cd infra/terraform/envs/prod   && terraform plan -out ../../../../before-prod.tfplan   <envs/prod vars> )
+( cd infra/terraform/envs/shared && terraform plan -out ../../../../before-shared.tfplan <envs/shared vars> )
+
+# 3. the flip: plan, and read it
+( cd infra/terraform/envs/shared && terraform plan -out ../../../../scp.tfplan <envs/shared vars> -var attach_region_scp_to_prod=true -var prod_account_joined=true )
+terraform -chdir=infra/terraform/envs/shared show -json ../../../../scp.tfplan |
+  jq -e '[.resource_changes[] | select(.change.actions != ["no-op"])] | length == 1 and .[0].type == "aws_organizations_policy_attachment" and .[0].change.actions == ["create"]'
+```
+
+The `jq` check must print `true`: exactly one change, a new `aws_organizations_policy_attachment`, nothing else. Anything more or
+different: stop. Apply the saved `scp.tfplan`, run the audit and the legacy smoke checks (step 4), then **plan after**:
+
+```sh
+( cd infra/terraform/envs/prod && terraform plan -out ../../../../after-prod.tfplan <the same envs/prod vars as before> )
+changes() { terraform -chdir=infra/terraform/envs/prod show -json "$1" | jq -S '[.resource_changes[] | {address, actions: .change.actions}] | sort_by(.address)'; }
+diff <(changes ../../../../before-prod.tfplan) <(changes ../../../../after-prod.tfplan) && echo "prod plan unchanged"
+```
+
+(Run the two `show` commands from the same directory as the plans' root, adjusting the relative paths; any layout works as long as both
+plans come from `envs/prod` with the same variables.) The two lists of `resource_changes` must be identical: the SCP has changed
+nothing that ZuZ plans in prod. If they differ, or a smoke check fails, **detach the SCP at once**: re-apply `envs/shared` with
+`attach_region_scp_to_prod=false`, run the audit and smoke checks again, and read the difference before trying again. Back out the same
+way at any later time.
 
 **The account-block gate** (`envs/prod`, an operator apply as `OrganizationAccountAccessRole`).
 
@@ -378,6 +403,9 @@ a. **Does a block exist already?** Read the `INFO account-block` row (or `aws s3
      `terraform import -var manage_account_public_access_block=true <the same -var flags as the plan> 'aws_s3_account_public_access_block.this[0]' <prod account id>`.
 b. **Plan** `envs/prod` with `-var manage_account_public_access_block=true`. Expected: exactly one `aws_s3_account_public_access_block.this[0]`
    and nothing else, a create when there was no block, an in-place update (settings to true) when it was imported. Apply that saved plan.
+   **Close the window between b and d.** From the apply until step d passes, a prod pipeline run would plan the block's destroy. Before
+   step b, disable the transition into the prod pipeline's deploy stage (or do not approve any pending release), and re-enable it only
+   after step d passes.
 c. **Make the gate stick, in the same sitting.** The prod pipeline plans `envs/prod` from the values in SSM
    `/zuz/prod/pipeline/terraform-vars` (`docs/setup/prod-pipeline.md`, "Parameters"), not from your `-var`. If the value is missing
    there, the next pipeline plan sees the gate false and plans to **destroy** the block, and a destroy calls `DeletePublicAccessBlock`,

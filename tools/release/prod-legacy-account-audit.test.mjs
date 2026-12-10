@@ -437,6 +437,41 @@ maybe('the allowed regions come only from the argument: the same fixture passes 
   assert.equal(audited(fx, ['--allowed-regions', `${ALLOWED},${OUTSIDE}`]).status, 0);
 });
 
+maybe('a malformed JSON answer, or an empty region list, exits 2 (never read as "no findings")', () => {
+  const bad = (key, mk = baseFixtures) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-bad-'));
+    try {
+      const fx = mk();
+      const stubDir = path.join(dir, 'stub');
+      const bin = path.join(dir, 'bin');
+      fs.mkdirSync(path.join(stubDir, 'fx'), { recursive: true });
+      fs.mkdirSync(bin);
+      for (const [k, v] of Object.entries(fx)) fs.writeFileSync(path.join(stubDir, 'fx', `${k}.json`), JSON.stringify(v));
+      fs.writeFileSync(path.join(stubDir, 'fx', `${key}.json`), '{ this is not json');
+      fs.writeFileSync(path.join(bin, 'aws'), `#!/usr/bin/env bash\n${AWS_STUB}`, { mode: 0o755 });
+      return spawnSync('bash', [SCRIPT, '--allowed-regions', ALLOWED], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, STUB: stubDir, HOME: dir } });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  for (const key of ['s3control_get-public-access-block', 'iam_get-account-authorization-details', 'ec2_describe-regions', 'sts_get-caller-identity', 'cloudtrail_describe-trails']) {
+    assert.equal(bad(key).status, 2, key);
+  }
+  const fx = baseFixtures();
+  fx['ec2_describe-regions'] = { Regions: [] };
+  assert.equal(audited(fx).status, 2);
+  // jq failures inside the ACL check, the ownership check and the IAM simulations
+  const withBlockOff = () => {
+    const f = baseFixtures();
+    blockOff(f);
+    return f;
+  };
+  assert.equal(bad('s3api_get-bucket-acl__legacy-site', withBlockOff).status, 2);
+  assert.equal(bad('s3api_get-bucket-policy-status__legacy-site', withBlockOff).status, 2);
+  assert.equal(bad('iam_simulate-principal-policy__legacy-admin', iamFixtures).status, 2);
+  assert.equal(bad('iam_simulate-principal-policy__legacy-admin__oaar', iamFixtures).status, 2);
+});
+
 // ---- envs/prod's gate (the Terraform side: tests/prod-account-controls.tftest.hcl runs the plans) ---------------------------------------
 
 test('envs/prod holds exactly one account-level S3 resource, the public-access block, behind manage_account_public_access_block', () => {
