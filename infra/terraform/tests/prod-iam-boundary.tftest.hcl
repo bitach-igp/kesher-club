@@ -169,6 +169,42 @@ variables {
     teeth_pass_deploy                     = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-deploy", denied = true }
   }
 
+  # T-1405 review: the probes of the pipeline guard, the alarm and the IAM denies (the set zuz-prod-boundary's own tests used before T-1401's
+  # allow-list), which the service-role boundary must still refuse; the same boundary keeps them allowed elsewhere.
+  service_guard_probes = {
+    pipeline_approve               = { action = "codepipeline:PutApprovalResult", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release/Approve/Manual", denied = true }
+    pipeline_start                 = { action = "codepipeline:StartPipelineExecution", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = true }
+    pipeline_update                = { action = "codepipeline:UpdatePipeline", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = true }
+    pipeline_read_stays_open       = { action = "codepipeline:GetPipelineState", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = false }
+    pipeline_other_not_judged      = { action = "codepipeline:StartPipelineExecution", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-other", denied = false }
+    build_deploy_start             = { action = "codebuild:StartBuild", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-prod-deploy", denied = true }
+    build_verify_update            = { action = "codebuild:UpdateProject", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-prod-verify", denied = true }
+    build_other_start_not_judged   = { action = "codebuild:StartBuild", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-other", denied = false }
+    pipeline_role_passrole         = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", denied = true }
+    pipeline_params_put            = { action = "ssm:PutParameter", resource = "arn:aws:ssm:eu-west-1:333333333333:parameter/zuz/prod/pipeline/terraform-vars", denied = true }
+    other_param_put_not_judged     = { action = "ssm:PutParameter", resource = "arn:aws:ssm:eu-west-1:333333333333:parameter/zuz/prod/other", denied = false }
+    artifact_bucket_put            = { action = "s3:PutObject", resource = "arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333/source/x.zip", denied = true }
+    artifact_bucket_policy         = { action = "s3:PutBucketPolicy", resource = "arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333", denied = true }
+    other_bucket_put_not_judged    = { action = "s3:PutObject", resource = "arn:aws:s3:::zuz-prod-logs-333333333333/x", denied = false }
+    artifact_key_disable           = { action = "kms:DisableKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = true, context = { "kms:ResourceAliases" = ["alias/zuz-prod-pipeline-artifacts"] } }
+    other_key_disable_not_judged   = { action = "kms:DisableKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = false }
+    artifact_key_alias_delete      = { action = "kms:DeleteAlias", resource = "arn:aws:kms:eu-west-1:333333333333:alias/zuz-prod-pipeline-artifacts", denied = true }
+    github_secret_put              = { action = "secretsmanager:PutSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/pipeline/github-read-token-AbCdEf", denied = true }
+    assume_break_glass             = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/zuz-break-glass", denied = true }
+    assume_access_role             = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole", denied = true }
+    assume_task_role_not_judged    = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = false }
+    connection_delete              = { action = "codeconnections:DeleteConnection", resource = "arn:aws:codeconnections:eu-west-1:333333333333:connection/abc", denied = true }
+    alarm_rule_delete              = { action = "events:DeleteRule", resource = "arn:aws:events:eu-west-1:333333333333:rule/zuz-prod-break-glass-assumed", denied = true }
+    alarm_rule_retarget            = { action = "events:PutTargets", resource = "arn:aws:events:eu-west-1:333333333333:rule/zuz-prod-access-role-assumed", denied = true }
+    other_rule_put_not_judged      = { action = "events:PutRule", resource = "arn:aws:events:eu-west-1:333333333333:rule/zuz-prod-other", denied = false }
+    iam_inline_star_policy         = { action = "iam:PutRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = true }
+    iam_passrole_deploy            = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-deploy", denied = true }
+    iam_passrole_task_stays_open   = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = false }
+    runtime_logs_stay_open         = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/prod/api:log-stream:x", denied = false }
+    runtime_secret_read_stays_open = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/db-app-password-AbCdEf", denied = false }
+    backup_copy_stays_open         = { action = "backup:StartCopyJob", resource = "arn:aws:backup:eu-west-1:333333333333:backup-vault:zuz-prod", denied = false }
+  }
+
   guard_probes = {
     # Deliberately not denied: iam:PermissionsBoundary is not a condition key of iam:UpdateAssumeRolePolicy, so a conditioned deny there would
     # deny every call. DenyGuardedRoles and the pipeline guard's PipelineRoles name the roles that must not be retrusted instead.
@@ -654,7 +690,7 @@ run "service_role_boundary_allows_what_backup_and_monitoring_do" {
       ) if s.sid != "GuardAndApproverPolicyDetach"]
     })
     # What backup and monitoring do, plus the pipeline and alarm probes (denied) and the runtime stay-open probes of zuz-prod-boundary's set.
-    probes = merge(var.service_probes, var.boundary_probes)
+    probes = merge(var.service_probes, var.service_guard_probes)
   }
 
   assert {
@@ -663,8 +699,8 @@ run "service_role_boundary_allows_what_backup_and_monitoring_do" {
   }
 
   assert {
-    condition     = output.probe_count == 12 + 31
-    error_message = "the service probe set (12) and the boundary probe set (31) are the ones this file lists"
+    condition     = output.probe_count == length(var.service_probes) + length(var.service_guard_probes)
+    error_message = "the service probe set and the guard probe set are the ones this file lists"
   }
 }
 
@@ -684,11 +720,11 @@ run "service_role_boundary_broken_without_the_pipeline_guard" {
         Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources
       } if contains(["Ceiling", "DenyIamWrites", "DenyDeployRoles"], s.sid)]
     })
-    probes = merge(var.service_probes, var.boundary_probes)
+    probes = merge(var.service_probes, var.service_guard_probes)
   }
 
   assert {
-    condition     = jsonencode(output.mismatches) == jsonencode(sort([for k, p in var.boundary_probes : k if p.denied && !startswith(k, "iam_") && k != "assume_break_glass"]))
+    condition     = jsonencode(output.mismatches) == jsonencode(sort([for k, p in var.service_guard_probes : k if p.denied && !startswith(k, "iam_") && k != "assume_break_glass"]))
     error_message = "exactly the pipeline guard's and the alarm's probes are let through (got: ${join(", ", output.mismatches)})"
   }
 }
@@ -710,7 +746,7 @@ run "service_role_boundary_broken_without_the_break_glass_alarm" {
         length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
       ) if s.sid != "DenyBreakGlassAlarm" && s.sid != "GuardAndApproverPolicyDetach"]
     })
-    probes = merge(var.service_probes, var.boundary_probes)
+    probes = merge(var.service_probes, var.service_guard_probes)
   }
 
   assert {
