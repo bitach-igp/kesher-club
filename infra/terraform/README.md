@@ -113,7 +113,7 @@ through the same DNS records (T-1307).
    (`aws_iam_policy.deploy_boundary`), `zuz-prod-boundary-guard` (`aws_iam_policy.deploy_boundary_guard`, with its attachment to
    `zuz-deploy`, `aws_iam_role_policy_attachment.deploy_boundary_guard`) and `zuz-prod-pipeline-boundary`
    (`aws_iam_policy.pipeline_boundary`, the boundary of the four `zuz-prod-pipeline-*` roles of `envs/prod-pipeline`) and
-   `zuz-prod-service-role-boundary` (`aws_iam_policy.service_role_boundary`, T-1405: `Allow *` and the IAM denies; the boundary of
+   `zuz-prod-service-role-boundary` (`aws_iam_policy.service_role_boundary`, T-1405: `Allow *`, the IAM denies, the alarm deny and the pipeline guard; the boundary of
    `zuz-prod-backup` and the RDS monitoring role, which are in the guarded list with their attachments, and which `zuz-deploy` may not
    re-trust or re-policy). All are created and changed by an operator apply of `envs/prod`; `envs/prod-pipeline` only reads the pipeline
    boundary, so apply `envs/prod` first.

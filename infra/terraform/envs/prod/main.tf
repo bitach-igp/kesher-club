@@ -1497,8 +1497,8 @@ resource "aws_iam_policy" "pipeline_boundary" {
 
 # T-1405: the boundary of the two roles an AWS service assumes, zuz-prod-backup (AWS Backup: ec2, dynamodb, rds, the awsbackup:* snapshot
 # names, the copy into the shared account's vault) and the RDS Enhanced Monitoring role (the account-wide RDSOSMetrics log group), which
-# need what zuz-prod-boundary's allow-list and fences refuse. The same ceiling and IAM denies as the pipeline's boundary (the same two locals);
-# nothing else. Nothing but AWS Backup and RDS can assume either role, zuz-prod-boundary-guard's DenyServiceRoleChanges keeps zuz-deploy
+# need what zuz-prod-boundary's allow-list and fences refuse. The same ceiling and IAM denies as the pipeline's boundary (the same two locals),
+# plus the break-glass alarm and the pipeline guard (the same locals as zuz-prod-boundary); nothing else. Nothing but AWS Backup and RDS can assume either role, zuz-prod-boundary-guard's DenyServiceRoleChanges keeps zuz-deploy
 # from retrusting or re-policying them, and guard.sh refuses a plan that changes them or this policy.
 data "aws_iam_policy_document" "service_role_boundary" {
   # tfsec:ignore:aws-iam-no-policy-wildcards A permissions boundary is a ceiling, not a grant: it allows nothing a role's own policies do not.
@@ -1522,11 +1522,39 @@ data "aws_iam_policy_document" "service_role_boundary" {
     actions   = local.boundary_deploy_role_actions
     resources = local.guarded_role_arns
   }
+
+  # The denies zuz-prod-backup had under T-1314 and must keep: AWS Backup's managed restore policy is broad and AWS may widen it, and
+  # anyone who can start a backup job and pass this role gets its reach. The break-glass alarm and the T-0085 pipeline guard, the very same
+  # statements (local.break_glass_alarm_* and local.pipeline_guard_statements) zuz-prod-boundary renders. Neither service role uses any of them.
+  statement {
+    sid       = "DenyBreakGlassAlarm"
+    effect    = "Deny"
+    actions   = local.break_glass_alarm_actions
+    resources = local.break_glass_alarm_rule_arns
+  }
+
+  dynamic "statement" {
+    for_each = local.pipeline_guard_statements
+    content {
+      sid       = statement.value.Sid
+      effect    = statement.value.Effect
+      actions   = statement.value.Action
+      resources = statement.value.Resource
+      dynamic "condition" {
+        for_each = flatten([for op, m in try(statement.value.Condition, {}) : [for k, v in m : { test = op, variable = k, values = v }]])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
 }
 
 resource "aws_iam_policy" "service_role_boundary" {
   name        = "zuz-prod-service-role-boundary"
-  description = "Permissions boundary of zuz-prod-backup and the RDS Enhanced Monitoring role (T-1401): no IAM write, no pass or assume of zuz-deploy or zuz-break-glass. Operator apply only."
+  description = "Permissions boundary of zuz-prod-backup and the RDS Enhanced Monitoring role (T-1401): no IAM write, no pass or assume of zuz-deploy or zuz-break-glass, the break-glass alarm and the pipeline guard. Operator apply only."
   policy      = data.aws_iam_policy_document.service_role_boundary.json
   tags        = local.tags
 }
@@ -1564,7 +1592,7 @@ locals {
       effect = "Deny"
       actions = [
         "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRolePolicy",
-        "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole",
+        "iam:PutRolePermissionsBoundary", "iam:TagRole", "iam:UntagRole", "iam:DeleteRole",
       ]
       resources = local.service_role_arns
     },
@@ -1661,12 +1689,13 @@ output "service_role_boundary_arn" {
 }
 
 output "service_role_boundary_statements" {
-  description = "The statements of zuz-prod-service-role-boundary as rendered into its document (sid, effect, actions, resources), for the test that judges them."
+  description = "The statements of zuz-prod-service-role-boundary as rendered into its document (sid, effect, actions, resources, conditions), for the test that judges them."
   value = [for s in data.aws_iam_policy_document.service_role_boundary.statement : {
-    sid       = s.sid
-    effect    = s.effect
-    actions   = tolist(s.actions)
-    resources = tolist(s.resources)
+    sid        = s.sid
+    effect     = s.effect
+    actions    = tolist(s.actions)
+    resources  = tolist(s.resources)
+    conditions = [for c in s.condition : { test = c.test, variable = c.variable, values = tolist(c.values) }]
   }]
 }
 
