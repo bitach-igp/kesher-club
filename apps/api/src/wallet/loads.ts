@@ -1,7 +1,7 @@
 // Loads (T-0501, REQ-WAL-002; T-0502, REQ-WAL-003): a member tops up a purse by card, Apple Pay or
 // Google Pay, or by ACH when funding.ach is on, through the FundingPort. Every load is a transfer of
 // kind 'load' driven by the LoadWorkflow (SEQ-02), whose id is the member's Idempotency-Key; the vendor
-// pull carries that same key, so a rerun after any failure finds the pull it already made. Money lands
+// pull carries that same key, so a rerun after any failure finds the pull it already made: a rerun of a linked load reads it (`getLoad`) instead of pulling again, and a key reused for another load is refused (T-1421). Money lands
 // only when the vendor confirms: the workflow posts one journal, partner_settlement → wallet, keyed
 // `{workflowId}:settle`, so a webhook arriving after a synchronous success, or twice, changes nothing
 // (REQ-LED-003). An ACH load the bank holds posts partner_settlement → pending under `{workflowId}:hold`
@@ -32,6 +32,7 @@ import type { RateService } from '../fx/rates.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { PostedJournal, PostgresLedger } from '../ledger/post.ts';
 import { entityOf, linkRef, refOf } from '../ops/external-ref.ts';
+import { getMarker, putMarker } from '../ops/workflow-marker.ts';
 import type { Transfer, TransferConversion, TransferService } from '../transfers/service.ts';
 import { holdKey, releaseKey, settleKey } from '../transfers/journal-keys.ts';
 import type { InboundEvent } from '../webhooks/store.ts';
@@ -60,6 +61,27 @@ export type { CreditOutcome };
 // The funding-account step and the pricing, legs and parsing moved to load-accounts.ts and load-pricing.ts (T-0767); the public names stay exported from here.
 export { fundingAccountKey };
 export type { FundingDetails };
+
+const FAMILY_MARKER = 'load_method_family';
+const KEY_REUSED = () => new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another load');
+/** card, Apple Pay and Google Pay are one family, ACH and RTP another, and hosted (the payer picks on the vendor's page) its own. */
+const methodFamily = (m: LoadInput['method']): 'card' | 'bank' | 'hosted' => {
+  switch (m) {
+    case 'card':
+    case 'apple_pay':
+    case 'google_pay':
+      return 'card';
+    case 'ach':
+    case 'rtp':
+      return 'bank';
+    case 'hosted':
+      return 'hosted';
+    default: {
+      const never: never = m;
+      throw new Error(`unknown load method ${String(never)}`);
+    }
+  }
+};
 
 /** The answer `parse` gives a payer who does not fund the member, so a refusal says nothing about the member's account. */
 const CLOSED_ANSWER = 'You can load your own purse or one you fund';
@@ -137,8 +159,31 @@ export class LoadService implements LoadActivities {
     const conversion = found ? undefined : await this.price(input, now);
     const kind = input.kind ?? 'load';
     const t = found ?? (await this.d.transfers.create({ idempotencyKey: workflowId, kind, fromPartyId: input.payerPartyId, toPartyId: input.memberPartyId, amount: input.amount, ...(conversion ? { conversion } : {}) }, now));
+    // The order is fixed (T-1421), on the transfer held, found or created (a lost create race hands back the winner's): the kind, then the
+    // payer, member and amount, and only then the method family, so a refused request never writes the family marker.
     if (t.kind !== kind) throw new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another operation');
+    if (t.fromPartyId !== input.payerPartyId || t.toPartyId !== input.memberPartyId || t.amount.minor !== input.amount.minor || t.amount.currency !== input.amount.currency) throw KEY_REUSED();
+    // First writer wins; a transfer with no marker (made before T-1421, or whose run stopped after the create) takes the next request's family.
+    const family = methodFamily(input.method);
+    if (!(await putMarker(this.d.db, { kind: FAMILY_MARKER, subjectId: t.id, value: family })) && (await getMarker(this.d.db, FAMILY_MARKER, t.id)) !== family) throw KEY_REUSED();
     return t;
+  }
+
+  linkedLoad(transfer: Transfer): Promise<string | undefined> {
+    return this.vendorLoadOf(transfer.id);
+  }
+
+  /** A replay's read of the load it is linked to: the vendor's answer must be the transfer's own amount; an unknown load is a 409, with no pull and no case. */
+  async readLoad(transfer: Transfer, loadId: string): Promise<VendorLoad> {
+    let load: VendorLoad;
+    try {
+      load = await this.d.port.getLoad(loadId);
+    } catch (e) {
+      if (e instanceof FundingError && e.code === 'UNKNOWN_LOAD') throw new DomainError('IDEMPOTENCY_CONFLICT', 'This load could not be found at the funding provider');
+      throw mapFundingError(e);
+    }
+    if (load.amount.minor !== transfer.amount.minor || load.amount.currency !== transfer.amount.currency) throw new DomainError('VALIDATION_FAILED', 'The vendor load differs from the transfer');
+    return load;
   }
 
   /** True when the member or payer of a plain load is closed; an institution deposit's payee is not a member and is not checked. */
