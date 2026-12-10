@@ -117,6 +117,7 @@ describe.each(['sim', 'crowded'] as const)('a hosted load gets through (T-1430, 
     expect(view).not.toHaveProperty('clientSecret');
     expect(view.action!.url).toBe((await vendorLoad(view.id)).action!.url);
     expect(r.port.createLoad.mock.calls[0]![0]).toMatchObject({ method: 'hosted', hosted: { payerIp: '203.0.113.7', userConsented: true } });
+    // The fake refuses an intent create whose body lacks `userConsented: true` (fake-crowded.ts, the intents route), so an intent existing is the proof the consent reached the wire.
     if (kind === 'crowded') expect(r.fake.intentRequest(`${(await r.svc.vendorLoadOf(view.id))!.split(':')[2]}`).payerIp).toBe('203.0.113.7');
     expect(await r.svc.vendorLoadOf(view.id)).toBeDefined();
     expect(await r.count(`select count(*) as n from ledger.journal where transfer_id = $1`, [view.id])).toBe(0);
@@ -194,6 +195,7 @@ describe.each(['sim', 'crowded'] as const)('a hosted load gets through (T-1430, 
     expect(res.status).toBe(503);
     expect(res.body).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
     expect(JSON.stringify(res.body)).not.toContain('pay.example');
+    expect(res.body).not.toHaveProperty('action');
     const t = (await r.s.transfers.byKey(`h6-${kind}-0001`))!;
     expect(t.state).toBe('submitted');
     expect(await r.svc.vendorLoadOf(t.id)).toBeDefined();
