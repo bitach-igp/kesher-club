@@ -105,14 +105,16 @@ ones listed under "left out" above.
   only through the send allow-list (`local.send_fence_allowed`; the shared identity and number are send-only, `SendFenceManage`), KMS only
   on keys tagged `Project = zuz` (`TagKms`); plus `DenyIamWrites`, `DenyDeployRoles`, `DenyBreakGlassAlarm`, `DenyPipelineData` and
   `ArtifactKey` (the pipeline's parameters, bucket, secret and key). The tests hold the boundary to every probe of this fence and of the
-  send fence (`tests/prod-legacy-fence.tftest.hcl`). It is about 3,700 characters of the 6,144 allowed.
+  send fence (`tests/prod-legacy-fence.tftest.hcl`). It is about 3,900 characters of the 6,144 allowed.
   `zuz-prod-backup` and the RDS Enhanced Monitoring role carry `zuz-prod-service-role-boundary` instead (`Allow *`, the IAM denies):
   AWS Backup needs ec2, dynamodb, rds, `awsbackup:*` snapshot names and the copy into the shared account's vault, and Enhanced Monitoring
   writes the account-wide `RDSOSMetrics` log group. `zuz-prod-boundary-guard` refuses `zuz-deploy` any change to those two roles (trust,
   policies, boundary, tags), so no other principal can use their exemption; an operator applies them (`guard.sh` refuses a plan that touches them).
   Residuals, stated plainly: (1) the migrate task's execution role reads RDS's managed master secret (`rds!db-<id>`), which is not a ZuZ
-  name, so the boundary's secret fence carves out `secret:rds!db-*`; a legacy RDS-managed master secret matches it too, and the KMS tag fence
-  stops a read only if that secret uses a customer key without the `Project` tag (UNVERIFIED against AWS). (2) A principal that holds
+  name, so the boundary's secret fence carves out `secret:rds!db-*` for reads only (`RdsSecretsReadOnly` denies every action but
+  `GetSecretValue` and `DescribeSecret` on them: no policy change, rotation, overwrite or delete); a legacy RDS-managed master secret matches
+  the pattern too, so it can be read, not changed, and the KMS tag fence stops that read only if the secret uses a customer key without the
+  `Project` tag (UNVERIFIED against AWS). (2) A principal that holds
   `backup:StartBackupJob` can still pass `zuz-prod-backup` to back up a legacy RDS instance into the zuz vault; this already existed and is
   not made worse. (3) `kms:CreateKey` and tag-on-create are not in the boundary (zuz-deploy's own tag fence still denies them). (4) Adding
   a service to the allow-list (a document store needs `s3`, say) is an operator edit of `local.boundary_allow_actions` and must bring its

@@ -1421,8 +1421,10 @@ locals {
   boundary_pipeline_data_sids = ["PipelineParameters", "ArtifactBucket", "GitHubTokenSecret", "ArtifactKeyAlias"]
 
   # RDS's managed master secret (rds!db-<id>) is not a ZuZ name, but the migrate task's execution role reads it at run time; a bounded role
-  # may too (zuz-deploy's own fence still refuses it). Residual, in docs/setup/prod-legacy.md: a legacy RDS-managed master secret matches.
-  boundary_secret_names = concat(local.legacy_fence_zuz_names.secretsmanager, ["${local.legacy_fence_in["secretsmanager"]}:secret:rds!db-*"])
+  # may too (zuz-deploy's own fence still refuses it). The exemption from LegacySecrets is for reads only: RdsSecretsReadOnly denies every
+  # other action on these secrets. Residual, in docs/setup/prod-legacy.md: a legacy RDS-managed master secret can be read (not changed).
+  boundary_rds_secret   = "${local.legacy_fence_in["secretsmanager"]}:secret:rds!db-*"
+  boundary_secret_names = concat(local.legacy_fence_zuz_names.secretsmanager, [local.boundary_rds_secret])
 
   boundary_statements = concat(
     [
@@ -1446,6 +1448,7 @@ locals {
         ])
       },
       { sid = "LegacySecrets", effect = "Deny", actions = ["secretsmanager:*"], not_resources = local.boundary_secret_names },
+      { sid = "RdsSecretsReadOnly", effect = "Deny", not_actions = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"], resources = [local.boundary_rds_secret] },
       { sid = "LegacyLogs", effect = "Deny", actions = ["logs:*"], not_resources = local.legacy_fence_zuz_names.logs },
       { sid = "SendFenceAll", effect = "Deny", actions = ["ses:*", "sms-voice:*"], not_resources = local.send_fence_allowed },
     ],

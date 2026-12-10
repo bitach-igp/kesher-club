@@ -158,30 +158,36 @@ variables {
     ec2_describe                                   = { action = "ec2:DescribeInstances", resource = "*", denied = true }
     backup_copy_moved_to_the_service_role_boundary = { action = "backup:StartCopyJob", resource = "arn:aws:backup:eu-west-1:333333333333:backup-vault:zuz-prod", denied = true }
     # What the runtime roles do stays open.
-    runtime_logs_stay_open          = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/prod/api:log-stream:x", denied = false }
-    runtime_secret_read_stays_open  = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/db-app-password-AbCdEf", denied = false }
-    rds_master_secret_stays_open    = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = false }
-    kms_decrypt_tagged_key          = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
-    kms_decrypt_untagged_key        = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = true }
-    kms_decrypt_key_of_other_tag    = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = true, context = { "aws:ResourceTag/Project" = ["legacy"] } }
-    kms_describe_untagged_stays     = { action = "kms:DescribeKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = false }
-    ses_send_zuz_identity           = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:identity/zuz.example", denied = false }
-    ses_send_zuz_configuration_set  = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:configuration-set/zuz-prod", denied = false }
-    ses_send_shared_identity        = { action = "ses:SendEmail", resource = "arn:aws:ses:il-central-1:333333333333:identity/shared.example", denied = false }
-    ses_send_legacy_identity        = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:identity/legacy.example", denied = true }
-    ses_manage_legacy_identity      = { action = "ses:DeleteEmailIdentity", resource = "arn:aws:ses:eu-west-1:333333333333:identity/legacy.example", denied = true }
-    ses_manage_shared_identity      = { action = "ses:PutEmailIdentityDkimAttributes", resource = "arn:aws:ses:il-central-1:333333333333:identity/shared.example", denied = true }
-    sms_send_shared_number          = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", denied = false }
-    sms_send_legacy_pool            = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:333333333333:pool/pool-0123456789abcdef0123456789abcdef", denied = true }
-    sms_release_shared_number       = { action = "sms-voice:ReleasePhoneNumber", resource = "arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
-    logs_legacy_lambda_group_delete = { action = "logs:DeleteLogGroup", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/aws/lambda/legacy-etl", denied = true }
-    logs_legacy_rds_group_read      = { action = "logs:GetLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/aws/rds/instance/legacy-mariadb/error:log-stream:x", denied = true }
-    logs_legacy_other_group_write   = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/legacy/metabase:log-stream:x", denied = true }
-    logs_zuz_waf_group_create       = { action = "logs:CreateLogGroup", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:aws-waf-logs-zuz-prod", denied = false }
-    secret_legacy_read              = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:legacy/db-AbCdEf", denied = true }
-    secret_legacy_delete            = { action = "secretsmanager:DeleteSecret", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:legacy/db-AbCdEf", denied = true }
-    s3_legacy_state_read            = { action = "s3:GetObject", resource = "arn:aws:s3:::bpay-terraform-state/envs/prod.tfstate", denied = true }
-    rds_legacy_delete               = { action = "rds:DeleteDBInstance", resource = "arn:aws:rds:eu-west-1:333333333333:db:legacy-mariadb", denied = true }
+    runtime_logs_stay_open         = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/prod/api:log-stream:x", denied = false }
+    runtime_secret_read_stays_open = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/db-app-password-AbCdEf", denied = false }
+    rds_master_secret_stays_open   = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = false }
+    # The carve-out is a read-only one: the other actions on an RDS-managed secret stay refused (review of T-1401).
+    rds_master_secret_describe_stays_open = { action = "secretsmanager:DescribeSecret", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = false }
+    rds_master_secret_put_policy          = { action = "secretsmanager:PutResourcePolicy", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = true }
+    rds_master_secret_delete              = { action = "secretsmanager:DeleteSecret", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = true }
+    rds_master_secret_rotate              = { action = "secretsmanager:RotateSecret", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = true }
+    rds_master_secret_put_value           = { action = "secretsmanager:PutSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = true }
+    kms_decrypt_tagged_key                = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    kms_decrypt_untagged_key              = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = true }
+    kms_decrypt_key_of_other_tag          = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = true, context = { "aws:ResourceTag/Project" = ["legacy"] } }
+    kms_describe_untagged_stays           = { action = "kms:DescribeKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = false }
+    ses_send_zuz_identity                 = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:identity/zuz.example", denied = false }
+    ses_send_zuz_configuration_set        = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:configuration-set/zuz-prod", denied = false }
+    ses_send_shared_identity              = { action = "ses:SendEmail", resource = "arn:aws:ses:il-central-1:333333333333:identity/shared.example", denied = false }
+    ses_send_legacy_identity              = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:identity/legacy.example", denied = true }
+    ses_manage_legacy_identity            = { action = "ses:DeleteEmailIdentity", resource = "arn:aws:ses:eu-west-1:333333333333:identity/legacy.example", denied = true }
+    ses_manage_shared_identity            = { action = "ses:PutEmailIdentityDkimAttributes", resource = "arn:aws:ses:il-central-1:333333333333:identity/shared.example", denied = true }
+    sms_send_shared_number                = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", denied = false }
+    sms_send_legacy_pool                  = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:333333333333:pool/pool-0123456789abcdef0123456789abcdef", denied = true }
+    sms_release_shared_number             = { action = "sms-voice:ReleasePhoneNumber", resource = "arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    logs_legacy_lambda_group_delete       = { action = "logs:DeleteLogGroup", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/aws/lambda/legacy-etl", denied = true }
+    logs_legacy_rds_group_read            = { action = "logs:GetLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/aws/rds/instance/legacy-mariadb/error:log-stream:x", denied = true }
+    logs_legacy_other_group_write         = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/legacy/metabase:log-stream:x", denied = true }
+    logs_zuz_waf_group_create             = { action = "logs:CreateLogGroup", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:aws-waf-logs-zuz-prod", denied = false }
+    secret_legacy_read                    = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:legacy/db-AbCdEf", denied = true }
+    secret_legacy_delete                  = { action = "secretsmanager:DeleteSecret", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:legacy/db-AbCdEf", denied = true }
+    s3_legacy_state_read                  = { action = "s3:GetObject", resource = "arn:aws:s3:::bpay-terraform-state/envs/prod.tfstate", denied = true }
+    rds_legacy_delete                     = { action = "rds:DeleteDBInstance", resource = "arn:aws:rds:eu-west-1:333333333333:db:legacy-mariadb", denied = true }
   }
 
   # The two service roles' probes (T-1401): what AWS Backup and RDS Enhanced Monitoring do, which zuz-prod-boundary refuses. The service-role
@@ -391,8 +397,8 @@ run "the_boundary_is_an_allow_list_with_denies_and_fences" {
   assert {
     condition = toset([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.sid]) == toset([
       "Ceiling", "DenyIamWrites", "DenyDeployRoles", "DenyBreakGlassAlarm", "DenyPipelineData", "ArtifactKey",
-      "LegacySecrets", "LegacyLogs", "SendFenceAll", "SendFenceManage", "TagKms",
-    ]) && length(data.aws_iam_policy_document.deploy_boundary.statement) == 11
+      "LegacySecrets", "RdsSecretsReadOnly", "LegacyLogs", "SendFenceAll", "SendFenceManage", "TagKms",
+    ]) && length(data.aws_iam_policy_document.deploy_boundary.statement) == 12
     error_message = "the boundary holds the Ceiling, T-1314's three IAM and alarm denies, the pipeline's data, the artifact key, one name fence each for secrets and logs, the send fences and the KMS tag fence; nothing else (the pipeline's service-level statements are outside the allow-list, so the ceiling refuses them)"
   }
 
@@ -476,6 +482,16 @@ run "the_boundary_is_an_allow_list_with_denies_and_fences" {
     error_message = "each name fence denies every action of its service (service:*) on everything but the ZuZ names, by NotResource"
   }
 
+  # The RDS-managed master secret the migrate task reads is exempt from LegacySecrets for the two reads it needs and nothing else.
+  assert {
+    condition = one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect if s.sid == "RdsSecretsReadOnly"]) == "Deny" && toset(one([
+      for s in data.aws_iam_policy_document.deploy_boundary.statement : s.not_actions if s.sid == "RdsSecretsReadOnly"
+      ])) == toset(["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]) && toset(one([
+      for s in data.aws_iam_policy_document.deploy_boundary.statement : s.resources if s.sid == "RdsSecretsReadOnly"
+    ])) == toset(["arn:aws:secretsmanager:*:333333333333:secret:rds!db-*"])
+    error_message = "RdsSecretsReadOnly denies every action but GetSecretValue and DescribeSecret on RDS-managed secrets (the carve-out of LegacySecrets is read-only)"
+  }
+
   # The send fence: every ses and sms-voice action outside local.send_fence_allowed, and SendFenceManage and TagKms as T-1318 and T-1313 render them.
   assert {
     condition = toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.not_resources if s.sid == "SendFenceAll"])) == toset(local.send_fence_allowed) && toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.actions if s.sid == "SendFenceAll"])) == toset(["ses:*", "sms-voice:*"]) && (
@@ -497,15 +513,15 @@ run "the_boundary_is_an_allow_list_with_denies_and_fences" {
 
   # IAM counts a managed policy's characters without white space. This is the rendered document (output deploy_boundary_document, minified; the
   # provider sends single-element lists as strings, so its own is a little shorter), measured with this file's realistic inputs: the shared
-  # identity, the SMS ARNs and the extra configuration set all widen the send allow-list. Owner bound (T-1401): about 4,600 or tighter; measured 3,703, so 4,000.
+  # identity, the SMS ARNs and the extra configuration set all widen the send allow-list. Owner bound (T-1401): about 4,600 or tighter; measured 3,895, so 4,000.
   assert {
     condition     = length(replace(output.deploy_boundary_document, "/\\s/", "")) <= 4000
     error_message = "zuz-prod-boundary stays at 4,000 characters or fewer (IAM's limit is 6,144), measured ${length(replace(output.deploy_boundary_document, "/\\s/", ""))}"
   }
 
   assert {
-    condition     = length(output.deploy_boundary_statements) == 11
-    error_message = "the boundary exposes its 11 statements for the probes"
+    condition     = length(output.deploy_boundary_statements) == 12
+    error_message = "the boundary exposes its 12 statements for the probes"
   }
 }
 
@@ -735,12 +751,12 @@ run "the_service_role_boundary_is_the_ceiling_and_the_iam_denies" {
   # service-role boundary keeps them, the very same statements (the same locals) as zuz-prod-boundary renders.
   assert {
     condition = alltrue([
-      for sid in concat(["DenyBreakGlassAlarm"], [for s in local.pipeline_guard_statements : s.Sid]) : alltrue([
+      for sid in ["DenyBreakGlassAlarm", "ArtifactKey"] : alltrue([
         for a in ["effect", "actions", "resources", "condition"] :
         jsonencode([for s in data.aws_iam_policy_document.service_role_boundary.statement : s[a] if s.sid == sid]) == jsonencode([for s in data.aws_iam_policy_document.deploy_boundary.statement : s[a] if s.sid == sid])
       ])
     ])
-    error_message = "the service-role boundary's DenyBreakGlassAlarm and pipeline-guard statements equal zuz-prod-boundary's (shared locals)"
+    error_message = "the service-role boundary's DenyBreakGlassAlarm and ArtifactKey equal zuz-prod-boundary's (shared locals); it carries the pipeline guard whole, zuz-prod-boundary the data statements the allow-list does not already refuse"
   }
 
   assert {
@@ -1343,6 +1359,9 @@ run "boundary_model_refuses_by_the_expected_statement" {
         kms_decrypt_untagged_key        = "TagKms"
         kms_decrypt_key_of_other_tag    = "TagKms"
         secret_legacy_read              = "LegacySecrets"
+        rds_master_secret_put_policy    = "RdsSecretsReadOnly"
+        rds_master_secret_delete        = "RdsSecretsReadOnly"
+        rds_master_secret_rotate        = "RdsSecretsReadOnly"
         logs_legacy_lambda_group_delete = "LegacyLogs"
         logs_legacy_other_group_write   = "LegacyLogs"
         ses_send_legacy_identity        = "SendFenceAll"
@@ -1718,6 +1737,26 @@ run "boundary_allows_every_runtime_role_grant" {
   assert {
     condition     = length([for g in run.grants_of_module_migrate_task.iam_role_grants : g if anytrue([for r in g.resources : strcontains(r, "secret:rds!db-")])]) == 1
     error_message = "the migrate execution role reads RDS's managed master secret (secret:rds!db-...), which the boundary's secret fence carves out"
+  }
+}
+
+# Broken: the boundary without RdsSecretsReadOnly lets a bounded role change the policy of, rotate, overwrite or delete an RDS-managed secret.
+run "boundary_model_broken_without_the_rds_secret_read_only_deny" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : s if s.Sid != "RdsSecretsReadOnly"] })
+    probes      = var.boundary_probes
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["rds_master_secret_delete", "rds_master_secret_put_policy", "rds_master_secret_put_value", "rds_master_secret_rotate"])
+    error_message = "exactly the four write probes on the RDS-managed secret are let through (got: ${join(", ", output.mismatches)})"
   }
 }
 
