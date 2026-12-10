@@ -313,6 +313,7 @@ The deploy workflow also needs the GitHub environments `staging` and `prod` (req
 |---|---|---|
 | `AWS_CI_ROLE_ARN` | `envs/shared` output `ci_role_arn` (the non-prod role: named workflows on `main`, staging and pull requests, T-0074; pushes only `zuz-preview/*`, T-0086) | preview, deploy (`verify` only), deploy-web (staging) |
 | `AWS_RELEASE_ROLE_ARN` | `envs/shared` output `release_role_arn` (T-0086: `release.yml` on `main` alone; the only role that may push `zuz/*`) | release |
+| `RELEASE_ON_MERGE` | the literal `true`, set once the OIDC role works (T-1424); unset, a push to main skips `release.yml` and only a manual run releases | release (`resolve` job) |
 | `AWS_STAGING_DEPLOY_ROLE_ARN` | `envs/shared` output `staging_deploy_role_arn` (T-0076: `deploy.yml` on `environment:staging` from `main` alone) | deploy (staging job, T-0090); set it last in "Roll-out of the staging deploy record" |
 | `AWS_CI_ROLE_PROD_ARN` | **retired (T-0078)**: `zuz-github-ci-prod` trusts no GitHub subject (since T-0074) and, after the cut-over, only the prod pipeline's deploy build. Delete the variable once T-0079 has merged (until then `deploy.yml` and `deploy-web.yml` still name it in their prod paths, which fail at "assume the role" either way) | nothing once T-0079 merges |
 | `AWS_PROD_HANDOFF_ROLE_ARN` | `envs/shared` output `prod_handoff_role_arn` (T-0078: `release.yml` on `main` alone; may only assume the pipeline's starter role) | release (`handoff` job, T-0079) |
@@ -896,6 +897,9 @@ first, by a reviewed pull request.
    roles created differ from the ARNs the repository policies admit.
 3. **Set the repository variable**: `gh variable set AWS_RELEASE_ROLE_ARN --repo bitach-igp/zuzime --body "$(terraform output -raw release_role_arn)"`
    (from `envs/shared`). Set it after step 2: before it, the role does not exist and a release fails at "Assume the release role".
+   Then turn on release on merge (T-1424): `gh variable set RELEASE_ON_MERGE --repo bitach-igp/zuzime --body true`. Until `RELEASE_ON_MERGE` is
+   `true`, a push to main skips `release.yml` entirely (its `resolve` job is gated, every other job needs it), so merges do not burn billed jobs
+   failing at the role; set it once the OIDC role works. A manual run (`gh workflow run release.yml`) is not gated.
 4. Re-release any commit merged between steps 1 and 3: `gh workflow run release.yml --repo bitach-igp/zuzime --ref main -f ref=<sha>`.
 5. **Post-apply check** (no AWS account exists to run it in CI, so the owner runs it once after step 3):
    - From a throwaway branch and pull request, add a step to `preview.yml`'s `deploy` job after "Log in to ECR" that tags any small

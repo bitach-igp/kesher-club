@@ -190,6 +190,26 @@ test('T-0095: release runs on every push to main except docs-only changes, and c
   assert.match(yamlBlock(on.join('\n'), 'workflow_dispatch:', 2).join('\n'), /ref:[\s\S]*required: true/);
 });
 
+test('T-1424: on push, resolve (and so every job) waits for RELEASE_ON_MERGE; a dispatch is unaffected', () => {
+  const yml = releaseYml();
+  const resolve = yamlBlock(yml, 'resolve:', 2);
+  const gate = resolve.filter((l) => /^ {4}if:/.test(l));
+  assert.deepEqual(gate.map((l) => l.trim()), ["if: ${{ github.event_name != 'push' || vars.RELEASE_ON_MERGE == 'true' }}"]);
+  // Every other job reaches resolve through `needs`, so the gate skips the whole run on push.
+  const jobs = yamlBlock(yml, 'jobs:', 0).filter((l) => /^ {2}[\w-]+:$/.test(l)).map((l) => l.trim().slice(0, -1));
+  assert.deepEqual(jobs, ['resolve', 'image', 'record', 'summary', 'deploy-staging', 'handoff']);
+  const needs = {};
+  for (const id of jobs.slice(1)) {
+    const n = yamlBlock(yml, `${id}:`, 2).find((l) => /^ {4}needs:/.test(l));
+    assert.ok(n, `${id} has needs`);
+    needs[id] = n.replace(/^\s*needs:\s*/, '').replace(/[[\]\s]/g, '').split(',');
+  }
+  const reaches = (id, seen = new Set()) => id === 'resolve' || (!seen.has(id) && needs[id]?.some((d) => reaches(d, seen.add(id))));
+  for (const id of jobs) assert.ok(reaches(id), `${id} has a path to resolve`);
+  // Only resolve carries an event-based gate: no other job is left running alone on a push.
+  assert.doesNotMatch(yml.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n').replace(gate[0], ''), /RELEASE_ON_MERGE/);
+});
+
 test('T-0095: resolve builds github.sha on push and inputs.ref when dispatched, and still refuses a commit not on main', () => {
   const yml = releaseYml();
   const resolve = yamlBlock(yml, 'resolve:', 2).join('\n');

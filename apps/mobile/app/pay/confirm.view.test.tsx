@@ -2,6 +2,7 @@
 // T-1105 review round 1: the confirm sheet shows the context problem next to the field the API named, the statement's included.
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { ApiError } from '@zuz/sdk';
 import type { PayApi } from '../../src/api.ts';
 import { COPY, LocaleProvider, type Locale } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
@@ -23,7 +24,7 @@ function mount(field: string) {
     resolveRecipient: async () => ({ partyId: BOB, canReceive: true }),
     preview: async (i) => ({ amount: i.amount, received: i.amount }),
     send: async () => {
-      throw Object.assign(new Error('VALIDATION_FAILED'), { code: 'VALIDATION_FAILED', status: 422, problem: { field } });
+      throw new ApiError(422, { type: 'about:blank', title: 'VALIDATION_FAILED', status: 422, code: 'VALIDATION_FAILED', field });
     },
     cancelTransfer: unused,
     createRequest: unused,

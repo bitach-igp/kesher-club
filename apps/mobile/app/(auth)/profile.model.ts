@@ -8,7 +8,7 @@
 // The text is the member's own and untrusted: it is held and shown as plain text, kept on a failure, and never echoed
 // back in an error (the API names a `field`, never the text). One line only: line breaks, tabs and invisible characters are
 // dropped as they are typed, because the API refuses them.
-import { errorIs, type RecipientCategory, type RecipientProfile, type RecipientProfileApi } from '../../src/api.ts';
+import { errorIs, problemOf, type RecipientCategory, type RecipientProfile, type RecipientProfileApi } from '../../src/api.ts';
 import { safeReturnTo } from '../../src/consent.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -84,7 +84,7 @@ const failure = (e: unknown): CopyKey => {
 };
 const isFeatureOff = (e: unknown): boolean => errorIs(e, { code: 'FEATURE_OFF' }) || errorIs(e, { status: 404 });
 const fieldOf = (e: unknown): ProfileField | undefined => {
-  const f = (e as { problem?: { field?: unknown } } | null)?.problem?.field;
+  const f = problemOf(e)?.['field'];
   return f === 'category' || f === 'program' || f === 'israelConnection' ? f : undefined;
 };
 

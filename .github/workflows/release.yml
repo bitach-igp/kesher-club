@@ -12,6 +12,8 @@
 # job proposes the same commit to the AWS prod pipeline (assume the handoff role, chain to the pipeline's starter role, start one
 # execution). Prod is deployed and approved in AWS; nothing here waits for the soak (the pipeline's deploy build does), holds a prod
 # credential or touches prod. One-time setup and the exception process: docs/setup/release.md.
+# T-1424: a push run waits for the repository variable RELEASE_ON_MERGE=true (set it once the OIDC role works); until then `resolve`, and every
+# job that needs it, is skipped instead of failing at the role on every merge. A dispatch runs as before.
 name: release
 on:
   # Every merge that can change an image (T-0095). Docs-only pushes build nothing.
@@ -45,6 +47,7 @@ concurrency:
 jobs:
   resolve:
     name: resolve the commit
+    if: ${{ github.event_name != 'push' || vars.RELEASE_ON_MERGE == 'true' }}
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.commit.outputs.sha }}

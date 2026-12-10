@@ -1,7 +1,7 @@
 // Narrow API surfaces per screen, bound to the typed SDK client in `sdkApi()`. View models depend
 // on these interfaces only, so tests inject fakes and no screen touches `fetch` or vendor code.
 import { createContext, useContext } from 'react';
-import type { Client, Schemas } from '@zuz/sdk';
+import { ApiError, type ApiProblem, type Client, type Schemas } from '@zuz/sdk';
 import type { EsimUsage } from '@zuz/ports';
 import type { Locale } from './i18n.ts';
 import type { PushRegistrar } from './push.ts';
@@ -634,4 +634,9 @@ export function errorIs(e: unknown, match: { code?: string; status?: number }): 
   if (match.code !== undefined && err.code === match.code) return true;
   if (match.status !== undefined && err.status === match.status) return true;
   return false;
+}
+
+/** The problem an `ApiError` carries (extension members read as `unknown`, T-1418); undefined for anything else. */
+export function problemOf(e: unknown): ApiProblem | undefined {
+  return e instanceof ApiError ? e.problem : undefined;
 }

@@ -1,7 +1,7 @@
 // "Your name" (T-0532, REQ-PAY-008): the name others see when they pay the member. The member types a first and
 // a last name; people paying them see only "Avi E." (T-0531 keeps nothing more). The screen checks the name the
 // way the API does before saving, and an API refusal shows as words. The member's own text: shown as written.
-import { errorIs, type DisplayName, type DisplayNameApi } from '../../src/api.ts';
+import { errorIs, problemOf, type DisplayName, type DisplayNameApi } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 
@@ -83,7 +83,7 @@ export function createNameModel(deps: { displayName: DisplayNameApi }): NameMode
         const d = await deps.displayName.set(tidy(s.firstName), tidy(s.lastName) || undefined);
         store.patch({ saving: false, current: shown(d), lastName: '', notice: 'name.saved' });
       } catch (e) {
-        if (errorIs(e, { code: 'VALIDATION_FAILED' })) return store.patch({ saving: false, problems: [(e as { problem?: { field?: NameProblem } }).problem?.field === 'lastName' ? 'lastName' : 'firstName'] });
+        if (errorIs(e, { code: 'VALIDATION_FAILED' })) return store.patch({ saving: false, problems: [problemOf(e)?.['field'] === 'lastName' ? 'lastName' : 'firstName'] });
         store.patch({ saving: false, error: 'name.saveFailed' });
       }
     },
