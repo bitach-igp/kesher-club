@@ -36,7 +36,7 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
   const keys: string[] = [];
   let card: PerDiemCard['status'] = 'active';
   const answers = new Map<string, PerDiemCard>();
-  const f: { list?: Error; report?: Error; card?: Error; set?: { applies: boolean; err: Error }; funderRead?: Error; funderSet?: Error; funderRemove?: Error } = {};
+  const f: { list?: Error; report?: Error; card?: Error; set?: { applies: boolean; err: Error }; funderRead?: Error; funderSet?: Error; funderRemove?: Error; removed?: boolean } = {};
   const fd: { view: PerDiemFunderView } = { view: FUNDERS };
   const funderKeys: string[] = [];
   let hold: (() => void) | undefined;
@@ -89,7 +89,9 @@ function setup(opts: { items?: MyPerDiem[]; report?: PerDiemReport } = {}) {
     async removeFunder(id) {
       calls.push(`removeFunder:${id}`);
       if (f.funderRemove) throw f.funderRemove;
+      const removed = f.removed ?? fd.view.current !== undefined;
       fd.view = { candidates: fd.view.candidates };
+      return { removed, ...fd.view };
     },
     async setCardStatus(id, status, key) {
       calls.push(`set:${id}:${status}`);
@@ -635,7 +637,7 @@ describe('TST-WAL-014, TST-WAL-015 per-diem funder choice (T-1363)', () => {
     expect(model.store.get().funderBusy).toBe(false);
   });
 
-  it('remove clears the funder after the 204 and sends no key', async () => {
+  it('remove with removed true shows the body\'s candidates and no current, with no second funder call and no key', async () => {
     const { t, model } = await loaded();
     await model.confirmFunder(F1);
     expect(model.store.get().funder?.current).toBeDefined();
@@ -644,10 +646,25 @@ describe('TST-WAL-014, TST-WAL-015 per-diem funder choice (T-1363)', () => {
     expect(model.store.get().funder?.current?.funderId).toBe(F1);
     expect(model.store.get().funderError).toBe('common.error.generic');
     delete t.f.funderRemove;
+    t.calls.length = 0;
     await model.removeFunder();
+    expect(t.calls).toEqual([`removeFunder:${ID}`]);
     expect(model.store.get().funder?.current).toBeUndefined();
     expect(model.store.get().funder?.candidates).toHaveLength(2);
+    expect(model.store.get().funderError).toBeUndefined();
     expect(t.funderKeys).toHaveLength(1);
+  });
+
+  it('remove with removed false shows the body\'s state the same way and no error', async () => {
+    const { t, model } = await loaded();
+    await model.confirmFunder(F1);
+    t.f.removed = false;
+    t.calls.length = 0;
+    await model.removeFunder();
+    expect(t.calls).toEqual([`removeFunder:${ID}`]);
+    expect(model.store.get().funder?.current).toBeUndefined();
+    expect(model.store.get().funder?.candidates).toHaveLength(2);
+    expect(model.store.get()).toMatchObject({ funderError: undefined, funderBusy: false });
   });
 
   it('funder mode makes no funder call', async () => {

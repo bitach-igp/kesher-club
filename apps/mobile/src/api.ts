@@ -372,8 +372,8 @@ export interface PerDiemApi {
   funder(enrolmentId: string): Promise<PerDiemFunderView>;
   /** Confirms one candidate: a key and a passkey step-up (the SDK takes it). A different funder already set answers 409 `funder_set`. */
   setFunder(enrolmentId: string, funderId: string, idempotencyKey: string): Promise<PerDiemFunderView>;
-  /** Removes the funder at any time: 204, no key, no step-up. */
-  removeFunder(enrolmentId: string): Promise<void>;
+  /** Removes the funder at any time: 200 with `removed` (false on a retry, not an error) and the choice after it; no key, no step-up (T-1398). */
+  removeFunder(enrolmentId: string): Promise<PerDiemFunderView & { removed: boolean }>;
 }
 
 /**
