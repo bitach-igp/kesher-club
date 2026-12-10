@@ -27,7 +27,7 @@ describe('T-1414 the P1 barrier matches the store source', () => {
     const sql = [...src.matchAll(/`((?:select|insert|update)[^`]*)`/g)].map((m) => m[1]!.replace(/\s+/g, ' ').trim());
     const hits = sql.filter((t) => MARKER.test(t));
     expect(hits).toEqual(['insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ($1, $2, $3, $4) on conflict (provider, external_id) do nothing']);
-    const asRegExp = new RegExp(`^${WAIT_LIKE.replace(/[.]/g, '\\.').replace(/%/g, '.*')}$`);
+    const asRegExp = new RegExp(`^${WAIT_LIKE.split('%').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
     expect(asRegExp.test(hits[0]!)).toBe(true);
     // the ref is re-read in a statement of its own, and the upsert is one statement that re-checks the rank
     expect(sql.filter((t) => /^select entity_id from ops\.external_ref/.test(t))).toHaveLength(1);
