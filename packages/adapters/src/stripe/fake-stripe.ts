@@ -1,5 +1,5 @@
 // In-memory fake of the handful of Stripe endpoints the adapters call. It speaks Stripe's wire shape
-// (form-encoded requests, JSON objects with `object`, `error` envelopes, Idempotency-Key replay,
+// (form-encoded requests, JSON objects with `object`, `error` envelopes, Idempotency-Key replay for 24 hours like Stripe,
 // Stripe-Signature webhooks) so the contract suites exercise the real request/response mapping.
 // Deterministic fixtures (test only; never ship):
 //   customer email ending "@declined.example" -> 402 card_error on subscription create
@@ -87,7 +87,7 @@ export class FakeStripe {
   private readonly pis = new Map<string, Pi>();
   private readonly refunds = new Map<string, Rf>();
   private readonly balanceTransactions: Bt[] = [];
-  private readonly idem = new Map<string, { fingerprint: string; reply: Reply }>();
+  private readonly idem = new Map<string, { fingerprint: string; reply: Reply; at: bigint }>();
   private readonly clock: Clock;
   private readonly secretKey: string;
   private seq = 0;
@@ -178,14 +178,19 @@ export class FakeStripe {
     this.calls.push({ method, path: url.pathname, idempotencyKey, form });
     const fingerprint = `${method} ${url.pathname} ${body}`;
     if (idempotencyKey) {
-      const prior = this.idem.get(idempotencyKey);
+      let prior = this.idem.get(idempotencyKey);
+      // Stripe prunes a key once it is older than 24 hours: the same request then is a new request.
+      if (prior && this.now() - prior.at > IDEMPOTENCY_WINDOW_SECONDS) {
+        this.idem.delete(idempotencyKey);
+        prior = undefined;
+      }
       if (prior) {
         if (prior.fingerprint !== fingerprint) return err(400, 'idempotency_error', 'Keys for idempotent requests can only be used with the same parameters');
         return prior.reply;
       }
     }
     const reply = this.route(method, url.pathname, form);
-    if (idempotencyKey) this.idem.set(idempotencyKey, { fingerprint, reply });
+    if (idempotencyKey) this.idem.set(idempotencyKey, { fingerprint, reply, at: this.now() });
     return reply;
   }
 
@@ -487,6 +492,7 @@ export class FakeStripe {
   }
 }
 
+const IDEMPOTENCY_WINDOW_SECONDS = 86_400n;
 const ok = (body: Json): Reply => ({ status: 200, body });
 const err = (status: number, type: string, message: string, code?: string, param?: string, declineCode?: string): Reply => ({
   status,

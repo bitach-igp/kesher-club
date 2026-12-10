@@ -40,6 +40,8 @@ export interface LostRefundControls {
   failAtVendor: (port: FundingPort, loadId: string) => Promise<void>;
   /** A new instance over the same vendor state with nothing in memory (a restart, another worker). */
   reopen: (port: FundingPort) => FundingPort;
+  /** Moves the vendor past any replay window it keeps for a key (Stripe: 24 hours), so a same-key request there is a new request (T-1416). */
+  outlastReplay: (port: FundingPort) => void;
 }
 
 /** What the credit block needs from an implementation: fixtures and a view of what moved. All take the port `make()` built. */
@@ -237,6 +239,32 @@ export function fundingContract(name: string, make: () => FundingPort, opts: Fun
           expect(opts.unrefundable.refundRequests(port)).toBe(n);
           await expect(p2.refund({ loadId, amount }, 'CF-lost-other-key')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
           expect(opts.unrefundable.refundRequests(port)).toBe(n);
+        });
+
+        // TST-WAL-005 (T-1416, REQ-WAL-005): the lookup of a refund made under the key runs whatever the read says, at any age of the key.
+        it.each([
+          ['part', 3_000n],
+          ['whole', 10_000n],
+        ] as const)('a same-key retry after the vendor\'s replay window returns the refund already made, on a load that still reads succeeded: a %s is not refunded twice and not refused', async (kind, minor) => {
+          const port = make();
+          const total = money(10_000n, 'USD');
+          const part = money(minor, 'USD');
+          const loadId = await lost.loadIn(port, total);
+          const key = `CF-aged-${kind}-key`;
+          lost.loseNextRefundAnswer(port);
+          await expect(port.refund({ loadId, amount: part }, key)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+          const n = opts.unrefundable.refundRequests(port);
+          lost.outlastReplay(port);
+          expect((await port.getLoad(loadId)).status).toBe('succeeded');
+          const p2 = lost.reopen(port);
+          const r = await p2.refund({ loadId, amount: part }, key);
+          expect(r.amount).toEqual(part);
+          expect((await p2.getRefund(r.refundId)).amount).toEqual(part);
+          expect(opts.unrefundable.refundRequests(port)).toBe(n);
+          if (kind === 'part') {
+            const rest = await p2.refund({ loadId, amount: money(7_000n, 'USD') }, `${key}-rest`);
+            expect(rest.amount).toEqual(money(7_000n, 'USD'));
+          }
         });
       }
     });

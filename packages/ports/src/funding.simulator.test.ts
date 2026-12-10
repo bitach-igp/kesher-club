@@ -36,6 +36,8 @@ const lostRefund: LostRefundControls = {
     await port.parseWebhook(hook.headers, hook.rawBody);
   },
   reopen: (port) => port,
+  // The simulator's key record never expires and `reopen` returns the same instance, so C5 here is answered by step (1); only the Stripe run reaches step (3) (T-1416).
+  outlastReplay: () => {},
 };
 
 fundingContract('simulator', () => new FundingSimulator(), {

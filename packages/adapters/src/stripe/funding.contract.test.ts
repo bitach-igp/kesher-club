@@ -102,6 +102,8 @@ fundingContract('stripe', make, {
     },
     // A new instance over the same fake and clock, with no wrapper armed: what a restart or another worker has.
     reopen: (port) => wrappedPort(fakes.get(port)!, clockOfFake.get(fakes.get(port)!)!),
+    // Stripe prunes an Idempotency-Key once it is 24 hours old (T-1416).
+    outlastReplay: (port) => clockOfFake.get(fakes.get(port)!)!.advance(86_400_000 + 1_000),
   },
 });
 
@@ -262,7 +264,7 @@ describe('StripeFundingAdapter specifics', () => {
     const l = await port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_card_slowrefund' }, 'k');
     const r = await port.refund({ loadId: l.loadId, amount: money(2_500n, 'USD') }, 'rk');
     expect(r).toMatchObject({ loadId: l.loadId, amount: money(2_500n, 'USD'), status: 'pending' });
-    const call = fake.calls.find((x) => x.path === '/v1/refunds')!;
+    const call = fake.calls.find((x) => x.method === 'POST' && x.path === '/v1/refunds')!;
     expect(call.form['payment_intent']).toBe(l.loadId);
     expect(call.form['amount']).toBe('2500');
     expect(call.idempotencyKey).toBe('rk');
@@ -288,12 +290,12 @@ describe('StripeFundingAdapter refund of a failed load (T-1411, TST-WAL-005)', (
     return { fake, port, wrap: wraps.get(port)!, clock };
   };
 
-  it('a refund of a succeeded load reads the PaymentIntent once and lists nothing before the post (C3)', async () => {
+  it('a refund of a succeeded load reads the PaymentIntent once and lists once before the post (C3, T-1416)', async () => {
     const { fake, port } = setup();
     const l = await port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_card_ok' }, 'k-ok-0001');
     const before = fake.calls.length;
     await port.refund({ loadId: l.loadId, amount }, 'rk-ok-0001');
-    expect(fake.calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual([`GET /v1/payment_intents/${l.loadId}`, 'POST /v1/refunds']);
+    expect(fake.calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual([`GET /v1/payment_intents/${l.loadId}`, 'GET /v1/refunds', 'POST /v1/refunds']);
   });
 
   it('an outage on the PaymentIntent read is PROVIDER_UNAVAILABLE and no refund is posted (C2)', async () => {
@@ -323,9 +325,62 @@ describe('StripeFundingAdapter refund of a failed load (T-1411, TST-WAL-005)', (
     const posts = refundPosts(fake);
     const fresh = wrappedPort(fake, clock);
     wraps.get(fresh)!.forceListLimit = 1;
+    const listings = () => fake.calls.filter((c) => c.method === 'GET' && c.path === '/v1/refunds').length;
+    const listed = listings();
     expect(await fresh.refund({ loadId: id, amount: money(1_000n, 'USD') }, 'rk-page-mine')).toEqual(mine);
-    expect(fake.calls.filter((c) => c.method === 'GET' && c.path === '/v1/refunds')).toHaveLength(3);
+    expect(listings() - listed).toBe(3);
     await expect(fresh.refund({ loadId: id, amount: money(1_000n, 'USD') }, 'rk-page-none')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(refundPosts(fake)).toBe(posts);
+  });
+});
+
+describe('StripeFundingAdapter refund lookup on every call (T-1416, TST-WAL-005)', () => {
+  const amount = money(10_000n, 'USD');
+  const day = 86_400_000;
+  const setup = () => {
+    const clock = fixedClock() as AdvanceableClock;
+    const fake = new FakeStripe({ secretKey, webhookSecret, clock });
+    const port = wrappedPort(fake, clock);
+    return { fake, port, wrap: wraps.get(port)!, clock };
+  };
+  const refundsAtFake = async (fake: FakeStripe, loadId: string): Promise<number> => {
+    const res = await fake.fetch(`https://api.stripe.com/v1/refunds?payment_intent=${loadId}&limit=100`, { headers: { authorization: `Bearer ${secretKey}` } });
+    return ((await res.json()) as { data: unknown[] }).data.length;
+  };
+
+  it('the fake replays an Idempotency-Key for 24 hours and forgets it after (C6)', async () => {
+    const { fake, port, clock } = setup();
+    const l = await port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_card_ok' }, 'k-c6-0001');
+    const post = () => fake.fetch('https://api.stripe.com/v1/refunds', { method: 'POST', headers: { authorization: `Bearer ${secretKey}`, 'content-type': 'application/x-www-form-urlencoded', 'idempotency-key': 'rk-c6-0001' }, body: `payment_intent=${l.loadId}&amount=100` });
+    const first = (await (await post()).json()) as { id: string };
+    expect(((await (await post()).json()) as { id: string }).id).toBe(first.id);
+    expect(await refundsAtFake(fake, l.loadId)).toBe(1);
+    clock.advance(day);
+    expect(((await (await post()).json()) as { id: string }).id).toBe(first.id);
+    expect(await refundsAtFake(fake, l.loadId)).toBe(1);
+    clock.advance(1_000);
+    expect(((await (await post()).json()) as { id: string }).id).not.toBe(first.id);
+    expect(await refundsAtFake(fake, l.loadId)).toBe(2);
+  });
+
+  it('an outage on the refund listing of a succeeded load is PROVIDER_UNAVAILABLE and no refund is posted (C7)', async () => {
+    const { fake, port, wrap } = setup();
+    const l = await port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_card_ok' }, 'k-c7-0001');
+    wrap.failRefundListing = true;
+    await expect(port.refund({ loadId: l.loadId, amount }, 'rk-c7-0001')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(refundPosts(fake)).toBe(0);
+  });
+
+  it('a refund made over 24 hours ago is returned to a fresh adapter with no post, found on the second page among other keys (C8)', async () => {
+    const { fake, port, clock } = setup();
+    const l = await port.createLoad({ customerId: 'c', method: 'card', amount, paymentMethodId: 'pm_card_ok' }, 'k-c8-0001');
+    const mine = await port.refund({ loadId: l.loadId, amount: money(2_000n, 'USD') }, 'rk-c8-mine1');
+    await port.refund({ loadId: l.loadId, amount: money(1_000n, 'USD') }, 'rk-c8-other1');
+    clock.advance(2 * day);
+    const posts = refundPosts(fake);
+    const fresh = wrappedPort(fake, clock);
+    wraps.get(fresh)!.forceListLimit = 1;
+    expect(await fresh.refund({ loadId: l.loadId, amount: money(2_000n, 'USD') }, 'rk-c8-mine1')).toEqual(mine);
     expect(refundPosts(fake)).toBe(posts);
   });
 });
