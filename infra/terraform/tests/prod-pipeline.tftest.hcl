@@ -15,6 +15,10 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{}" }
   }
+  # T-1315: envs/prod-pipeline reads zuz-prod-pipeline-boundary (created by envs/prod).
+  mock_data "aws_iam_policy" {
+    defaults = { name = "zuz-prod-pipeline-boundary" }
+  }
 }
 
 variables {
@@ -27,6 +31,7 @@ variables {
   pager_endpoint_parameter_arn   = "arn:aws:ssm:us-east-1:111111111111:parameter/zuz/prod/pipeline/pager-endpoint"
   github_token_secret_arn        = "arn:aws:secretsmanager:us-east-1:111111111111:secret:zuz/prod/pipeline/github-read-token-AbCdEf"
   codeconnections_connection_arn = "arn:aws:codeconnections:us-east-1:111111111111:connection/00000000-0000-0000-0000-000000000002"
+  permissions_boundary_arn       = "arn:aws:iam::111111111111:policy/zuz-prod-pipeline-boundary"
 }
 
 run "pipeline_is_started_only_by_hand_and_runs_source_verify_approve_deploy" {

@@ -306,6 +306,9 @@ resource "aws_iam_role" "pipeline" {
   description        = "Prod release pipeline service role, usable only by ${var.pipeline_name} (T-0084)"
   assume_role_policy = data.aws_iam_policy_document.trust_pipeline.json
   tags               = var.tags
+
+  # T-1315: zuz-prod-pipeline-boundary, not zuz-prod-boundary (whose pipeline guard denies what these roles do).
+  permissions_boundary = var.permissions_boundary_arn
 }
 
 resource "aws_iam_role_policy" "pipeline" {
@@ -320,6 +323,9 @@ resource "aws_iam_role" "verify" {
   description        = "Prod pipeline verify build role, usable only by ${var.verify_project_name} (T-0084)"
   assume_role_policy = data.aws_iam_policy_document.trust_verify.json
   tags               = var.tags
+
+  # T-1315: zuz-prod-pipeline-boundary, not zuz-prod-boundary (whose pipeline guard denies what these roles do).
+  permissions_boundary = var.permissions_boundary_arn
 }
 
 resource "aws_iam_role_policy" "verify" {
@@ -334,6 +340,9 @@ resource "aws_iam_role" "deploy" {
   description        = "Prod pipeline deploy build role, usable only by ${var.deploy_project_name} (T-0084)"
   assume_role_policy = data.aws_iam_policy_document.trust_deploy.json
   tags               = var.tags
+
+  # T-1315: zuz-prod-pipeline-boundary, not zuz-prod-boundary (whose pipeline guard denies what these roles do).
+  permissions_boundary = var.permissions_boundary_arn
 }
 
 resource "aws_iam_role_policy" "deploy" {
@@ -348,10 +357,33 @@ resource "aws_iam_role" "starter" {
   description        = "Starts ${var.pipeline_name}; assumable only by the shared account's GitHub handoff role (T-0084)"
   assume_role_policy = data.aws_iam_policy_document.trust_starter.json
   tags               = var.tags
+
+  # T-1315: zuz-prod-pipeline-boundary, not zuz-prod-boundary (whose pipeline guard denies what these roles do).
+  permissions_boundary = var.permissions_boundary_arn
 }
 
 resource "aws_iam_role_policy" "starter" {
   name   = "start"
   role   = aws_iam_role.starter.name
   policy = data.aws_iam_policy_document.starter.json
+}
+
+# T-1315: what the four roles' permission documents grant (role, sid, actions, resources), for the test that judges every grant against
+# zuz-prod-pipeline-boundary. The documents are the ones attached above; nothing else is attached to a role.
+output "role_grants" {
+  description = "Every statement of the four roles' permission documents: role key, sid, effect, actions and resources."
+  value = flatten([
+    for k, d in {
+      pipeline = data.aws_iam_policy_document.pipeline
+      verify   = data.aws_iam_policy_document.verify
+      deploy   = data.aws_iam_policy_document.deploy
+      starter  = data.aws_iam_policy_document.starter
+      } : [for s in d.statement : {
+        role      = k
+        sid       = s.sid
+        effect    = coalesce(s.effect, "Allow")
+        actions   = tolist(s.actions)
+        resources = tolist(s.resources)
+    }]
+  ])
 }

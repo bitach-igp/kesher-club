@@ -1382,7 +1382,16 @@ locals {
   deploy_boundary_arn         = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-boundary"
   boundary_guard_policy_arn   = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-boundary-guard"
   guarded_role_arns           = [for n in ["zuz-deploy", "zuz-break-glass"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
-  boundary_policy_arns        = [local.deploy_boundary_arn, local.boundary_guard_policy_arn]
+  # T-1315: the boundary of the prod pipeline's own roles (envs/prod-pipeline), which cannot carry zuz-prod-boundary (see below).
+  pipeline_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-pipeline-boundary"
+  boundary_policy_arns  = [local.deploy_boundary_arn, local.pipeline_boundary_arn, local.boundary_guard_policy_arn]
+
+  # The IAM-escalation denies, one list for zuz-prod-boundary and zuz-prod-pipeline-boundary (T-1315), so they cannot drift.
+  boundary_iam_write_actions = [
+    "iam:Create*", "iam:Delete*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Update*", "iam:Add*", "iam:Remove*", "iam:Set*",
+    "iam:Tag*", "iam:Untag*", "iam:Upload*", "iam:Change*", "iam:Reset*", "iam:Enable*", "iam:Deactivate*", "iam:Resync*",
+  ]
+  boundary_deploy_role_actions = ["iam:PassRole", "sts:AssumeRole", "sts:TagSession"]
 }
 
 data "aws_iam_policy_document" "deploy_boundary" {
@@ -1395,19 +1404,16 @@ data "aws_iam_policy_document" "deploy_boundary" {
   }
 
   statement {
-    sid    = "DenyIamWrites"
-    effect = "Deny"
-    actions = [
-      "iam:Create*", "iam:Delete*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Update*", "iam:Add*", "iam:Remove*", "iam:Set*",
-      "iam:Tag*", "iam:Untag*", "iam:Upload*", "iam:Change*", "iam:Reset*", "iam:Enable*", "iam:Deactivate*", "iam:Resync*",
-    ]
+    sid       = "DenyIamWrites"
+    effect    = "Deny"
+    actions   = local.boundary_iam_write_actions
     resources = ["*"]
   }
 
   statement {
     sid       = "DenyDeployRoles"
     effect    = "Deny"
-    actions   = ["iam:PassRole", "sts:AssumeRole", "sts:TagSession"]
+    actions   = local.boundary_deploy_role_actions
     resources = local.guarded_role_arns
   }
 
@@ -1446,6 +1452,43 @@ resource "aws_iam_policy" "deploy_boundary" {
   name        = "zuz-prod-boundary"
   description = "Permissions boundary of every zuz-* role envs/prod creates and zuz-deploy creates or changes (T-1314): no IAM write, no pass or assume of zuz-deploy or zuz-break-glass. Operator apply only."
   policy      = data.aws_iam_policy_document.deploy_boundary.json
+  tags        = local.tags
+}
+
+# T-1315 (design change, decided 2026-12-10): the prod pipeline's four roles (envs/prod-pipeline) cannot carry zuz-prod-boundary: its
+# pipeline guard denies exactly what they do (approve or start the pipeline, run its CodeBuild projects, write the artifact bucket, key and
+# secret and the pipeline's parameters). They get this policy instead: the same ceiling and the same IAM-escalation denies (the two locals
+# above), and none of the pipeline guard or the break-glass alarm deny. Like zuz-prod-boundary it is created by an operator apply of this
+# root, before envs/prod-pipeline (which reads it with a data source and fails the plan if it is missing), and zuz-prod-boundary-guard
+# keeps zuz-deploy from changing it.
+data "aws_iam_policy_document" "pipeline_boundary" {
+  # tfsec:ignore:aws-iam-no-policy-wildcards A permissions boundary is a ceiling, not a grant: it allows nothing a role's own policies do not.
+  statement {
+    sid       = "Ceiling"
+    effect    = "Allow"
+    actions   = ["*"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "DenyIamWrites"
+    effect    = "Deny"
+    actions   = local.boundary_iam_write_actions
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "DenyDeployRoles"
+    effect    = "Deny"
+    actions   = local.boundary_deploy_role_actions
+    resources = local.guarded_role_arns
+  }
+}
+
+resource "aws_iam_policy" "pipeline_boundary" {
+  name        = "zuz-prod-pipeline-boundary"
+  description = "Permissions boundary of the prod pipeline's zuz-prod-pipeline-* roles (T-1315): no IAM write, no pass or assume of zuz-deploy or zuz-break-glass. Operator apply only."
+  policy      = data.aws_iam_policy_document.pipeline_boundary.json
   tags        = local.tags
 }
 
@@ -1523,6 +1566,22 @@ resource "aws_iam_role_policy_attachment" "deploy_boundary_guard" {
 output "deploy_boundary_arn" {
   description = "The ARN of zuz-prod-boundary, the permissions boundary of every zuz-* role this root creates but zuz-deploy and zuz-break-glass (T-1314); infra/prod-pipeline's roles name it (T-1315)."
   value       = aws_iam_policy.deploy_boundary.arn
+}
+
+output "pipeline_boundary_arn" {
+  description = "The ARN of zuz-prod-pipeline-boundary, the permissions boundary of the prod pipeline's roles (T-1315); envs/prod-pipeline composes the same ARN from its name and reads it."
+  value       = aws_iam_policy.pipeline_boundary.arn
+}
+
+output "pipeline_boundary_statements" {
+  description = "The statements of zuz-prod-pipeline-boundary as rendered into its document (sid, effect, actions, resources, conditions), for the test that judges them."
+  value = [for s in data.aws_iam_policy_document.pipeline_boundary.statement : {
+    sid        = s.sid
+    effect     = s.effect
+    actions    = tolist(s.actions)
+    resources  = tolist(s.resources)
+    conditions = [for c in s.condition : { test = c.test, variable = c.variable, values = tolist(c.values) }]
+  }]
 }
 
 output "deploy_boundary_statements" {
