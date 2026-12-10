@@ -11,6 +11,17 @@
 #   - the three inline policies on zuz-deploy stay under IAM's aggregate limit of 10,240 characters.
 # The evaluator is our reading of IAM: it cannot catch a misreading the policy shares. Mock providers only: nothing reaches AWS.
 # Not covered: the fence binds nothing until an operator applies envs/prod (docs/setup/prod-legacy.md has the post-apply probe).
+#
+# T-1313 (part 2 of 3) adds the tag and name fence for the services whose resources have generated ids: EC2 and VPC, ELB, ECS, KMS, ACM,
+# CloudFront, WAF, CloudWatch, SNS and Backup, in two customer-managed policies on zuz-deploy (zuz-prod-tag-fence, zuz-prod-service-fence:
+# the role's inline room is spent, so they are attached, not inline). The runs from `tag_fence_plan` on check:
+#   - the two policies, their attachments to zuz-deploy, their sizes (IAM's 6,144-character managed limit, asserted), and that the three
+#     inline policies of zuz-deploy are still the only inline ones;
+#   - the tag rule on `local.tags` (Project = zuz), that every provider of envs/prod that creates resources carries it as a default tag,
+#     and that no module sets its own provider or its own Project tag;
+#   - the policy judged by the evaluator against tag_probes: untagged legacy resources cannot be changed, ZuZ's own (tagged Project = zuz,
+#     named zuz-prod*) can, creates carry the tag, and the tag cannot be hijacked or removed;
+#   - broken versions, each caught by the probes named.
 
 mock_provider "aws" {
   mock_data "aws_partition" {
@@ -178,8 +189,213 @@ variables {
     logs_legacy_index_policy             = { action = "logs:PutIndexPolicy", resource = "*", denied = true }
     logs_legacy_transformer              = { action = "logs:PutTransformer", resource = "arn:aws:logs:eu-west-1:111111111111:log-group:/aws/lambda/legacy-etl", denied = true }
     # Copy-out paths: a legacy source copied into a zuz-* target is refused on the source.
+    rds_legacy_point_in_time_out = { action = "rds:RestoreDBInstanceToPointInTime", resource = "arn:aws:rds:eu-west-1:111111111111:db:legacy-mariadb", denied = true }
     rds_legacy_snapshot_copy_out = { action = "rds:CopyDBSnapshot", resource = "arn:aws:rds:eu-west-1:111111111111:snapshot:legacy-mariadb-final", denied = true }
     secrets_legacy_replicate_out = { action = "secretsmanager:ReplicateSecretToRegions", resource = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:legacy/db-AbCdEf", denied = true }
+  }
+
+  # T-1313: the tag and name fence's probes. `context` is what the request carries: aws:ResourceTag/Project is the tag of the resource
+  # being changed (absent: untagged), aws:RequestTag/Project the tag the request sets, aws:TagKeys the keys it adds or removes. A legacy
+  # resource has no tags; a ZuZ resource is tagged Project = zuz and named zuz-prod*. Legacy EC2 runs in us-east-1, ZuZ in eu-west-1.
+  tag_probes = {
+    ec2_legacy_instance_stop                   = { action = "ec2:StopInstances", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true }
+    ec2_legacy_instance_terminate              = { action = "ec2:TerminateInstances", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true }
+    ec2_legacy_instance_modify                 = { action = "ec2:ModifyInstanceAttribute", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true }
+    ec2_legacy_instance_start                  = { action = "ec2:StartInstances", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true }
+    ec2_legacy_instance_password               = { action = "ec2:GetPasswordData", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true }
+    ec2_legacy_instance_security_groups        = { action = "ec2:ModifyInstanceAttribute", resource = "arn:aws:ec2:us-east-1:111111111111:security-group/sg-0123456789abcdef0", denied = true }
+    ec2_legacy_eni_security_groups             = { action = "ec2:ModifyNetworkInterfaceAttribute", resource = "arn:aws:ec2:us-east-1:111111111111:network-interface/eni-0123456789abcdef0", denied = true }
+    ec2_legacy_volume_modify                   = { action = "ec2:ModifyVolume", resource = "arn:aws:ec2:us-east-1:111111111111:volume/vol-0123456789abcdef0", denied = true }
+    ec2_legacy_volume_detach                   = { action = "ec2:DetachVolume", resource = "arn:aws:ec2:us-east-1:111111111111:volume/vol-0123456789abcdef0", denied = true }
+    ec2_legacy_volume_attach_to_instance       = { action = "ec2:AttachVolume", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true }
+    ec2_legacy_volume_snapshot_copy_out        = { action = "ec2:CreateSnapshot", resource = "arn:aws:ec2:us-east-1:111111111111:volume/vol-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_instance_image_copy_out         = { action = "ec2:CreateImage", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_sg_delete                       = { action = "ec2:DeleteSecurityGroup", resource = "arn:aws:ec2:us-east-1:111111111111:security-group/sg-0123456789abcdef0", denied = true }
+    ec2_legacy_sg_revoke                       = { action = "ec2:RevokeSecurityGroupIngress", resource = "arn:aws:ec2:us-east-1:111111111111:security-group/sg-0123456789abcdef0", denied = true }
+    ec2_legacy_sg_authorize_with_zuz_tag       = { action = "ec2:AuthorizeSecurityGroupIngress", resource = "arn:aws:ec2:us-east-1:111111111111:security-group/sg-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_vpc_delete                      = { action = "ec2:DeleteVpc", resource = "arn:aws:ec2:us-east-1:111111111111:vpc/vpc-0123456789abcdef0", denied = true }
+    ec2_legacy_subnet_create_in_legacy_vpc     = { action = "ec2:CreateSubnet", resource = "arn:aws:ec2:us-east-1:111111111111:vpc/vpc-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_sg_create_in_legacy_vpc         = { action = "ec2:CreateSecurityGroup", resource = "arn:aws:ec2:us-east-1:111111111111:vpc/vpc-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_endpoint_in_legacy_subnet       = { action = "ec2:CreateVpcEndpoint", resource = "arn:aws:ec2:us-east-1:111111111111:subnet/subnet-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_tgw_attach                      = { action = "ec2:CreateTransitGatewayVpcAttachment", resource = "arn:aws:ec2:us-east-1:111111111111:transit-gateway/tgw-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_igw_attach                      = { action = "ec2:AttachInternetGateway", resource = "arn:aws:ec2:us-east-1:111111111111:internet-gateway/igw-0123456789abcdef0", denied = true }
+    ec2_legacy_eip_release                     = { action = "ec2:ReleaseAddress", resource = "arn:aws:ec2:us-east-1:111111111111:elastic-ip/eipalloc-0123456789abcdef0", denied = true }
+    ec2_legacy_volume_from_legacy_snapshot     = { action = "ec2:CreateVolume", resource = "arn:aws:ec2:us-east-1::snapshot/snap-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_run_from_legacy_image           = { action = "ec2:RunInstances", resource = "arn:aws:ec2:us-east-1::image/ami-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_legacy_flow_log_on_legacy_vpc          = { action = "ec2:CreateFlowLogs", resource = "arn:aws:ec2:us-east-1:111111111111:vpc/vpc-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_hijack_tag_legacy_instance             = { action = "ec2:CreateTags", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ec2_hijack_tag_legacy_instance_other_key   = { action = "ec2:CreateTags", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Name" = ["x"] } }
+    ec2_hijack_tag_zuz_instance_remove_project = { action = "ec2:DeleteTags", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:TagKeys" = ["Project"] } }
+    ec2_hijack_untag_legacy_with_project_key   = { action = "ec2:DeleteTags", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true, context = { "aws:RequestTag/Project" = ["zuz"], "aws:TagKeys" = ["Name", "Project"] } }
+    ec2_untag_legacy_other_key                 = { action = "ec2:DeleteTags", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = true, context = { "aws:TagKeys" = ["Name"] } }
+    ec2_create_vpc_untagged                    = { action = "ec2:CreateVpc", resource = "arn:aws:ec2:us-east-1:111111111111:vpc/vpc-new", denied = true }
+    ec2_create_sg_untagged                     = { action = "ec2:CreateSecurityGroup", resource = "arn:aws:ec2:us-east-1:111111111111:security-group/sg-new", denied = true }
+    ec2_create_subnet_tagged_other_value       = { action = "ec2:CreateSubnet", resource = "arn:aws:ec2:us-east-1:111111111111:subnet/subnet-new", denied = true, context = { "aws:RequestTag/Project" = ["legacy"] } }
+    kms_legacy_key_decrypt                     = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true }
+    kms_legacy_key_generate_data_key           = { action = "kms:GenerateDataKey", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true }
+    kms_legacy_key_schedule_deletion           = { action = "kms:ScheduleKeyDeletion", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true }
+    kms_legacy_key_policy                      = { action = "kms:PutKeyPolicy", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true }
+    kms_legacy_key_grant                       = { action = "kms:CreateGrant", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true }
+    kms_legacy_key_disable                     = { action = "kms:DisableKey", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true }
+    kms_hijack_tag_legacy_key                  = { action = "kms:TagResource", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    kms_untag_zuz_key_project                  = { action = "kms:UntagResource", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = true, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:TagKeys" = ["Project"] } }
+    kms_create_key_untagged                    = { action = "kms:CreateKey", resource = "*", denied = true }
+    acm_legacy_cert_delete                     = { action = "acm:DeleteCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000bb", denied = true }
+    acm_legacy_cert_export                     = { action = "acm:ExportCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000bb", denied = true }
+    acm_hijack_tag_legacy_cert                 = { action = "acm:AddTagsToCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000bb", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    acm_request_untagged                       = { action = "acm:RequestCertificate", resource = "*", denied = true }
+    cloudfront_legacy_distribution_update      = { action = "cloudfront:UpdateDistribution", resource = "arn:aws:cloudfront::111111111111:distribution/E1LEGACY00000", denied = true }
+    cloudfront_legacy_distribution_delete      = { action = "cloudfront:DeleteDistribution", resource = "arn:aws:cloudfront::111111111111:distribution/E1LEGACY00000", denied = true }
+    cloudfront_legacy_distribution_invalidate  = { action = "cloudfront:CreateInvalidation", resource = "arn:aws:cloudfront::111111111111:distribution/E1LEGACY00000", denied = true }
+    cloudfront_hijack_tag_legacy_distribution  = { action = "cloudfront:TagResource", resource = "arn:aws:cloudfront::111111111111:distribution/E1LEGACY00000", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    backup_legacy_plan_delete                  = { action = "backup:DeleteBackupPlan", resource = "arn:aws:backup:eu-west-1:111111111111:backup-plan:legacy-plan-id", denied = true }
+    backup_legacy_recovery_point_delete        = { action = "backup:DeleteRecoveryPoint", resource = "arn:aws:backup:eu-west-1:111111111111:recovery-point:legacy-rp-id", denied = true }
+    backup_legacy_vault_delete                 = { action = "backup:DeleteBackupVault", resource = "arn:aws:backup:eu-west-1:111111111111:backup-vault:legacy-vault", denied = true }
+    backup_legacy_vault_policy                 = { action = "backup:PutBackupVaultAccessPolicy", resource = "arn:aws:backup:eu-west-1:111111111111:backup-vault:legacy-vault", denied = true }
+    backup_create_vault_untagged               = { action = "backup:CreateBackupVault", resource = "*", denied = true }
+    elb_legacy_lb_delete                       = { action = "elasticloadbalancing:DeleteLoadBalancer", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/legacy-lb/0123456789abcdef", denied = true }
+    elb_legacy_lb_modify                       = { action = "elasticloadbalancing:ModifyLoadBalancerAttributes", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/legacy-lb/0123456789abcdef", denied = true }
+    elb_legacy_lb_security_groups              = { action = "elasticloadbalancing:SetSecurityGroups", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/legacy-lb/0123456789abcdef", denied = true }
+    elb_legacy_lb_add_listener                 = { action = "elasticloadbalancing:CreateListener", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/legacy-lb/0123456789abcdef", denied = true }
+    elb_legacy_tg_delete                       = { action = "elasticloadbalancing:DeleteTargetGroup", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:targetgroup/legacy-tg/0123456789abcdef", denied = true }
+    elb_legacy_tg_register                     = { action = "elasticloadbalancing:RegisterTargets", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:targetgroup/legacy-tg/0123456789abcdef", denied = true }
+    elb_legacy_listener_modify                 = { action = "elasticloadbalancing:ModifyListener", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:listener/app/legacy-lb/0123456789abcdef/0123456789abcdef", denied = true }
+    elb_legacy_rule_modify                     = { action = "elasticloadbalancing:ModifyRule", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:listener-rule/app/legacy-lb/0123456789abcdef/0123456789abcdef/0123456789abcdef", denied = true }
+    elb_legacy_classic_lb_delete               = { action = "elasticloadbalancing:DeleteLoadBalancer", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/legacy-classic", denied = true }
+    elb_hijack_tag_legacy_lb                   = { action = "elasticloadbalancing:AddTags", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/legacy-lb/0123456789abcdef", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    elb_create_lb_untagged                     = { action = "elasticloadbalancing:CreateLoadBalancer", resource = "*", denied = true }
+    elb_create_target_group_untagged           = { action = "elasticloadbalancing:CreateTargetGroup", resource = "*", denied = true }
+    ecs_legacy_cluster_delete                  = { action = "ecs:DeleteCluster", resource = "arn:aws:ecs:eu-west-1:111111111111:cluster/legacy-cluster", denied = true }
+    ecs_legacy_cluster_update                  = { action = "ecs:UpdateCluster", resource = "arn:aws:ecs:eu-west-1:111111111111:cluster/legacy-cluster", denied = true }
+    ecs_legacy_service_update                  = { action = "ecs:UpdateService", resource = "arn:aws:ecs:eu-west-1:111111111111:service/legacy-cluster/legacy-svc", denied = true }
+    ecs_legacy_service_delete                  = { action = "ecs:DeleteService", resource = "arn:aws:ecs:eu-west-1:111111111111:service/legacy-cluster/legacy-svc", denied = true }
+    ecs_legacy_task_run                        = { action = "ecs:RunTask", resource = "arn:aws:ecs:eu-west-1:111111111111:task-definition/legacy-job:3", denied = true }
+    ecs_legacy_task_exec                       = { action = "ecs:ExecuteCommand", resource = "arn:aws:ecs:eu-west-1:111111111111:task/legacy-cluster/0123456789abcdef", denied = true }
+    ecs_legacy_task_stop                       = { action = "ecs:StopTask", resource = "arn:aws:ecs:eu-west-1:111111111111:task/legacy-cluster/0123456789abcdef", denied = true }
+    ecs_legacy_tag                             = { action = "ecs:TagResource", resource = "arn:aws:ecs:eu-west-1:111111111111:service/legacy-cluster/legacy-svc", denied = true, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    ecs_create_cluster_untagged                = { action = "ecs:CreateCluster", resource = "*", denied = true }
+    ecs_create_service_untagged                = { action = "ecs:CreateService", resource = "*", denied = true }
+    waf_legacy_web_acl_update                  = { action = "wafv2:UpdateWebACL", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/legacy-acl/0123456789abcdef", denied = true }
+    waf_legacy_web_acl_delete                  = { action = "wafv2:DeleteWebACL", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/legacy-acl/0123456789abcdef", denied = true }
+    waf_legacy_web_acl_logging                 = { action = "wafv2:PutLoggingConfiguration", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/legacy-acl/0123456789abcdef", denied = true }
+    waf_legacy_ip_set_update                   = { action = "wafv2:UpdateIPSet", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/ipset/legacy-ips/0123456789abcdef", denied = true }
+    waf_legacy_associate_to_legacy_lb          = { action = "wafv2:AssociateWebACL", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/legacy-lb/0123456789abcdef", denied = true }
+    waf_legacy_global_web_acl_update           = { action = "wafv2:UpdateWebACL", resource = "arn:aws:wafv2:us-east-1:111111111111:global/webacl/legacy-edge/0123456789abcdef", denied = true }
+    waf_create_web_acl_untagged                = { action = "wafv2:CreateWebACL", resource = "*", denied = true }
+    sns_legacy_topic_delete                    = { action = "sns:DeleteTopic", resource = "arn:aws:sns:eu-west-1:111111111111:legacy-alerts", denied = true }
+    sns_legacy_topic_publish                   = { action = "sns:Publish", resource = "arn:aws:sns:eu-west-1:111111111111:legacy-alerts", denied = true }
+    sns_legacy_topic_policy                    = { action = "sns:SetTopicAttributes", resource = "arn:aws:sns:eu-west-1:111111111111:legacy-alerts", denied = true }
+    sns_legacy_topic_subscribe                 = { action = "sns:Subscribe", resource = "arn:aws:sns:eu-west-1:111111111111:legacy-alerts", denied = true }
+    sns_create_topic_untagged                  = { action = "sns:CreateTopic", resource = "*", denied = true }
+    cloudwatch_legacy_alarm_delete             = { action = "cloudwatch:DeleteAlarms", resource = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:legacy-cpu", denied = true }
+    cloudwatch_legacy_alarm_put                = { action = "cloudwatch:PutMetricAlarm", resource = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:legacy-cpu", denied = true }
+    cloudwatch_legacy_alarm_disable_actions    = { action = "cloudwatch:DisableAlarmActions", resource = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:legacy-cpu", denied = true }
+    cloudwatch_legacy_dashboard_delete         = { action = "cloudwatch:DeleteDashboards", resource = "arn:aws:cloudwatch::111111111111:dashboard/legacy-ops", denied = true }
+    cloudwatch_legacy_dashboard_put            = { action = "cloudwatch:PutDashboard", resource = "arn:aws:cloudwatch::111111111111:dashboard/legacy-ops", denied = true }
+    iam_tag_fence_new_version                  = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", denied = true }
+    iam_tag_fence_default_version              = { action = "iam:SetDefaultPolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", denied = true }
+    iam_tag_fence_delete_version               = { action = "iam:DeletePolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", denied = true }
+    iam_tag_fence_delete                       = { action = "iam:DeletePolicy", resource = "arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", denied = true }
+    iam_service_fence_new_version              = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-service-fence", denied = true }
+    iam_service_fence_default_version          = { action = "iam:SetDefaultPolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-service-fence", denied = true }
+    iam_service_fence_delete_version           = { action = "iam:DeletePolicyVersion", resource = "arn:aws:iam::111111111111:policy/zuz-prod-service-fence", denied = true }
+    iam_service_fence_delete                   = { action = "iam:DeletePolicy", resource = "arn:aws:iam::111111111111:policy/zuz-prod-service-fence", denied = true }
+    zuz_ec2_vpc_create                         = { action = "ec2:CreateVpc", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_subnet_create_new                  = { action = "ec2:CreateSubnet", resource = "arn:aws:ec2:eu-west-1:111111111111:subnet/subnet-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_subnet_create_in_zuz_vpc           = { action = "ec2:CreateSubnet", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_sg_create_new                      = { action = "ec2:CreateSecurityGroup", resource = "arn:aws:ec2:eu-west-1:111111111111:security-group/sg-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_sg_create_in_zuz_vpc               = { action = "ec2:CreateSecurityGroup", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_sg_rule_authorize_sg               = { action = "ec2:AuthorizeSecurityGroupIngress", resource = "arn:aws:ec2:eu-west-1:111111111111:security-group/sg-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_sg_rule_authorize_rule             = { action = "ec2:AuthorizeSecurityGroupEgress", resource = "arn:aws:ec2:eu-west-1:111111111111:security-group-rule/sgr-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_default_sg_revoke                  = { action = "ec2:RevokeSecurityGroupIngress", resource = "arn:aws:ec2:eu-west-1:111111111111:security-group/sg-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_route_create                       = { action = "ec2:CreateRoute", resource = "arn:aws:ec2:eu-west-1:111111111111:route-table/rtb-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_route_table_associate              = { action = "ec2:AssociateRouteTable", resource = "arn:aws:ec2:eu-west-1:111111111111:subnet/subnet-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_route_table_create_in_zuz_vpc      = { action = "ec2:CreateRouteTable", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_igw_attach                         = { action = "ec2:AttachInternetGateway", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_nat_create_new                     = { action = "ec2:CreateNatGateway", resource = "arn:aws:ec2:eu-west-1:111111111111:natgateway/nat-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_nat_create_subnet                  = { action = "ec2:CreateNatGateway", resource = "arn:aws:ec2:eu-west-1:111111111111:subnet/subnet-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_nat_create_eip                     = { action = "ec2:CreateNatGateway", resource = "arn:aws:ec2:eu-west-1:111111111111:elastic-ip/eipalloc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_eip_allocate                       = { action = "ec2:AllocateAddress", resource = "arn:aws:ec2:eu-west-1:111111111111:elastic-ip/eipalloc-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_eip_release                        = { action = "ec2:ReleaseAddress", resource = "arn:aws:ec2:eu-west-1:111111111111:elastic-ip/eipalloc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_endpoint_create_new                = { action = "ec2:CreateVpcEndpoint", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_endpoint_create_vpc                = { action = "ec2:CreateVpcEndpoint", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_endpoint_create_subnet             = { action = "ec2:CreateVpcEndpoint", resource = "arn:aws:ec2:eu-west-1:111111111111:subnet/subnet-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_endpoint_create_sg                 = { action = "ec2:CreateVpcEndpoint", resource = "arn:aws:ec2:eu-west-1:111111111111:security-group/sg-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_endpoint_create_route_table        = { action = "ec2:CreateVpcEndpoint", resource = "arn:aws:ec2:eu-west-1:111111111111:route-table/rtb-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_flow_log_create_new                = { action = "ec2:CreateFlowLogs", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc-flow-log/fl-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_flow_log_create_vpc                = { action = "ec2:CreateFlowLogs", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_client_vpn_create                  = { action = "ec2:CreateClientVpnEndpoint", resource = "arn:aws:ec2:eu-west-1:111111111111:client-vpn-endpoint/cvpn-endpoint-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_client_vpn_associate               = { action = "ec2:AssociateClientVpnTargetNetwork", resource = "arn:aws:ec2:eu-west-1:111111111111:subnet/subnet-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_vpc_modify                         = { action = "ec2:ModifyVpcAttribute", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_vpc_delete                         = { action = "ec2:DeleteVpc", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_ec2_tag_own_vpc                        = { action = "ec2:CreateTags", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ec2_tag_within_create                  = { action = "ec2:CreateTags", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-new", denied = false, context = { "aws:RequestTag/Project" = ["zuz"], "ec2:CreateAction" = ["CreateVpc"] } }
+    zuz_ec2_untag_other_key                    = { action = "ec2:DeleteTags", resource = "arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-0a1b2c3d4e5f60718", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"], "aws:TagKeys" = ["Name"] } }
+    zuz_ec2_describe_everything                = { action = "ec2:DescribeInstances", resource = "*", denied = false }
+    zuz_ec2_describe_legacy_instance           = { action = "ec2:DescribeInstances", resource = "arn:aws:ec2:us-east-1:111111111111:instance/i-0123456789abcdef0", denied = false }
+    zuz_kms_key_create                         = { action = "kms:CreateKey", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_kms_key_policy                         = { action = "kms:PutKeyPolicy", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000cc", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_kms_key_rotation                       = { action = "kms:EnableKeyRotation", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000cc", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_kms_key_decrypt                        = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000cc", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_kms_key_grant                          = { action = "kms:CreateGrant", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000cc", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_kms_alias_create_key                   = { action = "kms:CreateAlias", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000cc", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_kms_alias_create_alias                 = { action = "kms:CreateAlias", resource = "arn:aws:kms:eu-west-1:111111111111:alias/zuz-prod-rds", denied = false }
+    kms_describe_legacy_stays_open             = { action = "kms:DescribeKey", resource = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-0000000000aa", denied = false }
+    kms_list_keys_stays_open                   = { action = "kms:ListKeys", resource = "*", denied = false }
+    zuz_acm_request                            = { action = "acm:RequestCertificate", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_acm_delete                             = { action = "acm:DeleteCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000dd", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    acm_describe_legacy_stays_open             = { action = "acm:DescribeCertificate", resource = "arn:aws:acm:eu-west-1:111111111111:certificate/00000000-0000-0000-0000-0000000000bb", denied = false }
+    zuz_cloudfront_update                      = { action = "cloudfront:UpdateDistribution", resource = "arn:aws:cloudfront::111111111111:distribution/E1ZUZ0000000", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_cloudfront_delete                      = { action = "cloudfront:DeleteDistribution", resource = "arn:aws:cloudfront::111111111111:distribution/E1ZUZ0000000", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_cloudfront_invalidate                  = { action = "cloudfront:CreateInvalidation", resource = "arn:aws:cloudfront::111111111111:distribution/E1ZUZ0000000", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_cloudfront_create_distribution         = { action = "cloudfront:CreateDistribution", resource = "*", denied = false }
+    zuz_cloudfront_origin_access_control       = { action = "cloudfront:CreateOriginAccessControl", resource = "*", denied = false }
+    zuz_cloudfront_response_headers_policy     = { action = "cloudfront:UpdateResponseHeadersPolicy", resource = "arn:aws:cloudfront::111111111111:response-headers-policy/00000000-0000-0000-0000-000000000001", denied = false }
+    cloudfront_get_legacy_stays_open           = { action = "cloudfront:GetDistribution", resource = "arn:aws:cloudfront::111111111111:distribution/E1LEGACY00000", denied = false }
+    zuz_backup_plan_create                     = { action = "backup:CreateBackupPlan", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_backup_plan_update                     = { action = "backup:UpdateBackupPlan", resource = "arn:aws:backup:eu-west-1:111111111111:backup-plan:zuz-plan-id", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_backup_selection_create                = { action = "backup:CreateBackupSelection", resource = "arn:aws:backup:eu-west-1:111111111111:backup-plan:zuz-plan-id", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    zuz_backup_vault_create                    = { action = "backup:CreateBackupVault", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_backup_vault_policy                    = { action = "backup:PutBackupVaultAccessPolicy", resource = "arn:aws:backup:eu-west-1:111111111111:backup-vault:zuz-prod", denied = false }
+    zuz_backup_vault_dr_notifications          = { action = "backup:PutBackupVaultNotifications", resource = "arn:aws:backup:eu-west-1:111111111111:backup-vault:zuz-prod-dr", denied = false }
+    zuz_elb_lb_create                          = { action = "elasticloadbalancing:CreateLoadBalancer", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_elb_lb_modify                          = { action = "elasticloadbalancing:ModifyLoadBalancerAttributes", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/zuz-prod/0123456789abcdef", denied = false }
+    zuz_elb_internal_lb_modify                 = { action = "elasticloadbalancing:SetSecurityGroups", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/zuz-prod-internal/0123456789abcdef", denied = false }
+    zuz_elb_tg_create                          = { action = "elasticloadbalancing:CreateTargetGroup", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_elb_tg_modify                          = { action = "elasticloadbalancing:ModifyTargetGroupAttributes", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:targetgroup/zuz-prod-api-il/0123456789abcdef", denied = false }
+    zuz_elb_listener_create                    = { action = "elasticloadbalancing:CreateListener", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/zuz-prod/0123456789abcdef", denied = false }
+    zuz_elb_rule_create                        = { action = "elasticloadbalancing:CreateRule", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:listener/app/zuz-prod/0123456789abcdef/0123456789abcdef", denied = false }
+    zuz_elb_rule_modify                        = { action = "elasticloadbalancing:ModifyRule", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:listener-rule/app/zuz-prod/0123456789abcdef/0123456789abcdef/0123456789abcdef", denied = false }
+    zuz_elb_tag                                = { action = "elasticloadbalancing:AddTags", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/zuz-prod/0123456789abcdef", denied = false }
+    elb_describe_legacy_stays_open             = { action = "elasticloadbalancing:DescribeLoadBalancers", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/legacy-lb/0123456789abcdef", denied = false }
+    zuz_ecs_cluster_create                     = { action = "ecs:CreateCluster", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ecs_cluster_providers                  = { action = "ecs:PutClusterCapacityProviders", resource = "arn:aws:ecs:eu-west-1:111111111111:cluster/zuz-prod", denied = false }
+    zuz_ecs_service_create                     = { action = "ecs:CreateService", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ecs_service_update                     = { action = "ecs:UpdateService", resource = "arn:aws:ecs:eu-west-1:111111111111:service/zuz-prod/zuz-prod-api-il", denied = false }
+    zuz_ecs_service_delete                     = { action = "ecs:DeleteService", resource = "arn:aws:ecs:eu-west-1:111111111111:service/zuz-prod/zuz-prod-worker-il", denied = false }
+    zuz_ecs_task_definition_register           = { action = "ecs:RegisterTaskDefinition", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_ecs_task_definition_deregister         = { action = "ecs:DeregisterTaskDefinition", resource = "*", denied = false }
+    zuz_ecs_migrate_task_run                   = { action = "ecs:RunTask", resource = "arn:aws:ecs:eu-west-1:111111111111:task-definition/zuz-prod-migrate:4", denied = false }
+    zuz_ecs_tag                                = { action = "ecs:TagResource", resource = "arn:aws:ecs:eu-west-1:111111111111:service/zuz-prod/zuz-prod-api-il", denied = false }
+    zuz_waf_web_acl_create                     = { action = "wafv2:CreateWebACL", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_waf_web_acl_update                     = { action = "wafv2:UpdateWebACL", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/zuz-prod/0123456789abcdef", denied = false }
+    zuz_waf_edge_web_acl_update                = { action = "wafv2:UpdateWebACL", resource = "arn:aws:wafv2:us-east-1:111111111111:global/webacl/zuz-prod-web/0123456789abcdef", denied = false }
+    zuz_waf_ip_set_update                      = { action = "wafv2:UpdateIPSet", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/ipset/zuz-prod-webhook-providers/0123456789abcdef", denied = false }
+    zuz_waf_associate_acl                      = { action = "wafv2:AssociateWebACL", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/zuz-prod/0123456789abcdef", denied = false }
+    zuz_waf_associate_lb                       = { action = "wafv2:AssociateWebACL", resource = "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/zuz-prod/0123456789abcdef", denied = false }
+    zuz_waf_logging                            = { action = "wafv2:PutLoggingConfiguration", resource = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/zuz-prod/0123456789abcdef", denied = false }
+    zuz_sns_topic_create                       = { action = "sns:CreateTopic", resource = "*", denied = false, context = { "aws:RequestTag/Project" = ["zuz"] } }
+    zuz_sns_topic_policy                       = { action = "sns:SetTopicAttributes", resource = "arn:aws:sns:eu-west-1:111111111111:zuz-prod-pages", denied = false }
+    zuz_sns_subscribe                          = { action = "sns:Subscribe", resource = "arn:aws:sns:eu-west-1:111111111111:zuz-prod-tickets", denied = false }
+    zuz_sns_tag                                = { action = "sns:TagResource", resource = "arn:aws:sns:eu-west-1:111111111111:zuz-prod-pages", denied = false }
+    zuz_cloudwatch_alarm_put                   = { action = "cloudwatch:PutMetricAlarm", resource = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:zuz-prod-jit-latency", denied = false }
+    zuz_cloudwatch_alarm_dataset               = { action = "cloudwatch:PutMetricAlarm", resource = "arn:aws:cloudwatch:eu-west-1:111111111111:dataset/zuz-prod", denied = false }
+    zuz_cloudwatch_alarm_delete                = { action = "cloudwatch:DeleteAlarms", resource = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:zuz-prod-rds-cpu", denied = false }
+    zuz_cloudwatch_dashboard_put               = { action = "cloudwatch:PutDashboard", resource = "arn:aws:cloudwatch::111111111111:dashboard/zuz-prod-money-path", denied = false }
+    zuz_cloudwatch_dashboard_delete            = { action = "cloudwatch:DeleteDashboards", resource = "arn:aws:cloudwatch::111111111111:dashboard/zuz-prod-infrastructure", denied = false }
+    cloudwatch_describe_alarms_stays_open      = { action = "cloudwatch:DescribeAlarms", resource = "*", denied = false }
+    cloudwatch_get_metric_data_stays_open      = { action = "cloudwatch:GetMetricData", resource = "*", denied = false }
+    zuz_iam_read_own_fence                     = { action = "iam:GetPolicy", resource = "arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", denied = false }
   }
 }
 
@@ -201,7 +417,8 @@ run "fence_plan" {
     error_message = "zuz-deploy has an inline policy zuz-prod-legacy-fence"
   }
 
-  # One Deny per service, each on the names ZuZ gives its own (NotResource), never on a Resource list.
+  # One Deny per service, each on the names ZuZ gives its own (NotResource). The three statements on services ZuZ does not use (es, lambda,
+  # dynamodb) are the exception: they name Resource "*" and deny every action outright (the next assert).
   assert {
     condition = toset([for s in data.aws_iam_policy_document.legacy_fence.statement : s.sid]) == toset([
       "LegacyS3", "LegacyRds", "LegacyElasticsearch", "LegacyLambda", "LegacyDynamoDb", "LegacySecrets", "LegacyParameters", "LegacyLogs",
@@ -361,8 +578,8 @@ run "model_faithful_rendering" {
   }
 
   assert {
-    condition     = output.probe_count == 95
-    error_message = "the probe set is the one this file lists (95)"
+    condition     = output.probe_count == 96
+    error_message = "the probe set is the one this file lists (96)"
   }
 
   # Each legacy probe is refused by the statement of its own service, and by that one alone.
@@ -424,7 +641,7 @@ run "model_broken_without_the_rds_statement" {
   }
 
   assert {
-    condition     = jsonencode(output.mismatches) == jsonencode(["rds_legacy_apply_maintenance", "rds_legacy_iam_login", "rds_legacy_mariadb_delete", "rds_legacy_mariadb_modify", "rds_legacy_mariadb_snapshot_delete", "rds_legacy_mariadb_snapshot_restore", "rds_legacy_reset_parameter_group", "rds_legacy_snapshot_copy_out"])
+    condition     = jsonencode(output.mismatches) == jsonencode(["rds_legacy_apply_maintenance", "rds_legacy_iam_login", "rds_legacy_mariadb_delete", "rds_legacy_mariadb_modify", "rds_legacy_mariadb_snapshot_delete", "rds_legacy_mariadb_snapshot_restore", "rds_legacy_point_in_time_out", "rds_legacy_reset_parameter_group", "rds_legacy_snapshot_copy_out"])
     error_message = "exactly the MariaDB probes are allowed (got: ${join(", ", output.mismatches)})"
   }
 }
@@ -533,5 +750,400 @@ run "model_does_not_judge_what_it_does_not_know" {
   assert {
     condition     = length(output.mismatches) == output.probe_count
     error_message = "an unmodelled statement judges no probe"
+  }
+}
+
+# ---- T-1313: the tag and name fence ----------------------------------------------------------------------------------------------
+
+run "tag_fence_plan" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  plan_options {
+    target = [
+      aws_iam_policy.deploy_tag_fence, aws_iam_policy.deploy_service_fence, aws_iam_role_policy_attachment.deploy_tag_fence,
+      aws_iam_role_policy_attachment.deploy_service_fence, aws_iam_role_policy.deploy_iam, aws_iam_role_policy.deploy_pipeline_guard,
+      aws_iam_role_policy.deploy_legacy_fence, aws_cloudwatch_event_rule.access_role_assumed,
+    ]
+  }
+
+  # Two customer-managed policies (the role's inline room is spent: T-1312 left about 340 of 10,240), attached to zuz-deploy.
+  assert {
+    condition     = aws_iam_policy.deploy_tag_fence.name == "zuz-prod-tag-fence" && aws_iam_policy.deploy_service_fence.name == "zuz-prod-service-fence"
+    error_message = "two managed policies, zuz-prod-tag-fence and zuz-prod-service-fence"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_iam_role_policy_attachment.deploy_tag_fence.role == aws_iam_role.deploy.name,
+      aws_iam_role_policy_attachment.deploy_service_fence.role == aws_iam_role.deploy.name,
+      aws_iam_role.deploy.name == "zuz-deploy",
+      strcontains(file("envs/prod/main.tf"), "policy_arn = aws_iam_policy.deploy_tag_fence.arn"),
+      strcontains(file("envs/prod/main.tf"), "policy_arn = aws_iam_policy.deploy_service_fence.arn"),
+    ])
+    error_message = "both policies are attached to zuz-deploy by their own ARNs"
+  }
+
+  # No fourth inline policy: the three inline policies of zuz-deploy are the ones T-1312 sized (the aggregate assert above still holds).
+  assert {
+    condition     = aws_iam_role.deploy.name == "zuz-deploy" && toset(flatten(regexall("resource \"aws_iam_role_policy\" \"(deploy_[a-z_]+)\" \\{", file("envs/prod/main.tf")))) == toset(["deploy_iam", "deploy_legacy_fence", "deploy_pipeline_guard"])
+    error_message = "zuz-deploy has exactly its three inline policies: the tag fence is managed policies, not a fourth inline one"
+  }
+
+  # The statements the data sources render are the local the output exposes (what the evaluator runs judge, and T-1314 reuses).
+  assert {
+    condition = alltrue([for name, doc in { "zuz-prod-tag-fence" = data.aws_iam_policy_document.tag_fence, "zuz-prod-service-fence" = data.aws_iam_policy_document.service_fence } :
+      jsonencode([for s in output.tag_fence_policies[name] : { sid = s.sid, effect = s.effect, actions = sort(coalesce(try(s.actions, null), [])), not_actions = sort(coalesce(try(s.not_actions, null), [])), resources = sort(coalesce(try(s.resources, null), [])), not_resources = sort(coalesce(try(s.not_resources, null), [])), conditions = sort([for c in coalesce(try(s.conditions, null), []) : "${c.test}|${c.variable}|${join(",", sort(c.values))}"]) }]) ==
+      jsonencode([for s in doc.statement : { sid = s.sid, effect = s.effect, actions = (s.actions == null ? [] : sort(tolist(s.actions))), not_actions = (s.not_actions == null ? [] : sort(tolist(s.not_actions))), resources = (s.resources == null ? [] : sort(tolist(s.resources))), not_resources = (s.not_resources == null ? [] : sort(tolist(s.not_resources))), conditions = sort([for c in s.condition : "${c.test}|${c.variable}|${join(",", sort(tolist(c.values)))}"]) }])
+    ])
+    error_message = "each policy document is built from the local the output exposes"
+  }
+
+  # Shape: Deny statements are the fence; the one Allow is a read of the two policies themselves; nothing has a Principal.
+  assert {
+    condition = alltrue([for name, st in output.tag_fence_policies : alltrue([for s in st :
+      contains(["Deny", "Allow"], s.effect) && (s.effect == "Deny" || (s.sid == "ReadFencePolicies" && length(coalesce(try(s.actions, null), [])) > 0 && alltrue([for a in coalesce(try(s.actions, null), []) : startswith(a, "iam:Get") || startswith(a, "iam:List")]) && toset(coalesce(try(s.resources, null), [])) == toset(["arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", "arn:aws:iam::111111111111:policy/zuz-prod-service-fence"]) && length(coalesce(try(s.conditions, null), [])) == 0))
+    ])])
+    error_message = "every statement is a Deny, except ReadFencePolicies: reads of the two fence policies, for Terraform's refresh"
+  }
+
+  # The fence's own protection: no new version, no default version, no delete, of either policy (zuz-deploy has no such Allow; this is
+  # the explicit Deny). Attaching and detaching the policies on zuz-deploy is zuz-iam-scope's DenyGuardedRoles, asserted below.
+  assert {
+    condition     = toset(flatten([for s in output.tag_fence_policies["zuz-prod-tag-fence"] : s.actions if s.sid == "DenyFencePolicyChanges"])) == toset(["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion"]) && alltrue([for s in output.tag_fence_policies["zuz-prod-tag-fence"] : toset(coalesce(try(s.resources, null), [])) == toset(["arn:aws:iam::111111111111:policy/zuz-prod-tag-fence", "arn:aws:iam::111111111111:policy/zuz-prod-service-fence"]) && s.effect == "Deny" && length(coalesce(try(s.conditions, null), [])) == 0 if s.sid == "DenyFencePolicyChanges"])
+    error_message = "DenyFencePolicyChanges denies CreatePolicyVersion, DeletePolicy, DeletePolicyVersion and SetDefaultPolicyVersion on both policy ARNs, unconditionally"
+  }
+
+  assert {
+    condition = alltrue([for sid in ["DenyGuardedRoles"] : (
+      alltrue([for a in ["iam:AttachRolePolicy", "iam:DetachRolePolicy"] : contains(one([for s in data.aws_iam_policy_document.deploy_iam.statement : tolist(s.actions) if s.sid == sid]), a)]) &&
+      toset(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.resources if s.sid == sid])) == toset(["arn:aws:iam::111111111111:role/zuz-deploy", "arn:aws:iam::111111111111:role/zuz-break-glass"]) &&
+      one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.effect if s.sid == sid]) == "Deny" &&
+      length(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s.condition if s.sid == sid])) == 0
+    )])
+    error_message = "zuz-iam-scope's DenyGuardedRoles refuses zuz-deploy any attach or detach of a policy on itself, so the attachments cannot be removed from inside"
+  }
+
+  # Sizes: IAM's managed-policy limit is 6,144 characters, white space not counted; 150 are kept free in each.
+  assert {
+    condition = alltrue([for name, st in output.tag_fence_policies :
+      length(replace(jsonencode({ Version = "2012-10-17", Statement = [for s in st : merge({ Sid = s.sid, Effect = s.effect }, { for k, v in { Action = coalesce(try(s.actions, null), []), NotAction = coalesce(try(s.not_actions, null), []), Resource = coalesce(try(s.resources, null), []), NotResource = coalesce(try(s.not_resources, null), []) } : k => v if length(v) > 0 }, length(coalesce(try(s.conditions, null), [])) == 0 ? {} : { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } })] }), "/\\s/", "")) <= 6144 - 150
+    ])
+    error_message = "each fence policy stays under IAM's 6,144-character managed-policy limit with 150 to spare (sizes: ${jsonencode({ for name, st in output.tag_fence_policies : name => length(replace(jsonencode(st), "/\\s/", "")) })} as the output writes them)"
+  }
+
+  # The tag rule: Project = zuz, taken from local.tags (the provider's default_tags), never typed again in the fence.
+  assert {
+    condition     = aws_cloudwatch_event_rule.access_role_assumed.tags["Project"] == "zuz"
+    error_message = "local.tags carries Project = zuz"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_iam_role.deploy.name == "zuz-deploy",
+      length(regexall("provider \"aws\" \\{", file("envs/prod/main.tf"))) == 5,
+      length(regexall("default_tags \\{\\s+tags = local.tags\\s+\\}", file("envs/prod/main.tf"))) == 4,
+      strcontains(file("envs/prod/main.tf"), "alias               = \"dns\"\n  region              = var.region\n  allowed_account_ids = [var.shared_account_id]\n}"),
+    ])
+    error_message = "all four providers that create resources in the prod account (default, dr, ses, edge) set default_tags = local.tags; only the Route 53 provider in the shared account does not"
+  }
+
+  assert {
+    condition = alltrue(concat(
+      [for f in fileset(path.module, "modules/{network,alb,ecs-service,migrate-task,kms,cloudfront-waf,alarms,rds,secrets,log-bucket,ses}/*.tf") : !can(regex("provider \"aws\" \\{", file(f)))],
+      [for f in fileset(path.module, "modules/{network,alb,ecs-service,migrate-task,kms,cloudfront-waf,alarms,rds,secrets,log-bucket,ses}/*.tf") : !can(regex("Project\\s*=|tags_all|ignore_changes\\s*=\\s*\\[[^\\]]*tags", file(f)))],
+    ))
+    error_message = "no module configures its own aws provider, sets its own Project tag, or ignores tag changes: every resource gets Project = zuz from default_tags"
+  }
+
+  # The names the name rule assumes are the names envs/prod and its modules give (a rename must change the fence in the same card).
+  assert {
+    condition = alltrue([
+      aws_iam_role.deploy.name == "zuz-deploy",
+      strcontains(file("envs/prod/main.tf"), "name             = \"zuz-$${local.env}\""),
+      strcontains(file("envs/prod/main.tf"), "  name               = local.name\n"),
+      strcontains(file("envs/prod/main.tf"), "name                = local.name\n  vpc_id"),
+      strcontains(file("envs/prod/main.tf"), "\"$${local.name}-admin\""),
+      strcontains(file("envs/prod/main.tf"), "\"$${local.name}-internal\""),
+      strcontains(file("envs/prod/main.tf"), "\"$${local.name}-api-$${each.key}\""),
+      strcontains(file("envs/prod/main.tf"), "\"$${local.name}-web\""),
+      strcontains(file("envs/prod/main.tf"), "name        = local.name\n"),
+      strcontains(file("envs/prod/main.tf"), "name        = \"$${local.name}-dr\""),
+      strcontains(file("envs/prod/main.tf"), "\"$${local.name}-migrate\""),
+      strcontains(file("modules/alb/main.tf"), "name                       = var.name"),
+      strcontains(file("modules/ecs-service/main.tf"), "name                 = substr(var.name, 0, 32)"),
+      strcontains(file("modules/ecs-service/main.tf"), "family                   = var.name"),
+      strcontains(file("modules/migrate-task/main.tf"), "family                   = var.name"),
+      strcontains(file("modules/alarms/main.tf"), "name              = \"$${var.name}-$${each.key}\""),
+      strcontains(file("modules/alarms/main.tf"), "alarm_name          = \"$${var.name}-jit-latency\""),
+      strcontains(file("modules/alarms/main.tf"), "dashboard_name = \"$${var.name}-money-path\""),
+      strcontains(file("modules/kms/main.tf"), "name          = \"alias/$${var.name}\""),
+    ])
+    error_message = "the modules still name their ELB, ECS, WAF, SNS, CloudWatch, Backup and KMS-alias resources zuz-prod* as the name rule assumes"
+  }
+
+  # The code that builds the two policies holds no literal account id, region or legacy name (comments aside).
+  assert {
+    condition = (
+      aws_iam_role.deploy.name == "zuz-deploy" &&
+      !can(regex("[0-9]{12}", join("\n", [for l in split("\n", regex("(?s)# ---- tag and name fence \\(T-1313\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")]))) &&
+      !can(regex("[a-z]{2}-[a-z]+-[0-9]", join("\n", [for l in split("\n", regex("(?s)# ---- tag and name fence \\(T-1313\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")]))) &&
+      !can(regex("(?i)bpay|metabase|mariadb|legacy-|exchange|terraform-state", join("\n", [for l in split("\n", regex("(?s)# ---- tag and name fence \\(T-1313\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")])))
+    )
+    error_message = "the tag and name fence is composed from the partition, var.account_id and local.name/local.tags: no literal account id, region or legacy name"
+  }
+}
+
+run "tag_fence_follows_the_inputs" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  variables {
+    account_id = "777777777777"
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_tag_fence, aws_iam_policy.deploy_service_fence]
+  }
+
+  assert {
+    condition = alltrue([for name, st in output.tag_fence_policies : alltrue([for s in st : alltrue([
+      for r in concat(coalesce(try(s.resources, null), []), coalesce(try(s.not_resources, null), [])) : !strcontains(r, "111111111111") && (r == "*" || !startswith(r, "arn:aws:") || strcontains(r, ":777777777777:") || strcontains(r, "::snapshot/") || strcontains(r, "::image/") || strcontains(r, "arn:aws:s3:::"))
+    ])])])
+    error_message = "the account in every pattern is var.account_id (AMIs and snapshots have none in their ARN)"
+  }
+}
+
+# ---- the model judges the policies as the provider renders them -------------------------------------------------------------------
+
+
+# The two policies, rendered as the provider writes them (Sid, Effect, Action or NotAction, Resource or NotResource, Condition), against every probe.
+run "tag_model_faithful_rendering" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }, length(coalesce(try(s.conditions, null), [])) == 0 ? {} : { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } })] })
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "every tag probe gets its expected verdict (wrong: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = output.probe_count == 198
+    error_message = "the probe set is the one this file lists (198)"
+  }
+
+  # The statement that catches each kind of probe, and only that one (the rest of a request's story is the other statements' job).
+  assert {
+    condition = alltrue([
+      jsonencode(output.refused_by["ec2_hijack_tag_legacy_instance"]) == jsonencode(["TagEc2HijackAdd"]),
+      jsonencode(output.refused_by["ec2_legacy_instance_stop"]) == jsonencode(["TagEc2Writes"]),
+      jsonencode(output.refused_by["ec2_create_vpc_untagged"]) == jsonencode(["TagEc2Writes"]),
+      jsonencode(output.refused_by["ec2_legacy_sg_authorize_with_zuz_tag"]) == jsonencode(["TagEc2ParentsSubnet"]),
+      jsonencode(output.refused_by["ec2_hijack_tag_zuz_instance_remove_project"]) == jsonencode(["TagProjectRemove"]),
+      jsonencode(output.refused_by["kms_legacy_key_decrypt"]) == jsonencode(["TagKms"]),
+      jsonencode(output.refused_by["kms_create_key_untagged"]) == jsonencode(["TagRequiredOnCreate"]),
+      jsonencode(output.refused_by["ecs_legacy_service_update"]) == jsonencode(["NameEcs"]),
+      jsonencode(output.refused_by["iam_tag_fence_new_version"]) == jsonencode(["DenyFencePolicyChanges"]),
+    ])
+    error_message = "each probe is refused by the statement built for it"
+  }
+
+  # The size the model measures (white space not counted).
+  assert {
+    condition     = output.policy_size <= 2 * (6144 - 150)
+    error_message = "the two fence policies together are ${output.policy_size} characters"
+  }
+}
+
+
+# Without the hijack statement ec2:CreateTags may put Project = zuz on a legacy instance, which is then ZuZ's to stop or terminate. (T1's create
+# exemption lets a request that carries the tag through, so the hijack statement is the only thing in the way.)
+run "tag_model_broken_without_the_tag_hijack_statement" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }, length(coalesce(try(s.conditions, null), [])) == 0 ? {} : { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } }) if s.sid != "TagEc2HijackAdd"] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["ec2_hijack_tag_legacy_instance"])
+    error_message = "exactly the probe that tags a legacy instance as ZuZ is allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+
+# StringNotEqualsIfExists: IAM treats an absent key as a match for a negated operator and for IfExists alike, so the policy still denies an
+# untagged legacy resource. The card expected this version to let an untagged legacy instance through; the model follows IAM's documented
+# rule, so it does not, and the real hole is the next run (denying only resources that carry some other Project value).
+# The statements with no condition are left as they are.
+run "tag_model_stringnotequalsifexists_is_not_a_hole" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : length(coalesce(try(s.conditions, null), [])) == 0 ? merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }, length(coalesce(try(s.conditions, null), [])) == 0 ? {} : { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } }) : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }, { Condition = { for t in distinct([for c in s.conditions : c.test]) : (t == "StringNotEquals" ? "StringNotEqualsIfExists" : t) => { for c in s.conditions : c.variable => c.values if c.test == t } } })] })
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "the IfExists spelling gives the same verdicts as StringNotEquals (wrong: ${join(", ", output.mismatches)})"
+  }
+}
+
+
+# The real version of that hole: a Deny that applies only when the resource carries a Project tag with another value (a Null guard on the
+# tag) lets every untagged legacy resource through.
+run "tag_model_broken_denies_only_resources_tagged_otherwise" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : merge(
+      { Sid = s.sid, Effect = s.effect },
+      try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions },
+      try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources },
+      { for k, v in { Condition = merge({ for t in distinct([for c in coalesce(try(s.conditions, null), []) : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } }, { Null = { "aws:ResourceTag/Project" = "false" } }) } : k => v if length([for c in coalesce(try(s.conditions, null), []) : c if c.variable == "aws:ResourceTag/Project" && c.test == "StringNotEquals"]) > 0 },
+      { for k, v in { Condition = { for t in distinct([for c in coalesce(try(s.conditions, null), []) : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } } : k => v if length(coalesce(try(s.conditions, null), [])) > 0 && length([for c in coalesce(try(s.conditions, null), []) : c if c.variable == "aws:ResourceTag/Project" && c.test == "StringNotEquals"]) == 0 },
+    )] })
+  }
+
+  assert {
+    condition     = length(output.mismatches) > 40 && contains(output.mismatches, "ec2_legacy_instance_stop") && contains(output.mismatches, "kms_legacy_key_decrypt") && contains(output.mismatches, "ec2_legacy_sg_delete") && !contains(output.mismatches, "ec2_hijack_untag_legacy_with_project_key")
+    error_message = "every probe that relies on an absent tag gets through (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+
+# A create exemption that never looks at aws:RequestTag (the create verbs are left out of the tag statement) lets an untagged create through,
+# and one tagged with another value.
+run "tag_model_broken_create_exemption_ignores_the_request_tag" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : s.sid == "TagEc2Writes" ? merge({ Sid = s.sid, Effect = s.effect, Action = [for a in s.actions : a if !contains(["ec2:Create*", "ec2:Run*", "ec2:Allocate*", "ec2:Request*"], a)], Resource = s.resources }, { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } }) : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }, length(coalesce(try(s.conditions, null), [])) == 0 ? {} : { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } })] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["ec2_create_sg_untagged", "ec2_create_subnet_tagged_other_value", "ec2_create_vpc_untagged", "ec2_hijack_tag_legacy_instance_other_key"])
+    error_message = "exactly the untagged create probes are allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+
+# Without the statements on the parents of a create, a request that carries Project = zuz can build in a legacy VPC, subnet or security
+# group, attach to a legacy transit gateway, or copy a legacy volume, snapshot or image.
+run "tag_model_broken_without_the_parent_statements" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }, length(coalesce(try(s.conditions, null), [])) == 0 ? {} : { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } }) if !startswith(s.sid, "TagEc2Parent")] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["ec2_legacy_endpoint_in_legacy_subnet", "ec2_legacy_flow_log_on_legacy_vpc", "ec2_legacy_instance_image_copy_out", "ec2_legacy_run_from_legacy_image", "ec2_legacy_sg_authorize_with_zuz_tag", "ec2_legacy_sg_create_in_legacy_vpc", "ec2_legacy_subnet_create_in_legacy_vpc", "ec2_legacy_tgw_attach", "ec2_legacy_volume_from_legacy_snapshot", "ec2_legacy_volume_snapshot_copy_out"])
+    error_message = "exactly the probes of a create in or from a legacy parent are allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+
+# An ECS pattern of cluster/* (instead of cluster/zuz-prod*) would hand every legacy cluster and service to the deploy role.
+run "tag_model_broken_ecs_pattern_of_any_cluster" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : merge(
+      { Sid = s.sid, Effect = s.effect },
+      try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions },
+      try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources },
+      { for k, v in { Condition = { for t in distinct([for c in coalesce(try(s.conditions, null), []) : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } } : k => v if length(coalesce(try(s.conditions, null), [])) > 0 },
+      { for k, v in { NotResource = ["arn:aws:ecs:*:111111111111:*"] } : k => v if s.sid == "NameEcs" },
+    )] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["ecs_legacy_cluster_delete", "ecs_legacy_cluster_update", "ecs_legacy_service_delete", "ecs_legacy_service_update", "ecs_legacy_tag", "ecs_legacy_task_exec", "ecs_legacy_task_run", "ecs_legacy_task_stop"])
+    error_message = "exactly the legacy ECS probes are allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+
+# Without the removal statement the Project tag can be deleted from a ZuZ resource (and a request can strip it together with other keys).
+run "tag_model_broken_without_the_tag_removal_statement" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in concat(run.tag_fence_plan.tag_fence_policies["zuz-prod-tag-fence"], run.tag_fence_plan.tag_fence_policies["zuz-prod-service-fence"]) : merge({ Sid = s.sid, Effect = s.effect }, try(s.actions, null) != null ? { Action = s.actions } : { NotAction = s.not_actions }, try(s.resources, null) != null ? { Resource = s.resources } : { NotResource = s.not_resources }, length(coalesce(try(s.conditions, null), [])) == 0 ? {} : { Condition = { for t in distinct([for c in s.conditions : c.test]) : t => { for c in s.conditions : c.variable => c.values if c.test == t } } }) if s.sid != "TagProjectRemove"] })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["ec2_hijack_tag_zuz_instance_remove_project", "ec2_hijack_untag_legacy_with_project_key", "kms_untag_zuz_key_project"])
+    error_message = "exactly the probes that remove the Project key are allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+
+# An operator the model does not know (Bool) judges no probe.
+run "tag_model_does_not_judge_what_it_does_not_know" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    probes      = var.tag_probes
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [{ Sid = "Conditional", Effect = "Deny", Action = "ec2:*", Resource = "*", Condition = { Bool = { "aws:SecureTransport" = "false" } } }] })
+  }
+
+  assert {
+    condition     = length(output.mismatches) == output.probe_count
+    error_message = "an unmodelled condition judges no probe"
   }
 }
