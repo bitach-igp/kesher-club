@@ -87,7 +87,7 @@ export class SubAccountService {
   async open(input: { partyId: string; purpose: string }, now: Date): Promise<OpenedSubAccount> {
     const { db, provider } = this.d;
     const port = this.d.funding;
-    if (!(await this.d.flags.isOn(SUB_ACCOUNTS_FLAG)) || !isMemberSubAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Member sub-accounts are not enabled yet');
+    if (!(await this.d.flags.isOn(SUB_ACCOUNTS_FLAG)) || !isMemberSubAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Member sub-accounts are not enabled');
 
     const wanted = normalizePurpose(input.purpose);
     const purpose = wanted === '' ? undefined : this.d.purposes.find((p) => normalizePurpose(p) === wanted);

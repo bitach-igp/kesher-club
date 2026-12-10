@@ -101,7 +101,7 @@ export class PhysicalCardService {
    * first call ordered. The card arrives inactive; activation makes it active.
    */
   async order(partyId: string, shipTo: ShipTo, idempotencyKey: string, now: Date): Promise<PhysicalCardView> {
-    if (!(await this.flags.isOn(PHYSICAL_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Physical cards are not available yet');
+    if (!(await this.flags.isOn(PHYSICAL_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Physical cards are not available');
     // REQ-CRD-010: the issuer decides where it mails; refuse before it is called and before anything is written.
     const countries = this.port.shipToCountries ?? DEFAULT_SHIP_TO_COUNTRIES;
     if (!countries.includes(shipTo.country)) throw new DomainError('VALIDATION_FAILED', `shipTo.country must be ${countries.join(' or ')}`, { countries: [...countries] });

@@ -90,7 +90,7 @@ export class RecipientProfileService {
   }
 
   async assertOn(partyId: string): Promise<void> {
-    if (!(await this.flags.isOn(RECIPIENT_PROFILE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'The recipient profile is not available yet');
+    if (!(await this.flags.isOn(RECIPIENT_PROFILE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'The recipient profile is not available');
   }
 
   private view(row: Row): RecipientProfile {

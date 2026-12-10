@@ -142,13 +142,13 @@ export async function creditPerDiem(deps: PerDiemCreditDeps, input: PerDiemCredi
   let accountRef: string | undefined;
   let home: string | undefined;
   if (!running) {
-    if (!(await deps.flags.isOn(PER_DIEM_FLAG)) || !port) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    if (!(await deps.flags.isOn(PER_DIEM_FLAG)) || !port) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled');
     enrolment = (await enrolmentOf(deps, enrolmentId, true))!;
     if (await anyClosed(deps.db, [enrolment.partyId])) return { status: 'rejected', transferId: existing?.id ?? '', reason: MEMBER_CLOSED };
     accountRef = await perDiemAccountOf(deps.db, enrolmentId, deps.provider);
-    if (!accountRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this member yet', { reason: 'no_per_diem_account' });
+    if (!accountRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this member', { reason: 'no_per_diem_account' });
     home = await deps.homeOf(enrolment.institutionId);
-    if (!home) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this institution yet');
+    if (!home) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this institution');
     note = creditNote(enrolmentId, home);
   } else {
     // A running credit resumes from what is stored: no flag, status, account or home guard (a missing ref is found only if a call needs it).

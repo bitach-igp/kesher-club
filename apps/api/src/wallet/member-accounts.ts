@@ -116,7 +116,7 @@ export async function perDiemAccountOf(db: SqlClient, enrolmentId: string, provi
   return refOf(db, PERDIEM_ACCOUNT_REF, enrolmentId, provider);
 }
 
-const NO_HOME = 'Per-diem accounts are not available for this institution yet';
+const NO_HOME = 'Per-diem accounts are not available for this institution';
 
 export class MemberAccountService {
   private readonly d: MemberAccountServiceDeps;
@@ -126,7 +126,7 @@ export class MemberAccountService {
 
   async open(input: { enrolmentId: string }, now: Date): Promise<OpenedPerDiem> {
     const { enrolmentId } = input;
-    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(this.d.port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(this.d.port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled');
     // (B) answers `stale` when the attempt (A) chose was resolved in between (another call's definite refusal, or staff): (A) runs again and
     // writes the next attempt. Bounded: a third stale answer is a retryable IDEMPOTENCY_CONFLICT, never an unbounded loop.
     for (let round = 0; round < 3; round += 1) {
@@ -199,7 +199,7 @@ export class MemberAccountService {
   private async call(enrolmentId: string, plan: OpenPlan, now: Date): Promise<CallOutcome> {
     const { db, provider } = this.d;
     const port = this.d.port;
-    if (!isMemberAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    if (!isMemberAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled');
     const { seq, replay } = plan;
     const unconfirmed: { error?: unknown } = {};
     try {

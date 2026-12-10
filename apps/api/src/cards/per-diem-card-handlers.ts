@@ -23,13 +23,13 @@ export interface PerDiemCardHandlerDeps {
 
 export function perDiemCardHandlers(d: PerDiemCardHandlerDeps): Record<string, Handler> {
   const requireOn = async (): Promise<void> => {
-    if (!(await d.flags.isOn(PER_DIEM_FLAG))) throw new DomainError('FEATURE_OFF', 'Per-diem cards are not enabled yet');
+    if (!(await d.flags.isOn(PER_DIEM_FLAG))) throw new DomainError('FEATURE_OFF', 'Per-diem cards are not enabled');
   };
   return {
     listMyPerDiems: route(async (req) => {
       const p = requirePrincipal(req);
       await requireOn();
-      if (!d.accountProvider) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+      if (!d.accountProvider) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled');
       const rows = (
         await d.db.query<{ id: string; institution_id: string; name: string }>(
           `select m.id, m.institution_id, i.name from org.member m join org.institution i on i.id = m.institution_id

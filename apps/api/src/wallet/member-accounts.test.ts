@@ -141,7 +141,7 @@ describe('MemberAccountService (T-1162)', () => {
     const { sim, service, reads } = build({ home: undefined });
     const err = await code(service.open({ enrolmentId: e }, NOW));
     expect(err.code).toBe('FEATURE_OFF');
-    expect(err.message).toBe('Per-diem accounts are not available for this institution yet');
+    expect(err.message).toBe('Per-diem accounts are not available for this institution');
     expect(reads).toHaveLength(0);
     expect(sim.calls).toHaveLength(0);
     expect((await refs(e)).rows).toHaveLength(0);
