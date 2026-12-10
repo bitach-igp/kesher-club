@@ -22,9 +22,10 @@
 //
 // `runLoad` is the deterministic workflow body, pure over `LoadActivities`, so Temporal (ADR-002) can
 // host it unchanged; `LoadService` is both the activities and the HTTP-facing entry. The vendor's
-// client secret leaves in the response and is never stored or logged.
+// client secret leaves in the response and is never stored or logged. A hosted load (T-1430) carries the payer's consent from the body and
+// their IP from the connection, and answers with the vendor's payment page.
 import { DomainError, fromWire, toWire, type Currency, type Posting } from '@zuz/domain';
-import { FundingError, type FundingAccountPort, type FundingCreditPort, type FundingPort, type Load as VendorLoad } from '@zuz/ports';
+import { FundingError, isHttpsUrl, isPublicIp, type FundingAccountPort, type FundingCreditPort, type FundingPort, type Load as VendorLoad } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { MembershipService } from '../billing/memberships.ts';
 import type { Database } from '../db.ts';
@@ -138,9 +139,14 @@ export class LoadService implements LoadActivities {
   }
 
   /** POST /loads: the gate, the eligibility, then the workflow, synchronously, so the payment sheet's secret can go back. */
-  async request(payerPartyId: string, body: unknown, key: string, now: Date): Promise<LoadView> {
+  async request(payerPartyId: string, body: unknown, key: string, now: Date, from?: { payerIp?: string }): Promise<LoadView> {
     if (!(await this.d.flags.isOn(WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled');
-    const input = await this.parse(payerPartyId, body);
+    let input = await this.parse(payerPartyId, body);
+    if (input.method === 'hosted') {
+      // The payer's address is the connection's, and the one both vendors accept (`isPublicIp`): refused here, before anything is made or asked.
+      if (from?.payerIp === undefined || !isPublicIp(from.payerIp)) throw new DomainError('VALIDATION_FAILED', 'Your network address could not be read; try again');
+      input = { ...input, hosted: { payerIp: from.payerIp, userConsented: true } };
+    }
     // A closed member or payer (T-1349): the unfunded-member answer, before the account gate so a hosted load makes no vendor call either.
     if (await this.closedParty(input)) throw new DomainError('FORBIDDEN', CLOSED_ANSWER);
     // The account gate runs before the transfer begins: a refused member leaves nothing behind.
@@ -200,7 +206,7 @@ export class LoadService implements LoadActivities {
     // A hosted load is paid by the payer's contact at the vendor (`c:<id>`), not by our party id; every other method keeps the party id.
     const customerId = input.method === 'hosted' ? await this.contactRef(input.payerPartyId) : input.payerPartyId;
     try {
-      return await this.d.port.createLoad({ customerId, method: input.method, amount: input.amount, ...(input.paymentMethodId ? { paymentMethodId: input.paymentMethodId } : {}) }, workflowId);
+      return await this.d.port.createLoad({ customerId, method: input.method, amount: input.amount, ...(input.paymentMethodId ? { paymentMethodId: input.paymentMethodId } : {}), ...(input.method === 'hosted' && input.hosted ? { hosted: input.hosted } : {}) }, workflowId);
     } catch (e) {
       if (e instanceof FundingError && e.code === 'DECLINED') throw e;
       throw mapFundingError(e);
@@ -417,7 +423,7 @@ export class LoadService implements LoadActivities {
         const { eventId, body } = eventIdOf(rawBody);
         try {
           const { eventId: id, load } = await this.d.port.parseWebhook(headers, rawBody);
-          const { clientSecret: _secret, ...rest } = load;
+          const { clientSecret: _secret, action: _action, ...rest } = load;
           return { ok: true, eventId: id, payload: { eventId: id, load: { ...rest, amount: toWire(load.amount) } } };
         } catch (e) {
           if (e instanceof FundingError && e.code === 'BAD_SIGNATURE') return { ok: false, eventId, payload: body, reason: 'bad signature' };
@@ -578,12 +584,17 @@ export class LoadService implements LoadActivities {
 
   view(run: Omit<LoadRun, 'replayed'>): LoadView {
     const t = run.transfer;
+    const state = loadState(t, run.awaiting);
+    // The payment page, only while the payer must finish on it, and only an https url; any other is the vendor's fault (the next replay asks again).
+    const action = state === 'requires_action' ? run.action : undefined;
+    if (action && !isHttpsUrl(action.url)) throw new DomainError('PROVIDER_UNAVAILABLE', 'The funding provider sent an unusable payment page');
     return {
       id: t.id,
-      state: loadState(t, run.awaiting),
+      state,
       amount: toWire(t.amount),
       ...(t.state === 'pending_hold' && t.holdReleasesAt ? { holdUntil: t.holdReleasesAt.slice(0, 10) } : {}),
       ...(run.clientSecret ? { clientSecret: run.clientSecret } : {}),
+      ...(action ? { action: { type: action.type, url: action.url, ...(action.expiresAt ? { expiresAt: action.expiresAt } : {}) } } : {}),
       ...(t.conversion ? { credited: toWire(t.conversion.received), rateVersion: t.conversion.rateVersion } : {}),
     };
   }

@@ -853,18 +853,18 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
     };
     const stored: Details = { firstName: 'Test', lastName: 'Member', email: over.email ?? `member${n}@example.test`, mobile: `+1415555${String(1000 + n).padStart(4, '0')}` };
     const details = { read: vi.fn(async (): Promise<Details | undefined> => (over.details === false ? undefined : stored)) };
-    const deps = { db, port, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), provider: 'simulator-funding' };
+    const deps = { db, port, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true }), provider: 'simulator-funding' };
     const svc = new LoadService({ ...deps, fundingAccounts: accounts, details });
     return { party, svc, accounts, ensure, details, seen, stored, port };
   };
-  const hostedBody = (party: string) => ({ memberPartyId: party, amount: USD_100, method: 'hosted' });
+  const hostedBody = (party: string) => ({ memberPartyId: party, amount: USD_100, method: 'hosted', consent: true });
   const refs = async (party: string) => (await db.query<{ entity_type: string; provider: string; external_id: string }>(`select entity_type, provider, external_id from ops.external_ref where entity_id = $1 order by entity_type`, [party])).rows;
   const transfersOf = async (party: string) => (await db.query<{ n: number }>(`select count(*)::int as n from ops.transfer where from_party_id = $1`, [party])).rows[0]!.n;
   const cases = async (party: string) => (await db.query<{ kind: string; payload: unknown }>(`select kind, payload from ops.case where dedupe_key = $1`, [`funding-account:${party}`])).rows;
 
   it('no stored details: 422 VALIDATION_FAILED with detailsRequired, before any vendor call and with no transfer', async () => {
     const t = setup({ details: false });
-    await expect(t.svc.request(t.party, hostedBody(t.party), 'hosted-nodetails-1', NOW)).rejects.toMatchObject({ code: 'VALIDATION_FAILED', extra: { detailsRequired: true } });
+    await expect(t.svc.request(t.party, hostedBody(t.party), 'hosted-nodetails-1', NOW, { payerIp: '203.0.113.7' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED', extra: { detailsRequired: true } });
     expect(t.ensure).not.toHaveBeenCalled();
     expect(t.seen).toHaveLength(0);
     expect(await transfersOf(t.party)).toBe(0);
@@ -873,7 +873,7 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
 
   it('with details: ensureAccount once under funding-account:{partyId}, both refs written, and the pull carries the contact ref', async () => {
     const t = setup();
-    const view = await t.svc.request(t.party, hostedBody(t.party), 'hosted-first-001', NOW);
+    const view = await t.svc.request(t.party, hostedBody(t.party), 'hosted-first-001', NOW, { payerIp: '203.0.113.7' });
     expect(view.state).toBe('settled'); // the scripted vendor answers a card here; the hosted request fields are T-0714
     expect(t.ensure).toHaveBeenCalledTimes(1);
     expect(t.ensure.mock.calls[0]![1]).toBe(`funding-account:${t.party}`);
@@ -889,10 +889,10 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
 
   it('the second hosted load makes no ensureAccount call and reads no details: the rows are read first', async () => {
     const t = setup();
-    await t.svc.request(t.party, hostedBody(t.party), 'hosted-twice-001', NOW);
+    await t.svc.request(t.party, hostedBody(t.party), 'hosted-twice-001', NOW, { payerIp: '203.0.113.7' });
     t.ensure.mockClear();
     t.details.read.mockClear();
-    await t.svc.request(t.party, hostedBody(t.party), 'hosted-twice-002', NOW);
+    await t.svc.request(t.party, hostedBody(t.party), 'hosted-twice-002', NOW, { payerIp: '203.0.113.7' });
     expect(t.ensure).not.toHaveBeenCalled();
     expect(t.details.read).not.toHaveBeenCalled();
     expect(await refs(t.party)).toHaveLength(2);
@@ -901,7 +901,7 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
 
   it.each(['rejected', 'archived', 'frozen'])('a %s member is refused with FEATURE_OFF naming the status, nothing created, before the transfer begins', async (status) => {
     const t = setup({ email: `${status}@example.test` });
-    const err = await t.svc.request(t.party, hostedBody(t.party), `hosted-${status}-01`, NOW).catch((e: unknown) => e as Error);
+    const err = await t.svc.request(t.party, hostedBody(t.party), `hosted-${status}-01`, NOW, { payerIp: '203.0.113.7' }).catch((e: unknown) => e as Error);
     expect(err).toMatchObject({ code: 'FEATURE_OFF' });
     const text = JSON.stringify([(err as Error).message, (err as { extra?: unknown }).extra]);
     expect(text).toContain(status);
@@ -915,7 +915,7 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
   it('a closed account is refused the same way', async () => {
     const t = setup();
     t.ensure.mockResolvedValueOnce({ contactRef: 'c:9', accountRef: 'a:9', status: 'closed' });
-    await expect(t.svc.request(t.party, hostedBody(t.party), 'hosted-closed-01', NOW)).rejects.toMatchObject({ code: 'FEATURE_OFF', message: expect.stringContaining('closed') });
+    await expect(t.svc.request(t.party, hostedBody(t.party), 'hosted-closed-01', NOW, { payerIp: '203.0.113.7' })).rejects.toMatchObject({ code: 'FEATURE_OFF', message: expect.stringContaining('closed') });
     expect(await refs(t.party)).toEqual([]);
   });
 
@@ -923,7 +923,7 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
     const t = setup();
     t.ensure.mockRejectedValue(new FundingAccountError(code, `vendor text with ${t.stored.mobile}`));
     for (const k of ['hosted-conflict-a1', 'hosted-conflict-a2']) {
-      const err = await t.svc.request(t.party, hostedBody(t.party), k, NOW).catch((e: unknown) => e as Error);
+      const err = await t.svc.request(t.party, hostedBody(t.party), k, NOW, { payerIp: '203.0.113.7' }).catch((e: unknown) => e as Error);
       expect(err).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
       expect((err as Error).message).not.toContain(t.stored.mobile);
     }
@@ -938,7 +938,7 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
 
   it('a vendor outage is PROVIDER_UNAVAILABLE and nothing is created', async () => {
     const t = setup({ email: 'outage@example.test' });
-    await expect(t.svc.request(t.party, hostedBody(t.party), 'hosted-outage-01', NOW)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    await expect(t.svc.request(t.party, hostedBody(t.party), 'hosted-outage-01', NOW, { payerIp: '203.0.113.7' })).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
     expect(await refs(t.party)).toEqual([]);
     expect(await transfersOf(t.party)).toBe(0);
     expect(t.seen).toHaveLength(0);
@@ -947,11 +947,11 @@ describe('a hosted load needs the member\'s funding account (T-0740, TST-WAL-002
   it('a hosted load for another member is FORBIDDEN, and without the account dependencies the hosted path is FEATURE_OFF', async () => {
     const t = setup();
     const other = uuidv7(NOW);
-    await expect(t.svc.request(t.party, hostedBody(other), 'hosted-other-001', NOW)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(t.svc.request(t.party, hostedBody(other), 'hosted-other-001', NOW, { payerIp: '203.0.113.7' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(t.ensure).not.toHaveBeenCalled();
     const s = app.services;
-    const bare = new LoadService({ db, port: t.port, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, flags: new StaticFlags(undefined, { 'wallet.enabled': true }), provider: 'simulator-funding' });
-    await expect(bare.request(t.party, hostedBody(t.party), 'hosted-bare-0001', NOW)).rejects.toMatchObject({ code: 'FEATURE_OFF' });
+    const bare = new LoadService({ db, port: t.port, ledger: s.ledger, accounts: s.accounts, transfers: s.transfers, memberships: s.memberships, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true }), provider: 'simulator-funding' });
+    await expect(bare.request(t.party, hostedBody(t.party), 'hosted-bare-0001', NOW, { payerIp: '203.0.113.7' })).rejects.toMatchObject({ code: 'FEATURE_OFF' });
     expect(await transfersOf(t.party)).toBe(0);
   });
 

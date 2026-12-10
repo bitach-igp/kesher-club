@@ -2,7 +2,7 @@
 // `LoadActivities` so Temporal, ADR-002, can host it unchanged) and `applyVendorState`. `loads.ts` re-exports every name here; its
 // header comment tells the whole load story. Moved verbatim: no behaviour change.
 import type { Currency, Money, toWire } from '@zuz/domain';
-import { FundingError, type FundingMethod, type Load as VendorLoad } from '@zuz/ports';
+import { FundingError, type FundingMethod, type HostedLoadInput, type Load as VendorLoad, type LoadAction } from '@zuz/ports';
 import type { Transfer } from '../transfers/service.ts';
 
 export const WALLET_FLAG = 'wallet.enabled';
@@ -32,6 +32,14 @@ export interface LoadInput {
   purse?: Currency;
   /** An institution's ACH pull (T-0617): payer and payee are the institution, and it lands in its own account. */
   kind?: 'deposit';
+  /**
+   * A hosted load's payer address (read from the connection, never the body) and consent (T-1430); `pull` sends it to the vendor. Not stored on
+   * the transfer and not compared by the key-reuse check. PERSONAL DATA under Temporal: `payerIp` is the payer's IP address. Today `runLoad` runs
+   * in process and this input is not persisted; once Temporal hosts the same body (ADR-002, when the money flags turn on) the workflow input, and
+   * so the IP, lands in workflow history. The card that moves loads onto Temporal must either encrypt the payload (a payload codec) or hand the IP
+   * to the `pull` activity outside the workflow input, and state the history retention.
+   */
+  hosted?: HostedLoadInput;
 }
 
 /** The OpenAPI `Load`. */
@@ -41,6 +49,8 @@ export interface LoadView {
   amount: ReturnType<typeof toWire>;
   holdUntil?: string;
   clientSecret?: string;
+  /** A hosted load's payment page, while the payer must finish on it (T-1430). */
+  action?: { type: 'payment_page'; url: string; expiresAt?: string };
   /** What the purse is credited, when the load converts. */
   credited?: ReturnType<typeof toWire>;
   /** The club rate version the load converted at. */
@@ -75,6 +85,8 @@ export interface LoadRun {
   awaiting?: 'action' | 'vendor';
   /** For the payment sheet; in the response only. */
   clientSecret?: string;
+  /** For a hosted load: the vendor's payment page; in the response only. */
+  action?: LoadAction;
   /** True when the run found a transfer a previous run had already finished. */
   replayed: boolean;
 }
@@ -120,7 +132,7 @@ export async function applyVendorState(a: LoadActivities, t: Transfer, load: Ven
     case 'on_hold':
       return { workflowId, transfer: t.state === 'pending_hold' || !load.holdUntil ? t : await a.hold(t, load.holdUntil, now) };
     case 'requires_action':
-      return { workflowId, transfer: t, awaiting: 'action', ...(load.clientSecret ? { clientSecret: load.clientSecret } : {}) };
+      return { workflowId, transfer: t, awaiting: 'action', ...(load.clientSecret ? { clientSecret: load.clientSecret } : {}), ...(load.action ? { action: load.action } : {}) };
     case 'processing':
       return { workflowId, transfer: t, awaiting: 'vendor' };
   }
