@@ -8,6 +8,7 @@ import { generateSigningKey, type SigningKey } from '../auth/tokens.ts';
 import { StaticFlags } from '../billing/capabilities.ts';
 import { sha256Url } from '../crypto/hash.ts';
 import { createApp, type App } from '../app.ts';
+import type { Database } from '../db.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 
@@ -16,6 +17,8 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const at = (ms: number): Date => new Date(NOW.getTime() + ms);
 const PARENT = 'p@example.com';
+/** `InstitutionFunderLink.byKey`'s select, in full: the lookup `send` makes outside the transaction (the in-lock re-check runs the same text on the transaction client). */
+const PRE_LOCK_LOOKUP = 'select kind, sent_by, org_member_id, institution_id, expires_at from billing.funding_link_invite where sent_by = $1 and idempotency_key = $2';
 let db: TestDatabase;
 let sim: SimulatorHost;
 let inst: string;
@@ -25,6 +28,7 @@ let rowNo = 0;
 let seq = 0;
 const clocks = [0, HOUR, 2 * HOUR, 3 * HOUR, DAY, 8 * DAY];
 const apps = new Map<number, App>();
+let shared: Omit<Parameters<typeof createApp>[0], 'flags' | 'clock'>;
 let off: App;
 const people: Record<string, string> = {};
 const bearers = new Map<App, Record<string, string>>();
@@ -69,6 +73,7 @@ beforeAll(async () => {
   db = await createTestDatabase();
   sim = new SimulatorHost();
   const base = { db, fundingInviteRatePerMinute: 100, registry: sim.registry, market: 'US' as const, signingKey: (await generateSigningKey()) as SigningKey, issuer: 'https://api.zuz.example' };
+  shared = base;
   const flags = () => new StaticFlags(undefined, { 'wallet.funderLink': true });
   for (const ms of clocks) apps.set(ms, createApp({ ...base, clock: () => at(ms), flags: flags() }));
   off = createApp({ ...base, clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.funderLink': false }) });
@@ -238,6 +243,39 @@ describe('staff cancel the open sign-up link, then send again (TST-INS-030, T-13
     expect(await statuses(dana.id)).toEqual(['cancelled', 'cancelled', 'cancelled', 'open']);
   });
 
+  it('a replay of the third key at the cap is answered by the re-check under the enrolment lock, before the cap: 201 with the third send\'s body, not 429', async () => {
+    const dana = await enrol('Dana Lock');
+    const sent0 = mails().length;
+    expect((await send('fin', dana.id, 'lock-dana-send-01', 0)).status).toBe(201);
+    expect((await cancel('fin', dana.id, 0)).status).toBe(200);
+    expect((await send('fin', dana.id, 'lock-dana-send-02', HOUR)).status).toBe(201);
+    expect((await cancel('fin', dana.id, HOUR)).status).toBe(200);
+    const third = await send('fin', dana.id, 'lock-dana-send-03', 2 * HOUR);
+    expect(third.status).toBe(201);
+    expect(mails()).toHaveLength(sent0 + 3);
+    const sends0 = await count('audit.entry where action = $1', ['institution.funder_link.sent']);
+    // A second app on the same database and key whose pre-lock key lookup (the whole text of the select made outside the transaction) answers no
+    // row, as if the first send had not committed yet. Only `Database.query` is intercepted: the re-check under the lock runs the same text on the
+    // transaction client, so it is not counted. The counter proves the match: a changed SQL text fails the test instead of letting the pre-lock lookup answer.
+    let hidden = 0;
+    const hiding: Database = {
+      query: async <R,>(text: string, params?: readonly unknown[]) => {
+        if (text !== PRE_LOCK_LOOKUP) return db.query<R>(text, params);
+        hidden += 1;
+        return { rows: [] as R[], rowCount: 0 };
+      },
+      transaction: (fn) => db.transaction(fn),
+    };
+    const at3 = createApp({ ...shared, db: hiding, clock: () => at(3 * HOUR), flags: new StaticFlags(undefined, { 'wallet.funderLink': true }) });
+    const bearer = (await at3.services.tokens.issue({ partyId: people['fin']!, deviceId: 'phone', roles: ['member'] })).accessToken;
+    const replay = await dispatch(at3, { method: 'POST', url: `/v1/institutions/${inst}/members/${dana.id}/funder-link`, headers: { authorization: `Bearer ${bearer}`, 'idempotency-key': 'lock-dana-send-03' }, rawBody: '', now: at(3 * HOUR) });
+    expect(hidden).toBe(1);
+    expect([replay.status, replay.body]).toEqual([201, third.body]);
+    expect(mails()).toHaveLength(sent0 + 3);
+    expect(await rows(dana.id)).toHaveLength(3);
+    expect(await count('audit.entry where action = $1', ['institution.funder_link.sent'])).toBe(sends0);
+  });
+
   it('the cap is judged before link_open: a third open link and a fourth send is 429, not 409', async () => {
     const eli = await enrol('Eli Cap');
     for (const [i, key] of ['cap-eli-send-01', 'cap-eli-send-02'].entries()) {
@@ -255,8 +293,10 @@ describe('staff cancel the open sign-up link, then send again (TST-INS-030, T-13
   it('flag off is 404 FEATURE_OFF and changes nothing', async () => {
     const m = await enrol('Max Roster');
     expect((await send('fin', m.id, 'max-sends-000001')).status).toBe(201);
+    const a0 = await cancels();
     const r = await cancel('fin', m.id, 0, off);
     expect([r.status, body(r)['code']]).toEqual([404, 'FEATURE_OFF']);
     expect(await statuses(m.id)).toEqual(['open']);
+    expect(await cancels()).toBe(a0);
   });
 });
