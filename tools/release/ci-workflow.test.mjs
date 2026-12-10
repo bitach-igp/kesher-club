@@ -381,18 +381,38 @@ test('each job gates on the output that names its inputs, and a missing output r
   assert.doesNotMatch(ciText, /== 'true'/, 'no gate fails open on an empty output');
 });
 
-test('semgrep runs on every PR, docs-only included: no needs and no if (owner decision in the #540 review)', () => {
+// T-1424 (owner decision 2026-12-10, "Skip CI on agent PRs"): a pull request whose head branch starts with `claude/` runs no job;
+// the local gate is the gate. `github.head_ref` is empty on workflow_dispatch, so a manual run on such a branch still runs.
+const AGENT_SKIP = "${{ !startsWith(github.head_ref, 'claude/') }}";
+
+test('semgrep runs on every human PR, docs-only included, and skips agent PRs alone: no needs, only the agent-branch if (owner decisions in the #540 review and T-1424)', () => {
   const semgrep = ciJobs['semgrep'];
   assert.ok(semgrep, 'ci.yml job semgrep');
   assert.equal(needsOf(semgrep), undefined, 'semgrep does not wait for, or skip with, `changes`');
-  assert.equal(ifOf(semgrep), undefined, 'semgrep has no gate');
+  assert.equal(ifOf(semgrep), AGENT_SKIP, 'semgrep skips only for a claude/ head branch');
   assert.match(stepsOf(semgrep).map((s) => s.run).join('\n'), /--config p\/secrets/, 'the secrets rules scan handoff/ and docs/ too');
+});
+
+test('T-1424: `changes` and `semgrep` carry the identical agent-branch if, and every other job keeps its own gate and skips with `changes`', () => {
+  assert.equal(ifOf(changesJob), AGENT_SKIP, 'changes skips for a claude/ head branch');
+  assert.equal(ifOf(ciJobs['semgrep']), ifOf(changesJob), 'the same expression on both');
+  const gates = { checks: undefined, postgres: "needs.changes.outputs.postgres != 'false'", openapi: "needs.changes.outputs.openapi != 'false'", tfsec: "needs.changes.outputs.infra != 'false'", terraform: "needs.changes.outputs.infra != 'false'", audit: "needs.changes.outputs.code != 'false'" };
+  for (const [id, jobLines] of Object.entries(ciJobs)) {
+    if (id === 'changes' || id === 'semgrep') continue;
+    assert.ok(id in gates, `${id} is known here`);
+    assert.equal(needsOf(jobLines), 'changes', `${id} needs changes, so it skips with it`);
+    assert.equal(ifOf(jobLines), gates[id], `${id} keeps its own gate`);
+  }
+  const code = ciText.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.equal(code.split('head_ref').length - 1, 2, 'head_ref is used by those two jobs alone');
 });
 
 test('the ci.yml header no longer says every job runs on each PR', () => {
   const header = ciText.slice(0, ciText.indexOf('\nname: ci'));
   assert.doesNotMatch(header, /Every job\s*(#\s*)?runs on each PR/);
   assert.match(header, /T-1202/);
+  assert.match(header, /T-1424/);
+  assert.match(header, /claude\//);
 });
 
 test('checks always runs lint and trace and skips the rest only for a docs-only change', () => {
