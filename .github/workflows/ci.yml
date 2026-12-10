@@ -11,9 +11,17 @@
 # starts with `claude/` runs no job (`changes` and Semgrep carry the `if`; every other job needs `changes`). Those PRs are gated locally and
 # merged at once, so the local gate is the gate. A workflow_dispatch run has an empty head_ref and still runs: start it by hand from the
 # Actions tab on such a branch when CI is wanted.
+# Draft PRs skip CI (T-1407, owner decision 2026-12-10 after agent fix rounds and merges used up the month's Actions allowance in one day):
+# agents open DRAFT pull requests and the main session marks one ready only after the reviewer approves. `changes` and Semgrep carry
+# `github.event.pull_request.draft != true` beside the agent-branch test and every other job needs `changes`, so a draft runs no job. `ready_for_review`
+# is a trigger, so marking a PR ready starts a full run whose checks report on it (`synchronize` covers pushes to a ready PR). The test is
+# `!= true`, not `== false`: a workflow_dispatch run has no pull_request payload and must still run.
+# PUBLIC REPO: CI_RUNS_ON (the self-hosted runner variable, T-1203) must not be set while the repo is public: a fork PR would run its own
+# code on that runner. Leave it unset; hosted runners are free for a public repo. No job here reads a secret or assumes a role.
 name: ci
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +35,7 @@ jobs:
   # changes. A checkout that is not a merge commit runs everything; a failed diff or classifier fails the job.
   changes:
     name: changes
-    if: ${{ !startsWith(github.head_ref, 'claude/') }}
+    if: ${{ !startsWith(github.head_ref, 'claude/') && github.event.pull_request.draft != true }}
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       contents: read
@@ -128,7 +136,7 @@ jobs:
 
   semgrep:
     name: Semgrep
-    if: ${{ !startsWith(github.head_ref, 'claude/') }}
+    if: ${{ !startsWith(github.head_ref, 'claude/') && github.event.pull_request.draft != true }}
     # Not path-scoped (owner decision, #540 review): p/secrets scans the whole tree, docs and handoff/ included.
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     permissions:

@@ -24,7 +24,7 @@ const ifOf = (id) => /^ {4}if: (.*)$/m.exec(job(id))?.[1] ?? '';
 const HAS_LABEL = "contains(github.event.pull_request.labels.*.name, 'preview')";
 
 test('preview.yml listens to labeled and unlabeled as well as the old types', () => {
-  assert.match(preview, /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, closed, labeled, unlabeled\]$/m);
+  assert.match(preview, /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review, closed, labeled, unlabeled\]$/m);
   assert.doesNotMatch(preview, /pull_request_target|workflow_run|workflow_dispatch/);
 });
 
@@ -41,7 +41,8 @@ test('deploy runs only with the preview label, never on closed or unlabeled, and
 test('contract and zap hang off deploy, so they run only when a preview was deployed', () => {
   assert.match(job('contract'), /^ {4}needs: deploy$/m);
   assert.match(job('zap'), /^ {4}needs: \[deploy, contract\]$/m);
-  assert.doesNotMatch(job('contract') + job('zap'), /^ {4}if:/m);
+  // T-1407: and they skip while the PR is a draft; they run when it is marked ready_for_review. The draft test is `!= true`.
+  for (const id of ['contract', 'zap']) assert.equal(ifOf(id), 'github.event.pull_request.draft != true', `${id} skips a draft`);
 });
 
 test('destroy runs on closed (label or not) and on removal of the preview label, behind the same guards', () => {
@@ -113,7 +114,7 @@ test('concurrency: deploy and teardown of one PR share ONE group, nothing in fli
   const destroyIf = ifOf('destroy');
   let sharedCount = 0;
   let ignored = 0;
-  for (const action of ['opened', 'synchronize', 'reopened', 'closed', 'labeled', 'unlabeled']) {
+  for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review', 'closed', 'labeled', 'unlabeled']) {
     for (const label of ['preview', 'bug']) {
       for (const hasLabel of [true, false]) {
         const ev = { action, label, hasLabel };

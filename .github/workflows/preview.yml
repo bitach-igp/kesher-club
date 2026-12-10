@@ -12,7 +12,7 @@
 name: preview
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review, closed, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -204,6 +204,8 @@ jobs:
   contract:
     name: Schemathesis against the preview
     needs: deploy
+    # T-1407: skipped while the PR is a draft; `ready_for_review` runs it.
+    if: github.event.pull_request.draft != true
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # T-1203: no id-token here, so this job cannot mint an AWS OIDC token on a self-hosted runner; it only reads the repository.
     permissions:
@@ -237,6 +239,8 @@ jobs:
     name: ZAP baseline against the preview
     # After the contract suite, so a broken API fails there first with a clearer message.
     needs: [deploy, contract]
+    # T-1407: skipped while the PR is a draft; `ready_for_review` runs it.
+    if: github.event.pull_request.draft != true
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     # T-1203: no id-token here, so this job cannot mint an AWS OIDC token on a self-hosted runner; it only reads the repository.
     permissions:

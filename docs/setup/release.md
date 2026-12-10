@@ -971,6 +971,10 @@ Every successful release writes the digests its tag points to, once, to an SSM p
    --action-names ssm:PutParameter --resource-arns "arn:aws:ssm:<region>:<shared id>:parameter/zuz/release/images/sha-000000000000"
    --context-entries ContextKeyName=ssm:Overwrite,ContextKeyValues=true,ContextKeyType=string` must print `explicitDeny`.
 
+## Draft pull requests and the public repository (T-1407)
+
+Agents open DRAFT pull requests and CI skips them; the main session marks one ready (`ready_for_review` starts the full run) only after the reviewer approves. The repository is public, and the owner set: approval required for fork pull request workflows from outside collaborators, secret scanning and push protection on. Leave the repository variable `CI_RUNS_ON` unset while the repo is public (a fork PR would run on that runner).
+
 ## Release a commit
 
 Merging to `main` releases the merged commit on its own (T-0095); start it by hand only to rebuild an older commit or retry a failed run.
