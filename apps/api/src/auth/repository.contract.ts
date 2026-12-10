@@ -4,11 +4,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import type { SqlClient } from '../db.ts';
 import type { IdentityRepository, SessionFamily, UserAccount } from './repository.ts';
 
 const T0 = '2026-10-19T08:00:00.000Z';
 const at = (minutes: number): string => new Date(Date.parse(T0) + minutes * 60_000).toISOString();
 let seq = 0;
+/** A client that must never be used: the in-memory repository hands `withTransaction` no client, and a hit with `via` must not sweep. */
+const NO_SQL: SqlClient = { query: async () => Promise.reject(new Error('NO_SQL was queried')) };
 const phone = (): string => `+97250${String(1_000_000 + ++seq).slice(-7)}`;
 
 export function identityRepositoryContract(name: string, make: () => Promise<IdentityRepository>): void {
@@ -301,6 +304,35 @@ export function identityRepositoryContract(name: string, make: () => Promise<Ide
         expect(await repo.hitAuthRate(b, at(1), at(-1))).toBe(2);
         expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
         expect(await repo.hitAuthRate(b, at(0), at(-2))).toBe(1);
+      });
+
+      // T-1412: a hit on a caller's transaction client.
+      it('a hit with via that opens a window sweeps nothing', async () => {
+        const repo = await make();
+        const [a, b] = [key(), key()];
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(1);
+        expect(await repo.withTransaction((tx, sql) => tx.hitAuthRate(b, at(2), at(1), sql ?? NO_SQL))).toBe(1);
+        expect(await repo.hitAuthRate(a, at(0), at(-2))).toBe(2);
+      });
+
+      it('a hit through withTransaction that then throws leaves the bucket as it was', async () => {
+        const repo = await make();
+        const k = key();
+        await expect(
+          repo.withTransaction(async (tx, sql) => {
+            expect(await tx.hitAuthRate(k, at(0), at(-2), sql ?? NO_SQL)).toBe(1);
+            throw new Error('roll back');
+          }),
+        ).rejects.toThrow('roll back');
+        expect(await repo.hitAuthRate(k, at(0), at(-2))).toBe(1);
+      });
+
+      it('hits with and without via, once committed, share one count', async () => {
+        const repo = await make();
+        const k = key();
+        expect(await repo.hitAuthRate(k, at(0), at(-2))).toBe(1);
+        expect(await repo.withTransaction((tx, sql) => tx.hitAuthRate(k, at(0), at(-2), sql ?? NO_SQL))).toBe(2);
+        expect(await repo.hitAuthRate(k, at(0), at(-2))).toBe(3);
       });
     });
 

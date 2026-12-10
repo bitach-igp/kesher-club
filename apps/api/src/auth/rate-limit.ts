@@ -10,11 +10,14 @@
 // so the IPv4 space cannot be enumerated back) reaches the repository and the table. This file logs nothing; the address limit's 429 detail is fixed copy, and a `checkKey` caller's detail is its own
 // fixed copy too: it never carries the subject or other PII.
 //
+// A caller inside a transaction passes its client to `checkKey` (T-1412): the hit then commits or rolls back with that transaction, and does not sweep.
+//
 // A request with no public address (`clientIp` is undefined) is not counted: lumping those into one shared bucket would let one caller
 // lock out every in-network test and job. It is NOT proof the caller is internal: a server that relays a member's ceremony through the
 // internal ALB (the staff console) must forward the browser's address, or its callers go uncounted (T-1231).
 import { DomainError } from '@zuz/domain';
 import { clientIp } from '../client-ip.ts';
+import type { SqlClient } from '../db.ts';
 import type { HttpRequest } from '../http.ts';
 import type { IdentityRepository } from './repository.ts';
 
@@ -41,11 +44,11 @@ export class CeremonyRateLimiter {
     await this.checkKey(address, INDEX_CONTEXT, req.now, 'Too many sign-in attempts from this network; try again in a minute');
   }
 
-  /** Counts `subject` under `context` in the same one-minute window (a party id and an address never share a bucket); throws RATE_LIMITED with `detail` past the limit. `detail` is fixed copy: never the subject or other PII. */
-  async checkKey(subject: string, context: string, now: Date, detail: string): Promise<void> {
+  /** Counts `subject` under `context` in the same one-minute window (a party id and an address never share a bucket); throws RATE_LIMITED with `detail` past the limit. With `via` the hit runs on that transaction client. `detail` is fixed copy: never the subject or other PII. */
+  async checkKey(subject: string, context: string, now: Date, detail: string, via?: SqlClient): Promise<void> {
     const at = now.getTime();
     const start = Math.floor(at / WINDOW_MS) * WINDOW_MS;
-    const hits = await this.o.repo.hitAuthRate(this.o.index(subject, context), new Date(start).toISOString(), new Date(start - 2 * WINDOW_MS).toISOString());
+    const hits = await this.o.repo.hitAuthRate(this.o.index(subject, context), new Date(start).toISOString(), new Date(start - 2 * WINDOW_MS).toISOString(), via);
     if (hits > this.o.limitPerMinute) {
       throw new DomainError('RATE_LIMITED', detail, { retryAfterSeconds: Math.max(1, Math.ceil((start + WINDOW_MS - at) / 1000)) });
     }
