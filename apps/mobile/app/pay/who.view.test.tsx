@@ -3,7 +3,7 @@
 // Next waits for each step, and what was typed shows back as plain text.
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { PayApi } from '../../src/api.ts';
+import type { LastRecipientAnswer, PayApi } from '../../src/api.ts';
 import { COPY, LocaleProvider, type Locale } from '../../src/i18n.ts';
 import { memoryRouter } from '../../src/navigation.ts';
 import { CONTEXT_CATEGORIES, createPayModel, createWhoHandoff } from './pay.model.ts';
@@ -12,11 +12,12 @@ import { WhoView } from './who.tsx';
 afterEach(cleanup);
 const BOB = '22222222-2222-7222-8222-222222222222';
 
-function mount(locale: Locale) {
+function mount(locale: Locale, last?: Record<string, unknown>) {
   const unused = async () => {
     throw new Error('not used');
   };
   const api: PayApi = {
+    lastRecipientContext: async (partyId) => ({ partyId, ...(last ? { context: last } : {}) }) as LastRecipientAnswer,
     organizations: async () => ({ items: [{ id: '44444444-4444-7444-8444-444444444444', name: 'Org A' }] }),
     listAccounts: async () => ({ items: [] }),
     listRequests: async () => ({ items: [] }),
@@ -38,6 +39,7 @@ function mount(locale: Locale) {
   );
   return router;
 }
+const LAST = { recipientName: 'Avi Cohen', category: 'camper', israelConnection: 'Camp in the north', qualificationBasis: 'volunteering' };
 const disabled = () => screen.getByTestId('who-next').getAttribute('aria-disabled') === 'true' || (screen.getByTestId('who-next') as HTMLButtonElement).disabled;
 
 describe.each(['en', 'he'] as const)('WhoView (%s)', (locale) => {
@@ -67,5 +69,32 @@ describe.each(['en', 'he'] as const)('WhoView (%s)', (locale) => {
     expect(screen.getByTestId('who-member-name').textContent).toContain('Bob E.');
     await act(async () => void fireEvent.click(screen.getByTestId('who-next')));
     expect(router.current()).toBe(`/pay/amount?to=${BOB}&amount=&currency=ILS`);
+  });
+});
+
+describe.each(['en', 'he'] as const)('WhoView send again notice (%s, T-1392)', (locale) => {
+  it('shows one calm line when a field was prefilled, with the values only in the text fields, and nothing when not', async () => {
+    mount(locale, LAST);
+    await act(async () => undefined);
+    const note = screen.getByTestId('who-prefilled');
+    expect(note.textContent).toBe(COPY[locale]['pay.who.prefilled']);
+    expect(screen.getAllByTestId('who-prefilled')).toHaveLength(1);
+    expect((screen.getByTestId('who-name') as HTMLInputElement).value).toBe('Avi Cohen');
+    expect((screen.getByTestId('who-connection') as HTMLInputElement).value).toBe('Camp in the north');
+    // The prefilled text is the value of the field and nowhere else on the screen.
+    expect(screen.queryByText('Avi Cohen')).toBeNull();
+    expect(screen.queryByText('Camp in the north')).toBeNull();
+    expect(screen.getByTestId('who-category-camper').textContent).toContain('✓');
+    expect(screen.getByTestId('who-basis-volunteering').textContent).toContain('✓');
+    // All five are answered, so Next is open, but only the sender's tap moves on.
+    expect(disabled()).toBe(false);
+  });
+
+  it('shows no notice when the answer is empty', async () => {
+    cleanup();
+    mount(locale);
+    await act(async () => undefined);
+    expect(screen.queryByTestId('who-prefilled')).toBeNull();
+    expect((screen.getByTestId('who-name') as HTMLInputElement).value).toBe('');
   });
 });

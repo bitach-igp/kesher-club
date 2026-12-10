@@ -390,6 +390,7 @@ const en = {
   'pay.who.refused': 'We need a little more about who this is for. Go back to the questions and check them.',
   'pay.who.back': 'Back to the questions',
   'pay.who.problem': 'Please check this answer.',
+  'pay.who.prefilled': 'Filled in from your last payment to this person. Check it and change anything that is different.',
   'pay.basis.label': 'Their basis',
   'pay.basis.statement': 'This is your own statement about them. We have not checked it and do not treat it as a verified fact.',
   'pay.basis.military_service': 'Military service',
@@ -1392,6 +1393,8 @@ const he: Record<CopyKey, string> = {
   'pay.who.refused': 'אנחנו צריכים עוד קצת פרטים על מי שהכסף מיועד לו. חזרו לשאלות ובדקו אותן.',
   'pay.who.back': 'חזרה לשאלות',
   'pay.who.problem': 'נא לבדוק את התשובה הזאת.',
+  // DRAFT, unreviewed (T-1392): joins the open Hebrew copy review.
+  'pay.who.prefilled': 'מולא לפי התשלום האחרון שלכם לאדם הזה. בדקו ושנו כל דבר שונה.',
   'pay.basis.label': 'הבסיס שלהם',
   'pay.basis.statement': 'זו ההצהרה שלכם עליהם. לא בדקנו אותה ואיננו מתייחסים אליה כעובדה מאומתת.',
   'pay.basis.military_service': 'שירות צבאי',
