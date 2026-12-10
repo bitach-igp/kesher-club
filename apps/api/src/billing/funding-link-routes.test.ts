@@ -1,17 +1,22 @@
 // TST-WAL-015 each side sees and ends its funding links (T-1371, REQ-WAL-015): `GET /funding-links` lists the caller's active links in
 // both directions with the other party's display name only; `DELETE /funding-links/{id}` lets either party end one (204, idempotent,
 // one audit row), a non-party and an unknown id answer 404 alike, and ending never touches a per-diem view already confirmed (Q7).
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { uuidv7 } from '@zuz/domain';
+import { MemberAccountSimulator, fixedClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
+import { linkRef } from '../ops/external-ref.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
+import { PERDIEM_ACCOUNT_REF } from '../wallet/member-accounts.ts';
 import { StaticFlags } from './capabilities.ts';
 import { FundingLinks, type LinkSource } from './funding-links.ts';
 
 const NOW = new Date('2026-12-09T09:00:00Z');
+const PROVIDER = 'sim';
 let db: TestDatabase;
 let app: App;
 let off: App; // wallet.funderLink off
@@ -52,8 +57,11 @@ async function link(member: string, funder: string, source: LinkSource = 'funder
 beforeAll(async () => {
   db = await createTestDatabase();
   const host = new SimulatorHost();
+  // T-1388: the per-diem account binding the funded listing needs (`wallet.perDiem` on, a member-account provider bound for the market).
+  host.registry.register('member-account', PROVIDER, () => new MemberAccountSimulator(fixedClock('2026-10-01T00:00:00Z')));
+  host.registry.bind({ capability: 'member-account', market: 'US', provider: PROVIDER, mode: 'sandbox' });
   const base = { db, registry: host.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => NOW };
-  app = createApp({ ...base, flags: new StaticFlags(undefined, { 'wallet.funderLink': true }) });
+  app = createApp({ ...base, flags: new StaticFlags(undefined, { 'wallet.funderLink': true, 'wallet.perDiem': true }) });
   off = createApp({ ...base, flags: new StaticFlags(undefined, { 'wallet.funderLink': false }) });
   links = new FundingLinks({ db, flags: app.services.flags });
   await person('dana', 'Dana', 'Levi');
@@ -119,9 +127,11 @@ describe('each side sees and ends its funding links (TST-WAL-015, T-1371)', () =
     await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Alef', 'IL')`, [inst]);
     await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, funder_party_id, status) values ($1, $2, 'Roster Fullname', $3, $4, 'active')`, [IDS.eli, inst, IDS.dana, people['ben']!.partyId]);
     expect((await end('dana', id)).status).toBe(204);
-    const col = await db.query<{ funder_party_id: string | null }>('select funder_party_id from org.member where id = $1', [IDS.eli]);
-    expect(col.rows[0]!.funder_party_id).toBe(people['ben']!.partyId);
-    expect((await db.query(`select 1 from org.member where funder_party_id = $1 and status in ('verified', 'active')`, [people['ben']!.partyId])).rowCount).toBe(1);
+    // The read path the funder uses (T-1359), not the column: Ben still lists E1.
+    await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: IDS.eli, provider: PROVIDER, externalId: `acct-${IDS.eli}` });
+    const listed = await call(app, 'ben', 'GET', '/funded-per-diems');
+    expect(listed.status).toBe(200);
+    expect((listed.body as { items: { enrolmentId: string }[] }).items.map((i) => i.enrolmentId)).toEqual([IDS.eli]);
   });
 
   it('the end and its audit row are one transaction: when the audit write throws, the DELETE fails and the link stays active', async () => {
@@ -150,5 +160,13 @@ describe('each side sees and ends its funding links (TST-WAL-015, T-1371)', () =
     const id = await link('eli', 'ben');
     for (const r of [await list('dana', off), await end('ben', id, off)]) expect([r.status, code(r)]).toEqual([404, 'FEATURE_OFF']);
     expect((await db.query<{ status: string }>('select status from billing.funding_link where id = $1', [id])).rows[0]!.status).toBe('active');
+  });
+});
+
+describe('one FundingLinks in the composition root (T-1388)', () => {
+  it('app.ts builds `new FundingLinks(` exactly once and the services expose it', () => {
+    const source = readFileSync(new URL('../app.ts', import.meta.url), 'utf8');
+    expect(source.split('new FundingLinks(')).toHaveLength(2);
+    expect(app.services.fundingLinks).toBeInstanceOf(FundingLinks);
   });
 });
