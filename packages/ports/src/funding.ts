@@ -137,6 +137,14 @@ export interface Refund {
 }
 
 export interface FundingPort {
+  /**
+   * Same key, same load, at any age of the key, across a lost answer and a new instance: the server re-runs a create under the same
+   * key with no age bound, so an implementation does not rely on the vendor's replay window (Stripe: 24 hours). Before any request
+   * that could create or charge it looks up a load already made under the key, at the vendor or in a durable record of its own.
+   * Found with the same customer, amount and method: that load is returned, whatever its status, with no create request. Found
+   * with a different customer, amount or method: VALIDATION_FAILED, with no create request. Not found: the create request.
+   * An outage on the lookup is PROVIDER_UNAVAILABLE, with no create request.
+   */
   createLoad(input: { customerId: string; method: FundingMethod; amount: Money; paymentMethodId?: string; hosted?: HostedLoadInput; metadata?: Readonly<Record<string, string>> }, idempotencyKey: string): Promise<Load>;
   getLoad(loadId: string): Promise<Load>;
   /**

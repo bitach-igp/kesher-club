@@ -26,13 +26,17 @@ interface Wrap {
   failPaymentIntentRead: boolean;
   failRefundListing: boolean;
   forceListLimit: number | undefined;
+  /** T-1417: lose the answer of the next POST /v1/payment_intents, answer 503 to the PaymentIntent listing, force its page size. */
+  loseNextPaymentIntentAnswer: boolean;
+  failPaymentIntentListing: boolean;
+  forcePiListLimit: number | undefined;
 }
 const wraps = new WeakMap<object, Wrap>();
 const clockOfFake = new WeakMap<FakeStripe, AdvanceableClock>();
 const down = () => Promise.resolve(new Response(JSON.stringify({ error: { type: 'api_error', message: 'down' } }), { status: 503, headers: { 'content-type': 'application/json' } }));
 
 function wrappedPort(fake: FakeStripe, clock: AdvanceableClock): StripeFundingAdapter {
-  const wrap: Wrap = { loseNextRefundAnswer: false, failPaymentIntentRead: false, failRefundListing: false, forceListLimit: undefined };
+  const wrap: Wrap = { loseNextRefundAnswer: false, failPaymentIntentRead: false, failRefundListing: false, forceListLimit: undefined, loseNextPaymentIntentAnswer: false, failPaymentIntentListing: false, forcePiListLimit: undefined };
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET').toUpperCase();
@@ -43,6 +47,18 @@ function wrappedPort(fake: FakeStripe, clock: AdvanceableClock): StripeFundingAd
         url.searchParams.set('limit', String(wrap.forceListLimit));
         return fake.fetch(url.href, init);
       }
+    }
+    if (method === 'GET' && url.pathname === '/v1/payment_intents') {
+      if (wrap.failPaymentIntentListing) return down();
+      if (wrap.forcePiListLimit !== undefined) {
+        url.searchParams.set('limit', String(wrap.forcePiListLimit));
+        return fake.fetch(url.href, init);
+      }
+    }
+    if (method === 'POST' && url.pathname === '/v1/payment_intents' && wrap.loseNextPaymentIntentAnswer) {
+      wrap.loseNextPaymentIntentAnswer = false;
+      await fake.fetch(input, init);
+      return down();
     }
     if (method === 'POST' && url.pathname === '/v1/refunds' && wrap.loseNextRefundAnswer) {
       wrap.loseNextRefundAnswer = false;
@@ -189,7 +205,7 @@ describe('StripeFundingAdapter specifics', () => {
     const l = await port.createLoad({ customerId: 'c', method: 'ach', amount, paymentMethodId: 'pm_us_bank_ok' }, 'k');
     expect(l.status).toBe('on_hold');
     expect(l.holdUntil!.slice(0, 10)).toBe('2026-11-05');
-    const call = fake.calls.find((x) => x.path === '/v1/payment_intents')!;
+    const call = fake.calls.find((x) => x.method === 'POST' && x.path === '/v1/payment_intents')!;
     expect(call.form['payment_method_types']).toEqual(['us_bank_account']);
     expect(call.form['amount']).toBe('10000');
     expect(call.form['currency']).toBe('usd');
@@ -202,7 +218,7 @@ describe('StripeFundingAdapter specifics', () => {
     const l = await port.createLoad({ customerId: 'c', method: 'apple_pay', amount, paymentMethodId: 'pm_card_ok' }, 'k');
     expect(l.method).toBe('apple_pay');
     expect(l.status).toBe('succeeded');
-    const call = fake.calls.find((x) => x.path === '/v1/payment_intents')!;
+    const call = fake.calls.find((x) => x.method === 'POST' && x.path === '/v1/payment_intents')!;
     expect(call.form['payment_method_types']).toEqual(['card']);
     expect((call.form['metadata'] as Record<string, string>)['method']).toBe('apple_pay');
     expect((await port.getLoad(l.loadId)).method).toBe('apple_pay');
@@ -382,5 +398,115 @@ describe('StripeFundingAdapter refund lookup on every call (T-1416, TST-WAL-005)
     wraps.get(fresh)!.forceListLimit = 1;
     expect(await fresh.refund({ loadId: l.loadId, amount: money(2_000n, 'USD') }, 'rk-c8-mine1')).toEqual(mine);
     expect(refundPosts(fake)).toBe(posts);
+  });
+});
+
+describe('StripeFundingAdapter load create looks up its key before posting (T-1417, TST-WAL-002, TST-WAL-003)', () => {
+  const amount = money(10_000n, 'USD');
+  const day = 86_400_000;
+  const setup = () => {
+    const clock = fixedClock() as AdvanceableClock;
+    const fake = new FakeStripe({ secretKey, webhookSecret, clock });
+    const port = wrappedPort(fake, clock);
+    return { fake, port, wrap: wraps.get(port)!, clock };
+  };
+  const card = (customerId = 'c', paymentMethodId = 'pm_card_ok', minor = 10_000n) => ({ customerId, method: 'card' as const, amount: money(minor, 'USD'), paymentMethodId });
+  const posts = (fake: FakeStripe) => fake.calls.filter((c) => c.method === 'POST' && c.path === '/v1/payment_intents').length;
+  const listings = (fake: FakeStripe) => fake.calls.filter((c) => c.method === 'GET' && c.path === '/v1/payment_intents').length;
+  const auth = { authorization: `Bearer ${secretKey}` };
+  const list = async (fake: FakeStripe, query: string) => (await (await fake.fetch(`https://api.stripe.com/v1/payment_intents?${query}`, { headers: auth })).json()) as { data: { id: string; created: number; customer: string }[]; has_more: boolean };
+
+  it('L2: the fake lists a customer\'s PaymentIntents newest first with created, and pages by starting_after', async () => {
+    const { fake, port, clock } = setup();
+    const a = await port.createLoad(card('c'), 'k-l2-aaaa');
+    clock.advance(1_000);
+    const b = await port.createLoad(card('c'), 'k-l2-bbbb');
+    await port.createLoad(card('other'), 'k-l2-other');
+    clock.advance(1_000);
+    const d = await port.createLoad(card('c'), 'k-l2-dddd');
+    const all = await list(fake, 'customer=c');
+    expect(all.data.map((x) => x.id)).toEqual([d.loadId, b.loadId, a.loadId]);
+    expect(all.has_more).toBe(false);
+    expect(all.data.every((x) => x.customer === 'c' && typeof x.created === 'number')).toBe(true);
+    expect(all.data[0]!.created).toBeGreaterThan(all.data[2]!.created);
+    const seen: string[] = [];
+    let after = '';
+    for (let i = 0; i < 5; i++) {
+      const page = await list(fake, `customer=c&limit=1${after ? `&starting_after=${after}` : ''}`);
+      seen.push(...page.data.map((x) => x.id));
+      if (!page.has_more) break;
+      after = page.data.at(-1)!.id;
+    }
+    expect(seen).toEqual([d.loadId, b.loadId, a.loadId]);
+  });
+
+  it('L3: a PaymentIntent made under the key whose answer was lost is found on page 3 of the listing, and nothing is posted', async () => {
+    const { fake, port, wrap, clock } = setup();
+    wrap.loseNextPaymentIntentAnswer = true;
+    await expect(port.createLoad(card(), 'k-l3-lost')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    const made = (await list(fake, 'customer=c')).data[0]!.id;
+    clock.advance(1_000);
+    await port.createLoad(card(), 'k-l3-other1');
+    clock.advance(1_000);
+    await port.createLoad(card(), 'k-l3-other2');
+    clock.advance(day + 1_000);
+    const fresh = wrappedPort(fake, clock);
+    wraps.get(fresh)!.forcePiListLimit = 1;
+    const before = listings(fake);
+    expect((await fresh.createLoad(card(), 'k-l3-lost')).loadId).toBe(made);
+    expect(posts(fake)).toBe(3);
+    expect(listings(fake) - before).toBeGreaterThanOrEqual(3);
+  });
+
+  it('L3b: two PaymentIntents under one key: the first made is returned, not the later one', async () => {
+    const { fake, port, clock } = setup();
+    const p1 = await port.createLoad(card(), 'k-l3b-key1');
+    clock.advance(1_000);
+    const body = 'amount=10000&currency=usd&customer=c&payment_method=pm_card_ok&payment_method_types[0]=card&confirm=true&off_session=true&metadata[method]=card&metadata[loadKey]=k-l3b-key1';
+    const dup = await fake.fetch('https://api.stripe.com/v1/payment_intents', { method: 'POST', headers: { ...auth, 'content-type': 'application/x-www-form-urlencoded', 'idempotency-key': 'k-l3b-other' }, body });
+    const p2 = ((await dup.json()) as { id: string }).id;
+    expect(p2).not.toBe(p1.loadId);
+    clock.advance(1_000);
+    await port.createLoad(card(), 'k-l3b-key2');
+    clock.advance(day + 1_000);
+    const fresh = wrappedPort(fake, clock);
+    wraps.get(fresh)!.forcePiListLimit = 1;
+    const n = posts(fake);
+    expect((await fresh.createLoad(card(), 'k-l3b-key1')).loadId).toBe(p1.loadId);
+    expect(posts(fake)).toBe(n);
+  });
+
+  it('L4: a key reused with another amount or method family is VALIDATION_FAILED with no post; another card of the same family returns the load', async () => {
+    const { fake, port, clock } = setup();
+    const a = await port.createLoad(card(), 'k-l4-key01');
+    clock.advance(day + 1_000);
+    const fresh = wrappedPort(fake, clock);
+    const n = posts(fake);
+    await expect(fresh.createLoad(card('c', 'pm_card_ok', 12_000n), 'k-l4-key01')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(fresh.createLoad({ customerId: 'c', method: 'ach', amount, paymentMethodId: 'pm_us_bank_ok' }, 'k-l4-key01')).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(posts(fake)).toBe(n);
+    expect((await fresh.createLoad(card('c', 'pm_card_other'), 'k-l4-key01')).loadId).toBe(a.loadId);
+    expect(posts(fake)).toBe(n);
+  });
+
+  it('L5a: a 3DS load the member\'s authentication then failed is answered requires_action with its client secret, not DECLINED, and nothing is posted', async () => {
+    const { fake, port, clock } = setup();
+    const a = await port.createLoad(card('c', 'pm_card_3ds'), 'k-l5a-key1');
+    expect(a.status).toBe('requires_action');
+    fake.settlePaymentIntent(a.loadId, 'returned');
+    clock.advance(day + 1_000);
+    const fresh = wrappedPort(fake, clock);
+    const n = posts(fake);
+    const b = await fresh.createLoad(card('c', 'pm_card_3ds'), 'k-l5a-key1');
+    expect(b).toMatchObject({ loadId: a.loadId, status: 'requires_action' });
+    expect(b.clientSecret).toMatch(/_secret_/);
+    expect(posts(fake)).toBe(n);
+  });
+
+  it('L5b: an outage on the listing is PROVIDER_UNAVAILABLE and nothing is posted', async () => {
+    const { fake, port, wrap } = setup();
+    wrap.failPaymentIntentListing = true;
+    await expect(port.createLoad(card(), 'k-l5b-key1')).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(posts(fake)).toBe(0);
   });
 });
