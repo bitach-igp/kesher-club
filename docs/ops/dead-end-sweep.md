@@ -53,11 +53,27 @@ Verdicts: `ok` (the screen's own code was read in full), `skimmed` (only its but
 
 `apps/mobile/src/i18n.dead-ends.test.ts` fails the build on "coming soon", "soon", "בקרוב", "TODO", "TBD", lorem, "placeholder", "example." and "Kesher" in either locale. It found five values; all are reworded here: `hub.addon.off` (removed, with the unused `hub.addon.waitlist` and `hub.empty`), `esim.empty.body`, `usage.expiring.title`, `kyc.pending.body`, and `hub.subtitle` (no "plan" while membership billing is waived, ADR-019). The new Hebrew is unreviewed.
 
+## Funder screens (T-1273)
+
+Date: 2026-12-10. Owner answer (a), `docs/ops/phase-1-decisions.md` E1: "membership" stays the product word; only `funder.off` and `family.off` were reworded (English and Hebrew; the Hebrew is unreviewed). `funder.off` says membership billing is waived and nothing is charged. `family.off` is the neutral "The family view is not available.", because the family and member screens go off on `FEATURE_OFF` from `/households/*`, which comes from `wallet.enabled`, not from billing. Every file in `apps/mobile/app/funder/*.tsx` was read in full, and each navigation target was checked against `app/`. Nothing was rendered.
+
+| Route | File | Buttons and links | What each reaches | Verdict |
+|---|---|---|---|---|
+| `/funder/plans` | `app/funder/plans.tsx` | Market, choose plan, save card, Continue, Retry | Before: plans and prices loaded with no flag gate, and Save card and Continue showed while `billing.stripe` was off; the off state came only after a tap. Now the model reads the member's capabilities first and shows the off line (`funder.off`) with no plans, card or Continue when `billing.stripe` is not true (a failed read changes nothing). Continue goes to `/kyc` when unverified, otherwise `/funder/invite` | fixed in T-1273 |
+| `/funder/invite` | `app/funder/invite.tsx` | Kind, Send, Send again, Cancel | Before: Send showed `funder.off` as an error banner under a live form. Now the model shows the off line instead of the form when `billing.stripe` is not true or the list answers `FEATURE_OFF`; a refusal on Send itself still shows the banner | fixed in T-1273 |
+| `/funder/family` | `app/funder/family.tsx` | Show in other currency, Memberships and billing, Add money, Open, Send again, Invite | `/fund/add-money`, `/funder/member`, `/funder/billing`, `/funder/plans` all exist. The off state (from `wallet.enabled`) now reads "The family view is not available." | fixed in T-1273 |
+| `/funder/member` | `app/funder/member.tsx` | Show in other currency, card rows, Retry | Card rows go to `/funder/controls`. The off state (from `wallet.enabled`) reuses `family.off`, now neutral | fixed in T-1273 |
+| `/funder/controls` | `app/funder/controls.tsx` | Toggles, Hand back, Freeze, Unfreeze | Stays on the screen; the error state shows a banner | ok |
+| `/funder/billing` | `app/funder/billing.tsx` | Cancel, confirm, keep, Retry | Stays on the screen; empty and error states have copy; the off state now says billing is waived and nothing is charged | fixed in T-1273 |
+| `/funder/link-invite` | `app/funder/link-invite.tsx` | Kind, Send, Verify, Cancel | Verify goes to `/kyc`, which exists | ok |
+
+Every route the funder screens push exists and no raw key is printed. The off states of `/funder/plans` and `/funder/invite` are now known up front from the existing capabilities read (no new API); the family, member and billing screens learn it from their first call, which already answers with the off state instead of content.
+
 ## Found, not fixed here
 
 | What | Where | Verdict |
 |---|---|---|
-| "Paying for a membership is not available yet." is a mild promise (`funder.off`), and `funder.invite.state.accepted`, `family.*`, `billing.*` talk about memberships while billing is waived | `apps/mobile/src/i18n.ts`, funder screens (all behind `billing.stripe`, hidden in phase 1) | new card needed: T-1273 (needs owner) |
+| "Paying for a membership is not available yet." is a mild promise (`funder.off`), and `funder.invite.state.accepted`, `family.*`, `billing.*` talk about memberships while billing is waived | `apps/mobile/src/i18n.ts`, funder screens (all behind `billing.stripe`, hidden in phase 1) | fixed in T-1273 |
 | "Club" is the tab name and appears in `tabs.club`, `hub.title`, "Club rate", "Club purchase". The guard test does not ban it until the owner decides whether it is a product term to keep beside Zuz or a leftover placeholder | `apps/mobile/src/i18n.ts` | owner question (in the PR) |
 | The eSIM screen has an empty state but no retry action there (the error state has one) | `app/club/esim.tsx` (not a T-1268 file; screen is dark in phase 1) | fixed in T-1274 |
 | `ADDON_ROUTES.insurance` points at `/club/insurance`, and no such screen exists under `app/club/`. The tile is hidden while `insurance.coverGenius` is off, but it would lead nowhere if the flag turned on (concierge points at `/help`, which exists) | `app/club/hub.model.ts` | new card needed: T-1272 (needs owner) |

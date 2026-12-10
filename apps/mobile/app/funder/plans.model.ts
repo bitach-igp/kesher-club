@@ -45,6 +45,8 @@ export interface PlansDeps {
   kyc: Pick<KycApi, 'status'>;
   sheet: CardSheet;
   router: Router;
+  /** Optional read of the member's capabilities (T-1173): `billing.stripe` not true means the billing surface is off, known up front. A failed read changes nothing. */
+  capabilities?: (() => Promise<{ features: Record<string, boolean> }>) | undefined;
 }
 
 const INCLUDES: Record<string, CopyKey> = { 'esim.dataGb': 'funder.includes.esim', 'concierge.calls': 'funder.includes.concierge' };
@@ -84,6 +86,7 @@ export function createPlansModel(deps: PlansDeps, market: Market = 'US'): PlansM
     async load() {
       store.patch({ mode: 'loading', error: undefined });
       try {
+        if (deps.capabilities && (await deps.capabilities().then((c) => c.features['billing.stripe'] !== true, () => false))) return store.patch({ mode: 'off', error: undefined });
         const [kyc] = await Promise.all([deps.kyc.status(), fetchPlans(store.get().market)]);
         store.patch({ mode: 'ready', verified: kyc.approvedTier === 'T1' || kyc.approvedTier === 'T2' });
       } catch (e) {
