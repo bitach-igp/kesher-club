@@ -137,6 +137,7 @@ export const ROUTES: readonly Route[] = [
   { method: 'GET', path: '/institutions/{id}/members/{memberId}', operationId: 'getInstitutionMember' },
   { method: 'POST', path: '/institutions/{id}/members/{memberId}/per-diem', operationId: 'openMemberPerDiem' },
   { method: 'POST', path: '/institutions/{id}/members/{memberId}/funder-link', operationId: 'sendMemberFunderLink' },
+  { method: 'POST', path: '/institutions/{id}/members/{memberId}/funder-link/cancel', operationId: 'cancelMemberFunderLink' },
   { method: 'GET', path: '/institutions/{id}/statement', operationId: 'getInstitutionStatement' },
   { method: 'GET', path: '/institutions/{id}/statement/export', operationId: 'exportInstitutionStatement' },
   { method: 'GET', path: '/institutions/{id}/team', operationId: 'getInstitutionTeam' },

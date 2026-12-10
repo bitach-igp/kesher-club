@@ -2391,6 +2391,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/institutions/{id}/members/{memberId}/funder-link/cancel": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Cancel the enrolment's open institution sign-up link
+         * @description REQ-INS-030 (T-1385), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only, whoever sent the link; anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed enrolment get 404 alike and nothing changes. The open link's token stops opening (its preview reads expired and its accept is refused) and a new link can then be sent with a new Idempotency-Key; a replay of the old send's key still answers that send's stored body and sends nothing. No email goes to the parent and the address is not read. 409 IDEMPOTENCY_CONFLICT with `reason` `no_open_link` when nothing is open (never sent, accepted, cancelled or expired). Needs no Idempotency-Key and no step-up (cancelling only narrows), so a retry after a 200 whose answer was lost reads 409 `no_open_link`: treat that after your own cancel as done. A cancelled link still counts toward the send's 3-per-24-hours cap.
+         */
+        readonly post: operations["cancelMemberFunderLink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/institutions/{id}/members/{memberId}/per-diem": {
         readonly parameters: {
             readonly query?: never;
@@ -10382,6 +10402,36 @@ export interface operations {
             readonly 404: components["responses"]["Problem"];
             readonly 409: components["responses"]["Problem"];
             readonly 422: components["responses"]["Problem"];
+            readonly 429: components["responses"]["Problem"];
+            readonly default: components["responses"]["Problem"];
+        };
+    };
+    readonly cancelMemberFunderLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly id: components["parameters"]["Id"];
+                readonly memberId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The link was cancelled */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        /** @enum {string} */
+                        readonly status: "cancelled";
+                    };
+                };
+            };
+            readonly 404: components["responses"]["Problem"];
+            readonly 409: components["responses"]["Problem"];
             readonly default: components["responses"]["Problem"];
         };
     };

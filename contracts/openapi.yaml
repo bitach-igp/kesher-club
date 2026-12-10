@@ -2674,6 +2674,37 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+        default: { $ref: "#/components/responses/Problem" }
+  /institutions/{id}/members/{memberId}/funder-link/cancel:
+    post:
+      operationId: cancelMemberFunderLink
+      summary: Cancel the enrolment's open institution sign-up link
+      description: >-
+        REQ-INS-030 (T-1385), behind wallet.funderLink (404 FEATURE_OFF). Finance staff and admins of this institution only, whoever
+        sent the link; anyone else, another institution's staff, an unknown memberId, a member of another roster and a removed
+        enrolment get 404 alike and nothing changes. The open link's token stops opening (its preview reads expired and its accept is
+        refused) and a new link can then be sent with a new Idempotency-Key; a replay of the old send's key still answers that send's
+        stored body and sends nothing. No email goes to the parent and the address is not read. 409 IDEMPOTENCY_CONFLICT with `reason`
+        `no_open_link` when nothing is open (never sent, accepted, cancelled or expired). Needs no Idempotency-Key and no step-up
+        (cancelling only narrows), so a retry after a 200 whose answer was lost reads 409 `no_open_link`: treat that after your own
+        cancel as done. A cancelled link still counts toward the send's 3-per-24-hours cap.
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: memberId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The link was cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [cancelled] }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
   /institutions/{id}/statement:
     get:

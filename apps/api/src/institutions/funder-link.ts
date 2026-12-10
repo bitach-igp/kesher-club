@@ -3,7 +3,9 @@
 // funding-link candidate the member can confirm (T-1362). The link grants candidacy only, so there is no step-up: the address is fixed by the roster.
 // The roster address is read inside the transaction and used for the one email; it is never in the request, the answer, the invite row (a hash
 // only), a log or the audit. Idempotency keys are scoped to the sending staff party (as `FundingLinkInvites.create`). The one enrolment row is
-// locked `for update`, which serialises sends for it; no advisory lock is taken.
+// locked `for update`, which serialises sends for it; no advisory lock is taken. T-1385: at most 3 sends per enrolment in a rolling 24 hours
+// (every status counts, judged under that lock right after the key re-check), and staff may cancel the enrolment's open link (one
+// conditional update under the same lock, no key, no step-up: cancelling only narrows), after which a fresh send with a new key is allowed.
 import { randomBytes } from 'node:crypto';
 import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
 import type { NotifyPort } from '@zuz/ports';
@@ -14,7 +16,7 @@ import { FUNDER_LINK_FLAG, FundingLinks } from '../billing/funding-links.ts';
 import { sha256Url } from '../crypto/hash.ts';
 import { iso } from '../dates.ts';
 import { isPgError, PG, type Database, type SqlClient } from '../db.ts';
-import { created, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
+import { created, ok, requireIdempotencyKey, requirePrincipal, route, type Handler } from '../http.ts';
 import type { StaffOf } from './ach.ts';
 
 export interface FunderLinkSent {
@@ -37,6 +39,10 @@ export interface FunderLinkDeps {
   audit: Pick<AuditService, 'record'>;
   staffOf: StaffOf;
 }
+
+const DAY_MS = 24 * 3_600_000;
+/** A send's cap per enrolment in a rolling 24 hours, counted from every status so cancel-and-send loops count. */
+export const LINKS_PER_ENROLMENT_PER_DAY = 3;
 
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 const notFound = (what: string): DomainError => new DomainError('NOT_FOUND', `${what} not found`);
@@ -96,6 +102,11 @@ export class InstitutionFunderLink {
     // A concurrent send of the same key may have landed while this one waited for the row.
     const again = await this.byKey(tx, staffPartyId, key);
     if (again) return { sent: this.answer(again, staffPartyId, t) };
+    const counted = (await tx.query<{ n: string; oldest: string | Date | null }>(`select count(*) as n, min(created_at) as oldest from billing.funding_link_invite where kind = 'from_institution' and org_member_id = $1 and created_at > $2`, [t.memberId, new Date(now.getTime() - DAY_MS)])).rows[0]!;
+    if (Number(counted.n) >= LINKS_PER_ENROLMENT_PER_DAY) {
+      const frees = new Date(counted.oldest!).getTime() + DAY_MS;
+      throw new DomainError('RATE_LIMITED', 'Too many sign-up links for this student today', { reason: 'enrolment_daily_cap', retryAfterSeconds: Math.max(1, Math.ceil((frees - now.getTime()) / 1000)) });
+    }
     if ((m.status !== 'verified' && m.status !== 'active') || !m.member_party_id) throw new DomainError('VALIDATION_FAILED', 'The student has not joined yet', { reason: 'not_joined' });
     const row = m.import_id === null || m.row_number === null ? undefined : (await tx.query<{ funder_email: string | null; member_name: string }>('select funder_email, member_name from org.roster_row where import_id = $1 and row_number = $2', [m.import_id, m.row_number])).rows[0];
     const email = row?.funder_email?.trim().toLowerCase();
@@ -123,6 +134,38 @@ export class InstitutionFunderLink {
     return { sent: { status: 'sent', expiresAt: iso(expires) }, mail: { to: email, memberName: row.member_name, institutionName: inst?.name ?? '', inviteId: id } };
   }
 
+  /**
+   * Ends the enrolment's open link for any finance or admin of the institution, whoever sent it. Who and which enrolment are checked as
+   * `send` does (404 alike). Under the enrolment's `for update` lock (so it serialises with a send): a link past its days is marked
+   * expired, then one conditional update cancels the open one; no row is 409 `no_open_link`. Nothing is sent and the address is not read.
+   */
+  async cancel(staffPartyId: string, institutionId: string, memberId: string, now: Date): Promise<{ status: 'cancelled' }> {
+    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available yet');
+    const staff = await this.d.staffOf(staffPartyId);
+    if (!staff || staff.institutionId !== institutionId || (staff.role !== 'finance' && staff.role !== 'admin')) throw notFound('Institution');
+    const onRoster = isUuidShape(memberId) && (await this.d.db.query(`select 1 from org.member where id = $1 and institution_id = $2 and status <> 'removed'`, [memberId, institutionId])).rowCount;
+    if (!onRoster) throw notFound('Member');
+    // The 409 is thrown after the commit, so the stale link's expiry (a true statement) is kept.
+    const none = await this.d.db.transaction(async (tx) => {
+      const m = (await tx.query<{ status: string }>('select status from org.member where id = $1 and institution_id = $2 for update', [memberId, institutionId])).rows[0];
+      if (!m || m.status === 'removed') throw notFound('Member');
+      await tx.query(`update billing.funding_link_invite set status = 'expired' where kind = 'from_institution' and org_member_id = $1 and status = 'open' and expires_at <= $2`, [memberId, now]);
+      const done = await tx.query(
+        `update billing.funding_link_invite set status = 'cancelled', decided_at = $3 where kind = 'from_institution' and org_member_id = $1 and institution_id = $2 and status = 'open' and expires_at > $3 returning expires_at`,
+        [memberId, institutionId, now],
+      );
+      if (!done.rows[0]) return true;
+      await this.d.audit.record(
+        { actorId: staffPartyId, actorRole: staff.role === 'admin' ? 'org_admin' : 'org_finance', action: 'institution.funder_link.cancelled', subject: `institution:${institutionId}`, reason: "staff cancelled the enrolment's open sign-up link (REQ-INS-030)", payload: { enrolmentId: memberId } },
+        now,
+        inTx(tx),
+      );
+      return false;
+    });
+    if (none) throw new DomainError('IDEMPOTENCY_CONFLICT', 'No sign-up link is open for this student', { reason: 'no_open_link' });
+    return { status: 'cancelled' };
+  }
+
   /** The stored row if this key sent the same link (same sender, kind and target), else 409. */
   private answer(row: InviteRow, sender: string, t: { memberId: string; institutionId: string }): FunderLinkSent {
     if (row.kind !== 'from_institution' || row.sent_by !== sender || row.org_member_id !== t.memberId || row.institution_id !== t.institutionId) {
@@ -145,12 +188,13 @@ export class InstitutionFunderLink {
   }
 }
 
-/** POST /institutions/{id}/members/{memberId}/funder-link. */
-export function funderLinkHandlers(svc: InstitutionFunderLink): Record<'sendMemberFunderLink', Handler> {
+/** POST /institutions/{id}/members/{memberId}/funder-link and its /cancel. */
+export function funderLinkHandlers(svc: InstitutionFunderLink): Record<'sendMemberFunderLink' | 'cancelMemberFunderLink', Handler> {
   return {
     sendMemberFunderLink: route(async (req) => {
       const p = requirePrincipal(req);
       return created(await svc.send(p.partyId, req.params['id'] ?? '', req.params['memberId'] ?? '', requireIdempotencyKey(req), req.now));
     }),
+    cancelMemberFunderLink: route(async (req) => ok(await svc.cancel(requirePrincipal(req).partyId, req.params['id'] ?? '', req.params['memberId'] ?? '', req.now))),
   };
 }
