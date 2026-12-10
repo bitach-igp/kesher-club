@@ -159,8 +159,13 @@ export interface IdentityRepository {
    * including this call (1 for the first). One atomic upsert-increment, so concurrent hits, here or on another instance, each get
    * a distinct number. The address arrives only as its 32-byte blind index. A hit that opens the window (returns 1) also deletes
    * every row, any key, whose window started before `staleBefore`.
+   *
+   * With `via` (T-1412), Postgres runs the upsert on that client, so the hit commits or rolls back with the caller's transaction, and it
+   * does not sweep (a sweep inside a caller's transaction would hold row locks on other keys' stale buckets until that caller commits;
+   * the next hit that opens a window outside a transaction sweeps as before). In memory `via` is accepted and not used, and a hit with
+   * `via` does not sweep either, so the two implementations agree.
    */
-  hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string): Promise<number>;
+  hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string, via?: SqlClient): Promise<number>;
 
   /** One step-up token per session; a new one replaces the old. Rows expired before `now` are dropped. */
   putStepUp(r: StepUpRecord, now: string): Promise<void>;
@@ -367,11 +372,11 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     return c;
   }
 
-  async hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string) {
+  async hitAuthRate(addressIndex: Uint8Array, windowStart: string, staleBefore: string, via?: SqlClient) {
     const k = `${Buffer.from(addressIndex).toString('hex')}|${windowStart}`;
     const hits = (this.authRate.get(k)?.hits ?? 0) + 1;
     this.put(this.authRate, k, { windowStart, hits });
-    if (hits === 1) for (const [key, v] of this.authRate) if (v.windowStart < staleBefore) this.del(this.authRate, key);
+    if (hits === 1 && via === undefined) for (const [key, v] of this.authRate) if (v.windowStart < staleBefore) this.del(this.authRate, key);
     return hits;
   }
 

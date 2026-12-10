@@ -5,7 +5,9 @@
 //
 // Caps: a per-minute send cap per sender (the shared limiter, T-1377) and rolling 24-hour caps per sender and per sender and contact,
 // counted from every status so cancel-and-resend loops count. They are judged under the sender's advisory lock at READ COMMITTED, so
-// one sender's concurrent sends serialise and cannot both pass.
+// one sender's concurrent sends serialise and cannot both pass. The minute slot is taken under the same lock, after the in-lock replay
+// re-check, on the send's own transaction (T-1412): a slot is taken only by a send that reached the insert path, and is kept only if
+// that transaction commits, so a replay, or a send refused or rolled back under the lock, spends none.
 import { randomBytes } from 'node:crypto';
 import { sha256Url } from '../crypto/hash.ts';
 import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
@@ -116,7 +118,6 @@ export class FundingLinkInvites {
     const replay = await this.byKey(this.d.db, senderPartyId, key);
     if (replay) return this.replayed(replay, senderPartyId, input, now);
     if (!(await this.d.kyc.isApproved(senderPartyId, 'T1'))) throw new DomainError('FORBIDDEN', 'Sending a funding invite needs your identity verified first (T1)');
-    await this.d.rate.checkKey(senderPartyId, RATE_CONTEXT, now, 'Too many invites in a minute; try again shortly');
     const token = randomBytes(24).toString('base64url');
     let outcome: { row: Row; fresh: boolean };
     try {
@@ -244,13 +245,14 @@ export class FundingLinkInvites {
     return r;
   }
 
-  /** The sender's lock, then the replay re-check, the daily caps, the open-invite check and the insert, in one READ COMMITTED transaction. */
+  /** The sender's lock, then the replay re-check, the minute slot, the daily caps, the open-invite check and the insert, in one READ COMMITTED transaction. */
   private async insertLocked(tx: SqlClient, sender: string, input: Input, key: string, token: string, now: Date): Promise<{ row: Row; fresh: boolean }> {
     const lock = await tx.query<{ level: string }>(`select current_setting('transaction_isolation') as level from (select pg_advisory_xact_lock(hashtextextended('funding-link-invite:' || $1::text, 0))) l`, [sender]);
     if (lock.rows[0]?.level !== 'read committed') throw new Error('funding link invites need READ COMMITTED');
     // A concurrent send of the same key may have landed while this one waited for the lock.
     const again = await this.byKey(tx, sender, key);
     if (again) return { row: this.matching(again, sender, input), fresh: false };
+    await this.d.rate.checkKey(sender, RATE_CONTEXT, now, 'Too many invites in a minute; try again shortly', tx);
     const since = new Date(now.getTime() - DAY_MS);
     const own = await tx.query<{ n: string; oldest: string | Date | null }>(`select count(*) as n, min(created_at) as oldest from billing.funding_link_invite where kind = 'from_funder' and sent_by = $1 and created_at > $2`, [sender, since]);
     const toContact = await tx.query<{ n: string; oldest: string | Date | null }>(`select count(*) as n, min(created_at) as oldest from billing.funding_link_invite where kind = 'from_funder' and sent_by = $1 and contact = $3 and created_at > $2`, [sender, since, input.contact]);
