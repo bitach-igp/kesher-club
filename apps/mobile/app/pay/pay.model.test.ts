@@ -288,7 +288,7 @@ describe('the send flow (M13 → M15)', () => {
     const plan = await sdkRefusal(422, { code: 'LIMIT_EXCEEDED', remaining: '2500', currency: 'ILS', limitedBy: 'entitlement' });
     setFail(() => plan);
     await m.send();
-    expect(m.store.get().error).toMatchObject({ key: 'pay.amount.overLimitPlan' });
+    expect(m.store.get().error).toEqual({ key: 'pay.amount.overLimitPlan', vars: { remaining: '₪25.00' } });
     expect(m.store.get().confirmKey).toBe('key-1');
     const funds = await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '900', currency: 'ILS' });
     setFail(() => funds);
