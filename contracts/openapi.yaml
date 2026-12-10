@@ -2654,7 +2654,10 @@ paths:
         email carries a link open for 7 days; the parent signs up, passes the T1 identity check and accepts (T-1369), which only makes
         them someone the student may confirm as funder. 422 VALIDATION_FAILED with `reason`: `not_joined` (the student has not joined)
         or `no_parent_email`. 409 IDEMPOTENCY_CONFLICT with `reason`: `has_funder` (a recorded funder, a membership funder or an active
-        funding link) or `link_open` (with `expiresAt`: one open link per enrolment; a new one can be sent after it expires).
+        funding link) or `link_open` (with `expiresAt`: one open link per enrolment; a new one can be sent after it expires or after
+        staff cancel it with cancelMemberFunderLink). 429 RATE_LIMITED with `reason` `enrolment_daily_cap` and `retryAfterSeconds` when
+        3 links (whatever their state, cancelled included) were already created for this enrolment in the last 24 hours; checked right
+        after the key replay, so a replay is never capped.
       security: [{ bearer: [] }]
       parameters:
         - { $ref: "#/components/parameters/Id" }
