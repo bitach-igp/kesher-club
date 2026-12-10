@@ -25,6 +25,8 @@ export interface JoinDeps {
   router: Router;
   token: string | undefined;
   signedIn: () => boolean;
+  /** Optional read of the member's capabilities (T-1394, as `funder/plans.model.ts`): `billing.stripe` not true means membership billing is waived, known before the preview. A failed read changes nothing. */
+  capabilities?: (() => Promise<{ features: Record<string, boolean> }>) | undefined;
 }
 
 /** A preview's state as the screen's mode: cancelled reads as expired, both ask the funder for a new link. */
@@ -51,6 +53,7 @@ export function createJoinModel(deps: JoinDeps): JoinModel {
       if (!deps.signedIn()) return store.patch({ mode: 'signin' });
       store.patch({ mode: 'loading', error: undefined });
       try {
+        if (deps.capabilities && (await deps.capabilities().then((c) => c.features['billing.stripe'] !== true, () => false))) return store.patch({ mode: 'off', error: undefined });
         await preview();
       } catch (e) {
         if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ mode: 'off', error: undefined });

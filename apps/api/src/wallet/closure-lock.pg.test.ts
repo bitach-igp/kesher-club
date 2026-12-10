@@ -1,12 +1,13 @@
 // T-1348 (REQ-WAL-012, REQ-WAL-010, REQ-WAL-011): the closure / per-diem lock pair of T-1335 and T-1336, on two real Postgres connections as `club_app`.
 // T-1353 (REQ-WAL-012, REQ-WAL-005) grows it to the rest of the closure's locks: (a') a per-diem move's first leg (the `out` leg, the member the
-// recipient) holds `for share` like the credit's claim; (c') `open` for a second enrolment races the closure in 10 rounds each order; (d) T-1345's
+// recipient) holds `for share` like the credit's claim; (c') `open` for a second enrolment races the closure in 10 rounds each order, each order FORCED with barriers (no random skew), so the closed-first
+// order runs every time and a split with a zero fails; (d) T-1345's
 // `for share` on the member's `ops.account_balance` row waits for a posting that has written its upsert; (e) T-1351's load journal guard
 // (`for share` on the user row) orders a load's credit against the closure in both orders. Test and handoff only: a probe that fails is a FINDING.
 // PGlite runs one transaction at a time, so `closure-per-diem-race.test.ts` and `member-closed.test.ts` can only drive the two sides one after the
 // other; here the row lock on `identity.user_account` orders them. The closure takes `for update`; the leg claim and `open` take `for share`.
 // Runs only when TEST_PG_URL (owner: seeds, `pg_stat_activity`) and TEST_PG_URL_APP (`club_app`: every service under test) name a migrated Postgres 16;
-// CI's `postgres` job runs it. A probe whose expected outcome does not hold is a FINDING (see `phase1-races.pg.test.ts`): report it, fix it in a card.
+// CI's `postgres` job runs it. (c) and (c') hold one side with a barrier and confirm the wait in `pg_stat_activity`; each describe ends with a "both orders ran" check. A probe whose expected outcome does not hold is a FINDING (see `phase1-races.pg.test.ts`): report it, fix it in a card.
 // The closure runs through its OWN app on its own wrapped `Database` (same pool), so a barrier pauses only the closure's transaction. "Waiting" is
 // observed in `pg_stat_activity` (bounded 5 s), never slept for. Every transaction sets a 15 s `lock_timeout`, so a hang fails instead of stalling CI.
 // Run it on a fresh database each time: the simulator's account ids repeat, so stale `ops.external_ref` rows from an earlier run fail it.
@@ -321,91 +322,160 @@ run('T-1348, T-1353 closure locks on real Postgres (two connections as club_app)
     expect(bank.movesOf(key)).toBe(1);
   }, 60_000);
 
-  describe('(c) no deadlock', () => {
-    const race = async (order: 'closure-first' | 'credit-first'): Promise<void> => {
-      for (let i = 0; i < ROUNDS; i += 1) {
-        const m = await member();
-        const key = creditKey(m);
-        const plain = wrap(app);
-        const closer = closureApp();
-        const startClosure = () => closer.services.closure.close(m.partyId, NOW);
-        const startCredit = () => credit(plain, m.enrolmentId, key);
-        const skew = Math.floor(Math.random() * 6);
-        const first = order === 'closure-first' ? quiet(startClosure()) : quiet(startCredit());
-        await sleep(skew);
-        const second = order === 'closure-first' ? quiet(startCredit()) : quiet(startClosure());
-        const [a, b] = await within(Promise.allSettled([first, second]), ROUND_MS, `round ${i} (${order})`);
-        const [closure, credited] = order === 'closure-first' ? [a, b] : [b, a];
-        for (const s of [closure, credited]) {
-          if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
-        }
-        expect(closure.status).toBe('fulfilled');
-        expect(credited.status).toBe('fulfilled');
-        const view = (closure as PromiseFulfilledResult<{ state: string; blockedReason?: string }>).value;
-        const out = (credited as PromiseFulfilledResult<PerDiemCreditOutcome>).value;
-        if (view.state === 'closed') {
-          expect(out).toMatchObject({ status: 'rejected', reason: MEMBER_CLOSED });
-          expect(bank.movesOf(key)).toBe(0);
-          expect(await userStatus(m)).toBe('closed');
-          closedFirst += 1;
-        } else {
-          expect(view).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
-          expect(['pending', 'settled']).toContain(out.status);
-          expect(bank.movesOf(key)).toBe(1);
-          expect(await userStatus(m)).toBe('active');
-          claimFirst += 1;
-        }
+  describe('(c) no deadlock: the closure and a credit, each order forced', () => {
+    /** The closure holds `for update` (paused after `status = 'closed'`); the credit's claim waits on it. */
+    const closedRound = async (i: number): Promise<void> => {
+      const m = await member();
+      const key = creditKey(m);
+      const hooks: Hooks = { afterClose: barrier() };
+      let closing: Promise<unknown> | undefined;
+      let crediting: Promise<PerDiemCreditOutcome> | undefined;
+      try {
+        closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+        await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, `round ${i}: closure at its barrier`);
+        // The credit's plain admission read sees `active` (nothing is committed), so it reaches the claim.
+        crediting = quiet(credit(wrap(app), m.enrolmentId, key));
+        await waiting('%identity.user_account%for share%', 1);
+      } finally {
+        hooks.afterClose!.release();
       }
+      const [a, b] = await within(Promise.allSettled([closing!, crediting!]), ROUND_MS, `round ${i} (closure first)`);
+      for (const s of [a, b]) {
+        if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
+      }
+      expect(a).toMatchObject({ status: 'fulfilled', value: { state: 'closed' } });
+      expect(b).toMatchObject({ status: 'fulfilled', value: { status: 'rejected', reason: MEMBER_CLOSED } });
+      expect(bank.movesOf(key)).toBe(0);
+      expect(await legOf(key)).toMatchObject({ state: 'failed', failure_code: MEMBER_CLOSED });
+      expect(await userStatus(m)).toBe('closed');
+      closedFirst += 1;
     };
-    it(`${ROUNDS} rounds, closure started first (0 to 5 ms skew)`, () => race('closure-first'), ROUNDS * ROUND_MS);
-    it(`${ROUNDS} rounds, credit started first (0 to 5 ms skew)`, () => race('credit-first'), ROUNDS * ROUND_MS);
+    /** The claim holds `for share` (paused after it); the closure, past its gate, waits on `for update`. */
+    const claimRound = async (i: number): Promise<void> => {
+      const m = await member();
+      const key = creditKey(m);
+      const hooks: Hooks = { beforeLock: barrier() };
+      const held = barrier();
+      const claimer = wrap(app, { afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? held.hold() : undefined) });
+      let closing: Promise<unknown> | undefined;
+      let crediting: Promise<PerDiemCreditOutcome> | undefined;
+      try {
+        closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+        await within(Promise.race([hooks.beforeLock!.entered, closing]), WAIT_MS, `round ${i}: closure at its barrier`);
+        crediting = quiet(credit(claimer, m.enrolmentId, key));
+        await within(Promise.race([held.entered, crediting]), WAIT_MS, `round ${i}: claim after its lock`);
+        hooks.beforeLock!.release();
+        await waiting('%identity.user_account%for update%', 1);
+      } finally {
+        hooks.beforeLock!.release();
+        held.release();
+      }
+      const [a, b] = await within(Promise.allSettled([closing!, crediting!]), ROUND_MS, `round ${i} (claim first)`);
+      for (const s of [a, b]) {
+        if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
+      }
+      expect(a).toMatchObject({ status: 'fulfilled', value: { state: 'blocked', blockedReason: 'PER_DIEM_OPEN' } });
+      expect(b.status).toBe('fulfilled');
+      expect(['pending', 'settled']).toContain((b as PromiseFulfilledResult<PerDiemCreditOutcome>).value.status);
+      expect((await closureCase(m))?.payload.why).toBe('money_in_flight');
+      expect(bank.movesOf(key)).toBe(1);
+      expect(await userStatus(m)).toBe('active');
+      claimFirst += 1;
+    };
+    it(`${ROUNDS} rounds, the closure holds the lock first (forced)`, async () => {
+      const before = closedFirst;
+      for (let i = 0; i < ROUNDS; i += 1) await closedRound(i);
+      expect(closedFirst - before).toBe(ROUNDS);
+    }, ROUNDS * ROUND_MS);
+    it(`${ROUNDS} rounds, the claim holds the lock first (forced)`, async () => {
+      const before = claimFirst;
+      for (let i = 0; i < ROUNDS; i += 1) await claimRound(i);
+      expect(claimFirst - before).toBe(ROUNDS);
+    }, ROUNDS * ROUND_MS);
+    it('(c) both orders ran', () => {
+      expect(closedFirst).toBeGreaterThanOrEqual(1);
+      expect(claimFirst).toBeGreaterThanOrEqual(1);
+    });
   });
 
-  describe("(c') no deadlock: the closure and `open` for a second enrolment", () => {
-    const race = async (order: 'closure-first' | 'open-first'): Promise<void> => {
-      for (let i = 0; i < ROUNDS; i += 1) {
-        const m = await member();
-        const second = await enrol(m.partyId);
-        const plain = wrap(app);
-        const closer = closureApp();
-        const startClosure = () => closer.services.closure.close(m.partyId, NOW);
-        const startOpen = () => opener(plain).open({ enrolmentId: second }, NOW);
-        const skew = Math.floor(Math.random() * 6);
-        const first = order === 'closure-first' ? quiet(startClosure()) : quiet(startOpen());
-        await sleep(skew);
-        const next = order === 'closure-first' ? quiet(startOpen()) : quiet(startClosure());
-        const [a, b] = await within(Promise.allSettled([first, next]), ROUND_MS, `round ${i} (${order})`);
-        const [closure, opened] = order === 'closure-first' ? [a, b] : [b, a];
-        for (const s of [closure, opened]) {
-          if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
-        }
-        expect(closure.status).toBe('fulfilled');
-        const view = (closure as PromiseFulfilledResult<{ state: string; blockedReason?: string }>).value;
-        if (view.state === 'closed') {
-          expect(opened.status).toBe('rejected');
-          expect((opened as PromiseRejectedResult).reason).toBeInstanceOf(DomainError);
-          expect((opened as PromiseRejectedResult).reason).toMatchObject({ code: 'NOT_FOUND', message: 'Enrolment not found' });
-          expect(bank.opens).not.toContain(second);
-          expect(await refCount(second)).toBe(0);
-          expect(await userStatus(m)).toBe('closed');
-          openClosed += 1;
-        } else {
-          expect(view).toMatchObject({ state: 'blocked', blockedReason: 'PER_DIEM_OPEN' });
-          expect(opened.status).toBe('fulfilled');
-          expect(bank.opens.filter((s) => s === second)).toHaveLength(1);
-          expect(await refCount(second, PERDIEM_ACCOUNT_REF)).toBe(1);
-          expect(await userStatus(m)).toBe('active');
-          // `account_open`: the ref was written before the closure's lock or read under it. `open_unconfirmed`: the closure's gate read the attempt
-          // marker (committed before the bank call) first; the same block, seen earlier.
-          const why = (await closureCase(m))?.payload.why ?? 'none';
-          expect(['account_open', 'open_unconfirmed']).toContain(why);
-          openWhy[why] = (openWhy[why] ?? 0) + 1;
-          openFirst += 1;
-        }
+  describe("(c') no deadlock: the closure and `open` for a second enrolment, each order forced", () => {
+    const closedRound = async (i: number): Promise<void> => {
+      const m = await member();
+      const second = await enrol(m.partyId);
+      const hooks: Hooks = { afterClose: barrier() };
+      let closing: Promise<unknown> | undefined;
+      let opening: Promise<unknown> | undefined;
+      try {
+        closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+        await within(Promise.race([hooks.afterClose!.entered, closing]), WAIT_MS, `round ${i}: closure at its barrier`);
+        opening = quiet(opener(wrap(app)).open({ enrolmentId: second }, NOW));
+        await waiting('%identity.user_account%for share%', 1);
+      } finally {
+        hooks.afterClose!.release();
       }
+      const [closure, opened] = await within(Promise.allSettled([closing!, opening!]), ROUND_MS, `round ${i} (closure first)`);
+      for (const s of [closure, opened]) {
+        if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
+      }
+      expect(closure).toMatchObject({ status: 'fulfilled', value: { state: 'closed' } });
+      expect(opened.status).toBe('rejected');
+      expect((opened as PromiseRejectedResult).reason).toBeInstanceOf(DomainError);
+      expect((opened as PromiseRejectedResult).reason).toMatchObject({ code: 'NOT_FOUND', message: 'Enrolment not found' });
+      expect(bank.opens).not.toContain(second);
+      expect(await refCount(second)).toBe(0);
+      expect(await userStatus(m)).toBe('closed');
+      openClosed += 1;
     };
-    it(`${ROUNDS} rounds, closure started first (0 to 5 ms skew)`, () => race('closure-first'), ROUNDS * ROUND_MS);
-    it(`${ROUNDS} rounds, open started first (0 to 5 ms skew)`, () => race('open-first'), ROUNDS * ROUND_MS);
+    const openRound = async (i: number): Promise<void> => {
+      const m = await member();
+      const second = await enrol(m.partyId);
+      const hooks: Hooks = { beforeLock: barrier() };
+      const held = barrier();
+      // The first `for share` statement of `open` is (A)'s `noneClosed`; later matches pass through the released barrier.
+      const holder = wrap(app, { afterQuery: async (t) => (FOR_SHARE_USER.test(t) ? held.hold() : undefined) });
+      let closing: Promise<unknown> | undefined;
+      let opening: Promise<unknown> | undefined;
+      try {
+        closing = quiet(closureApp(hooks).services.closure.close(m.partyId, NOW));
+        await within(Promise.race([hooks.beforeLock!.entered, closing]), WAIT_MS, `round ${i}: closure at its barrier`);
+        opening = quiet(opener(holder).open({ enrolmentId: second }, NOW));
+        await within(Promise.race([held.entered, opening]), WAIT_MS, `round ${i}: open after its lock`);
+        hooks.beforeLock!.release();
+        await waiting('%identity.user_account%for update%', 1);
+      } finally {
+        hooks.beforeLock!.release();
+        held.release();
+      }
+      const [closure, opened] = await within(Promise.allSettled([closing!, opening!]), ROUND_MS, `round ${i} (open first)`);
+      for (const s of [closure, opened]) {
+        if (s.status === 'rejected') expect(String((s.reason as { code?: string }).code ?? s.reason)).not.toMatch(/^(40P01|55P03)$/);
+      }
+      expect(closure).toMatchObject({ status: 'fulfilled', value: { state: 'blocked', blockedReason: 'PER_DIEM_OPEN' } });
+      expect(opened.status).toBe('fulfilled');
+      expect(bank.opens.filter((s) => s === second)).toHaveLength(1);
+      expect(await refCount(second, PERDIEM_ACCOUNT_REF)).toBe(1);
+      expect(await userStatus(m)).toBe('active');
+      // `account_open`: the ref was written before the closure's lock or read under it. `open_unconfirmed`: the closure's gate read the attempt
+      // marker (committed before the bank call) first; the same block, seen earlier. Neither is pinned.
+      const why = (await closureCase(m))?.payload.why ?? 'none';
+      expect(['account_open', 'open_unconfirmed']).toContain(why);
+      openWhy[why] = (openWhy[why] ?? 0) + 1;
+      openFirst += 1;
+    };
+    it(`${ROUNDS} rounds, the closure holds the lock first (forced)`, async () => {
+      const before = openClosed;
+      for (let i = 0; i < ROUNDS; i += 1) await closedRound(i);
+      expect(openClosed - before).toBe(ROUNDS);
+    }, ROUNDS * ROUND_MS);
+    it(`${ROUNDS} rounds, \`open\` holds the lock first (forced)`, async () => {
+      const before = openFirst;
+      for (let i = 0; i < ROUNDS; i += 1) await openRound(i);
+      expect(openFirst - before).toBe(ROUNDS);
+    }, ROUNDS * ROUND_MS);
+    it("(c') both orders ran", () => {
+      expect(openClosed).toBeGreaterThanOrEqual(1);
+      expect(openFirst).toBeGreaterThanOrEqual(1);
+    });
   });
 
   it('(d) T-1345: a posting that has written its balance upsert makes the closure wait on its `for share` of the balance row; released, the closure re-reads the credit and answers open', async () => {

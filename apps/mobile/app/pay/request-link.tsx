@@ -1,11 +1,11 @@
 // M16b share a request link (T-1109): ask someone who has not joined yet. The model makes the link and hands it to the platform
 // share sheet (the share message carries the amount and the link, never the note); the same screen lists the links made so far and
-// cancels an open one. The calls are bound over the SDK in `api.ts` (T-1136). While the API answers FEATURE_OFF the screen shows
+// cancels an open one. The calls are bound over the SDK in `api.ts` (T-1136). Until the first read answers the screen shows a skeleton, and while the API answers FEATURE_OFF
 // one notice and no control, and `useRequestLinksOn` lets the entries to this screen stay hidden.
 import { useEffect, useMemo, useState } from 'react';
 import { Share } from 'react-native';
 import { surfaceOn, useApi } from '../../src/api.ts';
-import { Banner, Button, Card, ListRow, Screen, TextField, Txt } from '../../src/components/index.ts';
+import { Banner, Button, Card, ListRow, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';
 import { legalBuild } from '../../src/consent.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
@@ -37,7 +37,7 @@ export default function RequestLinkScreen() {
   if (!model) {
     return (
       <Screen title={t('pay.link.title', locale)} testID="screen-pay-request-link">
-        <Banner tone="danger" body={t('pay.link.unavailable', locale)} testID="request-link-unavailable" />
+        <Banner tone="info" body={t('pay.link.unavailable', locale)} testID="request-link-unavailable" />
       </Screen>
     );
   }
@@ -48,6 +48,14 @@ export function RequestLinkView({ model }: { model: RequestLinkModel }) {
   const s = useStore(model.store);
   const locale = useLocale();
   useEffect(() => void model.load(), [model]);
+  // Until the first list read answers the screen cannot know whether request links are on: the title and a skeleton, no control (T-1394).
+  if (!s.loaded) {
+    return (
+      <Screen title={t('pay.link.title', locale)} testID="screen-pay-request-link">
+        <Skeleton />
+      </Screen>
+    );
+  }
   // The flag is off: one plain notice and no control.
   if (s.off) {
     return (
