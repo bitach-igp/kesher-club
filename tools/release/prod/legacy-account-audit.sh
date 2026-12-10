@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Read-only audit of the prod account's legacy systems (T-1316), run BEFORE an account-wide control is switched on in a shared account:
+# the region guardrail SCP (envs/shared, attach_region_scp_to_prod) or the S3 account public-access block (envs/prod,
+# manage_account_public_access_block). The procedure is docs/setup/prod-legacy.md.
+#
+# Usage: legacy-account-audit.sh --allowed-regions <region,region,...> [--strict] [--report]
+#   --allowed-regions  the SCP's allow-list (envs/shared allowed_regions). Required: no region is written into this script.
+#   --strict           warnings (IAM rows) fail the run too
+#   --report           print the rows and exit 0 whatever they say (a read error still exits 2)
+#
+# Credentials: read-only ones in the prod account (the ReadOnlyAccess managed policy is enough). Nothing here writes: every AWS call goes
+# through aws_ro, which refuses any subcommand that does not start with describe-, list-, get- or simulate-.
+# Needs the AWS CLI and jq.
+#
+# Output: one tab-separated row per finding on stdout: LEVEL, CHECK, WHERE, RESOURCE, DETAIL.
+#   FAIL region         (a) a resource of a covered type lives in a region outside the allow-list (the SCP would deny its changes)
+#   FAIL trail          (b) a CloudTrail trail that is not the organization trail (the SCP would freeze it)
+#   FAIL public-access  (c) the account public-access block is not fully on and a bucket has a public policy, ACL or access point
+#   WARN iam-write      (d) a user, group or role that holds IAM write rights, and whether it could change OrganizationAccountAccessRole
+#                       today (before the SCP binds; T-1306's ProtectOrganizationAccessRole removes that path). Always listed.
+# Exit: 0 no FAIL row (WARN rows alone pass); 1 a FAIL row, or any row with --strict; 2 usage or read error.
+set -euo pipefail
+
+ALLOWED=""
+STRICT=0
+REPORT=0
+IAM_WRITE_ACTIONS=(iam:CreateRole iam:UpdateAssumeRolePolicy iam:PutRolePolicy iam:AttachRolePolicy iam:CreatePolicyVersion iam:CreateUser iam:CreateAccessKey)
+OAAR_ACTIONS=(iam:UpdateAssumeRolePolicy iam:PutRolePolicy iam:AttachRolePolicy iam:DeleteRole iam:DeleteRolePolicy iam:DetachRolePolicy)
+OAAR_NAME="OrganizationAccountAccessRole"
+
+usage() {
+  echo "usage: $0 --allowed-regions <region,region,...> [--strict] [--report]" >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --allowed-regions) [ $# -ge 2 ] || usage; ALLOWED="$2"; shift 2 ;;
+    --strict) STRICT=1; shift ;;
+    --report) REPORT=1; shift ;;
+    *) usage ;;
+  esac
+done
+[ -n "$ALLOWED" ] || { echo "legacy-account-audit: --allowed-regions is required" >&2; usage; }
+command -v aws >/dev/null 2>&1 || { echo "legacy-account-audit: the AWS CLI is not installed" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || { echo "legacy-account-audit: jq is not installed" >&2; exit 2; }
+
+IFS=',' read -r -a ALLOWED_LIST <<<"$ALLOWED"
+HOME_REGION="${ALLOWED_LIST[0]}" # global services are called through the first allowed region
+
+is_allowed() {
+  local r
+  for r in "${ALLOWED_LIST[@]}"; do [ "$r" = "$1" ] && return 0; done
+  return 1
+}
+
+# The only door to AWS. Read verbs only; anything else is a bug in this script and stops it.
+# aws_ro <service> <subcommand> [args...]: JSON on stdout. On failure, the CLI's message goes to stderr and the status is 2.
+aws_ro() {
+  case "${2:-}" in
+    describe-* | list-* | get-* | simulate-*) ;;
+    *) echo "legacy-account-audit: refusing non read-only call: ${1:-} ${2:-}" >&2; return 2 ;;
+  esac
+  local err out
+  err="$(mktemp)"
+  if out="$(aws "$@" --output json --no-cli-pager 2>"$err")"; then
+    rm -f "$err"
+    printf '%s' "$out"
+    return 0
+  fi
+  echo "legacy-account-audit: read error: aws $1 $2 failed: $(tr '\n' ' ' <"$err")" >&2
+  rm -f "$err"
+  return 2
+}
+
+# Like aws_ro, but an error whose text matches $1 (a named "nothing is configured" answer) is answered with {} instead of failing.
+aws_ro_or_empty() {
+  local pattern="$1"
+  shift
+  local err out
+  err="$(mktemp)"
+  case "${2:-}" in
+    describe-* | list-* | get-* | simulate-*) ;;
+    *) echo "legacy-account-audit: refusing non read-only call: ${1:-} ${2:-}" >&2; rm -f "$err"; return 2 ;;
+  esac
+  if out="$(aws "$@" --output json --no-cli-pager 2>"$err")"; then
+    rm -f "$err"
+    printf '%s' "$out"
+    return 0
+  fi
+  if grep -q "$pattern" "$err"; then
+    rm -f "$err"
+    echo '{}'
+    return 0
+  fi
+  echo "legacy-account-audit: read error: aws $1 $2 failed: $(tr '\n' ' ' <"$err")" >&2
+  rm -f "$err"
+  return 2
+}
+
+FAILS=0
+WARNS=0
+row() { # level check where resource detail
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5"
+  if [ "$1" = FAIL ]; then FAILS=$((FAILS + 1)); else WARNS=$((WARNS + 1)); fi
+}
+
+identity="$(aws_ro sts get-caller-identity --region "$HOME_REGION")" || exit 2
+account="$(jq -r '.Account' <<<"$identity")"
+partition="$(jq -r '.Arn | split(":")[1]' <<<"$identity")"
+[ -n "$account" ] && [ "$account" != null ] || { echo "legacy-account-audit: no account id in the caller identity" >&2; exit 2; }
+
+regions_json="$(aws_ro ec2 describe-regions --region "$HOME_REGION")" || exit 2
+mapfile -t ENABLED < <(jq -r '.Regions[].RegionName' <<<"$regions_json")
+
+# ---- (a) resources outside the allowed regions ------------------------------------------------------------------------------------------
+for region in "${ENABLED[@]}"; do
+  is_allowed "$region" && continue
+  out="$(aws_ro ec2 describe-instances --region "$region")" || exit 2
+  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "ec2 instance $id" "outside the allowed regions"; done < <(jq -r '.Reservations[]?.Instances[]?.InstanceId' <<<"$out")
+  out="$(aws_ro lambda list-functions --region "$region")" || exit 2
+  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "lambda function $id" "outside the allowed regions"; done < <(jq -r '.Functions[]?.FunctionName' <<<"$out")
+  out="$(aws_ro rds describe-db-instances --region "$region")" || exit 2
+  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "rds instance $id" "outside the allowed regions"; done < <(jq -r '.DBInstances[]?.DBInstanceIdentifier' <<<"$out")
+  out="$(aws_ro opensearch list-domain-names --region "$region")" || exit 2
+  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "opensearch domain $id" "outside the allowed regions (Elasticsearch domains are listed here too)"; done < <(jq -r '.DomainNames[]?.DomainName' <<<"$out")
+  out="$(aws_ro sesv2 list-email-identities --region "$region")" || exit 2
+  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "ses identity $id" "outside the allowed regions"; done < <(jq -r '.EmailIdentities[]?.IdentityName' <<<"$out")
+  out="$(aws_ro pinpoint-sms-voice-v2 describe-phone-numbers --region "$region")" || exit 2
+  while IFS= read -r id; do [ -n "$id" ] && row FAIL region "$region" "end user messaging number $id" "outside the allowed regions"; done < <(jq -r '.PhoneNumbers[]?.PhoneNumberId' <<<"$out")
+done
+
+buckets_json="$(aws_ro s3api list-buckets --region "$HOME_REGION")" || exit 2
+mapfile -t BUCKETS < <(jq -r '.Buckets[]?.Name' <<<"$buckets_json")
+for bucket in "${BUCKETS[@]}"; do
+  [ -n "$bucket" ] || continue
+  loc="$(aws_ro s3api get-bucket-location --bucket "$bucket" --region "$HOME_REGION")" || exit 2
+  # GetBucketLocation answers null for us-east-1 and the legacy name EU for eu-west-1.
+  bregion="$(jq -r '.LocationConstraint // "us-east-1" | if . == "" then "us-east-1" elif . == "EU" then "eu-west-1" else . end' <<<"$loc")"
+  is_allowed "$bregion" || row FAIL region "$bregion" "s3 bucket $bucket" "outside the allowed regions"
+done
+
+# ---- (b) trails that are not the organization trail -----------------------------------------------------------------------------------
+trails=""
+for region in "${ENABLED[@]}"; do
+  out="$(aws_ro cloudtrail describe-trails --region "$region")" || exit 2
+  trails+="$(jq -r '.trailList[]? | select(.IsOrganizationTrail != true) | [.TrailARN, .Name, (.HomeRegion // "-")] | @tsv' <<<"$out")"$'\n'
+done
+while IFS=$'\t' read -r arn name home; do
+  [ -n "$arn" ] || continue
+  row FAIL trail "$home" "trail $name" "not the organization trail: the SCP's trail protection would freeze it ($arn)"
+done < <(printf '%s' "$trails" | sort -u)
+
+# ---- (c) the account public-access block versus public buckets -------------------------------------------------------------------------
+pab="$(aws_ro_or_empty NoSuchPublicAccessBlockConfiguration s3control get-public-access-block --account-id "$account" --region "$HOME_REGION")" || exit 2
+if jq -e '.PublicAccessBlockConfiguration | (.BlockPublicAcls == true and .IgnorePublicAcls == true and .BlockPublicPolicy == true and .RestrictPublicBuckets == true)' <<<"$pab" >/dev/null 2>&1; then
+  : # fully on already: turning it on changes nothing
+else
+  for bucket in "${BUCKETS[@]}"; do
+    [ -n "$bucket" ] || continue
+    st="$(aws_ro_or_empty NoSuchBucketPolicy s3api get-bucket-policy-status --bucket "$bucket" --region "$HOME_REGION")" || exit 2
+    if [ "$(jq -r '.PolicyStatus.IsPublic // false' <<<"$st")" = true ]; then
+      row FAIL public-access "-" "s3 bucket $bucket" "public bucket policy: the account block would cut it"
+    fi
+    acl="$(aws_ro s3api get-bucket-acl --bucket "$bucket" --region "$HOME_REGION")" || exit 2
+    if jq -e '[.Grants[]?.Grantee.URI // empty | select(endswith("/global/AllUsers") or endswith("/global/AuthenticatedUsers"))] | length > 0' <<<"$acl" >/dev/null; then
+      row FAIL public-access "-" "s3 bucket $bucket" "public ACL grant: the account block would cut it"
+    fi
+  done
+  aps="$(aws_ro s3control list-access-points --account-id "$account" --region "$HOME_REGION")" || exit 2
+  while IFS=$'\t' read -r apname apbucket; do
+    [ -n "$apname" ] || continue
+    row FAIL public-access "-" "s3 access point $apname" "internet-facing access point on bucket $apbucket: the account block would cut it"
+  done < <(jq -r '.AccessPointList[]? | select(.NetworkOrigin == "Internet") | [.Name, (.Bucket // "-")] | @tsv' <<<"$aps")
+fi
+
+# ---- (d) principals with IAM write rights --------------------------------------------------------------------------------------------
+details="$(aws_ro iam get-account-authorization-details --filter User Group Role --region "$HOME_REGION")" || exit 2
+oaar_arn="arn:${partition}:iam::${account}:role/${OAAR_NAME}"
+while IFS= read -r arn; do
+  [ -n "$arn" ] || continue
+  sim="$(aws_ro iam simulate-principal-policy --policy-source-arn "$arn" --action-names "${IAM_WRITE_ACTIONS[@]}" --resource-arns '*' --region "$HOME_REGION")" || exit 2
+  held="$(jq -r '[.EvaluationResults[]? | select(.EvalDecision == "allowed") | .EvalActionName] | join(",")' <<<"$sim")"
+  [ -n "$held" ] || continue
+  sim2="$(aws_ro iam simulate-principal-policy --policy-source-arn "$arn" --action-names "${OAAR_ACTIONS[@]}" --resource-arns "$oaar_arn" --region "$HOME_REGION")" || exit 2
+  if [ "$(jq '[.EvaluationResults[]? | select(.EvalDecision == "allowed")] | length' <<<"$sim2")" -gt 0 ]; then can=yes; else can=no; fi
+  row WARN iam-write "-" "$arn" "holds ${held}; can-change-${OAAR_NAME}=${can} (before the SCP binds)"
+done < <(jq -r '([.UserDetailList[]?.Arn] + [.GroupDetailList[]?.Arn] + [.RoleDetailList[]? | select((.Path // "/") | startswith("/aws-service-role/") | not) | .Arn])[]' <<<"$details")
+
+echo "legacy-account-audit: ${FAILS} failing, ${WARNS} warning row(s)" >&2
+if [ "$REPORT" = 1 ]; then exit 0; fi
+if [ "$FAILS" -gt 0 ]; then exit 1; fi
+if [ "$STRICT" = 1 ] && [ "$WARNS" -gt 0 ]; then exit 1; fi
+exit 0

@@ -306,3 +306,66 @@ After the apply: `aws iam simulate-principal-policy --policy-source-arn arn:aws:
 or configuration set (`explicitDeny`), `sms-voice:SendTextMessage` on the shared number with ZuZ's SMS configuration set (not denied)
 and on another number (`explicitDeny`), and `sms-voice:ReleasePhoneNumber` and `ses:DeleteEmailIdentity` on the shared ARNs
 (`explicitDeny`).
+
+## Part 4 (T-1316): account-wide controls wait for the legacy audit
+
+Two controls act on the whole prod account, legacy systems included, so both are off until the owner has run the audit below and
+flipped their gate:
+
+| Control | Gate | Default | What it would do to legacy |
+| --- | --- | --- | --- |
+| The guardrail SCP (region allow-list, trail protection, no `PutAccountPublicAccessBlock`), T-1306 | `attach_region_scp_to_prod` in `envs/shared` | false | deny changes to a legacy resource in a region off the list; freeze a trail that is not the organization trail |
+| The S3 account public-access block | `manage_account_public_access_block` in `envs/prod` | false | stop public access to every legacy bucket that relies on a public policy, ACL or access point, all at once |
+
+Staging has no legacy systems, so its block stays unconditional. ZuZ's own buckets (the logs bucket, the web bucket, the pipeline's
+artifacts bucket) carry their own bucket-level public-access block whatever the gate says.
+
+**Who applies the account block.** T-1306's SCP exempts only `OrganizationAccountAccessRole` from the `s3:PutAccountPublicAccessBlock`
+deny, so setting `manage_account_public_access_block = true` is an operator apply of `envs/prod` through that role (T-1311). It works
+whether `attach_region_scp_to_prod` is already on or not. A CI apply as `zuz-deploy` never changes the block. The account block is the
+only account-level S3 resource in `envs/prod` (a test checks it).
+
+### The audit
+
+`tools/release/prod/legacy-account-audit.sh` only reads: it needs read-only credentials in prod (`ReadOnlyAccess`), the AWS CLI and `jq`,
+and every call it makes starts with `describe-`, `list-`, `get-` or `simulate-` (its tests prove it with a stub that refuses anything
+else). It checks every enabled region. Give it the SCP's allow-list (the same value as `allowed_regions` in `envs/shared`):
+
+```sh
+tools/release/prod/legacy-account-audit.sh --allowed-regions <region,region,...>          # exit 1 on a failing row
+tools/release/prod/legacy-account-audit.sh --allowed-regions <region,region,...> --report # print, always exit 0
+```
+
+One tab-separated row per finding: level, check, where, resource, detail.
+
+| Row | Meaning | What to do |
+| --- | --- | --- |
+| `FAIL region` | EC2 instances, Lambda functions, RDS instances, OpenSearch/Elasticsearch domains, SES identities, End User Messaging numbers or S3 buckets (placed by `get-bucket-location`) in a region off the list: the SCP would deny changes to them | move it, or add the region to `allowed_regions` (a reviewed pull request) |
+| `FAIL trail` | a CloudTrail trail that is not the organization trail: the SCP's trail protection would freeze it | make it the organization trail, or remove it, with its owner |
+| `FAIL public-access` | the account block is not fully on and a bucket has a public policy, ACL grant or an internet access point: turning the block on would cut it | fix the bucket with its owner first; only matters for `manage_account_public_access_block` |
+| `WARN iam-write` | a user, group or role in prod that holds IAM write rights (`iam:CreateRole`, `UpdateAssumeRolePolicy`, `PutRolePolicy`, `AttachRolePolicy`, `CreatePolicyVersion`, `CreateUser`, `CreateAccessKey` on `*`), with `can-change-OrganizationAccountAccessRole=yes` where it could change that role today | the owner reviews the list before flipping the SCP gate; not a failure, because `ProtectOrganizationAccessRole` removes that path once the SCP binds (`--strict` makes it one) |
+
+Exit codes: 0 no failing row, 1 a failing row (or any row with `--strict`), 2 a usage or read error. A read error is never taken for "no
+findings", with or without `--report`. The IAM rows are always listed. The simulation answers for the account's own policies; it does not
+model a permission boundary set elsewhere or the SCP itself, which is the point (it shows today's reach). Legacy principals reaching the
+pipeline are T-0083's audit, not this one.
+
+### Procedure (same for either gate)
+
+1. **Audit.** Run the script as above and read every row. Resolve the `FAIL` rows with their owners.
+2. **Plan before.** `terraform plan -out before.tfplan` of `envs/prod` and of `envs/shared`, both with the gate false (the defaults). Keep
+   the files.
+3. **Plan the flip.**
+   - SCP: `envs/shared` with `-var attach_region_scp_to_prod=true` (and `prod_account_joined=true`). The plan must show exactly one new
+     `aws_organizations_policy_attachment` and nothing else. Anything more: stop.
+   - Account block: `envs/prod` with `-var manage_account_public_access_block=true`. The plan must show exactly one new
+     `aws_s3_account_public_access_block.this[0]` and nothing else.
+4. **Apply** that saved plan (the SCP from club-shared; the block as an operator through `OrganizationAccountAccessRole`).
+5. **Check.** Run the audit again, then the owner's legacy smoke checks: Metabase reachable, Lambda invocations succeeding, mail and SMS
+   sending.
+6. **Plan after.** A plan of `envs/prod` with the same variables as in step 2 must equal the one from step 2 (for the SCP gate: the
+   SCP changed nothing ZuZ plans; for the block gate: add `-var manage_account_public_access_block=true` and the plan must be empty).
+7. **Back out.** Re-apply with the gate false. For the SCP that detaches `zuz-guardrails` from prod; for the block it removes the
+   Terraform-managed block (the account returns to the setting it had before: none or whatever the owner records).
+
+Neither gate is flipped by a card or by CI: the owner flips them.

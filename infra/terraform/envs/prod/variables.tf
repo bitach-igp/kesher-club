@@ -178,3 +178,10 @@ variable "shared_ses_identity_arn" {
     error_message = "shared_ses_identity_arn must be a full SES identity ARN (arn:<partition>:ses:<region>:<account>:identity/<name>), no wildcard."
   }
 }
+
+# T-1316: account-wide controls wait for the legacy audit.
+variable "manage_account_public_access_block" {
+  description = "false (default): envs/prod does not manage the account-wide S3 public-access block, because prod is shared with legacy systems and the block would cut every public legacy bucket at once. true: it sets all four settings. Flip it only after the legacy audit (tools/release/prod/legacy-account-audit.sh, docs/setup/prod-legacy.md) shows no legacy bucket with a public policy, ACL or access point, and only as an operator apply through OrganizationAccountAccessRole (T-1306's SCP allows no other principal to change the block)."
+  type        = bool
+  default     = false
+}

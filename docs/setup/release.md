@@ -154,6 +154,12 @@ The owner's order (T-1305):
    `OrganizationAccountAccessRole` there, and must run while `attach_region_scp_to_prod` is still false.
 5. Only after T-1316's audit and a before-and-after prod plan: `-var attach_region_scp_to_prod=true` (with `prod_account_joined=true`)
    attaches `zuz-guardrails` to prod.
+   The audit is `tools/release/prod/legacy-account-audit.sh --allowed-regions <the SCP's list>`, run with read-only credentials in prod,
+   and the procedure (plans before and after, the single new attachment, the legacy smoke checks, the back-out) is
+   `docs/setup/prod-legacy.md`, Part 4. It sits before the first `envs/prod` apply and before this step. The S3 account public-access
+   block of `envs/prod` follows the same procedure behind `manage_account_public_access_block` (default false: the first `envs/prod`
+   apply creates no account-level control); setting it is an operator apply of `envs/prod` as `OrganizationAccountAccessRole`, whether
+   the SCP is on or not.
 
 **Apply order (T-1306):** `envs/staging` and `envs/prod` still default `dr_region` to a region outside `allowed_regions`, which this SCP denies: apply `envs/shared` now, but do NOT apply `envs/staging` (or `envs/prod`) until T-1308 has moved `dr_region` to eu-central-1.
 
