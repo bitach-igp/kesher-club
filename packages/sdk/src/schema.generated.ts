@@ -3656,6 +3656,26 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/p2p/recipients/{partyId}/last-context": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * The caller's own last send-wizard values for one recipient, for a send-again prefill
+         * @description REQ-PAY-010 (T-1391). Bearer, `p2p.enabled`, and both `phase1.sendWizard` and `phase1.recipientContext` (404 FEATURE_OFF unless all are on, per caller, as GET /p2p/organizations); a staff token answers 403 FORBIDDEN; a `partyId` that is not a UUID answers 422 VALIDATION_FAILED with `field: partyId`. Answers the five values of the CALLER's most recently sent send to that party (a p2p send past `created` holding both context rows), never another member's, each re-checked against today's lists and rules: a value no longer offered or no longer valid is left out, never an error. `{}` when there is nothing to answer, whatever the reason; nothing tells the recipient's status or whether they exist. The name and the connection are the sender's own untrusted words, sealed at rest, never logged. Moves nothing and changes nothing: it is a prefill, never a send. No Idempotency-Key and no step-up: it is a read.
+         */
+        readonly get: operations["getLastRecipientContext"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/p2p/recipients/resolve": {
         readonly parameters: {
             readonly query?: never;
@@ -3920,7 +3940,7 @@ export interface paths {
         readonly post: operations["setPerDiemFunder"];
         /**
          * Stop my funder seeing my per-diem
-         * @description REQ-WAL-014. Clears the enrolment's funder; 204 whether or not one was set. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
+         * @description REQ-WAL-014. Clears the enrolment's funder. Waits for a confirm already in progress on the same enrolment. removed is true when this call cleared a funder, false when none was set (a retry after a lost answer is 200 removed false, not an error). current is absent - no funder is set at the remove's commit. candidates, with their names and verified status, are read after the commit, as getPerDiemFunder reads them. The funder's next listing or report answers as for a stranger. Needs no key and no step-up, because removing a view only protects the member. Behind wallet.perDiem.
          */
         readonly delete: operations["removePerDiemFunder"];
         readonly options?: never;
@@ -5526,6 +5546,15 @@ export interface components {
             readonly current?: components["schemas"]["KycSession"];
             /** @enum {string} */
             readonly status: "none" | "pending" | "approved" | "rejected" | "review";
+        };
+        /** @description T-1391. The sender's own last wizard values for one recipient: the same five fields as RecipientContext, each present only when it still passes today's lists and rules (so a prefill is never a value POST /transfers would refuse). Untrusted text, sealed at rest, never logged. No transfer id, amount or date. */
+        readonly LastRecipientContext: {
+            readonly category?: components["schemas"]["RecipientCategory"];
+            readonly israelConnection?: string;
+            readonly organizationId?: string;
+            /** @enum {string} */
+            readonly qualificationBasis?: "military_service" | "yeshiva_or_seminary_study" | "university_study" | "religious_service" | "youth_program_or_camp" | "volunteering" | "other";
+            readonly recipientName?: string;
         };
         readonly LedgerCorrection: {
             readonly approvals: number;
@@ -12412,6 +12441,31 @@ export interface operations {
             readonly default: components["responses"]["Problem"];
         };
     };
+    readonly getLastRecipientContext: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly partyId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The caller's last values for that recipient, or an empty object */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": {
+                        readonly context?: components["schemas"]["LastRecipientContext"];
+                    };
+                };
+            };
+            readonly default: components["responses"]["Problem"];
+        };
+    };
     readonly resolveRecipient: {
         readonly parameters: {
             readonly query?: never;
@@ -12871,12 +12925,30 @@ export interface operations {
         };
         readonly requestBody?: never;
         readonly responses: {
-            /** @description Removed */
-            readonly 204: {
+            /** @description Whether a funder was removed, and the funder choice after it */
+            readonly 200: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    readonly "application/json": {
+                        readonly candidates: readonly {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            /** @enum {string} */
+                            readonly source: "membership" | "funder_invite" | "institution_link";
+                            readonly verified: boolean;
+                        }[];
+                        readonly current?: {
+                            /** Format: uuid */
+                            readonly funderId: string;
+                            readonly name?: string;
+                            readonly verified: boolean;
+                        };
+                        readonly removed: boolean;
+                    };
+                };
             };
             readonly default: components["responses"]["Problem"];
         };
