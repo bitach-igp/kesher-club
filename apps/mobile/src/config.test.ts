@@ -255,6 +255,7 @@ describe('app.json and the web site agree (T-0058, owner decision 2026-12-03)', 
       { scheme: 'https', host: 'zuzime.com', pathPrefix: '/r/' },
       { scheme: 'https', host: 'zuzime.com', path: '/invite' },
       { scheme: 'https', host: 'zuzime.com', path: '/join' },
+      { scheme: 'https', host: 'zuzime.com', path: '/link' },
       { scheme: 'https', host: 'zuzime.com', pathPrefix: '/connect/' },
     ]);
     expect(filters[0]?.data).toEqual(

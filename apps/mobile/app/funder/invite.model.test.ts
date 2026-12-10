@@ -17,7 +17,7 @@ class Problem extends Error {
 
 const invite = (over: Partial<FunderInvite> = {}): FunderInvite => ({ id: 'i1', memberName: 'Dana Example', contactKind: 'phone', contact: '•••• 0101', planCode: 'demo-club-us', planVersion: 1, status: 'open', expiresAt: '2026-11-17T09:00:00Z', sentCount: 1, createdAt: '2026-11-10T09:00:00Z', ...over });
 
-function setup(answers: (FunderInvite | Error)[] = []) {
+function setup(answers: (FunderInvite | Error)[] = [], capabilities?: () => Promise<{ features: Record<string, boolean> }>) {
   const calls: { body: Parameters<FunderApi['invite']>[0]; key: string }[] = [];
   const acted: string[] = [];
   let sent: FunderInvite[] = [];
@@ -41,9 +41,27 @@ function setup(answers: (FunderInvite | Error)[] = []) {
       return sent[0]!;
     },
   };
-  const model = createFunderInviteModel({ funder, newKey: () => `key-${++n}` }, 'demo-club-us');
+  const model = createFunderInviteModel({ funder, newKey: () => `key-${++n}`, ...(capabilities ? { capabilities } : {}) }, 'demo-club-us');
   return { model, calls, acted };
 }
+
+describe('T-1273 P04 knows billing is off up front', () => {
+  it('billing.stripe off, or FEATURE_OFF on the list, is the off state, not a form with an error banner; on or unreadable is unchanged', async () => {
+    const off = setup([], async () => ({ features: { 'billing.stripe': false } }));
+    await off.model.load();
+    expect(off.model.store.get().mode).toBe('off');
+    const refused = createFunderInviteModel({ funder: { invite: async () => invite(), invites: () => Promise.reject(new Problem('FEATURE_OFF', 404)), resend: async () => invite(), cancel: async () => invite() }, newKey: () => 'k-123456789' }, 'p');
+    await refused.load();
+    expect(refused.store.get()).toMatchObject({ mode: 'off' });
+    expect(refused.store.get().error).toBeUndefined();
+    const on = setup([], async () => ({ features: { 'billing.stripe': true } }));
+    await on.model.load();
+    expect(on.model.store.get().mode).toBe('ready');
+    const broken = setup([], () => Promise.reject(new Error('down')));
+    await broken.model.load();
+    expect(broken.model.store.get().mode).toBe('ready');
+  });
+});
 
 describe('T-0308 P04 invite your child', () => {
   it('refuses a bad name, phone or email before calling, and sends a phone in international form', async () => {

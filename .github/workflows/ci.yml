@@ -328,5 +328,41 @@ jobs:
           for d in infra/terraform/bootstrap infra/terraform/envs/shared infra/terraform/envs/staging infra/terraform/envs/prod infra/terraform/envs/prod-pipeline infra/terraform/envs/prod-access infra/preview; do
             (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
           done
-      - name: Module tests (plan mode, mocked provider)
-        run: cd infra/terraform && terraform init -backend=false -input=false >/dev/null && terraform test
+      # One `terraform test -filter=tests/<file>` per file, as the local batched CI does: a single process over every file
+      # starved provider start-up ("timeout while waiting for plugin to start") in a different file on each run. A failed
+      # file does not stop the loop (`shell: bash` runs with -e, and the loop survives it because `if ! terraform test`
+      # is exempt from errexit); the step lists the failed files and fails if there are any, or if no test file exists.
+      # No AWS credentials exist in this job and the SDK is told not to look for any, even on a self-hosted runner.
+      - name: Module tests (plan mode, mocked provider, one file at a time)
+        shell: bash
+        env:
+          AWS_EC2_METADATA_DISABLED: 'true'
+          AWS_CONFIG_FILE: ''
+          AWS_SHARED_CREDENTIALS_FILE: ''
+          AWS_ACCESS_KEY_ID: ''
+          AWS_SECRET_ACCESS_KEY: ''
+          AWS_SESSION_TOKEN: ''
+          AWS_PROFILE: ''
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          cd infra/terraform
+          terraform init -backend=false -input=false >/dev/null
+          files=(tests/*.tftest.hcl)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No tests/*.tftest.hcl files found in infra/terraform"
+            exit 1
+          fi
+          failed=()
+          for f in "${files[@]}"; do
+            echo "::group::terraform test $f"
+            if ! terraform test -filter="$f"; then
+              failed+=("$f")
+            fi
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "Failed terraform test files (${#failed[@]}):"
+            printf '  %s\n' "${failed[@]}"
+            exit 1
+          fi

@@ -28,7 +28,7 @@ describe('the domain-association files come from the one ids module (T-0048)', (
       applinks: { details: { appIDs: string[]; components: Record<string, unknown>[] }[] };
     };
     expect(parsed.applinks.details[0]?.appIDs).toEqual(['ABCDE12345.test.fixture.club']);
-    expect(parsed.applinks.details[0]?.components).toEqual([{ '/': '/r' }, { '/': '/r/*' }, { '/': '/invite' }, { '/': '/join' }, { '/': '/connect/*' }]);
+    expect(parsed.applinks.details[0]?.components).toEqual([{ '/': '/r' }, { '/': '/r/*' }, { '/': '/invite' }, { '/': '/join' }, { '/': '/link' }, { '/': '/connect/*' }]);
   });
 
   it('assetlinks.json grants links and credentials to the Android package and fingerprint', () => {

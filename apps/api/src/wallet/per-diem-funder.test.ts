@@ -1,10 +1,12 @@
 // TST-WAL-014, TST-WAL-015 the member confirms which funder sees a per-diem (T-1362, REQ-WAL-014, REQ-WAL-015, REQ-AUTH-006): GET, POST and
 // DELETE /per-diem/{id}/funder write `org.member.funder_party_id`, from the candidates T-1367's `funderCandidates` answers, T1-verified only.
 // Over dispatch(app), PGlite and the MemberAccountSimulator.
+import { exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { money, uuidv7 } from '@zuz/domain';
 import { MemberAccountSimulator, SIM_OTP_CODE, SimPasskeyDevice, fixedClock } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
+import { STAFF_AUDIENCE, STAFF_ISSUER } from '../admin/staff-token.ts';
 import { createApp, type App } from '../app.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { InMemoryIdentityRepository } from '../auth/repository.ts';
@@ -25,6 +27,8 @@ let on: App;
 let noLinks: App;
 let off: App;
 let unbound: App;
+let withStaff: App;
+let staffKeys: Awaited<ReturnType<typeof generateKeyPair>>;
 let links: FundingLinks;
 const sim = new MemberAccountSimulator(fixedClock('2026-10-01T00:00:00Z'));
 const identity = new InMemoryIdentityRepository();
@@ -37,14 +41,18 @@ let institution: string;
 let phones = 0;
 let seq = 0;
 
-async function build(o: { perDiem: boolean; bound: boolean; funderLink: boolean }, signingKey: Awaited<ReturnType<typeof generateSigningKey>>): Promise<App> {
+async function build(o: { perDiem: boolean; bound: boolean; funderLink: boolean; staffJwks?: JWK[] }, signingKey: Awaited<ReturnType<typeof generateSigningKey>>): Promise<App> {
   const host = new SimulatorHost();
   if (o.bound) {
     host.registry.register('member-account', PROVIDER, () => sim);
     host.registry.bind({ capability: 'member-account', market: 'IL', provider: PROVIDER, mode: 'sandbox' });
   }
-  return createApp({ db, registry: host.registry, market: 'IL', identity, signingKey, issuer: 'https://api.zuz.example', clock: () => NOW, flags: new StaticFlags(undefined, { 'wallet.perDiem': o.perDiem, 'wallet.funderLink': o.funderLink }) });
+  return createApp({ db, registry: host.registry, market: 'IL', identity, signingKey, issuer: 'https://api.zuz.example', clock: () => NOW, ...(o.staffJwks ? { staffJwks: o.staffJwks } : {}), flags: new StaticFlags(undefined, { 'wallet.perDiem': o.perDiem, 'wallet.funderLink': o.funderLink }) });
 }
+
+/** An admin-console staff token (the `staffToken` helper of `identity/evidence-handlers.test.ts`): ES256, iss zuz-admin, aud zuz-api:admin. */
+const staffToken = (sub: string, roles: string[]) =>
+  new SignJWT({ roles }).setProtectedHeader({ alg: 'ES256', kid: 'admin-1' }).setIssuer(STAFF_ISSUER).setAudience(STAFF_AUDIENCE).setSubject(sub).setIssuedAt(Math.floor(NOW.getTime() / 1000)).setExpirationTime(Math.floor(NOW.getTime() / 1000) + 300).sign(staffKeys.privateKey);
 
 async function person(): Promise<Person> {
   const phone = `+97250155${String(1000 + ++phones)}`;
@@ -137,6 +145,8 @@ beforeAll(async () => {
   noLinks = await build({ perDiem: true, bound: true, funderLink: false }, signingKey);
   off = await build({ perDiem: false, bound: true, funderLink: true }, signingKey);
   unbound = await build({ perDiem: true, bound: false, funderLink: true }, signingKey);
+  staffKeys = await generateKeyPair('ES256');
+  withStaff = await build({ perDiem: true, bound: true, funderLink: true, staffJwks: [{ ...(await exportJWK(staffKeys.publicKey)), kid: 'admin-1', alg: 'ES256', use: 'sig' }] }, signingKey);
   links = new FundingLinks({ db, flags: on.services.flags });
   institution = uuidv7(NOW);
   await db.query(`insert into org.institution (id, name, market) values ($1, 'Yeshivat Alef', 'IL')`, [institution]);
@@ -279,7 +289,7 @@ describe('POST /per-diem/{id}/funder (T-1362)', () => {
     expect([refused.status, code(refused)]).toEqual([422, 'VALIDATION_FAILED']);
     expect(await column(e)).toBeNull();
     expect((await setF(on, m, e, f4.partyId)).status).toBe(200);
-    expect(await links.end(linkId, m.partyId, NOW)).toBe('ended');
+    expect((await links.end(linkId, m.partyId, NOW)).result).toBe('ended');
     expect(await column(e)).toBe(f4.partyId);
     expect(((await getF(on, m, e)).body as { current: { funderId: string } }).current.funderId).toBe(f4.partyId);
     expect(((await funded(f4)).body as { items: unknown[] }).items).toHaveLength(1);
@@ -332,6 +342,29 @@ describe('who may call (T-1362)', () => {
     }
     expect(await column(e)).toBe(f1.partyId);
     expect(await audits(e, 'per_diem.funder.removed')).toEqual(before);
+  });
+
+  it('an admin-console staff token is 403 FORBIDDEN on all three, whether the id is the member\'s or random (the same detail), and writes nothing', async () => {
+    const m = await person();
+    const f1 = await funder('Ben');
+    await membership(m.partyId, f1.partyId, 'active');
+    const e = await enrol(m.partyId);
+    expect((await setF(on, m, e, f1.partyId)).status).toBe(200);
+    const staff = { access: await staffToken('carol', ['support']) };
+    const confirmed0 = await audits(e, 'per_diem.funder.confirmed');
+    const removed0 = await audits(e, 'per_diem.funder.removed');
+    const answers = [];
+    for (const id of [e, uuidv7(NOW)]) {
+      for (const r of [await call(withStaff, staff, 'GET', `/per-diem/${id}/funder`), await call(withStaff, staff, 'POST', `/per-diem/${id}/funder`, { body: { funderId: f1.partyId } }), await call(withStaff, staff, 'DELETE', `/per-diem/${id}/funder`)]) {
+        expect([r.status, code(r)]).toEqual([403, 'FORBIDDEN']);
+        answers.push((r.body as { detail?: string }).detail);
+      }
+    }
+    expect(answers[0]).toBeTruthy();
+    expect(new Set(answers).size).toBe(1);
+    expect(await column(e)).toBe(f1.partyId);
+    expect(await audits(e, 'per_diem.funder.confirmed')).toEqual(confirmed0);
+    expect(await audits(e, 'per_diem.funder.removed')).toEqual(removed0);
   });
 
   it('an enrolment with no per-diem account, a removed one and a malformed id answer the same 404', async () => {

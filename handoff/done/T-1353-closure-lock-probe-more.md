@@ -11,7 +11,7 @@ Steps (from repo root, PowerShell on Windows unless stated):
 8. docker exec t1353-pg psql -U postgres -d club -v ON_ERROR_STOP=1 -c "grant connect on database club to club_app"
 9. $env:TEST_PG_URL="postgres://postgres:postgres@localhost:5433/club?sslmode=disable"; $env:TEST_PG_URL_APP="postgres://club_app:ci-only-it-password@localhost:5433/club?sslmode=disable"; pnpm.cmd --filter @zuz/api exec vitest run src/wallet/closure-lock.pg.test.ts --reporter=verbose --hookTimeout=60000
 10. docker rm -f t1353-pg
-Expected: step 6 prints `ok` for every schema; step 9 shows all 10 tests passed with 0 skipped and 0 failed ((a), (b), (a'), (c) twice, (c') twice, (d), (e) twice), and prints both lines `T-1348 rounds: <n> closed-first, <m> claim-first` (n + m = 20) and `T-1353 rounds: <n> closed-first, <m> open-first (account_open <x>, open_unconfirmed <y>)` (n + m = 20, x + y = m). A fresh container per run: the simulator's account ids repeat, so a second run on the same database finds stale refs.
+Expected: step 6 prints `ok` for every schema; step 9 shows all 12 tests passed with 0 skipped and 0 failed: (a), (b), (a'), (c) three times (two ordered, one split), (c') three times, (d), and (e) twice. It prints `T-1348 rounds: 10 closed-first, 10 claim-first` and `T-1353 rounds: 10 closed-first, 10 open-first (account_open <x>, open_unconfirmed <y>)` with x + y = 10. A zero on either side of either line is a failure (T-1397 forces both orders). A fresh container per run: the simulator's account ids repeat, so a second run on the same database finds stale refs.
 Report back: the console output of step 6 and the trimmed step 9 output (test names, the summary lines, both rounds lines), the date; then step 10.
 
 ## Result

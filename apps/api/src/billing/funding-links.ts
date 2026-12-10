@@ -3,8 +3,11 @@
 // control, no household row, no membership. It only makes the funder someone the member may confirm on a per-diem enrolment, and
 // `funderCandidates` is the ONE place that says who that is. Nothing else may re-derive it.
 import { DomainError, isUuidShape, uuidv7 } from '@zuz/domain';
-import type { SqlClient } from '../db.ts';
+import type { AuditService } from '../audit/service.ts';
+import type { Database, SqlClient } from '../db.ts';
 import { iso } from '../dates.ts';
+import { noContent, ok, requirePrincipal, route, type Handler } from '../http.ts';
+import type { DisplayNameService } from '../me/display-name.ts';
 import type { FeatureFlags } from './capabilities.ts';
 
 export const FUNDER_LINK_FLAG = 'wallet.funderLink';
@@ -22,6 +25,7 @@ export interface LinkView {
 }
 
 const LIST_LIMIT = 100;
+const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 
 export class FundingLinks {
   private readonly d: { db: Pick<SqlClient, 'query'>; flags: FeatureFlags };
@@ -72,17 +76,25 @@ export class FundingLinks {
     throw new DomainError('IDEMPOTENCY_CONFLICT', 'The link changed while it was being recorded; try again');
   }
 
-  /** Either party ends an active link. It never touches `org.member.funder_party_id`: a per-diem view the member confirmed outlives the link (Q7). */
-  async end(linkId: string, callerPartyId: string, now: Date): Promise<'ended' | 'already' | 'not_found'> {
-    if (!isUuidShape(linkId) || !isUuidShape(callerPartyId)) return 'not_found';
-    const ended = await this.d.db.query(
+  /**
+   * Either party ends an active link. It never touches `org.member.funder_party_id`: a per-diem view the member confirmed outlives the link (Q7).
+   * Pass the caller's `tx` to write the audit row in the same transaction. `by` is set only when the link ended now.
+   */
+  async end(linkId: string, callerPartyId: string, now: Date, tx: Pick<SqlClient, 'query'> = this.d.db): Promise<{ result: 'ended' | 'already' | 'not_found'; by?: 'member' | 'funder' }> {
+    if (!isUuidShape(linkId) || !isUuidShape(callerPartyId)) return { result: 'not_found' };
+    const ended = await tx.query<{ ended_by: 'member' | 'funder' }>(
       `update billing.funding_link set status = 'ended', ended_at = $3, ended_by = case when member_party_id = $2 then 'member' else 'funder' end
-        where id = $1 and status = 'active' and $2 in (member_party_id, funder_party_id)`,
+        where id = $1 and status = 'active' and $2 in (member_party_id, funder_party_id) returning ended_by`,
       [linkId, callerPartyId, now],
     );
-    if (ended.rowCount) return 'ended';
-    const mine = await this.d.db.query(`select 1 from billing.funding_link where id = $1 and $2 in (member_party_id, funder_party_id)`, [linkId, callerPartyId]);
-    return mine.rowCount ? 'already' : 'not_found';
+    if (ended.rows[0]) return { result: 'ended', by: ended.rows[0].ended_by };
+    const mine = await tx.query(`select 1 from billing.funding_link where id = $1 and $2 in (member_party_id, funder_party_id)`, [linkId, callerPartyId]);
+    return { result: mine.rowCount ? 'already' : 'not_found' };
+  }
+
+  /** 404 FEATURE_OFF unless `wallet.funderLink` is on. */
+  async requireOn(): Promise<void> {
+    if (!(await this.d.flags.isOn(FUNDER_LINK_FLAG))) throw new DomainError('FEATURE_OFF', 'Funding links are not available yet');
   }
 
   /** The caller's active links in both directions, newest first, at most 100 each. */
@@ -97,4 +109,36 @@ export class FundingLinks {
     };
     return { asMember: await side('member_party_id', 'funder_party_id'), asFunder: await side('funder_party_id', 'member_party_id') };
   }
+}
+
+/** /funding-links: each side sees and ends its links (T-1371, REQ-WAL-015). Ending never touches a per-diem view already confirmed (Q7). */
+export function fundingLinkHandlers(links: FundingLinks, db: Database, displayNames: Pick<DisplayNameService, 'getMany'>, audit: Pick<AuditService, 'record'>): Record<string, Handler> {
+  return {
+    listFundingLinks: route(async (req) => {
+      const p = requirePrincipal(req);
+      await links.requireOn();
+      const mine = await links.listFor(p.partyId);
+      const names = await displayNames.getMany([...mine.asMember, ...mine.asFunder].map((l) => l.otherPartyId));
+      const view = (l: LinkView) => {
+        const name = names.get(l.otherPartyId)?.displayName;
+        return { linkId: l.linkId, ...(name ? { name } : {}), since: l.createdAt };
+      };
+      return ok({ funders: mine.asMember.map(view), funded: mine.asFunder.map(view) });
+    }),
+    endFundingLink: route(async (req) => {
+      const p = requirePrincipal(req);
+      await links.requireOn();
+      const id = req.params['id'] ?? '';
+      // The end and its audit row commit together: lock order is the link row, then the audit chain.
+      const r = await db.transaction(async (tx) => {
+        const done = await links.end(id, p.partyId, req.now, tx);
+        if (done.result === 'ended') {
+          await audit.record({ actorId: p.partyId, actorRole: 'member', action: 'funding_link.ended', subject: id, reason: 'a funding link was ended (REQ-WAL-015)', payload: { by: done.by } }, req.now, inTx(tx));
+        }
+        return done;
+      });
+      if (r.result === 'not_found') throw new DomainError('NOT_FOUND', 'Funding link not found');
+      return noContent();
+    }),
+  };
 }

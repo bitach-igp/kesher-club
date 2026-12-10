@@ -566,13 +566,32 @@ resource "terraform_data" "ses_region_required" {
   }
 }
 
+# T-1318: the shared identity and the SMS ARNs are this account's: the fence's allow-list and the task roles' grants name them, so an ARN
+# of another account would put a foreign resource on the send allow-list. A resource precondition, not a cross-variable validation, so it
+# works on Terraform 1.7 too. The ARN's fifth field is the account.
+resource "terraform_data" "shared_arns_in_this_account" {
+  lifecycle {
+    precondition {
+      condition     = var.shared_ses_identity_arn == null || try(split(":", var.shared_ses_identity_arn)[4] == var.account_id, false)
+      error_message = "shared_ses_identity_arn must be in this account (var.account_id): the fence and the task roles' policy name it, so a foreign identity would be put on the send allow-list."
+    }
+    precondition {
+      condition     = alltrue([for a in var.eum_send_resource_arns : try(split(":", a)[4] == var.account_id, false)])
+      error_message = "every eum_send_resource_arns entry must be in this account (var.account_id): a foreign number or pool would be put on the send allow-list."
+    }
+  }
+}
+
 module "ses" {
-  source            = "../../modules/ses"
-  count             = var.ses_enabled ? 1 : 0
-  providers         = { aws = aws.ses }
-  name              = local.name
-  domain            = var.domain
-  sms_resource_arns = var.eum_send_resource_arns
+  source    = "../../modules/ses"
+  count     = var.ses_enabled ? 1 : 0
+  providers = { aws = aws.ses }
+  name      = local.name
+  # T-1318: with a shared identity the module creates none and takes no domain, so it plans no identity, DKIM or MAIL FROM resource and
+  # nothing here can destroy the legacy one. Without it, behaviour is as before.
+  domain                = var.shared_ses_identity_arn == null ? var.domain : null
+  existing_identity_arn = var.shared_ses_identity_arn
+  sms_resource_arns     = var.eum_send_resource_arns
 }
 
 output "ses_identity" {
@@ -1319,6 +1338,604 @@ resource "aws_iam_role_policy" "deploy_iam" {
   policy = data.aws_iam_policy_document.deploy_iam.json
 }
 
+# ---- legacy fence (T-1312) -------------------------------------------------------------------------------------------------------
+# Prod is the existing account, and it also runs legacy systems (Metabase, MariaDB, Elasticsearch, Lambdas, EC2, the bpay-terraform-state
+# bucket, SES and SMS identities). zuz-deploy holds PowerUserAccess on *, so a reviewed envs/prod change, or anything that reaches the
+# role (the prod pipeline's deploy build), could read or delete them. This inline policy is a default deny by NAME: in each service below,
+# an action on a resource that is not named as ZuZ names its own is denied. No list of legacy resources lives in the code (the legacy
+# names appear only as test probes), so a new legacy resource is fenced from the day it exists. docs/setup/prod-legacy.md has the step 0
+# inventory, the name rule a new ZuZ resource must follow, and how to see a denial in CloudTrail.
+#
+# What is NOT fenced, deliberately (all in docs/setup/prod-legacy.md): List*/Describe* calls and every other action whose resource is `*`
+# (Terraform's refresh needs them, and a name rule cannot judge them); EC2, VPC, ELB, ECS, KMS and other tag-scoped services (T-1313);
+# ses:Send* and sms-voice:Send* (T-1318's send fence: phone numbers have generated ids, so a name rule would deny ZuZ's own send).
+# Accounts and regions: the ZuZ patterns pin var.account_id and take any region (the stack, DR, SES and EUM regions differ).
+# Elasticsearch/OpenSearch (es), Lambda and DynamoDB are services ZuZ does not use: every action on them is denied outright (Resource *,
+# no ZuZ-name carve-out: lambda:CreateFunction on a zuz-* name would otherwise be a bypass until T-1314's boundary), list calls included. The `Action` lists of the other services are written
+# as verb prefixes; each was checked against the Service Authorization Reference so it matches no list/describe action ZuZ's Terraform
+# calls (tests/prod-legacy-fence.tftest.hcl probes the ones it uses). A few `*`-resource account-level writes match the prefixes too and
+# are denied as well (ses:PutAccount*, sms-voice:Set*SpendLimitOverride, s3:PutStorageLensConfiguration, rds:CreateDBProxy ...): ZuZ
+# uses none of them.
+# The statements are a local so T-1314's permission boundary reuses them; the role is zuz-deploy's own, so (DenyGuardedRoles) the fence
+# can be changed only by an operator apply, as zuz-iam-scope and the pipeline guard are.
+locals {
+  legacy_fence_arn = "arn:${data.aws_partition.current.partition}"
+  legacy_fence_in  = { for svc in ["rds", "es", "lambda", "dynamodb", "secretsmanager", "ssm", "logs", "ses", "sms-voice"] : svc => "arn:${data.aws_partition.current.partition}:${svc}:*:${var.account_id}" }
+
+  legacy_fence_statements = [
+    {
+      sid = "LegacyS3"
+      actions = [
+        "s3:GetBucket*", "s3:PutBucket*", "s3:DeleteBucket*", "s3:CreateBucket*", "s3:UpdateBucket*", "s3:ListBucket*",
+        "s3:GetObject*", "s3:PutObject*", "s3:DeleteObject*", "s3:UpdateObject*", "s3:RestoreObject", "s3:Replicate*",
+        "s3:Get*Configuration", "s3:Put*Configuration", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload",
+        "s3:BypassGovernanceRetention", "s3:TagResource", "s3:UntagResource",
+      ]
+      not_resources = ["${local.legacy_fence_arn}:s3:::zuz-*"]
+    },
+    {
+      # The two default groups are what a create names when the module sets no option group; they are AWS's, not a legacy resource's.
+      sid = "LegacyRds"
+      actions = [
+        "rds:Create*", "rds:Delete*", "rds:Modify*", "rds:Restore*", "rds:Start*", "rds:Stop*", "rds:Reboot*", "rds:Promote*",
+        "rds:Failover*", "rds:Switchover*", "rds:Copy*", "rds:Download*", "rds:Enable*", "rds:Disable*", "rds:Add*", "rds:Remove*",
+        "rds:ApplyPendingMaintenanceAction", "rds:Reset*", "rds:ListTagsForResource",
+        # IAM database login: the resource carries a generated instance id, so no name matches and every login is refused.
+        "rds-db:connect",
+      ]
+      not_resources = ["${local.legacy_fence_in["rds"]}:*:zuz-*", "${local.legacy_fence_in["rds"]}:pg:default.*", "${local.legacy_fence_in["rds"]}:og:default:*"]
+    },
+    {
+      sid       = "LegacyElasticsearch"
+      actions   = ["es:*"]
+      resources = ["*"]
+    },
+    {
+      sid       = "LegacyLambda"
+      actions   = ["lambda:*"]
+      resources = ["*"]
+    },
+    {
+      sid       = "LegacyDynamoDb"
+      actions   = ["dynamodb:*"]
+      resources = ["*"]
+    },
+    {
+      # RDS's own managed master secret (rds!db-<id>) is not ZuZ-named: it is created by RDS with the instance, in an operator apply.
+      sid = "LegacySecrets"
+      actions = [
+        "secretsmanager:CreateSecret", "secretsmanager:Delete*", "secretsmanager:DescribeSecret", "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue", "secretsmanager:Put*", "secretsmanager:Replicate*", "secretsmanager:Restore*",
+        "secretsmanager:Rotate*", "secretsmanager:Tag*", "secretsmanager:Untag*", "secretsmanager:Update*",
+        "secretsmanager:RemoveRegionsFromReplication", "secretsmanager:StopReplicationToReplica", "secretsmanager:CancelRotateSecret",
+      ]
+      not_resources = ["${local.legacy_fence_in["secretsmanager"]}:secret:zuz/*"]
+    },
+    {
+      sid = "LegacyParameters"
+      actions = [
+        "ssm:GetParameter*", "ssm:PutParameter", "ssm:DeleteParameter*", "ssm:LabelParameterVersion", "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy",
+      ]
+      not_resources = ["${local.legacy_fence_in["ssm"]}:parameter/zuz/*"]
+    },
+    {
+      # Log groups under ZuZ's own prefixes only, never /aws/*: /zuz/* is the services', flow logs' and VPN's, and aws-waf-logs-zuz-* is
+      # the one /aws-style form envs/prod plans (WAF fixes the prefix). RDS's log exports, ECS Container Insights and CodeBuild's groups
+      # (/aws/rds/instance/zuz-*, /aws/ecs/containerinsights/zuz-*, /aws/codebuild/zuz-*) are created by those services or by another root,
+      # not by this one, so they are not carved out: an operator changes them.
+      sid = "LegacyLogs"
+      actions = [
+        "logs:CreateLogG*", "logs:CreateLogS*", "logs:CreateExportTask", "logs:DeleteLogG*", "logs:DeleteLogS*", "logs:DeleteRet*",
+        "logs:DeleteS*", "logs:DeleteM*", "logs:DeleteDat*", "logs:PutL*", "logs:PutRet*", "logs:PutSu*", "logs:PutM*", "logs:PutDat*", "logs:PutT*", "logs:PutAccountPolicy", "logs:PutIndexPolicy",
+        "logs:GetLogE*", "logs:GetLogG*", "logs:GetLogR*", "logs:GetQ*", "logs:FilterLogEvents", "logs:Start*", "logs:Unmask",
+        "logs:Tag*", "logs:Untag*", "logs:AssociateKmsKey", "logs:DisassociateKmsKey",
+      ]
+      not_resources = [for g in ["/zuz/*", "aws-waf-logs-zuz-*"] : "${local.legacy_fence_in["logs"]}:log-group:${g}"]
+    },
+    {
+      # Manage actions only: ses:Send* is T-1318's (the identity is shared with legacy).
+      sid           = "LegacySesManage"
+      actions       = ["ses:Create*", "ses:Delete*", "ses:Put*", "ses:Update*", "ses:Associate*", "ses:Disassociate*", "ses:Replicate*", "ses:Set*", "ses:Verify*", "ses:TagResource", "ses:UntagResource"]
+      not_resources = ["${local.legacy_fence_in["ses"]}:identity/${var.domain}", "${local.legacy_fence_in["ses"]}:configuration-set/zuz-*"]
+    },
+    {
+      # A pool's ARN carries a generated id, not a name, so no pool matches zuz-*: every pool change is an operator's, as is a number's.
+      sid = "LegacySmsManage"
+      actions = [
+        "sms-voice:Create*", "sms-voice:Delete*", "sms-voice:Put*", "sms-voice:Update*", "sms-voice:Set*", "sms-voice:Associate*",
+        "sms-voice:Disassociate*", "sms-voice:Request*", "sms-voice:Release*", "sms-voice:TagResource", "sms-voice:UntagResource",
+      ]
+      not_resources = ["${local.legacy_fence_in["sms-voice"]}:configuration-set/zuz-*", "${local.legacy_fence_in["sms-voice"]}:pool/zuz-*"]
+    },
+  ]
+}
+
+data "aws_iam_policy_document" "legacy_fence" {
+  dynamic "statement" {
+    for_each = local.legacy_fence_statements
+    content {
+      sid           = statement.value.sid
+      effect        = "Deny"
+      actions       = statement.value.actions
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "deploy_legacy_fence" {
+  name   = "zuz-prod-legacy-fence"
+  role   = aws_iam_role.deploy.name
+  policy = data.aws_iam_policy_document.legacy_fence.json
+}
+
+output "legacy_fence_statements" {
+  description = "The legacy fence's statements (sid, actions, not_resources), for the test that judges them and for T-1314's boundary."
+  value       = local.legacy_fence_statements
+}
+
+# ---- tag and name fence (T-1313) --------------------------------------------------------------------------------------------------
+# Part 2 of 3 of the legacy scoping. T-1312 fenced the services whose resources carry a name ZuZ chooses. EC2 and VPC, ELB, ECS, KMS, ACM,
+# CloudFront, WAF, CloudWatch, SNS and Backup name most of their resources by a generated id (instances, security groups, keys,
+# distributions), so a name rule cannot fence them; a tag can, provided ZuZ cannot put its tag on someone else's resource. Prod's legacy
+# systems carry no Project tag; everything this root creates does (default_tags = local.tags on every provider that creates resources in
+# the prod account), so "the resource is tagged Project = zuz" is what ZuZ may change. Two mechanisms, one per service, by what the Service
+# Authorization Reference (SAR) lets IAM judge:
+#   TAG  (EC2/VPC, KMS, ACM, CloudFront, Backup plans and recovery points): Deny unless aws:ResourceTag/Project is zuz. A create has no
+#        resource tag yet, so EC2 takes aws:RequestTag/Project = zuz as its create exemption (and the parents a create builds on, a VPC, a
+#        subnet, a security group, a transit gateway, a volume, a snapshot or an image, must themselves be tagged); creates in the other
+#        TAG services carry the tag through TagRequiredOnCreate.
+#   NAME (ELB, ECS, WAF, SNS, CloudWatch, Backup vaults): Deny unless the ARN carries a zuz-prod* name (local.name), the same shape as T-1312.
+#        SAR gives these services' modify and delete actions no aws:ResourceTag key (ECS, WAF, SNS, Backup) or a name in the ARN (ELB, ECS,
+#        WAF, CloudWatch), and a name needs no tag to be applied first. A pure create names no resource IAM can match (its ARN is not known
+#        yet), so it takes the tag in TagRequiredOnCreate instead.
+# No tag hijack: ec2:CreateTags setting Project on a resource that is not already tagged zuz is denied unless it is part of a create
+# (ec2:CreateAction is present then), and the tag actions of the other TAG services are plain writes on the resource, denied on an untagged
+# one; no tag action may remove the Project key. KMS, ACM and CloudFront have no create-action key, so tagging at create (kms:TagResource
+# on a key that does not exist yet) is a plain tag write too: UNVERIFIED against AWS whether the pipeline can create a tagged key,
+# certificate or distribution; if not, an operator creates them, and the pipeline changes the tagged ones (docs/setup/prod-legacy.md).
+# The SAR gives no resource at all to the write actions of a few resource types (CloudFront cache and origin policies, access controls and
+# response headers policies; Backup's other types ...); they stay with PowerUserAccess (the residual list in docs/setup/prod-legacy.md).
+#
+# Where it lives: zuz-deploy's inline policies are full (T-1312 left about 340 of IAM's 10,240), so the statements are two customer-managed
+# policies (6,144 characters each), zuz-prod-tag-fence (EC2/VPC and the tag rules) and zuz-prod-service-fence (the other services), attached to zuz-deploy. Both are in the guarded set:
+# zuz-iam-scope's DenyGuardedRoles refuses zuz-deploy any attach or detach on itself, DenyFencePolicyChanges (below) refuses any new
+# version, default version or delete of either policy (zuz-deploy has no such Allow anyway: the operator applies them), and the policies
+# allow reads of themselves so a pipeline plan can refresh them. guard.sh's list gets the policies' addresses in T-1387.
+# The statements are locals so T-1314's boundary reuses them (local.tag_fence_statements: the Deny statements only).
+locals {
+  tag_fence_in = {
+    for svc in ["ec2", "kms", "acm", "elasticloadbalancing", "ecs", "wafv2", "sns", "cloudwatch", "backup"] :
+    svc => "arn:${data.aws_partition.current.partition}:${svc}:*:${var.account_id}"
+  }
+  tag_fence_cloudfront = "arn:${data.aws_partition.current.partition}:cloudfront::${var.account_id}"
+  tag_fence_policy_arns = {
+    for n in ["zuz-prod-tag-fence", "zuz-prod-service-fence"] : n => "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/${n}"
+  }
+  # The tag: Project = zuz is local.tags' own, so the fence and the provider's default_tags cannot drift.
+  tag_fence_res_cond = { test = "StringNotEquals", variable = "aws:ResourceTag/Project", values = [local.tags["Project"]] }
+  tag_fence_req_cond = { test = "StringNotEquals", variable = "aws:RequestTag/Project", values = [local.tags["Project"]] }
+  # The name ZuZ gives its own in the NAME services: zuz-prod, zuz-prod-api-il, zuz-prod-admin ...
+  tag_fence_name = local.name
+
+  # EC2 write verbs, every one of them (each checked against SAR: no read action starts with one, except two client-configuration exports).
+  tag_fence_ec2_verbs = [for v in [
+    "Accept", "Advertise", "Allocate", "Apply", "Assign", "Associate", "Attach", "Authorize", "Batch", "Bundle", "Cancel", "Confirm", "Copy",
+    "Create", "Delete", "Deprovision", "Deregister", "Detach", "Disable", "Disassociate", "Enable", "Export", "Failover", "Import", "Inject",
+    "Lock", "Modify", "Monitor", "Move", "Pause", "Provision", "Purchase", "Put", "Reboot", "Register", "Reject", "Release", "Replace",
+    "Report", "Request", "Reset", "Restore", "Revoke", "Run", "Send", "Start", "Stop", "Terminate", "Unassign", "Unlock", "Unmonitor",
+    "Update", "Withdraw",
+  ] : "ec2:${v}*"]
+
+  # The tag statements: each a Deny, its `conditions` ANDed.
+  tag_fence_tag_statements = [
+    {
+      # Any EC2 write on a resource that is not tagged zuz, unless the request itself sets Project = zuz (a create of a new ZuZ resource, where
+      # the resource has no tag yet). Resource "*" also catches the account-level writes (ec2:Enable*EbsEncryption*, ...): ZuZ uses none.
+      # The sensitive reads of a legacy host (its password, its console) are in too.
+      sid        = "TagEc2Writes"
+      actions    = concat(local.tag_fence_ec2_verbs, ["ec2:GetPasswordData", "ec2:GetConsole*"])
+      resources  = ["*"]
+      conditions = [local.tag_fence_res_cond, local.tag_fence_req_cond]
+    },
+    {
+      # The parents of a create: building in, attaching to or copying from a legacy VPC, subnet, security group, transit gateway, volume,
+      # snapshot or image is judged on the parent's own tag, whatever tag the request sets (a request tagged Project = zuz would pass the
+      # statement above). Grouped so that no action in a group creates a type in its Resource list (SAR: each group's actions only name
+      # those types as existing resources). Not covered, left to PowerUserAccess (docs/setup/prod-legacy.md): the source of ec2:CopySnapshot
+      # and ec2:CopyImage (SAR lists only the new resource), and parents that ZuZ does not use (IPAM, local gateways, Verified Access ...).
+      sid = "TagEc2ParentsNet"
+      actions = [
+        "ec2:CreateTransitGateway?*", "ec2:CreateVpc?*", "ec2:CreateTraffic*", "ec2:Request*", "ec2:CreateMac*", "ec2:CreateNat*", "ec2:CreateFlow*",
+        "ec2:CreateImage", "ec2:CreateLocal*", "ec2:CreateSubnet", "ec2:CreateRoute*", "ec2:CreateEgress*", "ec2:CreateClient*", "ec2:CreateCarrier*",
+        "ec2:CreateReplace*", "ec2:CreateInstance*", "ec2:CreateVerified*", "ec2:CreateSecurity*", "ec2:CreateSnapshots", "ec2:CreateDelegate*",
+        "ec2:CreateNetworkAcl", "ec2:CreateVpnConnection", "ec2:CreateVpnConcentrator", "ec2:CreateNetworkInsights*",
+      ]
+      resources  = [for t in ["vpc", "instance", "transit-gateway", "network-interface", "elastic-ip", "internet-gateway", "vpn-gateway"] : "${local.tag_fence_in["ec2"]}:${t}/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      sid = "TagEc2ParentsSubnet"
+      actions = [
+        "ec2:Request*", "ec2:Authorize*", "ec2:CreateNetwork*", "ec2:Register*", "ec2:CreateNat*", "ec2:ImportImage", "ec2:CreateFleet", "ec2:CreateFlow*",
+        "ec2:CreateVolume", "ec2:RunInstances", "ec2:CreateClient*", "ec2:CreateTransit*", "ec2:CreateReplace*", "ec2:CreateInstance*",
+        "ec2:CreateVerified*", "ec2:CreateVpcBlock*", "ec2:CreateVpcEndpoint", "ec2:CreateRouteServer*", "ec2:CreateApplication*",
+      ]
+      resources = concat(
+        [for t in ["subnet", "security-group", "route-table", "launch-template", "key-pair", "vpc-peering-connection"] : "${local.tag_fence_in["ec2"]}:${t}/*"],
+        ["arn:${data.aws_partition.current.partition}:ec2:*::snapshot/*"],
+      )
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      sid = "TagEc2ParentsVolume"
+      actions = [
+        "ec2:CreateVpn*", "ec2:CreateFlow*", "ec2:CreateSnapshot", "ec2:CreateTraffic*", "ec2:CreateNetwork*", "ec2:CreateSnapshots",
+        "ec2:CreateTransitGatewayRoute*", "ec2:CreateTransitGatewayConnect?*", "ec2:CreateTransitGatewayMetering*",
+      ]
+      resources  = [for t in ["volume", "vpc-endpoint", "transit-gateway-attachment"] : "${local.tag_fence_in["ec2"]}:${t}/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      sid        = "TagEc2ParentsImage"
+      actions    = ["ec2:Request*", "ec2:Export*", "ec2:CreateFleet", "ec2:RunInstances", "ec2:CreateImage?*", "ec2:CreateReplace*"]
+      resources  = ["arn:${data.aws_partition.current.partition}:ec2:*::image/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      # No hijack: ec2:CreateTags that sets Project on a resource not already tagged zuz, unless it is part of a create (ec2:CreateAction
+      # is set only then, by EC2 itself).
+      sid       = "TagEc2HijackAdd"
+      actions   = ["ec2:CreateTags"]
+      resources = ["*"]
+      conditions = [
+        { test = "Null", variable = "aws:RequestTag/Project", values = ["false"] },
+        local.tag_fence_res_cond,
+        { test = "Null", variable = "ec2:CreateAction", values = ["true"] },
+      ]
+    },
+    {
+      # The Project key can be removed by no tag action, from any resource (a request that removes it among other keys included).
+      sid = "TagProjectRemove"
+      actions = [
+        "ec2:DeleteTags", "kms:UntagResource", "acm:RemoveTagsFromCertificate", "cloudfront:UntagResource", "backup:UntagResource",
+      ]
+      resources  = ["*"]
+      conditions = [{ test = "ForAnyValue:StringEquals", variable = "aws:TagKeys", values = ["Project"] }]
+    },
+    {
+      # ec2:DeleteTags with no Tags parameter deletes every user tag, Project included, and then aws:TagKeys is absent from the request, so
+      # TagProjectRemove cannot see it. Terraform always names the keys it removes.
+      sid        = "TagEc2DeleteAllTags"
+      actions    = ["ec2:DeleteTags"]
+      resources  = ["*"]
+      conditions = [{ test = "Null", variable = "aws:TagKeys", values = ["true"] }]
+    },
+    {
+      # Everything on a KMS key but the reads (Describe/Get/List: metadata, never the key's use) is judged on the key's tag. CreateKey has
+      # resource "*", so key/* does not match it (TagRequiredOnCreate); aliases are not keys (the alias actions also name the key).
+      sid         = "TagKms"
+      not_actions = ["kms:Describe*", "kms:Get*", "kms:List*"]
+      resources   = ["${local.tag_fence_in["kms"]}:key/*"]
+      conditions  = [local.tag_fence_res_cond]
+    },
+    {
+      sid        = "TagAcm"
+      actions    = ["acm:Delete*", "acm:Renew*", "acm:Revoke*", "acm:Update*", "acm:Resend*", "acm:AddTags*", "acm:RemoveTags*", "acm:ExportCertificate"]
+      resources  = ["${local.tag_fence_in["acm"]}:certificate/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      # CloudFront: the taggable types only (the others have no tag to judge).
+      sid         = "TagCloudFront"
+      not_actions = ["cloudfront:Get*", "cloudfront:List*", "cloudfront:Describe*"]
+      resources   = [for t in ["distribution", "streaming-distribution", "distribution-tenant", "function", "vpcorigin"] : "${local.tag_fence_cloudfront}:${t}/*"]
+      conditions  = [local.tag_fence_res_cond]
+    },
+    {
+      # Backup plans, frameworks, report plans and recovery points have generated ids (vaults are NAME, below).
+      sid         = "TagBackup"
+      not_actions = ["backup:Describe*", "backup:Get*", "backup:List*", "backup:Search*"]
+      resources   = [for t in ["backup-plan", "framework", "report-plan", "recovery-point"] : "${local.tag_fence_in["backup"]}:${t}:*"]
+      conditions  = [local.tag_fence_res_cond]
+    },
+    {
+      # A create of a TAG or NAME resource carries Project = zuz (the provider tags at create from default_tags). These actions name no
+      # resource IAM can match, so the request tag is the rule. A create without it, or with another value, is denied.
+      sid = "TagRequiredOnCreate"
+      actions = [
+        "kms:CreateKey", "acm:RequestCertificate", "acm:ImportCertificate", "backup:CreateBackupPlan", "backup:CreateBackupVault",
+        "elasticloadbalancing:CreateLoadBalancer", "elasticloadbalancing:CreateTargetGroup", "ecs:CreateCluster", "ecs:CreateService",
+        "wafv2:CreateWebACL", "wafv2:CreateIPSet", "wafv2:CreateRuleGroup", "wafv2:CreateRegexPatternSet", "sns:CreateTopic",
+      ]
+      resources  = ["*"]
+      conditions = [local.tag_fence_req_cond]
+    },
+  ]
+
+  # The name statements: Deny unless every resource the request names is a ZuZ name. The Action lists leave out the actions whose resource is
+  # "*" (so Terraform's refresh and ecs:DeregisterTaskDefinition stay open) and the pure creates (TagRequiredOnCreate).
+  tag_fence_name_statements = [
+    {
+      sid = "NameElb"
+      actions = [
+        "elasticloadbalancing:Add*", "elasticloadbalancing:Apply*", "elasticloadbalancing:Attach*", "elasticloadbalancing:Configure*",
+        "elasticloadbalancing:CreateAppCookieStickinessPolicy", "elasticloadbalancing:CreateLBCookieStickinessPolicy",
+        "elasticloadbalancing:CreateListener", "elasticloadbalancing:CreateLoadBalancer?*", "elasticloadbalancing:CreateRule",
+        "elasticloadbalancing:Delete*", "elasticloadbalancing:Deregister*", "elasticloadbalancing:Detach*", "elasticloadbalancing:Disable*",
+        "elasticloadbalancing:Enable*", "elasticloadbalancing:Modify*", "elasticloadbalancing:Register*", "elasticloadbalancing:Remove*",
+        "elasticloadbalancing:Set*",
+      ]
+      not_resources = [
+        "${local.tag_fence_in["elasticloadbalancing"]}:loadbalancer/${local.tag_fence_name}*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:loadbalancer/*/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:targetgroup/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:listener/*/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:listener-rule/*/${local.tag_fence_name}*/*",
+      ]
+    },
+    {
+      sid = "NameEcs"
+      actions = [
+        "ecs:CreateTaskSet", "ecs:Delete*", "ecs:DeregisterContainerInstance", "ecs:ExecuteCommand", "ecs:Put*", "ecs:RunTask", "ecs:StartTask",
+        "ecs:StopTask", "ecs:TagResource", "ecs:UntagResource", "ecs:Update*",
+      ]
+      not_resources = [
+        "${local.tag_fence_in["ecs"]}:cluster/${local.tag_fence_name}*",
+        "${local.tag_fence_in["ecs"]}:service/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["ecs"]}:task/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["ecs"]}:task-definition/${local.tag_fence_name}*:*",
+        "${local.tag_fence_in["ecs"]}:task-set/${local.tag_fence_name}*/*/*",
+        "${local.tag_fence_in["ecs"]}:container-instance/${local.tag_fence_name}*/*",
+      ]
+    },
+    {
+      # AssociateWebACL names the web ACL and the ALB it protects: both must be ZuZ's.
+      sid     = "NameWaf"
+      actions = ["wafv2:Associate*", "wafv2:Delete*", "wafv2:Disassociate*", "wafv2:Put*", "wafv2:TagResource", "wafv2:UntagResource", "wafv2:Update*"]
+      not_resources = concat(
+        [for t in ["webacl", "ipset", "rulegroup", "regexpatternset"] : "${local.tag_fence_in["wafv2"]}:*/${t}/${local.tag_fence_name}*/*"],
+        ["${local.tag_fence_in["elasticloadbalancing"]}:loadbalancer/app/${local.tag_fence_name}*/*"],
+      )
+    },
+    {
+      sid = "NameSns"
+      actions = [
+        "sns:Add*", "sns:Confirm*", "sns:Delete*", "sns:Publish", "sns:Put*", "sns:Remove*", "sns:Set*", "sns:Subscribe", "sns:TagResource",
+        "sns:Unsubscribe", "sns:UntagResource",
+      ]
+      not_resources = ["${local.tag_fence_in["sns"]}:${local.tag_fence_name}*"]
+    },
+    {
+      # The dataset type is left out: PutMetricAlarm names it for metric-math alarms and its ARN has no ZuZ name to match.
+      sid     = "NameCloudWatch"
+      actions = ["cloudwatch:Delete*", "cloudwatch:Disable*", "cloudwatch:Enable*", "cloudwatch:Put*", "cloudwatch:SetAlarmState", "cloudwatch:TagResource", "cloudwatch:UntagResource"]
+      not_resources = [
+        "${local.tag_fence_in["cloudwatch"]}:alarm:${local.tag_fence_name}*",
+        "arn:${data.aws_partition.current.partition}:cloudwatch::${var.account_id}:dashboard/${local.tag_fence_name}*",
+        "${local.tag_fence_in["cloudwatch"]}:dataset/*",
+      ]
+    },
+    {
+      sid = "NameBackupVault"
+      actions = [
+        "backup:AssociateBackupVault*", "backup:CopyIntoBackupVault", "backup:DeleteBackupVault*", "backup:DisassociateBackupVault*",
+        "backup:PutBackupVault*", "backup:StartBackupJob",
+      ]
+      not_resources = ["${local.tag_fence_in["backup"]}:backup-vault:${local.tag_fence_name}*"]
+    },
+  ]
+
+  # What T-1314's boundary reuses: the fence's Deny statements, both policies.
+  tag_fence_statements = concat(local.tag_fence_tag_statements, local.tag_fence_name_statements)
+
+  # The two policy documents, as built below.
+  tag_fence_policies = {
+    "zuz-prod-tag-fence" = concat(
+      [for s in slice(local.tag_fence_tag_statements, 0, 8) : merge({ effect = "Deny" }, s)],
+      [
+        {
+          # zuz-deploy has no iam:CreatePolicyVersion and so on (an Allow would be needed): this is the explicit Deny, in case T-1314 or a
+          # later change gives it IAM policy permissions. The operator applies these policies, as it does zuz-iam-scope.
+          sid       = "DenyFencePolicyChanges"
+          effect    = "Deny"
+          actions   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion"]
+          resources = values(local.tag_fence_policy_arns)
+        },
+        {
+          # Terraform's refresh of aws_iam_policy: read the two policies, nothing else.
+          sid       = "ReadFencePolicies"
+          effect    = "Allow"
+          actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyTags", "iam:ListPolicyVersions"]
+          resources = values(local.tag_fence_policy_arns)
+        },
+      ],
+    )
+    "zuz-prod-service-fence" = [for s in concat(slice(local.tag_fence_tag_statements, 8, length(local.tag_fence_tag_statements)), local.tag_fence_name_statements) : merge({ effect = "Deny" }, s)]
+  }
+}
+
+data "aws_iam_policy_document" "tag_fence" {
+  dynamic "statement" {
+    for_each = local.tag_fence_policies["zuz-prod-tag-fence"]
+    content {
+      sid           = statement.value.sid
+      effect        = statement.value.effect
+      actions       = try(statement.value.actions, null)
+      not_actions   = try(statement.value.not_actions, null)
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
+      dynamic "condition" {
+        for_each = try(statement.value.conditions, [])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+}
+
+data "aws_iam_policy_document" "service_fence" {
+  dynamic "statement" {
+    for_each = local.tag_fence_policies["zuz-prod-service-fence"]
+    content {
+      sid           = statement.value.sid
+      effect        = statement.value.effect
+      actions       = try(statement.value.actions, null)
+      not_actions   = try(statement.value.not_actions, null)
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
+      dynamic "condition" {
+        for_each = try(statement.value.conditions, [])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_tag_fence" {
+  name        = "zuz-prod-tag-fence"
+  description = "T-1313: zuz-deploy may change EC2/VPC only where it is tagged Project = zuz, and may not hijack or strip the tag"
+  policy      = data.aws_iam_policy_document.tag_fence.json
+  tags        = local.tags
+}
+
+resource "aws_iam_policy" "deploy_service_fence" {
+  name        = "zuz-prod-service-fence"
+  description = "T-1313: zuz-deploy may change KMS, ACM, CloudFront and Backup plans only where tagged Project = zuz, and ELB, ECS, WAF, SNS, CloudWatch and Backup vaults only where named zuz-prod*"
+  policy      = data.aws_iam_policy_document.service_fence.json
+  tags        = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_tag_fence" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_tag_fence.arn
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_service_fence" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_service_fence.arn
+}
+
+output "tag_fence_policies" {
+  description = "The statements of the two managed fence policies (sid, effect, actions or not_actions, resources or not_resources, conditions), for the test that judges them."
+  value       = local.tag_fence_policies
+}
+
+output "tag_fence_statements" {
+  description = "The tag and name fence's Deny statements, for T-1314's boundary."
+  value       = local.tag_fence_statements
+}
+
+# ---- shared send fence (T-1318) ---------------------------------------------------------------------------------------------------
+# Part of the legacy scoping (T-1312 name fence, T-1313 tag fence). The SES identity and the SMS number that legacy systems and ZuZ share
+# come in by ARN (var.shared_ses_identity_arn, var.eum_send_resource_arns) and are never created, imported or managed here: no resource
+# of this root can destroy them. zuz-deploy may send through them, as the task roles do (module.ses grants the same ARNs), and nothing
+# else. Two Deny statements, in a third managed policy (zuz-deploy's inline room and the two tag policies' are spent), attached to it:
+#   SendFenceSend    every ses:Send* and sms-voice:Send* on any resource outside the send allow-list: ZuZ's identity, the shared identity,
+#                    ZuZ's SES configuration sets (the module's, and var.ses_configuration_set when named), and exactly the SMS ARNs. SES
+#                    authorises SendEmail on the identity (required) and the configuration set (optional), so the call names both and both
+#                    are listed; SendTextMessage is authorised on the phone number, sender id, pool, configuration set and protect
+#                    configuration, none required, so the SMS list is whatever the adapter's call names. T-1312's name rule cannot do this:
+#                    a phone number has a generated id.
+#   SendFenceManage  every action but the six sends, on the shared identity and the SMS ARNs: no re-verify, DKIM, MAIL FROM, delete, tag,
+#                    release, update or re-association. It exists only when a shared ARN is named (an empty Resource is not a statement).
+# The statements are locals so T-1314's boundary reuses them (local.send_fence_statements), as it does the other two fences'.
+locals {
+  send_fence_ses = "arn:${data.aws_partition.current.partition}:ses:*:${var.account_id}"
+  # The sends the task roles use (module.ses grants SendEmail and SendTextMessage); the others are the same family, so SendFenceManage
+  # leaves them out of its exemption and the shared ARNs refuse every other action.
+  send_fence_sends = ["ses:SendEmail", "ses:SendRawEmail", "ses:SendBulkEmail", "ses:SendTemplatedEmail", "ses:SendBulkTemplatedEmail", "sms-voice:SendTextMessage"]
+  send_fence_shared = distinct(concat(
+    var.shared_ses_identity_arn == null ? [] : [var.shared_ses_identity_arn],
+    var.eum_send_resource_arns,
+  ))
+  send_fence_allowed = distinct(concat(
+    ["${local.send_fence_ses}:identity/${var.domain}", "${local.send_fence_ses}:configuration-set/${local.name}"],
+    var.ses_configuration_set == null || var.ses_configuration_set == "" ? [] : ["${local.send_fence_ses}:configuration-set/${var.ses_configuration_set}"],
+    local.send_fence_shared,
+  ))
+  send_fence_policy_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-send-fence"
+
+  send_fence_statements = concat(
+    [{
+      sid           = "SendFenceSend"
+      effect        = "Deny"
+      actions       = ["ses:Send*", "sms-voice:Send*"]
+      not_resources = local.send_fence_allowed
+    }],
+    length(local.send_fence_shared) == 0 ? [] : [{
+      sid         = "SendFenceManage"
+      effect      = "Deny"
+      not_actions = local.send_fence_sends
+      resources   = local.send_fence_shared
+    }],
+  )
+
+  send_fence_policy = concat(
+    local.send_fence_statements,
+    [
+      {
+        # Like the two tag fences: zuz-deploy has no iam:CreatePolicyVersion and so on; this is the explicit Deny, and the operator applies it.
+        sid       = "DenyFencePolicyChanges"
+        effect    = "Deny"
+        actions   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion"]
+        resources = [local.send_fence_policy_arn]
+      },
+      {
+        # Terraform's refresh of aws_iam_policy: read this policy, nothing else.
+        sid       = "ReadFencePolicy"
+        effect    = "Allow"
+        actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyTags", "iam:ListPolicyVersions"]
+        resources = [local.send_fence_policy_arn]
+      },
+    ],
+  )
+}
+
+data "aws_iam_policy_document" "send_fence" {
+  dynamic "statement" {
+    for_each = local.send_fence_policy
+    content {
+      sid           = statement.value.sid
+      effect        = statement.value.effect
+      actions       = try(statement.value.actions, null)
+      not_actions   = try(statement.value.not_actions, null)
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_send_fence" {
+  name        = "zuz-prod-send-fence"
+  description = "T-1318: zuz-deploy may send through the shared SES identity and SMS number and ZuZ's own, and may not manage the shared ones"
+  policy      = data.aws_iam_policy_document.send_fence.json
+  tags        = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_send_fence" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_send_fence.arn
+}
+
+output "send_fence_policy" {
+  description = "The statements of the managed policy zuz-prod-send-fence (sid, effect, actions or not_actions, resources or not_resources), for the test that judges them."
+  value       = local.send_fence_policy
+}
+
+output "send_fence_statements" {
+  description = "The send fence's two Deny statements (without the policy's own protection), for T-1314's boundary."
+  value       = local.send_fence_statements
+}
+
 # T-0085: the prod pipeline's guard, inline on zuz-deploy. The pipeline's deploy build reaches this role (through zuz-github-ci-prod),
 # and PowerUserAccess plus IAM on zuz-* roles would otherwise let a reviewed envs/prod change rewrite the gate it passed through:
 # approve, edit or start the pipeline, re-point its roles, or change what Verify reads. The same statements as
@@ -1486,13 +2103,13 @@ resource "terraform_data" "break_glass_principals_not_in_prod" {
 }
 
 # Each element is one anchored club-shared Identity Center permission-set role pattern: club-shared's account, the
-# aws-reserved/sso.amazonaws.com/ path (an optional region segment, or a * for it), AWSReservedSSO_<set name>_ and then a * or the 16 hex
-# of the provisioning id. The set name holds no *, so a pattern cannot name every permission set. Anything else is refused.
+# aws-reserved/sso.amazonaws.com/ path (an optional region segment, or a * for it), AWSReservedSSO_<set name>_ and then the provisioning id as 16 ? (or its 16 hex).
+# The id is never a *: ZuzAdmin_* also matches ZuzAdmin_X_<id>, another set (T-1379). The set name holds no *, so a pattern cannot name every set.
 resource "terraform_data" "break_glass_principals_are_sso_roles" {
   lifecycle {
     precondition {
-      condition     = alltrue([for a in var.break_glass_principal_arns : can(regex("^arn:[a-z-]+:iam::${var.shared_account_id}:role/aws-reserved/sso\\.amazonaws\\.com/(\\*|\\*/|[a-z0-9-]+/)?AWSReservedSSO_[A-Za-z0-9+=,.@-]+_(\\*|[0-9a-f]{16})$", a))])
-      error_message = "break_glass_principal_arns must each be arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/<optional region>/AWSReservedSSO_<set>_<id> (a * may stand for the region segment or the id; the set name may not contain _ or *): an Identity Center permission-set role of club-shared."
+      condition     = alltrue([for a in var.break_glass_principal_arns : can(regex("^arn:[a-z-]+:iam::${var.shared_account_id}:role/aws-reserved/sso\\.amazonaws\\.com/(\\*|\\*/|[a-z0-9-]+/)?AWSReservedSSO_[A-Za-z0-9+=,.@-]+_([0-9a-f]{16}|\\?{16})$", a))])
+      error_message = "break_glass_principal_arns must each be arn:<partition>:iam::<shared_account_id>:role/aws-reserved/sso.amazonaws.com/<optional region>/AWSReservedSSO_<set>_<id> (a * may stand for the region segment; the id is 16 ? or the 16 hex, never a *, which would also match another set named <set>_X; the set name may not contain _ or *): an Identity Center permission-set role of club-shared."
     }
   }
 }
@@ -1734,9 +2351,14 @@ variable "ses_templates" {
 }
 
 variable "ses_configuration_set" {
-  description = "SES_CONFIGURATION_SET: optional SES configuration set name."
+  description = "SES_CONFIGURATION_SET: optional SES configuration set name. In prod (T-1318) it joins the send fence's allow-list, so it must be a ZuZ name (zuz-*): a legacy configuration set cannot be named. The task roles' own policy grants only the configuration set module.ses creates (zuz-prod), so name that one unless another zuz-* set is granted separately."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.ses_configuration_set == null || can(regex("^zuz-[a-z0-9-]+$", coalesce(var.ses_configuration_set, "")))
+    error_message = "ses_configuration_set must be null or a ZuZ name (zuz-prod, zuz-*): a legacy configuration set must not enter the send allow-list."
+  }
 }
 
 variable "eum_region" {
@@ -1771,7 +2393,17 @@ variable "ses_enabled" {
 }
 
 variable "eum_send_resource_arns" {
-  description = "ARNs that sms-voice:SendTextMessage is granted on for the api and worker task roles: the origination identity (phone number, sender ID or pool) and, when used, the configuration set and opt-out list. Full ARNs, no wildcard. Takes effect with ses_enabled, which builds the policy."
+  description = "ARNs that sms-voice:SendTextMessage is granted on for the api and worker task roles. Full ARNs, no wildcard: the origination identity the adapter sends from (a phone number, sender ID or pool, at least one), and every other SMS resource the call is authorised against when it names one: the configuration set (EUM_CONFIGURATION_SET) and a protect configuration, if used. These are the types the Service Authorization Reference lists for SendTextMessage, none required (it does not list the opt-out list). In prod the number may be shared with legacy systems: it is named here by ARN and never created, imported or managed by this root, and the same list is the send allow-list of zuz-prod-send-fence (T-1318), so zuz-deploy can send through exactly these and manage none of them. Phone numbers have generated ids (phone-number/phone-0123abcd...), so name the number's real ARN. Takes effect with ses_enabled, which builds the policy."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for a in var.eum_send_resource_arns : can(regex("^arn:[a-z-]+:sms-voice:[a-z0-9-]+:[0-9]{12}:(phone-number|sender-id|pool|configuration-set|protect-configuration)/[^*?]+$", a))])
+    error_message = "eum_send_resource_arns must be full sms-voice ARNs of a phone-number, sender-id, pool, configuration-set or protect-configuration (the types SendTextMessage is authorised on), with no wildcard."
+  }
+
+  validation {
+    condition     = length(var.eum_send_resource_arns) == 0 || anytrue([for a in var.eum_send_resource_arns : can(regex(":(phone-number|sender-id|pool)/", a))])
+    error_message = "eum_send_resource_arns must name the origination identity (a phone-number, sender-id or pool ARN): SendTextMessage is authorised on it."
+  }
 }

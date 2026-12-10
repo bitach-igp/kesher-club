@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { uuidv7 } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
-import { Banner, Button, Card, ListRow, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';
+import { Banner, Button, Card, EmptyState, ListRow, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';
 import { t, useLocale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
 import { useParams } from '../../src/navigation.ts';
@@ -16,7 +16,7 @@ const KINDS: readonly ContactKind[] = ['phone', 'email'];
 export default function FunderInviteScreen() {
   const api = useApi();
   const params = useParams();
-  const model = useMemo(() => createFunderInviteModel({ funder: api.funder, newKey: uuidv7 }, params['plan'] ?? ''), [api, params]);
+  const model = useMemo(() => createFunderInviteModel({ funder: api.funder, newKey: uuidv7, capabilities: () => api.club.getCapabilities() }, params['plan'] ?? ''), [api, params]);
   return <FunderInviteView model={model} />;
 }
 
@@ -30,6 +30,13 @@ export function FunderInviteView({ model }: { model: FunderInviteModel }) {
     return (
       <Screen title={t('funder.invite.title', locale)} testID="screen-funder-invite">
         <Skeleton />
+      </Screen>
+    );
+  }
+  if (s.mode === 'off') {
+    return (
+      <Screen title={t('funder.invite.title', locale)} testID="screen-funder-invite-off">
+        <EmptyState title={t('funder.off.title', locale)} body={t('funder.off', locale)} />
       </Screen>
     );
   }

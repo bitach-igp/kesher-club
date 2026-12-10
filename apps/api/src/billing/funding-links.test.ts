@@ -100,7 +100,7 @@ describe('funderCandidates (TST-WAL-015, REQ-WAL-014)', () => {
     await membership(m4, f4, 'incomplete');
     await link(on, m1, f5);
     const ended = await link(on, m1, f6);
-    expect(await on.end(ended, m1, NOW)).toBe('ended');
+    expect((await on.end(ended, m1, NOW)).result).toBe('ended');
     const sorted = (cs: { partyId: string; source: 'membership' | 'funder_invite' }[]) => [...cs].sort((a, b) => (a.partyId < b.partyId ? -1 : 1));
     const m1On = sorted([{ partyId: f1, source: 'membership' }, { partyId: f5, source: 'funder_invite' }]);
     expect(await on.funderCandidates(m1)).toEqual(m1On);
@@ -270,14 +270,14 @@ describe('end (TST-WAL-015, Q7)', () => {
     const byMember = await link(on, m, f);
     const byFunder = await link(on, party(), f);
     const stranger = party();
-    expect(await on.end(byMember, stranger, NOW)).toBe('not_found');
-    expect(await on.end(party(), m, NOW)).toBe('not_found');
-    expect(await on.end('not-a-uuid', m, NOW)).toBe('not_found');
-    expect(await on.end(byMember, m, NOW)).toBe('ended');
-    expect(await on.end(byMember, m, NOW)).toBe('already');
-    expect(await on.end(byMember, f, NOW)).toBe('already');
-    expect(await on.end(byMember, stranger, NOW)).toBe('not_found');
-    expect(await on.end(byFunder, f, NOW)).toBe('ended');
+    expect((await on.end(byMember, stranger, NOW)).result).toBe('not_found');
+    expect((await on.end(party(), m, NOW)).result).toBe('not_found');
+    expect((await on.end('not-a-uuid', m, NOW)).result).toBe('not_found');
+    expect((await on.end(byMember, m, NOW)).result).toBe('ended');
+    expect((await on.end(byMember, m, NOW)).result).toBe('already');
+    expect((await on.end(byMember, f, NOW)).result).toBe('already');
+    expect((await on.end(byMember, stranger, NOW)).result).toBe('not_found');
+    expect((await on.end(byFunder, f, NOW)).result).toBe('ended');
     const rows = await db.query<{ id: string; status: string; ended_by: string }>(`select id, status, ended_by from billing.funding_link where id in ($1, $2)`, [byMember, byFunder]);
     expect(new Map(rows.rows.map((r) => [r.id, `${r.status}:${r.ended_by}`]))).toEqual(new Map([[byMember, 'ended:member'], [byFunder, 'ended:funder']]));
   });
@@ -289,7 +289,7 @@ describe('end (TST-WAL-015, Q7)', () => {
     const orgMember = party();
     await db.query(`insert into org.institution (id, name, market) values ($1, 'Camp', 'US')`, [inst]);
     await db.query(`insert into org.member (id, institution_id, member_name, member_party_id, funder_party_id, status) values ($1, $2, 'Dana', $3, $4, 'active')`, [orgMember, inst, m, f]);
-    expect(await on.end(id, f, NOW)).toBe('ended');
+    expect((await on.end(id, f, NOW)).result).toBe('ended');
     expect((await db.query<{ funder_party_id: string }>(`select funder_party_id from org.member where id = $1`, [orgMember])).rows[0]!.funder_party_id).toBe(f);
   });
 
