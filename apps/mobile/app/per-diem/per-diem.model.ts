@@ -6,7 +6,7 @@
 // may confirm (each with its source and verified status). A confirm takes the passkey; neither it nor a removal changes what is
 // shown until the server answers. A failed funder read hides that section and leaves the account shown.
 import { fromWire, type Money } from '@zuz/domain';
-import { errorIs, type FundedPerDiem, type MyPerDiem, type PerDiemApi, type PerDiemCard, type PerDiemFunderView, type PerDiemReport } from '../../src/api.ts';
+import { errorIs, problemOf, type FundedPerDiem, type MyPerDiem, type PerDiemApi, type PerDiemCard, type PerDiemFunderView, type PerDiemReport } from '../../src/api.ts';
 import type { CopyKey } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import type { Router } from '../../src/navigation.ts';
@@ -152,7 +152,6 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
     return k;
   };
   const toFunderState = (v: PerDiemFunderView): FunderState => ({ ...(v.current ? { current: v.current } : {}), candidates: [...v.candidates] });
-  const refusalReason = (e: unknown): unknown => (e as { problem?: { reason?: unknown }; reason?: unknown } | null)?.problem?.reason ?? (e as { reason?: unknown } | null)?.reason;
 
   /** Reads the section; a failure hides it (`quiet`: keeps what is shown, for a refresh after a write). */
   const readFunder = async (id: string, quiet = false): Promise<void> => {
@@ -312,7 +311,7 @@ export function createPerDiemModel(deps: PerDiemDeps): PerDiemModel {
         return store.patch({ funder: undefined, confirming: undefined, funderBusy: false });
       }
       // A definite refusal is final for that intent: its key is spent and the section is read again.
-      if (errorIs(e, { code: 'IDEMPOTENCY_CONFLICT' }) && refusalReason(e) === 'funder_set') {
+      if (errorIs(e, { code: 'IDEMPOTENCY_CONFLICT' }) && problemOf(e)?.['reason'] === 'funder_set') {
         funderPending.delete(intent);
         store.patch({ confirming: undefined, funderBusy: false });
         return readFunder(id);
