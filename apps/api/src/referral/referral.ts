@@ -103,7 +103,7 @@ export class ReferralService {
   }
 
   async assertOn(partyId: string): Promise<void> {
-    if (!(await this.flags.isOn(REFERRAL_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Referral codes are not available yet');
+    if (!(await this.flags.isOn(REFERRAL_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Referral codes are not available');
   }
 
   /** The caller's active code (null until they create one) and what every code they have had has brought in. A read creates nothing. */

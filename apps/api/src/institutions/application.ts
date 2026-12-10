@@ -256,7 +256,7 @@ export class InstitutionApplications {
   }
 
   private async requireFlag(partyId: string): Promise<void> {
-    if (!(await this.d.flags.isOn(SELF_SERVE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Self-serve applications are not open yet');
+    if (!(await this.d.flags.isOn(SELF_SERVE_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Self-serve applications are not open');
   }
 
   /** The applicant's own application; anyone else's reads as not found. */

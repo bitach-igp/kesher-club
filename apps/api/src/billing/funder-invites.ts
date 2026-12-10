@@ -235,7 +235,7 @@ export class FunderInvites {
   }
 
   private async requireOn(): Promise<void> {
-    if (!(await this.d.flags.isOn('billing.stripe'))) throw new DomainError('FEATURE_OFF', 'Memberships are not on sale yet');
+    if (!(await this.d.flags.isOn('billing.stripe'))) throw new DomainError('FEATURE_OFF', 'Memberships are not on sale');
   }
 
   private async row(id: string): Promise<Row | undefined> {

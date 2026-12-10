@@ -127,7 +127,7 @@ export class CollectionsService {
 
   /** POST /fee-items/{id}/pay: the member's purse pays the institution; paid is final and idempotent. */
   async pay(memberPartyId: string, feeItemId: string, now: Date): Promise<Receipt> {
-    if (!(await this.flags.isOn(COLLECTIONS_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution payments are not enabled yet');
+    if (!(await this.flags.isOn(COLLECTIONS_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution payments are not enabled');
     const row = await this.fee(feeItemId);
     if (!row || row.member_party_id !== memberPartyId) throw new DomainError('NOT_FOUND', 'Fee item not found');
     // The journal is the fact. If it exists, the fee is paid, whatever the row says: finish the bookkeeping and answer.

@@ -88,7 +88,7 @@ export class PerDiemReportService {
   async monthly(partyId: string, enrolmentId: string, month: string): Promise<PerDiemReport> {
     const { db, provider } = this.d;
     const port = this.d.port;
-    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled');
 
     const m = typeof month === 'string' ? MONTH.exec(month) : null;
     if (!m) throw new DomainError('VALIDATION_FAILED', 'month must be YYYY-MM');
@@ -122,7 +122,7 @@ export class PerDiemReportService {
   /** T-1359: the per-diem accounts of the enrolments `partyId` is the recorded funder of, by enrolment id, one page. Reads Zuz's records only. */
   async funded(partyId: string, cursor: string | undefined): Promise<{ items: FundedPerDiem[]; nextCursor?: string }> {
     const { db, provider } = this.d;
-    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(this.d.port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !isMemberAccountPort(this.d.port)) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled');
     if (cursor !== undefined && !UUID.test(cursor)) throw new DomainError('VALIDATION_FAILED', 'cursor is not valid');
     const f = fundedEnrolmentWhere(partyId, provider, 1);
     const rows = (

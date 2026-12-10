@@ -148,7 +148,7 @@ const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.eve
 
 export function webhookHandlers(d: WebhookHandlerDeps): Record<string, Handler> {
   const flagOn = async (): Promise<void> => {
-    if (!(await d.flags.isOn(WEBHOOKS_FLAG))) throw new DomainError('FEATURE_OFF', 'Outbound webhooks are not enabled yet');
+    if (!(await d.flags.isOn(WEBHOOKS_FLAG))) throw new DomainError('FEATURE_OFF', 'Outbound webhooks are not enabled');
   };
   /** Active staff of this institution; `admin` only when asked. Another institution reads as not found. */
   const own = async (req: HttpRequest, admin: boolean) => {

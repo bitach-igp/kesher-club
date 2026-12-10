@@ -44,7 +44,7 @@ export class KybGate {
 
   private async refusal(institutionId: string, capability: Capability, client?: SqlClient): Promise<DomainError | undefined> {
     const { status } = await this.kyb.current(institutionId, client);
-    if (!OPEN[status].includes(capability)) return new DomainError('FEATURE_OFF', `The institution's KYB is ${status.replace(/_/g, ' ')}: ${capability} are not open yet`, { kyb: status, capability });
+    if (!OPEN[status].includes(capability)) return new DomainError('FEATURE_OFF', `The institution's KYB is ${status.replace(/_/g, ' ')}: ${capability} are not open`, { kyb: status, capability });
     if (!SUSPENDED_BY_MATCH.includes(capability)) return undefined;
     const matches = await this.kyb.openSanctionsMatches(institutionId, client);
     if (matches.length) return new DomainError('FEATURE_OFF', `A potential sanctions match is open: ${capability} are suspended until compliance reviews it`, { kyb: status, capability, sanctionsMatches: matches });

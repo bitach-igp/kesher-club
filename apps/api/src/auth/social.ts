@@ -45,7 +45,7 @@ export class SocialSignIn {
   }
 
   async signIn(input: { provider: unknown; idToken: unknown; nonce: unknown; deviceId: unknown }): Promise<{ tokens: TokenPair }> {
-    if (!(await this.d.flags.isOn(SOCIAL_FLAG))) throw new DomainError('FEATURE_OFF', 'Sign in with Apple and Google is not available yet');
+    if (!(await this.d.flags.isOn(SOCIAL_FLAG))) throw new DomainError('FEATURE_OFF', 'Sign in with Apple and Google is not available');
     const provider = SOCIAL_PROVIDERS.find((p) => p === input.provider);
     if (!provider) throw new DomainError('VALIDATION_FAILED', 'provider must be apple or google');
     if (typeof input.idToken !== 'string' || input.idToken.length < 1 || input.idToken.length > 8192) throw new DomainError('VALIDATION_FAILED', 'idToken is required');

@@ -503,7 +503,7 @@ export function createApp(o: AppOptions): App {
       const p = requirePrincipal(req);
       // Starting a recurring charge takes a fresh step-up and the flag, as the funder invite does (T-0312).
       await requireStepUp(s.stepUp, req);
-      if (!(await s.flags.isOn('billing.stripe'))) throw new DomainError('FEATURE_OFF', 'Memberships are not on sale yet');
+      if (!(await s.flags.isOn('billing.stripe'))) throw new DomainError('FEATURE_OFF', 'Memberships are not on sale');
       const b = req.body as { memberPartyId: string; planCode: string; termMonths?: number; funderEmail?: string };
       const m = await s.memberships.createForCaller({ idempotencyKey: requireIdempotencyKey(req), callerPartyId: p.partyId, memberPartyId: b.memberPartyId, funderEmail: b.funderEmail ?? `party:${p.partyId}@members.zuz.example`, planCode: b.planCode, ...(b.termMonths !== undefined ? { termMonths: b.termMonths } : {}) }, req.now);
       return { status: 201, body: membershipBody(m) };

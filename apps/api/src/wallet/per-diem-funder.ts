@@ -44,7 +44,7 @@ export class PerDiemFunderService {
 
   /** The flag and the binding first, before anything else is read. */
   async requireOn(): Promise<string> {
-    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !this.d.provider) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled yet');
+    if (!(await this.d.flags.isOn(PER_DIEM_FLAG)) || !this.d.provider) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not enabled');
     return this.d.provider;
   }
 

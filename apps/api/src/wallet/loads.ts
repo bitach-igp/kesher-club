@@ -117,7 +117,7 @@ export class LoadService implements LoadActivities {
 
   /** POST /loads: the gate, the eligibility, then the workflow, synchronously, so the payment sheet's secret can go back. */
   async request(payerPartyId: string, body: unknown, key: string, now: Date): Promise<LoadView> {
-    if (!(await this.d.flags.isOn(WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled yet');
+    if (!(await this.d.flags.isOn(WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled');
     const input = await this.parse(payerPartyId, body);
     // A closed member or payer (T-1349): the unfunded-member answer, before the account gate so a hosted load makes no vendor call either.
     if (await this.closedParty(input)) throw new DomainError('FORBIDDEN', CLOSED_ANSWER);

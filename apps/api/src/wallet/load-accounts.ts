@@ -32,7 +32,7 @@ const BLOCKED_ACCOUNT_STATUSES = ['rejected', 'archived', 'frozen', 'closed'];
 
 export async function contactRef(deps: AccountDeps, partyId: string): Promise<string> {
   const ref = await refOf(deps.db, 'funding_contact', partyId, deps.provider);
-  if (ref === undefined) throw new DomainError('FEATURE_OFF', 'Your funding account is not set up yet');
+  if (ref === undefined) throw new DomainError('FEATURE_OFF', 'Your funding account is not set up');
   return ref;
 }
 
@@ -43,7 +43,7 @@ export async function contactRef(deps: AccountDeps, partyId: string): Promise<st
  */
 export async function ensureFundingAccount(deps: AccountDeps, partyId: string, now: Date): Promise<void> {
   const { fundingAccounts, details } = deps;
-  if (!fundingAccounts || !details) throw new DomainError('FEATURE_OFF', 'Hosted loads are not enabled yet');
+  if (!fundingAccounts || !details) throw new DomainError('FEATURE_OFF', 'Hosted loads are not enabled');
   const have = await deps.db.query<{ entity_type: string }>(`select entity_type from ops.external_ref where entity_id = $1 and provider = $2 and entity_type = any($3)`, [partyId, deps.provider, [...FUNDING_REF_TYPES]]);
   if (FUNDING_REF_TYPES.every((t) => have.rows.some((r) => r.entity_type === t))) return;
   const d = await details.read(partyId);

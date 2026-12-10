@@ -35,7 +35,7 @@ export class KybChecks {
    * amuta or company number in Israel, an EIN in the US) and `legalName`, then answers the record.
    */
   async run(institutionId: string, input: { identifier: unknown; legalName: unknown }, by: string, now: Date): Promise<KybRecord> {
-    if (!(await this.d.flags.isOn(KYB_CHECKS_FLAG))) throw new DomainError('FEATURE_OFF', 'Automated KYB checks are not on yet; record checks by hand');
+    if (!(await this.d.flags.isOn(KYB_CHECKS_FLAG))) throw new DomainError('FEATURE_OFF', 'Automated KYB checks are off; record checks by hand');
     const identifier = typeof input.identifier === 'string' ? input.identifier.trim() : '';
     const legalName = typeof input.legalName === 'string' ? input.legalName.trim() : '';
     if (!identifier || !legalName || legalName.length > 200) throw new DomainError('VALIDATION_FAILED', 'identifier and legalName (up to 200 characters) are required');

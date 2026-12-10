@@ -139,7 +139,7 @@ export function feeBillingHandlers(d: { billing: FeeBilling; flags: FeatureFlags
       const key = requireIdempotencyKey(req);
       const institutionId = req.params['id'] ?? '';
       if ((await d.staffInstitution(p.partyId)) !== institutionId) throw new DomainError('NOT_FOUND', 'Institution not found');
-      if (!(await d.flags.isOn(COLLECTIONS_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled yet');
+      if (!(await d.flags.isOn(COLLECTIONS_FLAG))) throw new DomainError('FEATURE_OFF', 'Institution money is not enabled');
       return ok(await d.billing.bill(institutionId, req.body, key, p.partyId, req.now), 201);
     }),
   };

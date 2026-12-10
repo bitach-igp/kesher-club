@@ -120,7 +120,7 @@ export class QualificationService {
   }
 
   async assertOn(partyId: string): Promise<void> {
-    if (!(await this.d.flags.isOn(QUALIFICATION_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Qualification review is not available yet');
+    if (!(await this.d.flags.isOn(QUALIFICATION_FLAG, { partyId }))) throw new DomainError('FEATURE_OFF', 'Qualification review is not available');
   }
 
   private mine(row: CurrentRow | undefined): MyQualification {
@@ -194,7 +194,7 @@ export class QualificationService {
     }
     if (b['evidenceDocumentId'] !== undefined && b['evidenceDocumentId'] !== null) {
       const d = b['evidenceDocumentId'];
-      if (!evidenceOn) throw bad('evidenceDocumentId', 'evidence documents are not available yet; send evidenceRef');
+      if (!evidenceOn) throw bad('evidenceDocumentId', 'evidence documents are not available; send evidenceRef');
       if (status !== 'verified') throw bad('evidenceDocumentId', `a ${status} decision carries no evidence document`);
       if (typeof d !== 'string' || !DOCUMENT_ID_PATTERN.test(d)) throw bad('evidenceDocumentId', 'evidenceDocumentId must name an uploaded evidence document');
       out.evidenceDocumentId = d;

@@ -58,7 +58,7 @@ export class InstitutionAch {
 
   /** Both switches: bank pulls (`funding.ach`) and institution deposits (`institutions.deposits`). */
   async gate(): Promise<void> {
-    if (!(await this.d.flags.isOn(ACH_FLAG)) || !(await this.d.flags.isOn(DEPOSITS_FLAG))) throw new DomainError('FEATURE_OFF', 'ACH pulls are not enabled yet');
+    if (!(await this.d.flags.isOn(ACH_FLAG)) || !(await this.d.flags.isOn(DEPOSITS_FLAG))) throw new DomainError('FEATURE_OFF', 'ACH pulls are not enabled');
   }
 
   /** Pulls USD from the institution's bank. A replay with the same key is the same pull; the first is audited. */

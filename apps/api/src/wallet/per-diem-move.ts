@@ -136,7 +136,7 @@ export async function runPerDiemMove(deps: PerDiemMoveDeps, input: PerDiemMoveIn
   let run: Runner;
   let storedHome: string | undefined;
   if (!running) {
-    if (!(await deps.flags.isOn(MOVE_FLAG)) || !(await deps.flags.isOn(PER_DIEM_FLAG)) || !port) throw new DomainError('FEATURE_OFF', 'Per-diem moves are not enabled yet');
+    if (!(await deps.flags.isOn(MOVE_FLAG)) || !(await deps.flags.isOn(PER_DIEM_FLAG)) || !port) throw new DomainError('FEATURE_OFF', 'Per-diem moves are not enabled');
     sender = await resolve(deps, input.senderEnrolmentId, true);
     recipient = await resolve(deps, input.recipientEnrolmentId, true);
     if (sender.homeRef !== recipient.homeRef) throw new DomainError('VALIDATION_FAILED', 'Both per-diems must be in the same home');
@@ -193,9 +193,9 @@ async function resolve(deps: PerDiemMoveDeps, enrolmentId: string, strict: boole
   const m = (await deps.db.query<{ institution_id: string; member_party_id: string | null; status: string }>('select institution_id, member_party_id, status from org.member where id = $1', [enrolmentId])).rows[0];
   if (!m || !m.member_party_id || (strict && m.status !== 'verified' && m.status !== 'active')) throw new DomainError('NOT_FOUND', 'Enrolment not found');
   const accountRef = await perDiemAccountOf(deps.db, enrolmentId, deps.provider);
-  if (strict && !accountRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this member yet');
+  if (strict && !accountRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this member');
   const homeRef = await deps.homeOf(m.institution_id);
-  if (strict && !homeRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this institution yet');
+  if (strict && !homeRef) throw new DomainError('FEATURE_OFF', 'Per-diem accounts are not available for this institution');
   return { partyId: m.member_party_id, accountRef, homeRef };
 }
 
