@@ -30,9 +30,9 @@ carry a ZuZ name:
 | --- | --- | --- |
 | S3 | buckets `zuz-*` and their objects | `zuz-prod-logs-<account id>`, `zuz-prod-web-<account id>` |
 | RDS | `zuz-*` of any kind (instances, snapshots, groups), AWS's default parameter and option groups | the database is `zuz-prod`, its replica `zuz-prod-replica`, the last snapshot `zuz-prod-final` |
-| OpenSearch / Elasticsearch (`es:`) | domains `zuz-*` | ZuZ uses none: every `es:` action is refused outside the names |
-| Lambda | functions `zuz-*` | ZuZ uses none: every `lambda:` action is refused outside the names |
-| DynamoDB | tables `zuz-*` | ZuZ uses none: every `dynamodb:` action is refused outside the names |
+| OpenSearch / Elasticsearch (`es:`) | none | ZuZ uses none: every `es:` action is refused, whatever the name |
+| Lambda | none | ZuZ uses none: every `lambda:` action is refused, whatever the name (a `zuz-*` function would be a way round until T-1314) |
+| DynamoDB | none | ZuZ uses none: every `dynamodb:` action is refused, whatever the name |
 | Secrets Manager | secrets `zuz/*` | `zuz/prod/<name>` |
 | SSM Parameter Store | parameters `/zuz/*` | `/zuz/prod/deployed-*`, `/zuz/prod/deploy-in-progress` |
 | CloudWatch Logs | log groups `/zuz/*` and `aws-waf-logs-zuz-*` | never `/aws/*`: a legacy Lambda's `/aws/lambda/<name>` and a legacy database's `/aws/rds/instance/<id>/...` are fenced |
@@ -65,7 +65,7 @@ accept any region of the ZuZ account, because the stack, the disaster-recovery c
 
 Give it a name that starts like this, or the pipeline will be refused (an operator can still create it):
 
-- S3 bucket, RDS instance or snapshot, DynamoDB table, Lambda function, OpenSearch domain, SES configuration set, SMS configuration set: `zuz-`
+- S3 bucket, RDS instance or snapshot, SES configuration set, SMS configuration set: `zuz-` (DynamoDB, Lambda and OpenSearch have no name that passes: ZuZ uses none)
 - Secrets Manager secret: `zuz/<environment>/<name>`
 - SSM parameter: `/zuz/<environment>/<name>`
 - CloudWatch log group: `/zuz/<name>`; for WAF, `aws-waf-logs-zuz-<name>` (WAF requires the `aws-waf-logs-` start)
@@ -87,11 +87,21 @@ Every named resource `envs/prod` and its modules plan in the fenced services, an
 | CloudWatch Logs | each service and the migration task (`ecs-service`, `migrate-task`), flow logs and VPN logs (`network`), WAF (`alb`) | `/zuz/<name>`, `/zuz/<name>/vpc-flow-logs`, `/zuz/<name>/client-vpn`, `aws-waf-logs-<name>` |
 | SES | identity and configuration set (`ses`, off until `ses_enabled`) | `var.domain`, `zuz-prod` |
 | SMS | none (the origination identity is shared, T-1318) | none |
-| OpenSearch, Lambda, DynamoDB | none | none |
+| OpenSearch, Lambda, DynamoDB | none | none (denied outright) |
 
 The actions fenced in each service come from the AWS Service Authorization Reference (the machine-readable copy at
 `servicereference.us-east-1.amazonaws.com`): the actions whose resource is a named address. The actions whose resource is `*` are the
 ones listed under "left out" above.
+
+## What the fence does not stop (read this)
+
+- **A new `zuz-*` role.** `zuz-deploy` may create a role named `zuz-*`, give it any permissions and assume it (`ManageZuzRoles` in
+  `zuz-iam-scope`). That new role is not under this fence, so until T-1314's permission boundary lands the fence can be walked around by
+  a reviewed `envs/prod` change that does so. T-1314 must be applied before the first pipeline deploy.
+- **The email identity legacy shares.** `var.domain` may be the very identity the older systems also send from (T-1318). This fence lets
+  `zuz-deploy` manage that name, so the pipeline could delete or change it. Prod must therefore bring it in with
+  `shared_ses_identity_arn` (T-1318) and never let `envs/prod` manage it; do not set `ses_enabled` in prod before then.
+- Reads of names (list and describe) and the other items under "left out" above.
 
 ## Putting it in place
 
@@ -100,7 +110,7 @@ ones listed under "left out" above.
 then. It goes in the same operator apply as the rest of the guarded set, before the first pipeline deploy.
 
 Size: IAM allows 10,240 characters in all the inline policies of one role. `zuz-iam-scope` (about 2,100), `zuz-prod-pipeline-guard`
-(about 4,300) and this fence (about 3,400) leave about 500. The test fails before the limit does; a new statement for the role should
+(about 4,300) and this fence (about 3,550) leave about 340. The test fails before the limit does; a new statement for the role should
 go in a managed policy instead.
 
 ## Checking it after the apply
@@ -118,6 +128,19 @@ aws iam simulate-principal-policy \
 The legacy bucket must come back `explicitDeny` with `zuz-prod-legacy-fence` as the matched statement; the ZuZ bucket must not be
 denied by it. Repeat for one legacy database (`rds:DeleteDBInstance` on `arn:aws:rds:<region>:<prod account id>:db:<name>`) and one
 legacy log group. The simulator says what IAM would do; it does not replace watching the first pipeline deploy.
+
+Also check the copy-out paths, where the data would leave a legacy source for a `zuz-*` target. The request is judged on the source, so
+each of these must come back `explicitDeny` on the legacy resource:
+
+- a database copied out of a legacy snapshot: `rds:RestoreDBInstanceFromDBSnapshot` and `rds:CopyDBSnapshot` on
+  `arn:aws:rds:<region>:<prod account id>:snapshot:<a legacy snapshot>`; a replica of a legacy database: `rds:CreateDBInstanceReadReplica`
+  on `...:db:<a legacy database>`;
+- objects copied out of a legacy bucket: `s3:GetObject` on `arn:aws:s3:::<a legacy bucket>/x` (a copy reads the source with this action);
+- a secret copied out: `secretsmanager:GetSecretValue` and `secretsmanager:ReplicateSecretToRegions` on a legacy secret;
+- a parameter or log group read out: `ssm:GetParameter` on a legacy parameter, `logs:GetLogEvents` on a legacy log group.
+
+`rds-db:connect` (logging in to a database with an IAM token) is refused for every database, ZuZ's included: its address holds a
+generated id, not a name. The databases use passwords, so this loses nothing.
 
 ## How to see a denial in CloudTrail
 

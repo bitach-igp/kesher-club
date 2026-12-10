@@ -160,9 +160,26 @@ variables {
     zuz_ses_identity_create              = { action = "ses:CreateEmailIdentity", resource = "arn:aws:ses:eu-west-1:111111111111:identity/zuz.example", denied = false }
     zuz_ses_identity_dkim                = { action = "ses:PutEmailIdentityDkimAttributes", resource = "arn:aws:ses:eu-west-1:111111111111:identity/zuz.example", denied = false }
     zuz_ses_configuration_set_create     = { action = "ses:CreateConfigurationSet", resource = "arn:aws:ses:eu-west-1:111111111111:configuration-set/zuz-prod", denied = false }
-    zuz_lambda_named_for_zuz             = { action = "lambda:CreateFunction", resource = "arn:aws:lambda:eu-west-1:111111111111:function:zuz-prod-hook", denied = false }
-    zuz_dynamodb_named_for_zuz           = { action = "dynamodb:CreateTable", resource = "arn:aws:dynamodb:eu-west-1:111111111111:table/zuz-prod-lock", denied = false }
-    zuz_es_named_for_zuz                 = { action = "es:CreateDomain", resource = "arn:aws:es:eu-west-1:111111111111:domain/zuz-prod-search", denied = false }
+    lambda_create_even_zuz_named         = { action = "lambda:CreateFunction", resource = "arn:aws:lambda:eu-west-1:111111111111:function:zuz-prod-hook", denied = true }
+    dynamodb_create_even_zuz_named       = { action = "dynamodb:CreateTable", resource = "arn:aws:dynamodb:eu-west-1:111111111111:table/zuz-prod-lock", denied = true }
+    es_create_even_zuz_named             = { action = "es:CreateDomain", resource = "arn:aws:es:eu-west-1:111111111111:domain/zuz-prod-search", denied = true }
+    lambda_list_functions                = { action = "lambda:ListFunctions", resource = "*", denied = true }
+    # Round 1 review: newly fenced actions (the broken-version run below removes exactly these).
+    ses_legacy_set_notification_topic    = { action = "ses:SetIdentityNotificationTopic", resource = "arn:aws:ses:eu-west-1:111111111111:identity/legacy.example", denied = true }
+    ses_legacy_verify_domain             = { action = "ses:VerifyDomainIdentity", resource = "*", denied = true }
+    ses_legacy_active_rule_set           = { action = "ses:SetActiveReceiptRuleSet", resource = "*", denied = true }
+    rds_legacy_apply_maintenance         = { action = "rds:ApplyPendingMaintenanceAction", resource = "arn:aws:rds:eu-west-1:111111111111:db:legacy-mariadb", denied = true }
+    rds_legacy_reset_parameter_group     = { action = "rds:ResetDBParameterGroup", resource = "arn:aws:rds:eu-west-1:111111111111:pg:legacy-mariadb-params", denied = true }
+    rds_legacy_iam_login                 = { action = "rds-db:connect", resource = "arn:aws:rds-db:eu-west-1:111111111111:dbuser:db-ABCDEFGHIJKLMNOPQRSTUVWXYZ/admin", denied = true }
+    secrets_legacy_remove_replica_region = { action = "secretsmanager:RemoveRegionsFromReplication", resource = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:legacy/db-AbCdEf", denied = true }
+    secrets_legacy_stop_replica          = { action = "secretsmanager:StopReplicationToReplica", resource = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:legacy/db-AbCdEf", denied = true }
+    secrets_legacy_cancel_rotation       = { action = "secretsmanager:CancelRotateSecret", resource = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:legacy/db-AbCdEf", denied = true }
+    logs_legacy_account_policy           = { action = "logs:PutAccountPolicy", resource = "*", denied = true }
+    logs_legacy_index_policy             = { action = "logs:PutIndexPolicy", resource = "*", denied = true }
+    logs_legacy_transformer              = { action = "logs:PutTransformer", resource = "arn:aws:logs:eu-west-1:111111111111:log-group:/aws/lambda/legacy-etl", denied = true }
+    # Copy-out paths: a legacy source copied into a zuz-* target is refused on the source.
+    rds_legacy_snapshot_copy_out = { action = "rds:CopyDBSnapshot", resource = "arn:aws:rds:eu-west-1:111111111111:snapshot:legacy-mariadb-final", denied = true }
+    secrets_legacy_replicate_out = { action = "secretsmanager:ReplicateSecretToRegions", resource = "arn:aws:secretsmanager:eu-west-1:111111111111:secret:legacy/db-AbCdEf", denied = true }
   }
 }
 
@@ -195,20 +212,20 @@ run "fence_plan" {
 
   assert {
     condition = alltrue([for s in data.aws_iam_policy_document.legacy_fence.statement :
-      s.effect == "Deny" && length(s.not_resources) > 0 && try(length(s.resources), 0) == 0 && try(length(s.not_actions), 0) == 0 && length(s.actions) > 0 && try(length(s.condition), 0) == 0 && try(length(s.principals), 0) == 0
+      s.effect == "Deny" && (length((s.not_resources == null ? tolist([]) : tolist(s.not_resources))) > 0) != (length((s.resources == null ? tolist([]) : tolist(s.resources))) > 0) && (length((s.resources == null ? tolist([]) : tolist(s.resources))) == 0 || jsonencode(tolist(s.resources)) == jsonencode(["*"])) && try(length(s.not_actions), 0) == 0 && length(s.actions) > 0 && try(length(s.condition), 0) == 0 && try(length(s.principals), 0) == 0
     ])
     error_message = "every statement is an unconditional Deny of actions on NotResource (the ZuZ names), nothing else"
   }
 
   assert {
-    condition     = alltrue([for s in data.aws_iam_policy_document.legacy_fence.statement : alltrue([for r in s.not_resources : !contains(["*", "arn:aws:*", "arn:aws:s3:::*"], r)])]) && alltrue([for s in data.aws_iam_policy_document.legacy_fence.statement : alltrue([for a in s.actions : a != "*" && strcontains(a, ":")])])
+    condition     = alltrue([for s in data.aws_iam_policy_document.legacy_fence.statement : alltrue([for r in(s.not_resources == null ? tolist([]) : tolist(s.not_resources)) : !contains(["*", "arn:aws:*", "arn:aws:s3:::*"], r)])]) && alltrue([for s in data.aws_iam_policy_document.legacy_fence.statement : alltrue([for a in s.actions : a != "*" && strcontains(a, ":")])])
     error_message = "no catch-all resource or action"
   }
 
   # The statements the data source renders are the local the output exposes (what the evaluator runs judge, and T-1314 reuses).
   assert {
-    condition = jsonencode([for s in output.legacy_fence_statements : { sid = s.sid, actions = sort(s.actions), not_resources = sort(s.not_resources) }]) == jsonencode([
-      for s in data.aws_iam_policy_document.legacy_fence.statement : { sid = s.sid, actions = sort(tolist(s.actions)), not_resources = sort(tolist(s.not_resources)) }
+    condition = jsonencode([for s in output.legacy_fence_statements : { sid = s.sid, actions = sort(s.actions), not_resources = sort(try(s.not_resources, [])), resources = sort(try(s.resources, [])) }]) == jsonencode([
+      for s in data.aws_iam_policy_document.legacy_fence.statement : { sid = s.sid, actions = sort(tolist(s.actions)), not_resources = sort((s.not_resources == null ? tolist([]) : tolist(s.not_resources))), resources = sort((s.resources == null ? tolist([]) : tolist(s.resources))) }
     ])
     error_message = "the policy document is built from the local the output exposes"
   }
@@ -217,7 +234,7 @@ run "fence_plan" {
   # identity is var.domain, and no pattern names a region.
   assert {
     condition = alltrue([for s in data.aws_iam_policy_document.legacy_fence.statement : alltrue([
-      for r in s.not_resources : startswith(r, "arn:aws:") && (startswith(r, "arn:aws:s3:::") || strcontains(r, ":*:111111111111:"))
+      for r in(s.not_resources == null ? tolist([]) : tolist(s.not_resources)) : startswith(r, "arn:aws:") && (startswith(r, "arn:aws:s3:::") || strcontains(r, ":*:111111111111:"))
     ])])
     error_message = "every pattern is arn:<partition>:<service>:*:<var.account_id>: (any region), or an S3 name"
   }
@@ -252,7 +269,8 @@ run "fence_plan" {
     condition = (
       aws_iam_role_policy.deploy_legacy_fence.name != "" &&
       !can(regex("[0-9]{12}", join("\n", [for l in split("\n", regex("(?s)# ---- legacy fence \\(T-1312\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")]))) &&
-      !can(regex("(?i)(us|eu|ap|il|me|sa|ca|af)-[a-z]+-[0-9]|bpay|metabase|mariadb", join("\n", [for l in split("\n", regex("(?s)# ---- legacy fence \\(T-1312\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")])))
+      !can(regex("[a-z]{2}-[a-z]+-[0-9]", join("\n", [for l in split("\n", regex("(?s)# ---- legacy fence \\(T-1312\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")]))) &&
+      !can(regex("(?i)bpay|metabase|mariadb|legacy-(search|etl|orders)|legacy[.]example|terraform-state", join("\n", [for l in split("\n", regex("(?s)# ---- legacy fence \\(T-1312\\).*?# T-0085: the prod pipeline", file("envs/prod/main.tf"))) : l if !startswith(trimspace(l), "#")])))
     )
     error_message = "the fence is composed from the partition, var.account_id and var.domain: no literal account id, region or legacy name"
   }
@@ -283,7 +301,7 @@ run "fence_plan" {
   # arrays kept (the provider writes a one-element list as a string), 250 characters kept free.
   assert {
     condition = (
-      length(replace(jsonencode({ Version = "2012-10-17", Statement = [for s in data.aws_iam_policy_document.legacy_fence.statement : { Sid = s.sid, Effect = s.effect, Action = tolist(s.actions), NotResource = tolist(s.not_resources) }] }), "/\\s/", "")) +
+      length(replace(jsonencode({ Version = "2012-10-17", Statement = [for s in data.aws_iam_policy_document.legacy_fence.statement : merge({ Sid = s.sid, Effect = s.effect, Action = tolist(s.actions) }, { for k, v in { Resource = (s.resources == null ? tolist([]) : tolist(s.resources)), NotResource = (s.not_resources == null ? tolist([]) : tolist(s.not_resources)) } : k => v if length(v) > 0 })] }), "/\\s/", "")) +
       length(replace(aws_iam_role_policy.deploy_pipeline_guard.policy, "/\\s/", "")) +
       length(replace(jsonencode({ Version = "2012-10-17", Statement = [for s in data.aws_iam_policy_document.deploy_iam.statement : merge({ Sid = s.sid, Effect = s.effect, Action = tolist(s.actions), Resource = tolist(s.resources) }, length(s.condition) == 0 ? {} : { Condition = { for c in s.condition : c.test => { (c.variable) = tolist(c.values) } } })] }), "/\\s/", ""))
     ) <= 10240 - 250
@@ -309,7 +327,7 @@ run "fence_follows_the_inputs" {
 
   assert {
     condition = alltrue([for s in data.aws_iam_policy_document.legacy_fence.statement : alltrue([
-      for r in s.not_resources : !strcontains(r, "111111111111") && (startswith(r, "arn:aws:s3:::") || strcontains(r, ":*:777777777777:"))
+      for r in(s.not_resources == null ? tolist([]) : tolist(s.not_resources)) : !strcontains(r, "111111111111") && (startswith(r, "arn:aws:s3:::") || strcontains(r, ":*:777777777777:"))
     ])])
     error_message = "the account in every pattern is var.account_id"
   }
@@ -333,7 +351,7 @@ run "model_faithful_rendering" {
   variables {
     policy_json = jsonencode({
       Version   = "2012-10-17"
-      Statement = [for s in run.fence_plan.legacy_fence_statements : { Sid = s.sid, Effect = "Deny", Action = s.actions, NotResource = s.not_resources }]
+      Statement = [for s in run.fence_plan.legacy_fence_statements : merge({ Sid = s.sid, Effect = "Deny", Action = s.actions }, { for k, v in { Resource = try(s.resources, []), NotResource = try(s.not_resources, []) } : k => v if length(v) > 0 })]
     })
   }
 
@@ -343,8 +361,8 @@ run "model_faithful_rendering" {
   }
 
   assert {
-    condition     = output.probe_count == 80
-    error_message = "the probe set is the one this file lists (80)"
+    condition     = output.probe_count == 95
+    error_message = "the probe set is the one this file lists (95)"
   }
 
   # Each legacy probe is refused by the statement of its own service, and by that one alone.
@@ -379,7 +397,7 @@ run "model_broken_s3_denies_every_bucket" {
       Version = "2012-10-17"
       Statement = concat(
         [for s in run.fence_plan.legacy_fence_statements : { Sid = s.sid, Effect = "Deny", Action = s.actions, Resource = ["arn:aws:s3:::*"] } if s.sid == "LegacyS3"],
-        [for s in run.fence_plan.legacy_fence_statements : { Sid = s.sid, Effect = "Deny", Action = s.actions, NotResource = s.not_resources } if s.sid != "LegacyS3"],
+        [for s in run.fence_plan.legacy_fence_statements : merge({ Sid = s.sid, Effect = "Deny", Action = s.actions }, { for k, v in { Resource = try(s.resources, []), NotResource = try(s.not_resources, []) } : k => v if length(v) > 0 }) if s.sid != "LegacyS3"],
       )
     })
   }
@@ -401,12 +419,12 @@ run "model_broken_without_the_rds_statement" {
   variables {
     policy_json = jsonencode({
       Version   = "2012-10-17"
-      Statement = [for s in run.fence_plan.legacy_fence_statements : { Sid = s.sid, Effect = "Deny", Action = s.actions, NotResource = s.not_resources } if s.sid != "LegacyRds"]
+      Statement = [for s in run.fence_plan.legacy_fence_statements : merge({ Sid = s.sid, Effect = "Deny", Action = s.actions }, { for k, v in { Resource = try(s.resources, []), NotResource = try(s.not_resources, []) } : k => v if length(v) > 0 }) if s.sid != "LegacyRds"]
     })
   }
 
   assert {
-    condition     = jsonencode(output.mismatches) == jsonencode(["rds_legacy_mariadb_delete", "rds_legacy_mariadb_modify", "rds_legacy_mariadb_snapshot_delete", "rds_legacy_mariadb_snapshot_restore"])
+    condition     = jsonencode(output.mismatches) == jsonencode(["rds_legacy_apply_maintenance", "rds_legacy_iam_login", "rds_legacy_mariadb_delete", "rds_legacy_mariadb_modify", "rds_legacy_mariadb_snapshot_delete", "rds_legacy_mariadb_snapshot_restore", "rds_legacy_reset_parameter_group", "rds_legacy_snapshot_copy_out"])
     error_message = "exactly the MariaDB probes are allowed (got: ${join(", ", output.mismatches)})"
   }
 }
@@ -422,7 +440,7 @@ run "model_broken_denies_only_writes" {
   variables {
     policy_json = jsonencode({
       Version   = "2012-10-17"
-      Statement = [for s in run.fence_plan.legacy_fence_statements : { Sid = s.sid, Effect = "Deny", Action = [for a in s.actions : a if !strcontains(a, ":Get") && !strcontains(a, ":List") && !strcontains(a, ":Filter") && !strcontains(a, ":Start") && !strcontains(a, ":Unmask") && !strcontains(a, ":Download") && !strcontains(a, ":Describe")], NotResource = s.not_resources }]
+      Statement = [for s in run.fence_plan.legacy_fence_statements : merge({ Sid = s.sid, Effect = "Deny", Action = [for a in s.actions : a if !strcontains(a, ":Get") && !strcontains(a, ":List") && !strcontains(a, ":Filter") && !strcontains(a, ":Start") && !strcontains(a, ":Unmask") && !strcontains(a, ":Download") && !strcontains(a, ":Describe")] }, { for k, v in { Resource = try(s.resources, []), NotResource = try(s.not_resources, []) } : k => v if length(v) > 0 })]
     })
   }
 
@@ -443,13 +461,57 @@ run "model_broken_log_group_pattern_of_aws" {
   variables {
     policy_json = jsonencode({
       Version   = "2012-10-17"
-      Statement = [for s in run.fence_plan.legacy_fence_statements : { Sid = s.sid, Effect = "Deny", Action = s.actions, NotResource = s.sid == "LegacyLogs" ? concat(s.not_resources, ["arn:aws:logs:*:111111111111:log-group:/aws/*"]) : s.not_resources }]
+      Statement = [for s in run.fence_plan.legacy_fence_statements : merge({ Sid = s.sid, Effect = "Deny", Action = s.actions }, s.sid == "LegacyLogs" ? { NotResource = concat(s.not_resources, ["arn:aws:logs:*:111111111111:log-group:/aws/*"]) } : { for k, v in { Resource = try(s.resources, []), NotResource = try(s.not_resources, []) } : k => v if length(v) > 0 })]
     })
   }
 
   assert {
-    condition     = jsonencode(output.mismatches) == jsonencode(["logs_legacy_lambda_group_delete", "logs_legacy_lambda_group_read", "logs_legacy_rds_group_delete", "logs_legacy_rds_group_retention"])
+    condition     = jsonencode(output.mismatches) == jsonencode(["logs_legacy_lambda_group_delete", "logs_legacy_lambda_group_read", "logs_legacy_rds_group_delete", "logs_legacy_rds_group_retention", "logs_legacy_transformer"])
     error_message = "exactly the legacy /aws/lambda and /aws/rds log-group probes are allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Dropping the actions added in review (SES v1 Set*/Verify*, RDS maintenance/Reset*/IAM login, secret replication and rotation
+# cancel, log account/index policies and transformers) is caught by exactly the probes for them.
+run "model_broken_without_the_review_actions" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    policy_json = jsonencode({
+      Version   = "2012-10-17"
+      Statement = [for s in run.fence_plan.legacy_fence_statements : merge({ Sid = s.sid, Effect = "Deny", Action = [for a in s.actions : a if !contains(["ses:Set*", "ses:Verify*", "rds:ApplyPendingMaintenanceAction", "rds:Reset*", "rds-db:connect", "secretsmanager:RemoveRegionsFromReplication", "secretsmanager:StopReplicationToReplica", "secretsmanager:CancelRotateSecret", "logs:PutT*", "logs:PutAccountPolicy", "logs:PutIndexPolicy"], a)] }, { for k, v in { Resource = try(s.resources, []), NotResource = try(s.not_resources, []) } : k => v if length(v) > 0 })]
+    })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["logs_legacy_account_policy", "logs_legacy_index_policy", "logs_legacy_transformer", "rds_legacy_apply_maintenance", "rds_legacy_iam_login", "rds_legacy_reset_parameter_group", "secrets_legacy_cancel_rotation", "secrets_legacy_remove_replica_region", "secrets_legacy_stop_replica", "ses_legacy_active_rule_set", "ses_legacy_set_notification_topic", "ses_legacy_verify_domain"])
+    error_message = "exactly the probes of the actions added in review are allowed (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# A ZuZ-name carve-out on the three services ZuZ does not use would let lambda:CreateFunction on a zuz-* name through (a bypass until
+# T-1314's boundary): the zuz-named probes catch it.
+run "model_broken_zuz_carve_out_on_unused_services" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    policy_json = jsonencode({
+      Version   = "2012-10-17"
+      Statement = [for s in run.fence_plan.legacy_fence_statements : { Sid = s.sid, Effect = "Deny", Action = s.actions, NotResource = try(s.not_resources, ["arn:aws:lambda:*:111111111111:function:zuz-*", "arn:aws:dynamodb:*:111111111111:table/zuz-*", "arn:aws:es:*:111111111111:domain/zuz-*"]) }]
+    })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["dynamodb_create_even_zuz_named", "es_create_even_zuz_named", "lambda_create_even_zuz_named"])
+    error_message = "exactly the probes that a carve-out would let through are allowed (got: ${join(", ", output.mismatches)})"
   }
 }
 

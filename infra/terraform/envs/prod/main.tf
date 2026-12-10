@@ -1331,8 +1331,8 @@ resource "aws_iam_role_policy" "deploy_iam" {
 # (Terraform's refresh needs them, and a name rule cannot judge them); EC2, VPC, ELB, ECS, KMS and other tag-scoped services (T-1313);
 # ses:Send* and sms-voice:SendTextMessage (T-1318: phone numbers have generated ids, so a name rule would deny ZuZ's own send).
 # Accounts and regions: the ZuZ patterns pin var.account_id and take any region (the stack, DR, SES and EUM regions differ).
-# Elasticsearch/OpenSearch (es), Lambda and DynamoDB are services ZuZ does not use: every action on them is denied outside the ZuZ names,
-# the `*`-resource ones included (the list calls that would name a legacy resource). The `Action` lists of the other services are written
+# Elasticsearch/OpenSearch (es), Lambda and DynamoDB are services ZuZ does not use: every action on them is denied outright (Resource *,
+# no ZuZ-name carve-out: lambda:CreateFunction on a zuz-* name would otherwise be a bypass until T-1314's boundary), list calls included. The `Action` lists of the other services are written
 # as verb prefixes; each was checked against the Service Authorization Reference so it matches no list/describe action ZuZ's Terraform
 # calls (tests/prod-legacy-fence.tftest.hcl probes the ones it uses). A few `*`-resource account-level writes match the prefixes too and
 # are denied as well (ses:PutAccount*, sms-voice:Set*SpendLimitOverride, s3:PutStorageLensConfiguration, rds:CreateDBProxy ...): ZuZ
@@ -1360,24 +1360,26 @@ locals {
       actions = [
         "rds:Create*", "rds:Delete*", "rds:Modify*", "rds:Restore*", "rds:Start*", "rds:Stop*", "rds:Reboot*", "rds:Promote*",
         "rds:Failover*", "rds:Switchover*", "rds:Copy*", "rds:Download*", "rds:Enable*", "rds:Disable*", "rds:Add*", "rds:Remove*",
-        "rds:ListTagsForResource",
+        "rds:ApplyPendingMaintenanceAction", "rds:Reset*", "rds:ListTagsForResource",
+        # IAM database login: the resource carries a generated instance id, so no name matches and every login is refused.
+        "rds-db:connect",
       ]
       not_resources = ["${local.legacy_fence_in["rds"]}:*:zuz-*", "${local.legacy_fence_in["rds"]}:pg:default.*", "${local.legacy_fence_in["rds"]}:og:default:*"]
     },
     {
-      sid           = "LegacyElasticsearch"
-      actions       = ["es:*"]
-      not_resources = ["${local.legacy_fence_in["es"]}:domain/zuz-*"]
+      sid       = "LegacyElasticsearch"
+      actions   = ["es:*"]
+      resources = ["*"]
     },
     {
-      sid           = "LegacyLambda"
-      actions       = ["lambda:*"]
-      not_resources = ["${local.legacy_fence_in["lambda"]}:function:zuz-*"]
+      sid       = "LegacyLambda"
+      actions   = ["lambda:*"]
+      resources = ["*"]
     },
     {
-      sid           = "LegacyDynamoDb"
-      actions       = ["dynamodb:*"]
-      not_resources = ["${local.legacy_fence_in["dynamodb"]}:table/zuz-*"]
+      sid       = "LegacyDynamoDb"
+      actions   = ["dynamodb:*"]
+      resources = ["*"]
     },
     {
       # RDS's own managed master secret (rds!db-<id>) is not ZuZ-named: it is created by RDS with the instance, in an operator apply.
@@ -1386,6 +1388,7 @@ locals {
         "secretsmanager:CreateSecret", "secretsmanager:Delete*", "secretsmanager:DescribeSecret", "secretsmanager:GetResourcePolicy",
         "secretsmanager:GetSecretValue", "secretsmanager:Put*", "secretsmanager:Replicate*", "secretsmanager:Restore*",
         "secretsmanager:Rotate*", "secretsmanager:Tag*", "secretsmanager:Untag*", "secretsmanager:Update*",
+        "secretsmanager:RemoveRegionsFromReplication", "secretsmanager:StopReplicationToReplica", "secretsmanager:CancelRotateSecret",
       ]
       not_resources = ["${local.legacy_fence_in["secretsmanager"]}:secret:zuz/*"]
     },
@@ -1405,7 +1408,7 @@ locals {
       sid = "LegacyLogs"
       actions = [
         "logs:CreateLogG*", "logs:CreateLogS*", "logs:CreateExportTask", "logs:DeleteLogG*", "logs:DeleteLogS*", "logs:DeleteRet*",
-        "logs:DeleteS*", "logs:DeleteM*", "logs:DeleteDat*", "logs:PutL*", "logs:PutRet*", "logs:PutSu*", "logs:PutM*", "logs:PutDat*",
+        "logs:DeleteS*", "logs:DeleteM*", "logs:DeleteDat*", "logs:PutL*", "logs:PutRet*", "logs:PutSu*", "logs:PutM*", "logs:PutDat*", "logs:PutT*", "logs:PutAccountPolicy", "logs:PutIndexPolicy",
         "logs:GetLogE*", "logs:GetLogG*", "logs:GetLogR*", "logs:GetQ*", "logs:FilterLogEvents", "logs:Start*", "logs:Unmask",
         "logs:Tag*", "logs:Untag*", "logs:AssociateKmsKey", "logs:DisassociateKmsKey",
       ]
@@ -1414,7 +1417,7 @@ locals {
     {
       # Manage actions only: ses:Send* is T-1318's (the identity is shared with legacy).
       sid           = "LegacySesManage"
-      actions       = ["ses:Create*", "ses:Delete*", "ses:Put*", "ses:Update*", "ses:Associate*", "ses:Disassociate*", "ses:Replicate*", "ses:TagResource", "ses:UntagResource"]
+      actions       = ["ses:Create*", "ses:Delete*", "ses:Put*", "ses:Update*", "ses:Associate*", "ses:Disassociate*", "ses:Replicate*", "ses:Set*", "ses:Verify*", "ses:TagResource", "ses:UntagResource"]
       not_resources = ["${local.legacy_fence_in["ses"]}:identity/${var.domain}", "${local.legacy_fence_in["ses"]}:configuration-set/zuz-*"]
     },
     {
@@ -1436,7 +1439,8 @@ data "aws_iam_policy_document" "legacy_fence" {
       sid           = statement.value.sid
       effect        = "Deny"
       actions       = statement.value.actions
-      not_resources = statement.value.not_resources
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
     }
   }
 }
