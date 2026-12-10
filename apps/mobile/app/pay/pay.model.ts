@@ -431,7 +431,8 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
   const clear = () => store.patch({ error: undefined, notice: undefined });
 
   // T-1392: send again. The answer is held for one recipient only, in memory, and each field is applied once, only to an empty field the
-  // sender has not touched; the prefill never marks a step collected and never writes the handoff (only the sender's edits do).
+  // sender has not touched; the prefill never marks a step collected and sends nothing. It does not write the handoff itself, but T-1186's
+  // single-organization preselect calls `remember`, so prefilled values can reach the handoff that way; they stay `done: false`, and nothing sends without Next.
   type PrefillField = 'name' | 'category' | 'connection' | 'basis' | 'organization';
   let askedFor: string | undefined;
   let answer: LastRecipientContext | undefined;
@@ -447,7 +448,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
       let who = s.who;
       let context = s.context;
       const take = (f: PrefillField) => void applied.add(f);
-      if (typeof a.recipientName === 'string' && a.recipientName.trim() !== '' && chars(a.recipientName) <= WHO_NAME_MAX && free('name', who.name === '')) {
+      if (typeof a.recipientName === 'string' && a.recipientName.trim() !== '' && cleanText(a.recipientName) === a.recipientName && chars(a.recipientName) <= WHO_NAME_MAX && free('name', who.name === '')) {
         who = { ...who, name: a.recipientName };
         take('name');
       }
@@ -455,7 +456,7 @@ export function createPayModel(deps: PayDeps, initial: Partial<Pick<PayState, 'r
         context = { ...context, category: a.category };
         take('category');
       }
-      if (typeof a.israelConnection === 'string' && a.israelConnection.trim() !== '' && chars(a.israelConnection) <= CONTEXT_CONNECTION_MAX && free('connection', context.israelConnection === '')) {
+      if (typeof a.israelConnection === 'string' && a.israelConnection.trim() !== '' && cleanText(a.israelConnection) === a.israelConnection && chars(a.israelConnection) <= CONTEXT_CONNECTION_MAX && free('connection', context.israelConnection === '')) {
         context = { ...context, israelConnection: a.israelConnection };
         take('connection');
       }

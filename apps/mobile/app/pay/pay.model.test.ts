@@ -1378,6 +1378,20 @@ describe('send wizard, send again prefill (T-1392)', () => {
     expect(mine(two).organizationId).toBe(ORG_B);
   });
 
+  it('(b) drops server text that carries a control, bidi or newline character, as typed input would be cleaned; it is never repaired', async () => {
+    for (const bad of ['Avi\u202eCohen', 'Avi\nCohen', 'Avi\u0000Cohen', 'Avi\u200bCohen']) {
+      const x = flow({ last: { context: { recipientName: bad, israelConnection: bad, category: 'camper' } } });
+      await open(x);
+      expect(mine(x)).toEqual({ ...EMPTY, category: 'camper', organizationId: ORG_A });
+    }
+    const name = flow({ last: { context: { recipientName: 'Avi\u202eCohen', israelConnection: 'Camp in the north' } } });
+    await open(name);
+    expect(mine(name)).toMatchObject({ name: '', israelConnection: 'Camp in the north' });
+    const conn = flow({ last: { context: { recipientName: 'Avi Cohen', israelConnection: 'Camp\nnorth' } } });
+    await open(conn);
+    expect(mine(conn)).toMatchObject({ name: 'Avi Cohen', israelConnection: '' });
+  });
+
   it('(c) every prefilled field is editable and the edit is what the send carries, under the one key', async () => {
     const x = flow();
     await open(x);
