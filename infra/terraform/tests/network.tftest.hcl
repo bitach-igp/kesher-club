@@ -180,3 +180,17 @@ run "rejects_wrong_az_count" {
 
   expect_failures = [var.availability_zones]
 }
+
+# T-1401's split (T-1404): the flow-log role's grant is listed for the permission-boundary tests.
+run "grants_are_listed" {
+  command = plan
+
+  module {
+    source = "./modules/network"
+  }
+
+  assert {
+    condition     = length(output.iam_role_grants) == 1 && output.iam_role_grants[0].role == "flow" && contains(output.iam_role_grants[0].actions, "logs:PutLogEvents")
+    error_message = "the flow-log role's one grant is listed"
+  }
+}

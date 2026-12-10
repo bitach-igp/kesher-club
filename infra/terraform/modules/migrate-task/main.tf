@@ -145,3 +145,8 @@ output "iam_role_permissions_boundaries" {
     execution = aws_iam_role.execution.permissions_boundary
   }
 }
+
+output "iam_role_grants" {
+  description = "T-1401: what the execution role's inline policy grants (role, sid, actions, resources), for the test that judges every grant against zuz-prod-boundary. The role's managed policy is AWS's and is not listed."
+  value       = [for s in data.aws_iam_policy_document.secrets.statement : { role = "execution", sid = s.sid == null ? "" : s.sid, actions = tolist(s.actions), resources = tolist(s.resources) }]
+}

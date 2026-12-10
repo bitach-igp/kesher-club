@@ -327,3 +327,8 @@ output "iam_role_permissions_boundaries" {
     flow = aws_iam_role.flow.permissions_boundary
   }
 }
+
+output "iam_role_grants" {
+  description = "T-1401: what the flow-log role's policy grants (role, sid, actions, resources), for the test that judges every grant against zuz-prod-boundary."
+  value       = [for s in data.aws_iam_policy_document.flow.statement : { role = "flow", sid = s.sid == null ? "" : s.sid, actions = tolist(s.actions), resources = tolist(s.resources) }]
+}

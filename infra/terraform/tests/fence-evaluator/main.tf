@@ -14,7 +14,13 @@
 # wildcards (`*` any run of characters, `?` one character) turned into anchored regexes. A statement with a Principal, or with a condition the model
 # does not know, or anything else it does not know, judges no probe (null), which counts as a mismatch, never as "allowed". A probe is denied when
 # some Deny statement matches its action and its resource (NotResource: when no listed pattern matches the resource). Allow statements
-# are ignored: the fence is a set of Deny statements, so only an explicit Deny is judged here.
+# are ignored by default: a fence is a set of Deny statements, so only an explicit Deny is judged.
+#
+# T-1401 adds the Allow ceiling of a permissions boundary (`ceiling = true`). A boundary is an intersection: a request is allowed only when
+# some Allow statement of the boundary covers it (Action or NotAction, Resource or NotResource, and its Condition) and no Deny matches. With
+# `ceiling` on, a probe that no Allow statement matches counts as denied, exactly as a Deny would (`refused_by` then lists "(no Allow)").
+# With it off (the default), Allow statements are ignored as before, so the Deny-only fences and the guard policy (whose one Allow is a
+# grant, not a ceiling) are judged as they always were.
 #
 # What it cannot see: how AWS builds the resource of a request (several resources in one request, a `*` resource for an account-level
 # call), so every probe names the resource AWS evaluates, taken from the Service Authorization Reference. The post-apply probe in
@@ -27,6 +33,12 @@ terraform {
 variable "policy_json" {
   description = "The rendered fence (what the AWS provider renders from envs/prod's data.aws_iam_policy_document.legacy_fence)."
   type        = string
+}
+
+variable "ceiling" {
+  description = "T-1401: treat the policy as a permissions boundary: a probe that no Allow statement matches is denied (an action outside the allow-list). Off: only Deny statements are judged."
+  type        = bool
+  default     = false
 }
 
 variable "probes" {
@@ -43,6 +55,7 @@ locals {
   raw = [for s in try(flatten([jsondecode(var.policy_json).Statement]), []) : {
     sid           = try(s.Sid, "")
     deny          = try(s.Effect, "") == "Deny"
+    allow         = try(s.Effect, "") == "Allow"
     shape_ok      = length(setintersection(keys(s), ["Principal", "NotPrincipal"])) == 0 && length(setintersection(keys(s), ["Action", "NotAction"])) == 1 && length(setintersection(keys(s), ["Resource", "NotResource"])) == 1
     not_action    = can(s.NotAction)
     actions       = try(flatten([s.NotAction]), try(flatten([s.Action]), []))
@@ -59,6 +72,7 @@ locals {
   statements = [for s in local.raw : {
     sid          = s.sid
     deny         = s.deny
+    allow        = s.allow
     not_action   = s.not_action
     not_resource = s.not_resource
     action_res   = [for a in s.actions : "^${replace(replace(replace(lower(a), "/([.+^$(){}|\\[\\]\\\\])/", "\\$1"), "*", ".*"), "?", ".")}$"]
@@ -73,11 +87,10 @@ locals {
 
   supported = [for s in local.statements : s.shape_ok && alltrue([for c in s.conds : contains(local.known_names, c.name) && (c.name != "null" || (c.set_mod == "" && !c.if_ex && length(c.values) == 1))])]
 
-  # Whether each statement matches each probe: { probe => [bool per statement] } (the model's reading of Action, Resource and Condition).
-  matches = {
+  # Whether each statement's Action, Resource and Condition match each probe, whatever its effect: { probe => [bool per statement] }.
+  hits = {
     for probe, p in var.probes : probe => [
-      for i, s in local.statements : s.deny &&
-      anytrue([for re in s.action_res : can(regex(re, lower(p.action)))]) != s.not_action &&
+      for i, s in local.statements : anytrue([for re in s.action_res : can(regex(re, lower(p.action)))]) != s.not_action &&
       anytrue([for re in s.resource_res : can(regex(re, p.resource))]) != s.not_resource &&
       alltrue([
         for c in s.conds : (
@@ -95,14 +108,25 @@ locals {
     ]
   }
 
-  # true: some Deny statement matches (refused); false: none does; null: a statement the model cannot judge.
+  # The Deny statements that match each probe, and (for a boundary) whether some Allow statement covers it.
+  matches = {
+    for probe, p in var.probes : probe => [for i, s in local.statements : s.deny && local.hits[probe][i]]
+  }
+  covered = {
+    for probe, p in var.probes : probe => anytrue([for i, s in local.statements : s.allow && local.hits[probe][i]])
+  }
+
+  # true: some Deny statement matches, or (ceiling) no Allow does (refused); false: allowed; null: a statement the model cannot judge.
   verdicts = {
-    for probe, p in var.probes : probe => (anytrue([for ok in local.supported : !ok]) ? null : anytrue(local.matches[probe]))
+    for probe, p in var.probes : probe => (anytrue([for ok in local.supported : !ok]) ? null : (anytrue(local.matches[probe]) || (var.ceiling && !local.covered[probe])))
   }
 
   # Which statements refuse each probe (for a failure message and for asserting the statement that catches it).
   refused_by = {
-    for probe, p in var.probes : probe => sort([for i, s in local.statements : s.sid if local.supported[i] && local.matches[probe][i]])
+    for probe, p in var.probes : probe => concat(
+      sort([for i, s in local.statements : s.sid if local.supported[i] && local.matches[probe][i]]),
+      var.ceiling && !local.covered[probe] ? ["(no Allow)"] : [],
+    )
   }
 }
 
