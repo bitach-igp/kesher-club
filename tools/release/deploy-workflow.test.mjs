@@ -1691,3 +1691,25 @@ test('T-1329 deploy.md documents the step and the override dispatch', () => {
   assert.match(doc, /check-order\.sh/);
   assert.match(doc, /gh workflow run deploy\.yml --ref main -f environment=staging -f image_tag=<tag> -f allow_rollback=true -f rollback_reason="<why>"/);
 });
+
+// T-1207: after T-0074 the OIDC subject names the workflow and the ref; comments must not describe the T-0070 shapes, and each workflow that
+// assumes a role points at the one place the trust is defined.
+const STALE_SUBJECT_PHRASES = [
+  /trusts only the subject `environment:prod`/,
+  /subject environment:prod/,
+  /OIDC subject is `environment:<name>`/,
+  /OIDC subject `pull_request` only/,
+  /is a subject the read-write CI role trusts/,
+];
+
+test('T-1207: no workflow comment describes the pre-T-0074 OIDC subjects', () => {
+  for (const f of ['deploy.yml', 'deploy-web.yml', 'preview.yml', 'terraform-plan.yml']) {
+    for (const re of STALE_SUBJECT_PHRASES) assert.doesNotMatch(wf(f), re, `${f}: ${re}`);
+  }
+});
+
+test('T-1207: every workflow that assumes an AWS role names infra/terraform/modules/oidc', () => {
+  for (const f of workflowFiles.filter((n) => /role-to-assume|configure-aws-credentials/.test(codeOf(wf(n))))) {
+    assert.match(wf(f), /infra\/terraform\/modules\/oidc/, f);
+  }
+});

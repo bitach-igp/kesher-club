@@ -450,3 +450,8 @@ test('a job that died before composing still leaves a comment pointing at the ru
   assert.ok(body.startsWith(MARKER));
   assert.match(body, /actions\/runs\/4242/);
 });
+
+test('T-1207: the header says what the oidc module enforces, not the pre-T-0074 subjects', () => {
+  assert.doesNotMatch(text, /OIDC subject `pull_request` only|is a subject the read-write CI role trusts/);
+  assert.match(text, /infra\/terraform\/modules\/oidc/);
+});
