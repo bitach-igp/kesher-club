@@ -31,6 +31,15 @@ Owner answers to the open questions:
 - **O7** (T-1146): Zuz's operating account is at Crowded.
 - **O8** (T-0686 card disputes): case only. A dispute event opens and updates an `ops.case`; no money moves on the event; any correction is proposed and approved by finance from the case. T-0686 is READY.
 
+## E. Decided 2026-12-10
+
+The owner answered these in chat on 2026-12-10. Each is recorded in the card named.
+
+- **E1** (T-1273, what a funder pays for): answer (a). "Membership" stays the product word for a later billing decision. Only the two "not available yet" promises are reworded; the rest of the funder copy stays. T-1273 is buildable as one card (no split).
+- **E2** (T-1183, the send wizard's three interim rules: both flags; all five fields on every send at any amount; `POST /transfers` only): the owner did not ask to change them, so they stand as built, and added one ask: when the sender sends again to a recipient they have sent to before, the wizard prefills the required fields with the previous values (the sender can still change them). The prefill gets its own card.
+- **E3** (T-1183 OPEN 2 / T-1106(c), a recipient who fits no category): allow it as a plain transfer. `other` stays accepted and the send goes through as an ordinary transfer with no donation treatment. Counsel may still overrule this on tax or charity grounds (T-1106).
+- **E4** (T-1206, the age before an unclear hedged conversion opens an ops case): 1 hour, as assumed (`FX_UNCLEAR_CASE_AFTER_MS`).
+
 ## A. Only you, counsel or a partner can decide (not assumable)
 
 | # | Decision | Why it cannot be assumed | What it blocks | What I do meanwhile |
