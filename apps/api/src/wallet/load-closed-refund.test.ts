@@ -18,7 +18,7 @@ import { TransferService } from '../transfers/service.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { linkRef } from '../ops/external-ref.ts';
 import { settleKey, type LoadInput, type LoadService } from './loads.ts';
-import { applyClosedRefund, closedRefundKey, openUnconfirmedRefundCase, pendingClosedRefunds, REFUND_UNCONFIRMED_AFTER_MS } from './load-closed.ts';
+import { applyClosedRefund, closedRefundKey, markRefundRead, openUnconfirmedRefundCase, pendingClosedRefunds, REFUND_UNCONFIRMED_AFTER_MS } from './load-closed.ts';
 import { MEMBER_CLOSED } from './member-closed.ts';
 
 let db: TestDatabase;
@@ -235,6 +235,62 @@ describe('TST-WAL-005: a pending refund of a closed member\'s load is followed t
     const cs = await refundCases(m.transfer.id);
     expect(cs).toHaveLength(1);
     expect(cs[0]).toMatchObject({ status: 'open', payload: { loadTransferId: m.transfer.id, refundTransferId: m.rt.id, failureCode: 'REFUND_REFUSED', was: 'REFUND_UNCONFIRMED' } });
+  });
+
+  it('U1 stale settled: the sweep read `submitted` and still holds it; the refund settles meanwhile; the 24-hour case is then not opened (decided under the lock), suspense nets zero', async () => {
+    const m = await pendingRefund('+12125550811');
+    const stale = m.rt; // the `submitted` Transfer the sweep read before the other side acted
+    const at = later(24 * HOUR + 60_000);
+    host.simulators.funding.settleRefund(m.refundId, 'succeeded');
+    expect((await applyClosedRefund(m.deps, m.rt, await host.simulators.funding.getRefund(m.refundId), at)).state).toBe('settled');
+    expect(await openUnconfirmedRefundCase(m.deps, stale, at)).toBe(false);
+    expect(await refundCases(m.transfer.id)).toHaveLength(0);
+    expect((await app.services.transfers.get(m.rt.id))!.state).toBe('settled');
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(0n);
+  });
+
+  it('U2 stale failed (pin): the refusal committed first; the stale 24-hour call opens nothing, one case with the vendor\'s code and no `was`, the amount still in suspense', async () => {
+    const m = await pendingRefund('+12125550812', { minor: 6_000n });
+    const stale = m.rt;
+    const at = later(24 * HOUR + 60_000);
+    host.simulators.funding.settleRefund(m.refundId, 'failed');
+    expect((await applyClosedRefund(m.deps, m.rt, await host.simulators.funding.getRefund(m.refundId), at)).state).toBe('failed');
+    expect(await openUnconfirmedRefundCase(m.deps, stale, at)).toBe(false);
+    const cs = await refundCases(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]!.payload).toMatchObject({ failureCode: 'REFUND_REFUSED' });
+    expect(cs[0]!.payload).not.toHaveProperty('was');
+    expect((await app.services.transfers.get(m.rt.id))!.state).toBe('failed');
+    expect(await suspenseNet(m.transfer.id, m.rt.id)).toBe(-6_000n);
+  });
+
+  it('S3 stale() untouched (pin): a load_check row for a refund transfer never makes stale() return it', async () => {
+    const m = await pendingRefund('+12125550813');
+    await db.query(`insert into ops.load_check (transfer_id, last_asked_at) values ($1, $2) on conflict (transfer_id) do update set last_asked_at = excluded.last_asked_at`, [m.rt.id, NOW]);
+    const stale = await app.services.loads.stale(later(48 * HOUR), 10 * 60_000, 1000);
+    expect(stale.map((t) => t.id)).not.toContain(m.rt.id);
+    expect(stale.every((t) => t.kind !== 'refund')).toBe(true);
+    // A held load's 6-hour recheck answers as before: a closed member's ACH load the vendor holds (`on_hold`) is asked again only HELD_RECHECK_MS after its marker.
+    const partyId = await register('+12125550817');
+    const held = await pulled(app.services.loads, partyId, { method: 'ach', pm: 'pm_bank', minor: 4_000n });
+    await app.services.closure.close(partyId, NOW);
+    expect((await app.services.loads.applyVendorLoad(held.vendorLoadId, NOW))!.state).toBe('submitted');
+    const staleIds = async (at: Date) => (await app.services.loads.stale(at, 60_000, 1000)).map((t) => t.id);
+    expect(await staleIds(later(HOUR))).not.toContain(held.transfer.id);
+    expect(await staleIds(later(6 * HOUR - 1))).not.toContain(held.transfer.id);
+    expect(await staleIds(later(6 * HOUR))).toContain(held.transfer.id);
+  });
+
+  it('order: the refund never read comes first, then the one read longest ago; a read never moves the marker backwards', async () => {
+    const m1 = await pendingRefund('+12125550814');
+    const m2 = await pendingRefund('+12125550815');
+    const m3 = await pendingRefund('+12125550816');
+    const sel = async () => (await pendingClosedRefunds(db, app.services.transfers, later(2 * HOUR), 10 * 60_000, 1000, m1.deps.provider)).map((t) => t.id).filter((id) => [m1.rt.id, m2.rt.id, m3.rt.id].includes(id));
+    await markRefundRead(db, m1.rt.id, later(60 * 60_000));
+    await markRefundRead(db, m2.rt.id, later(30 * 60_000));
+    expect(await sel()).toEqual([m3.rt.id, m2.rt.id, m1.rt.id]);
+    await markRefundRead(db, m1.rt.id, later(10 * 60_000));
+    expect(await sel()).toEqual([m3.rt.id, m2.rt.id, m1.rt.id]);
   });
 
   it('starvation: with 50 escalated refunds older than the newest, the newest is still selected within the limit of 50', async () => {
