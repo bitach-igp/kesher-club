@@ -104,9 +104,12 @@ beforeAll(async () => {
   // With the wizard on a send must carry the whole context, so C sends with the wizard and context flags off: no context rows, answer `{}`.
   on.delete(SEND_WIZARD_FLAG);
   on.delete(RECIPIENT_CONTEXT_FLAG);
-  sendC = await send(c, { toPartyId: r.partyId, amount: ils('5000') });
-  on.add(SEND_WIZARD_FLAG);
-  on.add(RECIPIENT_CONTEXT_FLAG);
+  try {
+    sendC = await send(c, { toPartyId: r.partyId, amount: ils('5000') });
+  } finally {
+    on.add(SEND_WIZARD_FLAG);
+    on.add(RECIPIENT_CONTEXT_FLAG);
+  }
 }, 120_000);
 afterAll(async () => db.close());
 
@@ -166,9 +169,38 @@ describe("(b) the recipient's own records are never read", () => {
 
 describe('(c) the reader reads only the four ops tables', () => {
   const ALLOWED = ['ops.transfer', 'ops.transfer_event', 'ops.transfer_recipient_context', 'ops.transfer_send_wizard'];
-  // Comments are prose ("from their sealed columns"); only code is scanned for tables.
-  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-  const tablesNamed = (s: string) => [...code(s).matchAll(/\b(?:from|join)\s+(?!lateral\b)([a-z_][\w]*(?:\.[\w]+)?)/gi)].map((m) => m[1]!.toLowerCase());
+  // The imports as they are today. recipient-profile.ts is imported for constants and one pure text helper only (`CONNECTION_MAX`,
+  // `RECIPIENT_CATEGORIES`, `freeText`): it reads no table. pii and db are type-only, so the reader holds no runtime handle but `this.d`.
+  const IMPORTS = [
+    'type ../crypto/pii.ts {PiiCipher}',
+    'type ../db.ts {Database}',
+    'value ../identity/recipient-profile.ts {CONNECTION_MAX,freeText,RECIPIENT_CATEGORIES}',
+    'value ./qualification-basis.ts {QUALIFICATION_BASES}',
+    'value ./send.ts {CONTEXT_COL,NAME_COL,RECIPIENT_NAME_MAX}',
+  ];
+  // Comments are prose ("from their sealed columns"); only code is scanned. A `//` counts as a comment only at line start or after
+  // whitespace, so `'https://'` inside a string is kept.
+  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
+  const importsOf = (s: string) => [...code(s).matchAll(/^import\s+(type\s+)?\{([^}]*)\}\s+from\s+'([^']+)';?/gm)].map((m) => `${m[1] ? 'type' : 'value'} ${m[3]} {${m[2]!.split(',').map((x) => x.trim()).filter(Boolean).join(',')}}`);
+  const body = (s: string) => code(s).replace(/^import\s[^;]*;?$/gm, '');
+  const tablesNamed = (s: string) => [...body(s).matchAll(/\b(?:from|join)\s+(?!lateral\b)([a-z_]\w*(?:\.\w+)?)/gi)].map((m) => m[1]!.toLowerCase());
+  const keywords = (s: string) => [...body(s).matchAll(/\b(?:from|join)\s/gi)].length;
+
+  /** Every way the module text can break the rule; an empty list is a pass. */
+  function violations(s: string): string[] {
+    const out: string[] = [];
+    if (/identity\./i.test(s)) out.push('identity. reference');
+    const b = body(s);
+    if (b.includes('"')) out.push('double quote (a quoted identifier)');
+    if (b.includes('${')) out.push('interpolation');
+    if (/\b(?:require|import)\s*\(/.test(b)) out.push('dynamic import');
+    const named = tablesNamed(s);
+    for (const t of named) if (!ALLOWED.includes(t)) out.push(`table ${t}`);
+    if (keywords(s) - (b.match(/\blateral\b/gi)?.length ?? 0) !== named.length) out.push('a from/join keyword without a plain table name');
+    if (/\b(?:from|join)\s+[\w.]+(?:\s+(?:as\s+)?\w+)?\s*,/i.test(b)) out.push('comma join');
+    if (JSON.stringify(importsOf(s)) !== JSON.stringify(IMPORTS)) out.push('imports differ');
+    return out;
+  }
 
   it('(1) the module text has no `identity.` reference at all', () => {
     expect(READER).not.toMatch(/identity\./i);
@@ -183,9 +215,24 @@ describe('(c) the reader reads only the four ops tables', () => {
     expect([...new Set(named)].sort()).toEqual([...ALLOWED].sort());
   });
 
-  it('the scanners do refuse an identity read and a fifth table', () => {
-    expect(`${READER}\n// x\nconst q = 'select 1 from identity.recipient_profile';`).toMatch(/identity\./i);
-    expect(tablesNamed(`${READER}\nconst q = \`select 1 from identity.qualification join ops.transfer_note on true\`;`)).toEqual(expect.arrayContaining(['identity.qualification', 'ops.transfer_note']));
+  it('(3) the reader holds no quoted or interpolated SQL, no comma join, no dynamic import, and exactly today\'s imports', () => {
+    expect(importsOf(READER)).toEqual(IMPORTS);
+    expect(violations(READER)).toEqual([]);
+  });
+
+  it('the scanners refuse each planted break', () => {
+    const plant = (extra: string) => `${READER}\n${extra}\n`;
+    expect(violations(plant("const q = 'select 1 from identity.recipient_profile';"))).toContain('identity. reference');
+    expect(violations(plant("const q = 'select 1 from \"identity\".\"qualification\"';"))).toEqual(expect.arrayContaining(['double quote (a quoted identifier)']));
+    expect(violations(plant("const q = `select 1 from ops.transfer t, ops.transfer_note n`;"))).toEqual(expect.arrayContaining(['comma join']));
+    expect(violations(plant("const q = `select 1 from ops.transfer t, ops.transfer_event n`;"))).toEqual(expect.arrayContaining(['comma join']));
+    expect(violations(plant("const q = `select 1 from ${TABLE} t`;"))).toEqual(expect.arrayContaining(['interpolation', 'a from/join keyword without a plain table name']));
+    expect(violations(plant("const q = `select 1 from ops.transfer join ops.risk_limit on true`;"))).toContain('table ops.risk_limit');
+    expect(violations(`import { TABLE } from './tables.ts';\n${READER}`)).toContain('imports differ');
+    expect(violations(READER.replace("import type { Database }", 'import { Database }'))).toContain('imports differ');
+    expect(violations(plant('const m = await import(\'../identity/x.ts\');'))).toContain('dynamic import');
+    // A `//` inside a string is not a comment, so SQL after it is still scanned.
+    expect(violations(plant("const q = 'https://x' + 'select 1 from ops.risk_limit';"))).toContain('table ops.risk_limit');
   });
 });
 
