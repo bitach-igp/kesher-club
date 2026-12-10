@@ -13,6 +13,7 @@ import { P2P_ENTITLEMENT, P2pLimitService } from './limits.ts';
 
 let db: TestDatabase;
 let limits: P2pLimitService;
+let entitlements: EntitlementService;
 let memberships: MembershipService;
 let transfers: TransferService;
 const NOW = new Date('2026-11-10T09:00:00Z');
@@ -22,7 +23,8 @@ beforeAll(async () => {
   const plans = new PlanService(db);
   memberships = new MembershipService(db, plans, new BillingSimulator());
   transfers = new TransferService(db);
-  limits = new P2pLimitService(db, memberships, new EntitlementService(db, plans), plans);
+  entitlements = new EntitlementService(db, plans);
+  limits = new P2pLimitService(db, memberships, entitlements, plans);
   await plans.ensurePlan('club', 'Zuz');
   await plans.createVersion({ planCode: 'club', price: money(4_900n, 'USD'), termMonths: 10, entitlements: { [P2P_ENTITLEMENT]: { limit: '250000', unit: 'minor', period: 'month' } }, effectiveFrom: new Date('2026-01-01T00:00:00Z') });
   await plans.ensurePlan('basic', 'Basic');
@@ -75,8 +77,8 @@ describe('TST-PAY-002', () => {
 
     // Trusted tier: ₪20,000; now the plan's ₪2,500 binds, less what the plan already recorded.
     await limits.setTier(p, 'trusted', 'staff:ops-1', 'long-standing member', NOW);
-    await limits.consume(p, money(150_000n, 'ILS'), `usage-${p}-1`, NOW);
-    await limits.consume(p, money(150_000n, 'ILS'), `usage-${p}-1`, NOW); // the same key records nothing more
+    await entitlements.consume(m, P2P_ENTITLEMENT, 150_000n, `usage-${p}-1`, NOW);
+    await entitlements.consume(m, P2P_ENTITLEMENT, 150_000n, `usage-${p}-1`, NOW); // the same key records nothing more
     d = await limits.decide(p, money(120_000n, 'ILS'), NOW);
     expect(d).toMatchObject({ allowed: false, tier: 'trusted', limitedBy: 'entitlement', remaining: money(100_000n, 'ILS'), entitlement: { remaining: money(100_000n, 'ILS') }, risk: { limit: money(2_000_000n, 'ILS') } });
     await expect(limits.check(p, money(120_000n, 'ILS'), NOW)).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', extra: { remaining: '100000', limitedBy: 'entitlement' } });
