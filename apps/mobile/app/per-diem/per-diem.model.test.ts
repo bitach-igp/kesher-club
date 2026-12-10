@@ -645,7 +645,7 @@ describe('TST-WAL-014, TST-WAL-015 per-diem funder choice (T-1363)', () => {
     t.calls.length = 0;
     await model.confirmFunder(F1);
     expect(t.calls).toEqual([`setFunder:${ID}:${F1}`]);
-    expect(model.store.get().funderError).toBeDefined();
+    expect(model.store.get().funderError).toBe('common.error.generic');
     delete t.f.funderSet;
     await model.confirmFunder(F1);
     expect(t.funderKeys[1]).toBe(t.funderKeys[0]);
