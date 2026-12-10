@@ -316,11 +316,6 @@ const refundOpenGuard = (refundId: string) => async (tx: SqlClient): Promise<voi
 };
 
 const loadIdOf = (refund: Transfer): string => refund.idempotencyKey.slice(CLOSED_REFUND_PREFIX.length);
-const loadOfRefund = async (transfers: TransferService, refund: Transfer): Promise<Transfer> => {
-  const load = await transfers.get(loadIdOf(refund));
-  if (!load) throw new Error(`Closed-load refund ${refund.id} has no load`);
-  return load;
-};
 
 const CLOSED_REFUND_PREFIX = 'closed-load:';
 /** A refund the vendor has not confirmed or refused this long after the refund transfer was made is put in front of a person. */
@@ -329,32 +324,52 @@ export const REFUND_UNCONFIRMED = 'REFUND_UNCONFIRMED';
 
 /**
  * The closed-load refunds to follow (T-1352): this market's `closed-load:` refund transfers left `submitted` for `olderThanMs` or more, with a
- * vendor refund ref of this funding provider, those without a `REFUND_UNCONFIRMED` case first, then oldest first by `created_at`. A closure's own refund (`closure:{partyId}:`) never matches, and a refund with no ref (the outage case) is the
- * load's rerun to make.
+ * vendor refund ref of this funding provider. Least-recently-read first (T-1395): a refund never read comes first, then the one read longest ago
+ * (`ops.load_check.last_asked_at`, written by `markRefundRead` before each read), so with N pending refunds each is read at least once every
+ * ceil(N / limit) cycles and a run of stuck ones cannot starve the rest. Ties: those without a `REFUND_UNCONFIRMED` case first, then oldest first
+ * by `created_at`. A closure's own refund (`closure:{partyId}:`) never matches, and a refund with no ref (the outage case) is the load's rerun to make.
+ * `LoadService.stale()` is unaffected by these marker rows: its `load_check` clauses join on its own `load` and `deposit` rows, never a refund transfer.
  */
 export async function pendingClosedRefunds(db: Pick<SqlClient, 'query'>, transfers: TransferService, now: Date, olderThanMs: number, limit: number, provider: string): Promise<Transfer[]> {
-  // Refunds a person was already told about (a `REFUND_UNCONFIRMED` case, open or decided) go last, so a run of stuck refunds cannot fill the limit and starve newer ones.
+  // Refunds a person was already told about (a `REFUND_UNCONFIRMED` case, open or decided) go last among equals, so a run of stuck refunds cannot fill the limit and starve newer ones.
   const rows = (await db.query<{ id: string }>(
     `select t.id from ops.transfer t
        left join ops.case c on c.dedupe_key = $5 || substr(t.idempotency_key, $6)
+       left join ops.load_check lc on lc.transfer_id = t.id
       where t.kind = 'refund' and t.idempotency_key like $1 and t.state = 'submitted' and t.market = $2 and t.updated_at <= $3
         and exists (select 1 from ops.external_ref r where r.entity_type = 'refund' and r.entity_id = t.id and r.provider = $7)
-      order by coalesce(c.payload->>'failureCode', '') = $8, t.created_at, t.id limit $4`,
+      order by lc.last_asked_at asc nulls first, coalesce(c.payload->>'failureCode', '') = $8, t.created_at, t.id limit $4`,
     [`${CLOSED_REFUND_PREFIX}%`, transfers.market, new Date(now.getTime() - olderThanMs), limit, closedRefundCaseKey(''), CLOSED_REFUND_PREFIX.length + 1, provider, REFUND_UNCONFIRMED])).rows;
   return transfers.getMany(rows.map((r) => r.id));
+}
+
+/**
+ * Notes that the vendor is about to be asked about a closed-load refund (T-1395): the `ops.load_check` upsert `LoadService.recordAsked` uses, never
+ * moving the time backwards. Called right BEFORE each `getRefund`, so a read that throws still moves that refund to the back of the queue.
+ */
+export async function markRefundRead(db: Pick<SqlClient, 'query'>, refundTransferId: string, now: Date): Promise<void> {
+  await db.query(`insert into ops.load_check (transfer_id, last_asked_at) values ($1, $2) on conflict (transfer_id) do update set last_asked_at = excluded.last_asked_at where ops.load_check.last_asked_at < excluded.last_asked_at`, [refundTransferId, now]);
 }
 
 /**
  * A refund still `submitted` 24 hours after its transfer was made (the vendor keeps answering `pending`, or its read keeps failing): the refund-failed
  * case is opened with `REFUND_UNCONFIRMED` so a person looks. The transfer stays `submitted` and polling goes on. `openCase` leaves an existing case
  * alone and never reopens a resolved one, so a person's decision is not undone every cycle. True when a case was opened.
+ *
+ * Decided under the refund transfer's row lock (T-1395): `refund` is used only for its id. The row is read `for update` (the row `refundOpenGuard` and
+ * the `fail` / `settle` transitions lock), and the case is opened only if it is still `submitted` and 24 hours old. A refusal or settlement that
+ * commits first is therefore never overwritten by, or answered with, an unconfirmed case; one that commits after finds the case and brings it to the
+ * vendor's code (`escalateOn`). The load row is not locked: one row per transaction, so the lock order with T-1351's guards is unchanged.
  */
-export async function openUnconfirmedRefundCase(d: Pick<ClosedRefundDeps, 'db' | 'transfers'>, refund: Transfer, now: Date): Promise<boolean> {
-  if (refund.state !== 'submitted' || now.getTime() - Date.parse(refund.createdAt) < REFUND_UNCONFIRMED_AFTER_MS) return false;
-  const load = await loadOfRefund(d.transfers, refund);
-  return openCase(d.db, {
-    kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(load.id), severity: 'high', now,
-    payload: { loadTransferId: load.id, refundTransferId: refund.id, failureCode: REFUND_UNCONFIRMED },
+export async function openUnconfirmedRefundCase(d: Pick<ClosedRefundDeps, 'db'>, refund: Transfer, now: Date): Promise<boolean> {
+  return d.db.transaction(async (tx) => {
+    const row = (await tx.query<{ state: string; created_at: Date | string }>('select state, created_at from ops.transfer where id = $1 for update', [refund.id])).rows[0];
+    if (row?.state !== 'submitted' || now.getTime() - new Date(row.created_at).getTime() < REFUND_UNCONFIRMED_AFTER_MS) return false;
+    const loadId = loadIdOf(refund);
+    return openCase(tx, {
+      kind: CLOSED_REFUND_FAILED_CASE, dedupeKey: closedRefundCaseKey(loadId), severity: 'high', now,
+      payload: { loadTransferId: loadId, refundTransferId: refund.id, failureCode: REFUND_UNCONFIRMED },
+    });
   });
 }
 

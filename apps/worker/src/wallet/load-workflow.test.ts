@@ -20,7 +20,7 @@ import { PostgresLedger } from '@zuz/api/ledger/post';
 import { TransferService } from '@zuz/api/transfers/service';
 import { HELD_RECHECK_MS, LoadService, settleKey, type LoadInput } from '@zuz/api/wallet/loads';
 import { createTestDatabase, type TestDatabase } from '@zuz/api/test-db';
-import { LoadWorkflow, STALE_AFTER_MS } from './load-workflow.ts';
+import { CLOSED_REFUND_LIMIT, LoadWorkflow, STALE_AFTER_MS } from './load-workflow.ts';
 
 let db: TestDatabase;
 /** Loads in their bank hold that the sweep now asks about; earlier tests in this file leave some. */
@@ -448,5 +448,81 @@ describe('the sweep follows a closed load\'s refund (T-1352, TST-WAL-005)', () =
     expect(cs[0]!.payload).toMatchObject({ loadTransferId: a.load.id, refundTransferId: a.rt.id, failureCode: 'REFUND_UNCONFIRMED' });
     expect(await stateOf(a.rt.id)).toBe('submitted');
     expect(await suspenseNet(a.load.id, a.rt.id)).toBe(-5_000n);
+  });
+
+  /** Three escalated pending refunds A, B, C (created in that order), each with a `REFUND_UNCONFIRMED` case. */
+  async function threeEscalated(base: string) {
+    // Earlier tests leave refunds pending: settle them at the vendor and sweep, so the limit below counts only these three.
+    const rest = (await cdb.query<{ external_id: string }>(`select r.external_id from ops.transfer t join ops.external_ref r on r.entity_type = 'refund' and r.entity_id = t.id where t.kind = 'refund' and t.state = 'submitted' and t.idempotency_key like 'closed-load:%'`)).rows;
+    for (const r of rest) funding.settleRefund(r.external_id, 'succeeded');
+    at = new Date(Math.max(at.getTime(), T0.getTime() + 60 * HOUR));
+    await sweeper().sweep();
+    const a = await pendingRefund(`${base}1`);
+    const b = await pendingRefund(`${base}2`);
+    const c = await pendingRefund(`${base}3`);
+    for (const m of [a, b, c]) {
+      await cdb.query(`insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at) values ($1, 'load_member_closed_refund_failed', $2, 'high', 'open', $3, $4)`, [uuidv7(T0), `load-member-closed-refund:${m.load.id}`, { failureCode: 'REFUND_UNCONFIRMED' }, T0]);
+    }
+    return { a, b, c };
+  }
+
+  // The three refunds are made at the same instant, so which of them the first sweep picks is the tie-break's business; the tests name them by when they were read.
+  it('S1 rotation: sweep(…, 2) reads two of three escalated refunds; the vendor then settles the third; the next sweep reads that one first and settles it with its release journal', async () => {
+    const all = await threeEscalated('+1212555110');
+    const byVendor = new Map(Object.values(all).map((m) => [m.refundId, m]));
+    const read: string[] = [];
+    const spy = vi.spyOn(funding, 'getRefund').mockImplementation(async (id: string) => (read.push(id), FundingSimulator.prototype.getRefund.call(funding, id)));
+    at = new Date(T0.getTime() + 61 * HOUR);
+    const first = await sweeper().sweep(STALE_AFTER_MS, 100, 2);
+    expect(first.refunds.read).toBe(2);
+    const third = Object.values(all).find((m) => !read.includes(m.refundId))!;
+    funding.settleRefund(third.refundId, 'succeeded');
+    read.length = 0;
+    at = new Date(T0.getTime() + 61 * HOUR + MIN);
+    const second = await sweeper().sweep(STALE_AFTER_MS, 100, 2);
+    expect(read[0]).toBe(third.refundId);
+    expect(second.refunds.settled).toBe(1);
+    expect(await stateOf(third.rt.id)).toBe('settled');
+    expect(await count(`select count(*)::int as n from ledger.journal where idempotency_key = $1`, [`${closedRefundKey(third.load.id)}:settle`])).toBe(1);
+    spy.mockRestore();
+    for (const id of byVendor.keys()) if (id !== third.refundId) funding.settleRefund(id, 'succeeded');
+    at = new Date(T0.getTime() + 61 * HOUR + 2 * MIN);
+    await sweeper().sweep();
+  });
+
+  it('S2 a failing read rotates too: getRefund throws for the first refund read in sweep 1 (recorded), and sweep 2 reads the other two before it', async () => {
+    const all = Object.values(await threeEscalated('+1212555120'));
+    const read: string[] = [];
+    let failing: string | undefined;
+    const real = funding.getRefund.bind(funding);
+    const flaky: FundingPort = { ...funding, createLoad: (i, k) => funding.createLoad(i, k), getLoad: (id) => funding.getLoad(id), parseWebhook: (h, x) => funding.parseWebhook(h, x), refund: (i, k) => funding.refund(i, k),
+      getRefund: async (id: string): Promise<Refund> => {
+        read.push(id);
+        failing ??= id;
+        if (id === failing) throw new FundingError('PROVIDER_UNAVAILABLE', 'down');
+        return real(id);
+      } };
+    at = new Date(T0.getTime() + 62 * HOUR);
+    const first = await sweeper(flaky).sweep(STALE_AFTER_MS, 100, 1);
+    expect(read).toEqual([failing]);
+    const bad = all.find((m) => m.refundId === failing)!;
+    expect(first.errors.map((e) => e.transferId)).toContain(bad.rt.id);
+    read.length = 0;
+    at = new Date(T0.getTime() + 62 * HOUR + MIN);
+    await sweeper(flaky).sweep(STALE_AFTER_MS, 100, 2);
+    expect(read).toHaveLength(2);
+    expect(read).not.toContain(failing);
+    for (const m of all) funding.settleRefund(m.refundId, 'succeeded');
+    at = new Date(T0.getTime() + 62 * HOUR + 2 * MIN);
+    await sweeper().sweep();
+  });
+
+  it('CLOSED_REFUND_LIMIT is 50 and is what sweep() passes by default', async () => {
+    expect(CLOSED_REFUND_LIMIT).toBe(50);
+    const pending = vi.spyOn(await import('@zuz/api/wallet/load-closed'), 'pendingClosedRefunds');
+    at = new Date(T0.getTime() + 63 * HOUR);
+    await sweeper().sweep();
+    expect(pending).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.anything(), 50, expect.anything());
+    pending.mockRestore();
   });
 });
