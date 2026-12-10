@@ -1332,7 +1332,7 @@ resource "aws_iam_role_policy" "deploy_iam" {
 #
 # What is NOT fenced, deliberately (all in docs/setup/prod-legacy.md): List*/Describe* calls and every other action whose resource is `*`
 # (Terraform's refresh needs them, and a name rule cannot judge them); EC2, VPC, ELB, ECS, KMS and other tag-scoped services (T-1313);
-# ses:Send* and sms-voice:SendTextMessage (T-1318: phone numbers have generated ids, so a name rule would deny ZuZ's own send).
+# ses:Send* and sms-voice:Send* (T-1318's send fence: phone numbers have generated ids, so a name rule would deny ZuZ's own send).
 # Accounts and regions: the ZuZ patterns pin var.account_id and take any region (the stack, DR, SES and EUM regions differ).
 # Elasticsearch/OpenSearch (es), Lambda and DynamoDB are services ZuZ does not use: every action on them is denied outright (Resource *,
 # no ZuZ-name carve-out: lambda:CreateFunction on a zuz-* name would otherwise be a bypass until T-1314's boundary), list calls included. The `Action` lists of the other services are written
@@ -1818,6 +1818,108 @@ output "tag_fence_statements" {
   value       = local.tag_fence_statements
 }
 
+# ---- shared send fence (T-1318) ---------------------------------------------------------------------------------------------------
+# Part of the legacy scoping (T-1312 name fence, T-1313 tag fence). The SES identity and the SMS number that legacy systems and ZuZ share
+# come in by ARN (var.shared_ses_identity_arn, var.eum_send_resource_arns) and are never created, imported or managed here: no resource
+# of this root can destroy them. zuz-deploy may send through them, as the task roles do (module.ses grants the same ARNs), and nothing
+# else. Two Deny statements, in a third managed policy (zuz-deploy's inline room and the two tag policies' are spent), attached to it:
+#   SendFenceSend    every ses:Send* and sms-voice:Send* on any resource outside the send allow-list: ZuZ's identity, the shared identity,
+#                    ZuZ's SES configuration sets (the module's, and var.ses_configuration_set when named), and exactly the SMS ARNs. SES
+#                    authorises SendEmail on the identity (required) and the configuration set (optional), so the call names both and both
+#                    are listed; SendTextMessage is authorised on the phone number, sender id, pool, configuration set and protect
+#                    configuration, none required, so the SMS list is whatever the adapter's call names. T-1312's name rule cannot do this:
+#                    a phone number has a generated id.
+#   SendFenceManage  every action but the six sends, on the shared identity and the SMS ARNs: no re-verify, DKIM, MAIL FROM, delete, tag,
+#                    release, update or re-association. It exists only when a shared ARN is named (an empty Resource is not a statement).
+# The statements are locals so T-1314's boundary reuses them (local.send_fence_statements), as it does the other two fences'.
+locals {
+  send_fence_ses = "arn:${data.aws_partition.current.partition}:ses:*:${var.account_id}"
+  # The sends the task roles use (module.ses grants SendEmail and SendTextMessage); the others are the same family, so SendFenceManage
+  # leaves them out of its exemption and the shared ARNs refuse every other action.
+  send_fence_sends = ["ses:SendEmail", "ses:SendRawEmail", "ses:SendBulkEmail", "ses:SendTemplatedEmail", "ses:SendBulkTemplatedEmail", "sms-voice:SendTextMessage"]
+  send_fence_shared = distinct(concat(
+    var.shared_ses_identity_arn == null ? [] : [var.shared_ses_identity_arn],
+    var.eum_send_resource_arns,
+  ))
+  send_fence_allowed = distinct(concat(
+    ["${local.send_fence_ses}:identity/${var.domain}", "${local.send_fence_ses}:configuration-set/${local.name}"],
+    var.ses_configuration_set == null || var.ses_configuration_set == "" ? [] : ["${local.send_fence_ses}:configuration-set/${var.ses_configuration_set}"],
+    local.send_fence_shared,
+  ))
+  send_fence_policy_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-send-fence"
+
+  send_fence_statements = concat(
+    [{
+      sid           = "SendFenceSend"
+      effect        = "Deny"
+      actions       = ["ses:Send*", "sms-voice:Send*"]
+      not_resources = local.send_fence_allowed
+    }],
+    length(local.send_fence_shared) == 0 ? [] : [{
+      sid         = "SendFenceManage"
+      effect      = "Deny"
+      not_actions = local.send_fence_sends
+      resources   = local.send_fence_shared
+    }],
+  )
+
+  send_fence_policy = concat(
+    local.send_fence_statements,
+    [
+      {
+        # Like the two tag fences: zuz-deploy has no iam:CreatePolicyVersion and so on; this is the explicit Deny, and the operator applies it.
+        sid       = "DenyFencePolicyChanges"
+        effect    = "Deny"
+        actions   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion"]
+        resources = [local.send_fence_policy_arn]
+      },
+      {
+        # Terraform's refresh of aws_iam_policy: read this policy, nothing else.
+        sid       = "ReadFencePolicy"
+        effect    = "Allow"
+        actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyTags", "iam:ListPolicyVersions"]
+        resources = [local.send_fence_policy_arn]
+      },
+    ],
+  )
+}
+
+data "aws_iam_policy_document" "send_fence" {
+  dynamic "statement" {
+    for_each = local.send_fence_policy
+    content {
+      sid           = statement.value.sid
+      effect        = statement.value.effect
+      actions       = try(statement.value.actions, null)
+      not_actions   = try(statement.value.not_actions, null)
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_send_fence" {
+  name        = "zuz-prod-send-fence"
+  description = "T-1318: zuz-deploy may send through the shared SES identity and SMS number and ZuZ's own, and may not manage the shared ones"
+  policy      = data.aws_iam_policy_document.send_fence.json
+  tags        = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_send_fence" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_send_fence.arn
+}
+
+output "send_fence_policy" {
+  description = "The statements of the managed policy zuz-prod-send-fence (sid, effect, actions or not_actions, resources or not_resources), for the test that judges them."
+  value       = local.send_fence_policy
+}
+
+output "send_fence_statements" {
+  description = "The send fence's two Deny statements (without the policy's own protection), for T-1314's boundary."
+  value       = local.send_fence_statements
+}
+
 # T-0085: the prod pipeline's guard, inline on zuz-deploy. The pipeline's deploy build reaches this role (through zuz-github-ci-prod),
 # and PowerUserAccess plus IAM on zuz-* roles would otherwise let a reviewed envs/prod change rewrite the gate it passed through:
 # approve, edit or start the pipeline, re-point its roles, or change what Verify reads. The same statements as
@@ -2270,13 +2372,13 @@ variable "ses_enabled" {
 }
 
 variable "eum_send_resource_arns" {
-  description = "ARNs that sms-voice:SendTextMessage is granted on for the api and worker task roles. Full ARNs, no wildcard: the origination identity the adapter sends from (a phone number, sender ID or pool, at least one), and every other SMS resource the call is authorised against when it names one: the configuration set (EUM_CONFIGURATION_SET), and a protect configuration or opt-out list if used. In prod the number may be shared with legacy systems: it is named here by ARN and never created, imported or managed by this root. Phone numbers have generated ids (phone-number/phone-0123abcd...), so name the number's real ARN. Takes effect with ses_enabled, which builds the policy."
+  description = "ARNs that sms-voice:SendTextMessage is granted on for the api and worker task roles. Full ARNs, no wildcard: the origination identity the adapter sends from (a phone number, sender ID or pool, at least one), and every other SMS resource the call is authorised against when it names one: the configuration set (EUM_CONFIGURATION_SET) and a protect configuration, if used. These are the types the Service Authorization Reference lists for SendTextMessage, none required (it does not list the opt-out list). In prod the number may be shared with legacy systems: it is named here by ARN and never created, imported or managed by this root, and the same list is the send allow-list of zuz-prod-send-fence (T-1318), so zuz-deploy can send through exactly these and manage none of them. Phone numbers have generated ids (phone-number/phone-0123abcd...), so name the number's real ARN. Takes effect with ses_enabled, which builds the policy."
   type        = list(string)
   default     = []
 
   validation {
-    condition     = alltrue([for a in var.eum_send_resource_arns : can(regex("^arn:[a-z-]+:sms-voice:[a-z0-9-]+:[0-9]{12}:(phone-number|sender-id|pool|configuration-set|protect-configuration|opt-out-list)/[^*?]+$", a))])
-    error_message = "eum_send_resource_arns must be full sms-voice ARNs of a phone-number, sender-id, pool, configuration-set, protect-configuration or opt-out-list, with no wildcard."
+    condition     = alltrue([for a in var.eum_send_resource_arns : can(regex("^arn:[a-z-]+:sms-voice:[a-z0-9-]+:[0-9]{12}:(phone-number|sender-id|pool|configuration-set|protect-configuration)/[^*?]+$", a))])
+    error_message = "eum_send_resource_arns must be full sms-voice ARNs of a phone-number, sender-id, pool, configuration-set or protect-configuration (the types SendTextMessage is authorised on), with no wildcard."
   }
 
   validation {

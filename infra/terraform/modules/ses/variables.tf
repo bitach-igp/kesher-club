@@ -37,7 +37,7 @@ variable "mail_from_subdomain" {
 }
 
 variable "sms_resource_arns" {
-  description = "ARNs sms-voice:SendTextMessage is granted on: the origination identity (phone number, sender ID or pool) and, when used, the configuration set (and a protect configuration or opt-out list; the SendTextMessage page lists the first, T-1318 step 0). Empty grants no SMS permission."
+  description = "ARNs sms-voice:SendTextMessage is granted on: the origination identity (phone number, sender ID or pool) and, when used, the configuration set and a protect configuration, if used (the types the SendTextMessage reference lists; not the opt-out list). Empty grants no SMS permission."
   type        = list(string)
   default     = []
 

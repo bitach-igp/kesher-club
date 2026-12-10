@@ -64,19 +64,19 @@ them (T-1318).
    the task roles get `ses:SendEmail` on the shared ARN and that configuration set only. Set `ses_configuration_set = "zuz-prod"` so
    every send names it: the shared identity's own default configuration set is not ZuZ's, and the policy does not cover it.
 2. **SMS.** `eum_send_resource_arns` lists the number's real ARN (`phone-number/phone-0123abcd...`: the id is generated, not a name)
-   and, when the adapter names them, the configuration set (`EUM_CONFIGURATION_SET`) and any protect configuration or opt-out list.
-   AWS authorises `SendTextMessage` against the phone number, sender ID, pool, configuration set and protect configuration, none of
-   them marked required (Service Authorization Reference, AWS End User Messaging SMS and voice v2; the card also lists the opt-out
-   list, which that page does not). The variable refuses a wildcard, an ARN of another type, and a list without an origination
-   identity. The adapter's call passes the origination identity and, if set, the configuration set, so those are the two to list.
+   and, when the adapter names them, the configuration set (`EUM_CONFIGURATION_SET`) and any protect configuration. AWS authorises
+   `SendTextMessage` against the phone number, sender id, pool, configuration set and protect configuration, none of them marked
+   required (Service Authorization Reference, AWS End User Messaging SMS and voice v2, read 2026-12-10); the opt-out list is not in that
+   row, so the variable refuses it, a wildcard, an ARN of another type, and a list with no origination identity. The adapter's call
+   passes the origination identity and, if set, the configuration set, so those are the two to list.
 3. **Rotation and changes.** Rotating the identity's DKIM keys, its DNS records, the number's registration or opt-out list is the
    owner's process, outside Terraform. Do not `terraform import` either resource into `envs/prod`.
 4. **Open owner question** (T-1318): who owns the number and the identity: legacy (ZuZ only sends, as built here), ZuZ (a later card
    imports them and moves the manage rights), or a split (ZuZ gets its own, and this goes away). Until it is answered, treat both as
    legacy's.
-5. **Still to come** (T-1318's remaining half, after T-1312 and T-1313 land): the fence on `zuz-deploy` and the prod boundary deny
-   every send and manage action on these ARNs except ZuZ's own send. Until they do, `zuz-deploy` is not fenced from them: keep the
-   first prod apply to `shared_ses_identity_arn` as above, and do not set `ses_enabled` in prod without it.
+5. **The fence.** `zuz-deploy` (and, with T-1314, every `zuz-*` role) may send through these ARNs and ZuZ's own, and may not manage
+   them: `zuz-prod-send-fence`, in `docs/setup/prod-legacy.md` part 3. The allow-list is the same two variables, so a new number or
+   configuration set is one tfvars change; set `shared_ses_identity_arn` before `ses_enabled` in prod.
 
 ## Not here
 

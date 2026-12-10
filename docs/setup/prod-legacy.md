@@ -37,8 +37,8 @@ carry a ZuZ name:
 | Secrets Manager | secrets `zuz/*` | `zuz/prod/<name>` |
 | SSM Parameter Store | parameters `/zuz/*` | `/zuz/prod/deployed-*`, `/zuz/prod/deploy-in-progress` |
 | CloudWatch Logs | log groups `/zuz/*` and `aws-waf-logs-zuz-*` | never `/aws/*`: a legacy Lambda's `/aws/lambda/<name>` and a legacy database's `/aws/rds/instance/<id>/...` are fenced |
-| SES (manage actions) | the identity `var.domain`, configuration sets `zuz-*` | `ses:Send*` is not in this fence (T-1318) |
-| SMS (End User Messaging, `sms-voice:`, manage actions) | configuration sets `zuz-*`, pools `zuz-*` | pools and phone numbers have generated ids, so in practice every pool change is an operator's; `sms-voice:SendTextMessage` is not in this fence (T-1318) |
+| SES (manage actions) | the identity `var.domain`, configuration sets `zuz-*` | `ses:Send*` is not in this fence: the send fence below (T-1318) judges it |
+| SMS (End User Messaging, `sms-voice:`, manage actions) | configuration sets `zuz-*`, pools `zuz-*` | pools and phone numbers have generated ids, so in practice every pool change is an operator's; `sms-voice:SendTextMessage` is not in this fence: the send fence below (T-1318) judges it |
 
 The patterns are built from the partition, `var.account_id` and `var.domain` (never a literal account id, region or legacy name) and
 accept any region of the ZuZ account, because the stack, the disaster-recovery copy, SES and SMS may each live in a different one.
@@ -54,7 +54,7 @@ accept any region of the ZuZ account, because the stack, the disaster-recovery c
   `s3:PutStorageLensConfiguration`, `rds:CreateDBProxy` ...). ZuZ does not use them, so they are refused too.
 - **Servers, networks, load balancers, containers, encryption keys and anything else controlled by tags** (T-1313).
 - **The permission boundary on other `zuz-*` roles** (T-1314), **account-wide controls** (T-1316), **legacy principals reaching ZuZ**
-  (T-0083), **SES and SMS sending** (T-1318).
+  (T-0083), **SES and SMS sending** (T-1318, the last section of this page).
 - **RDS's own master-password secret.** RDS creates it, named `rds!db-<id>`, when the database is created. That is not a ZuZ name,
   so the first `envs/prod` apply (an operator, with `OrganizationAccountAccessRole`) creates it, and so would any later replacement
   of the database. Other changes to the database do not need it.
@@ -87,7 +87,7 @@ Every named resource `envs/prod` and its modules plan in the fenced services, an
 | SSM | the deploy record, written by the pipeline | `/zuz/prod/deployed-*`, `/zuz/prod/deploy-in-progress` |
 | CloudWatch Logs | each service and the migration task (`ecs-service`, `migrate-task`), flow logs and VPN logs (`network`), WAF (`alb`) | `/zuz/<name>`, `/zuz/<name>/vpc-flow-logs`, `/zuz/<name>/client-vpn`, `aws-waf-logs-<name>` |
 | SES | identity and configuration set (`ses`, off until `ses_enabled`) | `var.domain`, `zuz-prod` |
-| SMS | none (the origination identity is shared, T-1318) | none |
+| SMS | none (the origination identity is shared, T-1318: named by ARN, never created) | none |
 | OpenSearch, Lambda, DynamoDB | none | none (denied outright) |
 
 The actions fenced in each service come from the AWS Service Authorization Reference (the machine-readable copy at
@@ -100,8 +100,9 @@ ones listed under "left out" above.
   `zuz-iam-scope`). That new role is not under this fence, so until T-1314's permission boundary lands the fence can be walked around by
   a reviewed `envs/prod` change that does so. T-1314 must be applied before the first pipeline deploy.
 - **The email identity legacy shares.** `var.domain` may be the very identity the older systems also send from (T-1318). This fence lets
-  `zuz-deploy` manage that name, so the pipeline could delete or change it. Prod must therefore bring it in with
-  `shared_ses_identity_arn` (T-1318) and never let `envs/prod` manage it; do not set `ses_enabled` in prod before then.
+  `zuz-deploy` manage that name when it equals `var.domain`, so the pipeline could delete or change it. Prod must therefore bring it in
+  with `shared_ses_identity_arn` (T-1318: the send fence below denies every manage action on it) and never let `envs/prod` manage it;
+  do not set `ses_enabled` in prod without it.
 - Reads of names (list and describe) and the other items under "left out" above.
 
 ## Putting it in place
@@ -222,7 +223,7 @@ create-action key (`ec2:CreateAction` is EC2 only). The fence cannot tell taggin
 both. The Service Authorization Reference authorises these creates on: `backupPlan*` for `backup:CreateBackupPlan` (and `backupVault*` for
 `CreateBackupVault`), `certificate*` for `acm:AddTagsToCertificate` and `acm:ImportCertificate`, nothing for `acm:RequestCertificate` and
 `cloudfront:CreateDistribution` (KMS not fetched here). The tag step on the new object is the part refused (probes
-`zuz_backup_plan_create`, `acm_tag_new_certificate`, `cloudfront_tag_new_distribution`, `kms_tag_new_key`, all `denied`).
+`backup_create_plan_untagged_new_resource`, `acm_tag_new_certificate`, `cloudfront_tag_new_distribution`, `kms_tag_new_key`, all `denied`).
 
 Impact:
 
@@ -253,3 +254,55 @@ return no legacy resource: any legacy resource already tagged `Project = zuz` is
 `--context-entries ContextKeyName=aws:ResourceTag/Project,ContextKeyValues=zuz,ContextKeyType=string` on a ZuZ instance (not denied by
 the two policies), `ec2:CreateTags` on the legacy host with `aws:RequestTag/Project=zuz` (denied), `kms:Decrypt` on a legacy key, and
 `ecs:UpdateService` on a legacy service.
+
+## Part 3 (T-1318): the SES identity and SMS number legacy shares
+
+The prod account's toll-free SMS number and its SES identity serve the older systems and ZuZ alike. `envs/prod` never creates, imports or
+manages them: they come in by ARN in tfvars (`shared_ses_identity_arn`, and the number in `eum_send_resource_arns`), `module.ses` plans no
+identity, DKIM or MAIL FROM resource for them, and nothing in ZuZ's state could destroy them. This part says what `zuz-deploy` may still
+do with them: **send, and nothing else.**
+
+The name rule of the first part cannot say this: a phone number has a generated id (`phone-0123abcd...`), so no number matches `zuz-*`,
+and a name rule would refuse ZuZ's own text messages. The fence therefore names ARNs instead, in a third managed policy,
+`zuz-prod-send-fence`, attached to `zuz-deploy` (the inline policies hold about 9,900 of 10,240 and the two tag policies about 5,000 of
+6,144 each, so it does not fit there; this one is about 1,400). It has two Deny statements:
+
+| Statement | Refuses | Except |
+|---|---|---|
+| `SendFenceSend` | every `ses:Send*` and `sms-voice:Send*` | on ZuZ's identity (`var.domain`), the shared identity, ZuZ's SES configuration sets (`zuz-prod`, and `ses_configuration_set` when named) and exactly the ARNs in `eum_send_resource_arns` |
+| `SendFenceManage` | every action except the six sends (`ses:SendEmail`, `SendRawEmail`, `SendBulkEmail`, `SendTemplatedEmail`, `SendBulkTemplatedEmail`, `sms-voice:SendTextMessage`) | nothing, on the shared identity and the `eum_send_resource_arns`: no re-verify, DKIM or MAIL FROM change, delete, tag or untag, number release, update or re-association, opt-out or configuration-set write |
+
+It also refuses `iam:CreatePolicyVersion`, `SetDefaultPolicyVersion`, `DeletePolicyVersion` and `DeletePolicy` on itself, and allows reads
+of itself so a plan can refresh it, as the two tag policies do. `SendFenceManage` exists only when a shared ARN is named.
+
+Why the allow-lists are what they are (Service Authorization Reference, read 2026-12-10):
+
+- SES `SendEmail` (`SendRawEmail` is mapped to it) is authorised on the identity (required) and, when the call names one, the configuration
+  set; so the allow-list has both, and a list with only the identity would refuse ZuZ's own mail. The call may also name a stored template,
+  which ZuZ does not use: add its ARN if it ever does.
+- AWS End User Messaging SMS and voice v2 `SendTextMessage` is authorised on the phone number, sender id, pool, configuration set and
+  protect configuration, none of them required. The adapter's call passes the origination identity and, when set, the configuration set,
+  so those are what `eum_send_resource_arns` must name (the variable refuses an ARN of any other type, a wildcard, and a list with no
+  origination identity). The opt-out list is not in that row. The card named it; it is not accepted, because listing it would only widen
+  the carve-out for nothing.
+- UNVERIFIED against AWS: whether a send that names a pool is also authorised on the phone number the pool picks. If it is, list the
+  number as well. The first real send after the apply shows it in CloudTrail as an `AccessDenied` naming the resource.
+
+What this part does not do: it does not stop the pipeline's `zuz-deploy` **sending** through the shared identity or number (that is the
+carve-out; the task roles do the same), and it does not rotate anything. Rotating DKIM keys or DNS records, or changing the number's
+registration, is the identity's owner's process, outside Terraform. `T-1314`'s boundary reuses `local.send_fence_statements`, so the
+boundary carries the same carve-out (its probes are that card's).
+
+Open owner question: who owns the number and the identity, legacy (ZuZ only sends, as built here), ZuZ (a later card imports them and
+moves the manage rights), or a split (ZuZ gets its own and this part goes away). Until it is answered, treat both as legacy's.
+
+### Putting it in place and checking it
+
+`aws_iam_policy.deploy_send_fence` and its attachment change `zuz-deploy`, so an operator applies them with the rest of the guarded
+set, before the first pipeline deploy. `guard.sh`'s list should name them (T-1387 does the same for the tag policies).
+
+After the apply: `aws iam simulate-principal-policy --policy-source-arn arn:aws:iam::<prod account id>:role/zuz-deploy` with
+`ses:SendEmail` on the shared identity together with ZuZ's configuration set (not denied by this policy), the same on a legacy identity
+or configuration set (`explicitDeny`), `sms-voice:SendTextMessage` on the shared number with ZuZ's SMS configuration set (not denied)
+and on another number (`explicitDeny`), and `sms-voice:ReleasePhoneNumber` and `ses:DeleteEmailIdentity` on the shared ARNs
+(`explicitDeny`).
