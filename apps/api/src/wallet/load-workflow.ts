@@ -53,6 +53,10 @@ export interface LoadActivities {
   submit(transfer: Transfer, now: Date): Promise<Transfer>;
   /** The vendor pull, keyed by the workflow id: safe to repeat. */
   pull(input: LoadInput, workflowId: string): Promise<VendorLoad>;
+  /** The vendor load this transfer is already linked to, if a run linked one. */
+  linkedLoad(transfer: Transfer): Promise<string | undefined>;
+  /** Reads a linked vendor load (`getLoad`): a replay asks the vendor where it stands and never pulls again. */
+  readLoad(transfer: Transfer, loadId: string): Promise<VendorLoad>;
   /** Remembers which vendor load belongs to the transfer so its webhooks find it. */
   link(transfer: Transfer, load: VendorLoad): Promise<void>;
   settle(transfer: Transfer, load: VendorLoad, workflowId: string, now: Date): Promise<Transfer>;
@@ -77,22 +81,28 @@ export interface LoadRun {
 
 /**
  * The workflow body. created → submitted → (vendor) → settled | failed | pending_hold, or left
- * submitted while the vendor is still working; a rerun resumes from wherever the record stands.
+ * submitted while the vendor is still working; a rerun resumes from wherever the record stands. A rerun of a load already linked to a
+ * vendor load reads it and never calls `createLoad` or links again (T-1421); one never linked pulls, under the same key.
  */
 export async function runLoad(a: LoadActivities, input: LoadInput, workflowId: string, now: Date): Promise<LoadRun> {
   let t = await a.begin(input, workflowId, now);
   if (t.state === 'settled' || t.state === 'failed' || t.state === 'cancelled' || t.state === 'reversed' || t.state === 'pending_hold') return { workflowId, transfer: t, replayed: true };
   const replayed = t.state !== 'created';
   if (t.state === 'created') t = await a.submit(t, now);
+  const linked = replayed ? await a.linkedLoad(t) : undefined;
   let load: VendorLoad;
-  try {
-    load = await a.pull(input, workflowId);
-  } catch (e) {
-    if (e instanceof FundingError && e.code === 'DECLINED') return { workflowId, transfer: await a.fail(t, e.code, now), replayed };
-    // Anything else (outage, bad input) leaves the transfer submitted: the same key reruns the pull.
-    throw e;
+  if (linked) {
+    load = await a.readLoad(t, linked);
+  } else {
+    try {
+      load = await a.pull(input, workflowId);
+    } catch (e) {
+      if (e instanceof FundingError && e.code === 'DECLINED') return { workflowId, transfer: await a.fail(t, e.code, now), replayed };
+      // Anything else (outage, bad input) leaves the transfer submitted: the same key reruns the pull.
+      throw e;
+    }
+    await a.link(t, load);
   }
-  await a.link(t, load);
   return { ...(await applyVendorState(a, t, load, workflowId, now)), replayed };
 }
 
