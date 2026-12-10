@@ -240,7 +240,16 @@ function permissionsOf(jobLines) {
   return out;
 }
 
-test('every ci.yml job declares contents: read and nothing more, so none inherits the workflow-level security-events: write', () => {
+test('T-1207: ci.yml grants contents: read at the top and mentions security-events nowhere (no job uploads SARIF)', () => {
+  const lines = ciText.split('\n');
+  const at = lines.findIndex((l) => l === 'permissions:');
+  assert.ok(at >= 0, 'a workflow-level permissions block');
+  const block = childLines(lines, at, 0).filter(isContent).map((l) => l.trim());
+  assert.deepEqual(block, ['contents: read']);
+  assert.doesNotMatch(ciText, /security-events|upload-sarif/);
+});
+
+test('every ci.yml job declares contents: read and nothing more', () => {
   assert.ok(pg, 'ci.yml has a job `postgres`');
   assert.deepEqual(permissionsOf(pg), { contents: 'read' }, 'the postgres job');
   for (const [id, jobLines] of Object.entries(ciJobs)) assert.deepEqual(permissionsOf(jobLines), { contents: 'read' }, `ci.yml job ${id}`);
