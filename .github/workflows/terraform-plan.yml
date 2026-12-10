@@ -1,8 +1,8 @@
 # Terraform plan of staging on every infra pull request (T-0094), posted as ONE pull-request comment that later runs update in place.
-# Read-only by construction: the job assumes the plan role (vars.TF_PLAN_ROLE_ARN, `zuz-github-plan` in club-shared, trusted for the
-# OIDC subject `pull_request` only), which may read staging's state object and assume staging's `zuz-plan` (ReadOnlyAccess with
+# Read-only by construction: the job assumes the plan role (vars.TF_PLAN_ROLE_ARN, `zuz-github-plan` in club-shared, trusted only for
+# this workflow file on pull requests, infra/terraform/modules/oidc), which may read staging's state object and assume staging's `zuz-plan` (ReadOnlyAccess with
 # every data-reading action denied), and nothing else: no state write, no lock-table write, no deploy role. There is no saved plan
-# file and no apply step. The job has no GitHub environment: `environment:staging` is a subject the read-write CI role trusts.
+# file and no apply step. The job has no GitHub environment: the read-write role trusts staging only for deploy.yml and deploy-web.yml from main.
 #
 # Threat model: a `pull_request` run executes the PR branch's own copy of this file, so whoever can push a branch can make this job do
 # anything the plan role allows. The plan role guards against mistakes, not against a hostile PR; its permissions are the main

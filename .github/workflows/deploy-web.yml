@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The deploy job's OIDC subject is `environment:<name>`, which does not name a branch, so the main-only rule is checked here.
+      # The OIDC subject names this workflow and the ref (infra/terraform/modules/oidc); the branch check stays as a second guard. Prod's CI role trusts no GitHub subject, so a prod run could not get credentials anyway.
       - name: Check the branch and the variables
         run: |
           set -euo pipefail

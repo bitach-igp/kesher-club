@@ -13,7 +13,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  security-events: write
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -25,7 +24,6 @@ jobs:
   changes:
     name: changes
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     outputs:
@@ -75,7 +73,6 @@ jobs:
     name: lint · typecheck · unit · trace
     needs: changes
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     steps:
@@ -104,7 +101,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.openapi != 'false'
     runs-on: ${{ vars.CI_RUNS_ON && fromJSON('["self-hosted","linux","x64","zuz-serial"]') || 'ubuntu-latest' }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     steps:
@@ -129,7 +125,6 @@ jobs:
     name: Semgrep
     # Not path-scoped (owner decision, #540 review): p/secrets scans the whole tree, docs and handoff/ included.
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     # Pinned 2026-12-07 to 1.187.0, the release `latest` pointed at (was untagged, T-0091).
@@ -150,7 +145,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.postgres != 'false'
     runs-on: ${{ vars.CI_RUNS_ON && fromJSON('["self-hosted","linux","x64","zuz-serial"]') || 'ubuntu-latest' }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     services:
@@ -268,7 +262,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.infra != 'false'
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     steps:
@@ -296,7 +289,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code != 'false'
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     steps:
@@ -314,7 +306,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.infra != 'false'
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    # Each job reads the repository only; the workflow-level security-events: write is not needed by any of them.
     permissions:
       contents: read
     steps:
