@@ -2,10 +2,12 @@
 // never pass the current one, no amount while the bank is unreadable, and one pending idempotency key per intent.
 import { describe, expect, it } from 'vitest';
 import type { FundedPerDiem, MyPerDiem, PerDiemApi, PerDiemCard, PerDiemFunderView, PerDiemReport } from '../../src/api.ts';
+import { ApiError, type ApiProblem } from '@zuz/sdk';
 import { memoryRouter } from '../../src/navigation.ts';
 import { createPerDiemModel } from './per-diem.model.ts';
 
 const problem = (code: string, status: number) => Object.assign(new Error(code), { code, status });
+const refusal = (code: ApiProblem['code'], status: number, extra: Record<string, unknown> = {}) => new ApiError(status, { type: 'about:blank', title: code, status, code, ...extra });
 const NOW = new Date('2026-12-09T10:00:00Z');
 const ID = 'e1';
 const ITEM: MyPerDiem = { enrolmentId: ID, institutionId: 'i1', institutionName: 'Yeshiva', hasCard: true };
@@ -629,12 +631,34 @@ describe('TST-WAL-014, TST-WAL-015 per-diem funder choice (T-1363)', () => {
   it('a 409 funder_set reloads the section', async () => {
     const { t, model } = await loaded();
     t.fd.view = { ...FUNDERS, current: { funderId: F2, verified: true } };
-    t.f.funderSet = Object.assign(problem('IDEMPOTENCY_CONFLICT', 409), { problem: { reason: 'funder_set' } });
+    t.f.funderSet = refusal('IDEMPOTENCY_CONFLICT', 409, { reason: 'funder_set' });
     t.calls.length = 0;
     await model.confirmFunder(F1);
     expect(t.calls).toEqual([`setFunder:${ID}:${F1}`, `funder:${ID}`]);
     expect(model.store.get().funder?.current?.funderId).toBe(F2);
     expect(model.store.get().funderBusy).toBe(false);
+  });
+
+  it('T-1419: a 409 with any other reason makes no re-read, shows the refusal, and the next confirm reuses the key', async () => {
+    const { t, model } = await loaded();
+    t.f.funderSet = refusal('IDEMPOTENCY_CONFLICT', 409, { reason: 'link_open' });
+    t.calls.length = 0;
+    await model.confirmFunder(F1);
+    expect(t.calls).toEqual([`setFunder:${ID}:${F1}`]);
+    expect(model.store.get().funderError).toBe('common.error.generic');
+    delete t.f.funderSet;
+    await model.confirmFunder(F1);
+    expect(t.funderKeys[1]).toBe(t.funderKeys[0]);
+  });
+
+  it('T-1419: after funder_set the spent key is never replayed', async () => {
+    const { t, model } = await loaded();
+    t.fd.view = { ...FUNDERS, current: { funderId: F2, verified: true } };
+    t.f.funderSet = refusal('IDEMPOTENCY_CONFLICT', 409, { reason: 'funder_set' });
+    await model.confirmFunder(F1);
+    delete t.f.funderSet;
+    await model.confirmFunder(F1);
+    expect(t.funderKeys[1]).not.toBe(t.funderKeys[0]);
   });
 
   it('remove with removed true shows the body\'s candidates and no current, with no second funder call and no key', async () => {
