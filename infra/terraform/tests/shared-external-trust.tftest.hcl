@@ -116,6 +116,16 @@ variables {
     ]}
   EOT
 
+  # Every .tf of the prod stacks (envs/prod, envs/prod-pipeline) and of the modules they use, found from the `source = "../../modules/x"`
+  # lines (and one level of `source = "../x"` inside those): the drift test scans all of them, not a list kept by hand. envs/prod-access
+  # is left out: its one role, OrganizationAccountAccessRole, is not zuz-*.
+  prod_scanned_files = flatten([
+    for d in concat(["envs/prod", "envs/prod-pipeline"], [for m in distinct(concat(
+      flatten([for r in ["envs/prod", "envs/prod-pipeline"] : [for f in fileset(r, "**/*.tf") : [for x in regexall("source\\s*=\\s*\"\\.\\./\\.\\./modules/([a-z-]+)\"", file("${r}/${f}")) : x[0]]]]),
+      flatten([for r in ["envs/prod", "envs/prod-pipeline"] : [for f in fileset(r, "**/*.tf") : [for x in regexall("source\\s*=\\s*\"\\.\\./\\.\\./modules/([a-z-]+)\"", file("${r}/${f}")) : [for g in fileset("modules/${x[0]}", "**/*.tf") : [for y in regexall("source\\s*=\\s*\"\\.\\./([a-z-]+)\"", file("modules/${x[0]}/${g}")) : y[0]]]]]]),
+    )) : "modules/${m}"]) : [for f in fileset(d, "**/*.tf") : "${d}/${f}"]
+  ])
+
   # Step 0 of T-1301 (docs/setup/release.md, "Prod's external-trust RCP"): every prod zuz-* role and who assumes it. The first block is
   # every role a principal assumes from inside the organization (a club-shared role session), the second every AWS service principal
   # (the trust policies' own source conditions are not repeated: a service is judged by the RCP's two keys), the third what must stay refused.
@@ -133,6 +143,11 @@ variables {
     codepipeline_service      = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
     codebuild_verify_service  = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline-verify", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
     codebuild_deploy_service  = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-pipeline-deploy", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    # T-1301 review: the service statement's two edge cases, asserted by name. A prod service call that carries its own aws:SourceAccount
+    # and the organization's aws:SourceOrgID passes; one that carries aws:SourceAccount and NO aws:SourceOrgID is denied (the IfExists
+    # operator is true for an absent key), so the gate relies on AWS populating aws:SourceOrgID for an organization member.
+    prod_service_own_account_and_org   = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-api-main-task", denied = false, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555", "aws:SourceOrgID" = "o-test000000" } }
+    prod_service_source_account_no_org = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-prod-api-main-task", denied = true, context = { "aws:PrincipalIsAWSService" = "true", "aws:SourceAccount" = "555555555555" } }
     # Refused: an account outside the organization (also the break-glass and starter roles), any federation, a service driven by another
     # customer's resource (a foreign organization, or a foreign account in none).
     outside_to_zuz_deploy   = { action = "sts:AssumeRole", resource = "arn:aws:iam::555555555555:role/zuz-deploy", denied = true, context = { "aws:PrincipalOrgID" = "o-outside00000", "aws:PrincipalIsAWSService" = "false" } }
@@ -734,8 +749,11 @@ run "prod_rcp_refuses_a_policy_over_the_size_limit" {
 }
 
 # Step 0's inventory is read from the code, so a role or a principal added later fails here until the inventory (this file's probes,
-# docs/setup/release.md and specs/tasks/T-1301.md) is updated and the RCP re-judged. Service principals named in prod's trust policies:
-# exactly the six the probes cover; no role is federated.
+# docs/setup/release.md and specs/tasks/T-1301.md) is updated and the RCP re-judged. The scan covers every .tf of envs/prod,
+# envs/prod-pipeline and the modules they use (var.prod_scanned_files, found from the module sources, not listed by hand). It reads
+# the trust documents (data "aws_iam_policy_document" named *trust*, every principal of every identifiers list) and refuses any
+# aws_iam_role whose assume_role_policy is not one of them, so a trust written inline cannot hide. The identifiers are as written
+# (local names are not resolved: the two service locals are checked beside them).
 run "prod_inventory_matches_the_code" {
   command = plan
 
@@ -751,22 +769,49 @@ run "prod_inventory_matches_the_code" {
   }
 
   assert {
+    condition     = output.probe_count > 0 && length(var.prod_scanned_files) > 40 && contains(var.prod_scanned_files, "modules/rds/main.tf") && contains(var.prod_scanned_files, "modules/prod-pipeline/iam.tf") && contains(var.prod_scanned_files, "modules/kms/main.tf")
+    error_message = "the scan finds the prod stacks' files and the modules they use (got ${length(var.prod_scanned_files)} files)"
+  }
+
+  # Principals of every trust document: type:identifier, several identifiers per list handled. A new AWS principal (an outside account,
+  # a wildcard) or a Federated one fails here.
+  assert {
     condition = output.probe_count > 0 && toset(flatten([
-      for f in ["envs/prod/main.tf", "modules/ecs-service/main.tf", "modules/migrate-task/main.tf", "modules/network/main.tf", "modules/rds/main.tf", "modules/prod-pipeline/iam.tf"] : concat(
-        [for m in regexall("type\\s*=\\s*\"Service\"\\s*identifiers\\s*=\\s*\\[\"([a-z-]+(?:\\.[a-z-]+)*\\.amazonaws\\.com)\"\\]", file(f)) : m[0]],
-        [for m in regexall("_service\\s*=\\s*\"([a-z-]+\\.amazonaws\\.com)\"", file(f)) : m[0]],
-      )
+      for f in var.prod_scanned_files : [
+        for blk in regexall("(?s)data \"aws_iam_policy_document\" \"[a-z_]*trust[a-z_]*\" \\{\n.*?\n\\}\n", file(f)) : [
+          for m in regexall("type\\s*=\\s*\"([A-Za-z*]+)\"\\s*identifiers\\s*=\\s*\\[([^\\]]*)\\]", blk) : [
+            for id in split(",", m[1]) : "${m[0]}:${replace(trimspace(id), "\"", "")}"
+          ]
+        ]
+      ]
       ])) == toset([
-      "backup.amazonaws.com", "monitoring.rds.amazonaws.com", "ecs-tasks.amazonaws.com", "vpc-flow-logs.amazonaws.com",
-      "codebuild.amazonaws.com", "codepipeline.amazonaws.com",
+      "Service:backup.amazonaws.com", "Service:monitoring.rds.amazonaws.com", "Service:ecs-tasks.amazonaws.com", "Service:vpc-flow-logs.amazonaws.com",
+      "Service:local.codebuild_service", "Service:local.codepipeline_service",
+      "AWS:local.ci_prod_role_arn", "AWS:local.handoff_role_arn", "AWS:arn:$${data.aws_partition.current.partition}:iam::$${var.shared_account_id}:root",
     ])
-    error_message = "prod's trust policies name exactly the service principals the inventory lists"
+    error_message = "prod's trust policies name exactly the principals the inventory lists (six services, club-shared's CI and handoff roles, club-shared's root for break-glass)"
+  }
+
+  assert {
+    condition = output.probe_count > 0 && toset(flatten([
+      for f in var.prod_scanned_files : [for m in regexall("_service\\s*=\\s*\"([a-z-]+\\.amazonaws\\.com)\"", file(f)) : m[0]]
+    ])) == toset(["codebuild.amazonaws.com", "codepipeline.amazonaws.com"])
+    error_message = "the two service locals resolve to codebuild and codepipeline"
+  }
+
+  # No role carries a trust the scan above did not read.
+  assert {
+    condition = output.probe_count > 0 && alltrue([
+      for f in var.prod_scanned_files :
+      length(regexall("assume_role_policy\\s*=", file(f))) == length(regexall("assume_role_policy\\s*=\\s*data\\.aws_iam_policy_document\\.[a-z_]*trust[a-z_]*(\\[0\\])?\\.json", file(f)))
+    ])
+    error_message = "every prod role's assume_role_policy is a data.aws_iam_policy_document named *trust*, which the scan reads"
   }
 
   assert {
     condition = output.probe_count > 0 && alltrue([
-      for f in ["envs/prod/main.tf", "envs/prod-pipeline/main.tf", "modules/ecs-service/main.tf", "modules/migrate-task/main.tf", "modules/network/main.tf", "modules/rds/main.tf", "modules/prod-pipeline/iam.tf"] :
-      length(regexall("type\\s*=\\s*\"Federated\"", file(f))) == 0 && length(regexall("\"sts:AssumeRoleWith", file(f))) == 0
+      for f in var.prod_scanned_files :
+      length(regexall("\"Federated\"", file(f))) == 0 && length(regexall("sts:AssumeRoleWith", replace(file(f), "/#[^\n]*/", ""))) == 0
     ])
     error_message = "no prod role trusts a federated principal, so DenyFederation refuses nothing prod uses"
   }
@@ -820,6 +865,14 @@ run "prod_model_faithful_rendering" {
   }
 
   assert {
+    condition = (
+      output.verdicts["prod_service_own_account_and_org"] == false && output.verdicts["prod_service_source_account_no_org"] == true &&
+      output.verdicts["backup_service"] == false
+    )
+    error_message = "a prod service call with its SourceAccount and the organization's SourceOrgID passes; one with SourceAccount and no SourceOrgID is denied; a key-less service call passes"
+  }
+
+  assert {
     condition     = length(var.prod_rcp_json) < 5120
     error_message = "the policy stays within AWS's RCP size limit"
   }
@@ -843,7 +896,7 @@ run "prod_model_broken_without_the_service_exemption" {
   assert {
     condition = output.mismatches == tolist([
       "backup_service", "codebuild_deploy_service", "codebuild_verify_service", "codepipeline_service", "ecs_execution_service",
-      "ecs_task_service", "flow_logs_service", "migrate_execution_service", "rds_monitoring_service",
+      "ecs_task_service", "flow_logs_service", "migrate_execution_service", "prod_service_own_account_and_org", "rds_monitoring_service",
     ])
     error_message = "without the exemption every service probe is caught being refused (got: ${join(", ", output.mismatches)})"
   }
@@ -888,5 +941,48 @@ run "prod_model_broken_resource_narrowed" {
   assert {
     condition     = output.mismatches == tolist(["outside_to_break_glass", "outside_to_starter"])
     error_message = "narrowing the statement to zuz-deploy is caught admitting outside principals to the other roles (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Statement 2 (the service confused-deputy deny) dropped: services driven from a foreign account or organization, or without an
+# aws:SourceOrgID, are admitted (statement 1 exempts every service).
+run "prod_model_broken_without_the_service_deny" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::555555555555:role/"
+    policy_json             = replace(var.prod_rcp_json, "/\\{\"Sid\":\"DenyServiceAssumeRole[^\n]*\n/", "")
+    probes                  = var.prod_probes
+  }
+
+  assert {
+    condition     = output.mismatches == tolist(["foreign_account_service", "foreign_org_service", "prod_service_source_account_no_org"])
+    error_message = "without statement 2 the three denied service probes are caught being admitted (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# DenyFederation dropped: web identity and SAML reach zuz-* roles.
+run "prod_model_broken_without_deny_federation" {
+  command = plan
+
+  module {
+    source = "./tests/rcp-evaluator"
+  }
+
+  variables {
+    organization_id         = "o-test000000"
+    staging_role_arn_prefix = "arn:aws:iam::555555555555:role/"
+    policy_json             = replace(var.prod_rcp_json, "/,\\s*\\{\"Sid\":\"DenyFederation\"[^\n]*/", "")
+    probes                  = var.prod_probes
+  }
+
+  assert {
+    condition     = output.mismatches == tolist(["github_web_identity", "saml_to_break_glass"])
+    error_message = "without DenyFederation both federation probes are caught being admitted (got: ${join(", ", output.mismatches)})"
   }
 }

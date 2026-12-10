@@ -189,17 +189,52 @@ named. **Not verifiable from the repository, so the owner checks it before the g
 (`aws iam list-roles --query "Roles[?starts_with(RoleName, 'zuz-')].RoleName"` in prod lists only roles of the table), and (2) each live
 role's trust matches the table (`aws iam get-role --role-name <name>`).
 
-Order, with prod joined and T-1316's audit clean (details and back-out in `docs/setup/prod-legacy.md`, Part 4): plan `envs/prod` and
-`envs/shared` before; `terraform plan ... -var attach_rcp_to_prod=true -var prod_account_joined=true` must show exactly one new
-`aws_organizations_policy_attachment`; apply; run the probes below; plan `envs/prod` after and compare. Post-apply probes: (a)
+**What the service statement does, exactly.** `DenyServiceAssumeRoleFromOutsideOrganization` denies when the caller is an AWS service
+(`aws:PrincipalIsAWSService` true), the request carries `aws:SourceAccount` (`Null` false) and `aws:SourceOrgID` is **not** the organization's
+(`StringNotEqualsIfExists`, which is true when the key is absent). So: a service call with no `aws:SourceAccount` passes (key-less
+calls are exempt); one with `aws:SourceAccount` and the organization's `aws:SourceOrgID` passes; one with `aws:SourceAccount` and **no**
+`aws:SourceOrgID` is **denied**, even from prod's own account; one with a foreign `aws:SourceOrgID` is denied. The statement is AWS's own
+confused-deputy sample and relies on AWS populating `aws:SourceOrgID` whenever it sends `aws:SourceAccount` for a call from an organization
+member (prod, once joined). It is not fail-open, and that reliance is not proven here: the test model only shows both verdicts above, so the
+evidence below is what settles it before the gate flips.
+
+**The PR is applied with the gate off first.** Merging this card and applying `envs/shared` with `attach_rcp_to_prod=false` (the default)
+creates `zuz-prod-external-trust` unattached and binds nothing. Only then does the flip plan below show exactly one change, the new
+attachment, so the `jq` check of `docs/setup/prod-legacy.md` ("exactly one change") holds.
+
+**Evidence before the gate flips (staging already carries the same statements, T-1271 and T-1298).** In the staging account (an operator
+role, read-only is enough), in staging's region, show that service `AssumeRole` calls succeed with no AccessDenied, one service at a time.
+CloudTrail's `lookup-events` reads 90 days of management events in one region; if a service has no event in the window, trigger it first
+(force a new ECS deployment of a staging service; an on-demand Backup job; wait for flow-log and monitoring delivery).
+
+```sh
+SINCE=$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)   # GNU date
+for svc in ecs-tasks backup vpc-flow-logs monitoring.rds; do
+  echo "== $svc.amazonaws.com"
+  aws cloudtrail lookup-events --region <staging region> --start-time "$SINCE" \
+    --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRole --max-items 1000 --query 'Events[].CloudTrailEvent' --output json |
+    jq -r --arg s "$svc.amazonaws.com" '.[] | fromjson | select(.userIdentity.type == "AWSService" and .userIdentity.invokedBy == $s)
+      | (.errorCode // "OK")' | sort | uniq -c
+done
+```
+
+Each service must print `OK` with a count above zero and no `AccessDenied` line. A line other than `OK` is a stop. `codebuild` and
+`codepipeline` have no counterpart in staging (it has no pipeline; `envs/staging` only reads CodeBuild), so staging cannot show them:
+prod's post-attach probe (c) below covers them (start a pipeline run, then the same lookup in prod for `codebuild.amazonaws.com` and
+`codepipeline.amazonaws.com`), with the back-out ready before the run starts. Do not flip the gate if any staging row shows AccessDenied.
+
+Order, with prod joined, T-1316's audit clean and the evidence above in hand (details and back-out in `docs/setup/prod-legacy.md`, Part 4):
+plan `envs/prod` and `envs/shared` before; `terraform plan ... -var attach_rcp_to_prod=true -var prod_account_joined=true` must show exactly
+one new `aws_organizations_policy_attachment`; apply; run the probes below; plan `envs/prod` after and compare. Post-apply probes: (a)
 `aws organizations list-policies-for-target --target-id <prod id> --filter RESOURCE_CONTROL_POLICY` lists `zuz-prod-external-trust` and
 `RCPFullAWSAccess`; (b) from an account outside the organization, `aws sts assume-role --role-arn arn:aws:iam::<prod id>:role/zuz-deploy
 --role-session-name probe` gets AccessDenied "explicit deny in a resource control policy" (the trust already refuses it; the message
 tells the RCP is the layer); (c) wait a few minutes, then force a new ECS deployment of an api service (execution and task roles), run an
 on-demand Backup job (`zuz-prod-backup`), check RDS Enhanced Monitoring and VPC flow logs keep arriving, and start a pipeline run
-(`zuz-prod-pipeline`, `-verify`, `-deploy`, `-start`); CloudTrail's `AssumeRole` events for those roles show no AccessDenied; (d) a club-shared
-Identity Center session still assumes `zuz-break-glass` (the rehearsal of `docs/setup/prod-pipeline.md`). Open, as for staging: whether a
-service's `sts:AssumeRole` carries `aws:SourceAccount` and `aws:SourceOrgID` and whether an RCP governs it at all; (c) settles it. **Back-out:**
+(`zuz-prod-pipeline`, `-verify`, `-deploy`, `-start`); the loop above, run in prod for all six services, shows `OK` and no AccessDenied;
+(d) a club-shared Identity Center session still assumes `zuz-break-glass` (the rehearsal of `docs/setup/prod-pipeline.md`). Open, as for
+staging: whether a service's `sts:AssumeRole` carries `aws:SourceAccount` and `aws:SourceOrgID` and whether an RCP governs it at all; the
+evidence and (c) settle it. **Back-out:**
 `attach_rcp_to_prod=false` and apply `envs/shared` from club-shared, or `aws organizations detach-policy --policy-id <id> --target-id <prod id>` as a
 stopgap (the next apply re-attaches it unless the variable is false). The back-out needs club-shared, not a prod role the RCP could affect.
 

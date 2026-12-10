@@ -334,7 +334,8 @@ resource "aws_organizations_policy_attachment" "guardrails_prod" {
 # roles not named zuz-* (zuz-deploy may create no other). T-1298 closes the service principal used as a confused deputy: a third
 # statement denies sts:AssumeRole by an AWS service whose request carries aws:SourceAccount (the Null key) and an aws:SourceOrgID
 # other than the organization's, AWS's documented confused-deputy sample (IAM user guide, "The confused deputy problem"). A service
-# that sends no aws:SourceAccount is exempt, so integrations that do not set it keep working. tests/shared-external-trust.tftest.hcl.
+# that sends no aws:SourceAccount is exempt, so integrations that do not set it keep working; one that sends it without an
+# aws:SourceOrgID is denied (the sample relies on AWS populating it for organization members). tests/shared-external-trust.tftest.hcl.
 locals {
   staging_zuz_role_arns = "arn:${data.aws_partition.current.partition}:iam::${local.account_ids["staging"]}:role/zuz-*"
 }
@@ -363,7 +364,9 @@ data "aws_iam_policy_document" "staging_external_trust" {
 
   # T-1298: AWS's confused-deputy sample. All three conditions must hold to deny: a service principal, a request that carries
   # aws:SourceAccount (Null false: services that do not send it are exempt), and an aws:SourceOrgID other than ours. Null tests
-  # aws:SourceAccount, not aws:SourceOrgID, so a source account outside any organization is still caught.
+  # aws:SourceAccount, not aws:SourceOrgID, so a source account outside any organization is still caught. StringNotEqualsIfExists is
+  # true when the key is absent: a call with aws:SourceAccount and no aws:SourceOrgID is DENIED. It relies on AWS populating
+  # aws:SourceOrgID whenever it sends aws:SourceAccount for an organization member (AWS's sample does the same).
   statement {
     sid       = "DenyServiceAssumeRoleFromOutsideOrganization"
     effect    = "Deny"
@@ -462,7 +465,9 @@ data "aws_iam_policy_document" "prod_external_trust" {
   }
 
   # T-1298's confused-deputy sample (see staging_external_trust): a service principal, a request that carries aws:SourceAccount, and an
-  # aws:SourceOrgID other than ours. A service that sends no aws:SourceAccount (Backup, RDS monitoring may not) is exempt.
+  # aws:SourceOrgID other than ours. A service that sends no aws:SourceAccount (Backup, RDS monitoring may not) is exempt. A service
+  # call carrying aws:SourceAccount but no aws:SourceOrgID is denied (StringNotEqualsIfExists is true for an absent key), even from
+  # prod's own account: it relies on AWS populating aws:SourceOrgID for organization members. Evidence before the gate: release.md.
   statement {
     sid       = "DenyServiceAssumeRoleFromOutsideOrganization"
     effect    = "Deny"
