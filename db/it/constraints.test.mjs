@@ -197,13 +197,18 @@ async function probe(admin, c, con) {
     const sets = Math.max(1, ...targets.map((x) => breakingValues(x).length));
     for (let k = 0; k < sets; k += 1) candidates.push(new Map(targets.map((x) => [x.attname, pick(x, k, isCheck, enums)])));
     for (const x of targets) for (let k = 0; k < sets; k += 1) candidates.push(new Map([[x.attname, pick(x, k, isCheck, enums)]]));
+    // A check that only bites on one value (`status <> 'verified' or ...`) is broken by none of the generic values: also try each text
+    // literal the definition names, alone in each text target column (T-1218's qualification_verified_has_evidence needs status = 'verified').
+    const literals = [...String(con.def).matchAll(/'((?:[^']|'')*)'::(?:text|character varying)/g)].map((m) => m[1].replace(/''/g, "'"));
+    for (const x of targets.filter((t) => ['text', 'varchar', 'bpchar'].includes(t.typname))) for (const lit of literals) candidates.push(new Map([[x.attname, lit]]));
     let last = { detail: 'no candidate row was tried' };
     for (const cand of candidates) {
       const row = new Map([...base, ...cand]);
       for (let i = 0; i < 20; i += 1) {
         const r = await attempt(row);
         last = r;
-        if (r.constraint === c.name || r.code === undefined) return r;
+        if (r.constraint === c.name) return r;
+        if (r.code === undefined) break; // accepted: this candidate does not break it, try the next
         if (r.code === '23502' && r.column) row.set(r.column, okValue(cols.find((x) => x.attname === r.column), enums));
         else break;
       }
