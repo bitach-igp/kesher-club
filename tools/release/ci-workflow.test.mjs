@@ -383,18 +383,20 @@ test('each job gates on the output that names its inputs, and a missing output r
 
 // T-1424 (owner decision 2026-12-10, "Skip CI on agent PRs"): a pull request whose head branch starts with `claude/` runs no job;
 // the local gate is the gate. `github.head_ref` is empty on workflow_dispatch, so a manual run on such a branch still runs.
-const AGENT_SKIP = "${{ !startsWith(github.head_ref, 'claude/') }}";
+// T-1407 adds the draft skip to the same expression: a draft PR runs no job until it is marked ready (`ready_for_review` is a trigger).
+// `github.event.pull_request.draft` is null on workflow_dispatch, and `null != true`, so a manual run still runs.
+const AGENT_SKIP = "${{ !startsWith(github.head_ref, 'claude/') && github.event.pull_request.draft != true }}";
 
 test('semgrep runs on every human PR, docs-only included, and skips agent PRs alone: no needs, only the agent-branch if (owner decisions in the #540 review and T-1424)', () => {
   const semgrep = ciJobs['semgrep'];
   assert.ok(semgrep, 'ci.yml job semgrep');
   assert.equal(needsOf(semgrep), undefined, 'semgrep does not wait for, or skip with, `changes`');
-  assert.equal(ifOf(semgrep), AGENT_SKIP, 'semgrep skips only for a claude/ head branch');
+  assert.equal(ifOf(semgrep), AGENT_SKIP, 'semgrep skips only for a claude/ head branch or a draft PR');
   assert.match(stepsOf(semgrep).map((s) => s.run).join('\n'), /--config p\/secrets/, 'the secrets rules scan handoff/ and docs/ too');
 });
 
 test('T-1424: `changes` and `semgrep` carry the identical agent-branch if, and every other job keeps its own gate and skips with `changes`', () => {
-  assert.equal(ifOf(changesJob), AGENT_SKIP, 'changes skips for a claude/ head branch');
+  assert.equal(ifOf(changesJob), AGENT_SKIP, 'changes skips for a claude/ head branch or a draft PR');
   assert.equal(ifOf(ciJobs['semgrep']), ifOf(changesJob), 'the same expression on both');
   const gates = { checks: undefined, postgres: "needs.changes.outputs.postgres != 'false'", openapi: "needs.changes.outputs.openapi != 'false'", tfsec: "needs.changes.outputs.infra != 'false'", terraform: "needs.changes.outputs.infra != 'false'", audit: "needs.changes.outputs.code != 'false'" };
   for (const [id, jobLines] of Object.entries(ciJobs)) {
@@ -425,6 +427,64 @@ test('checks always runs lint and trace and skips the rest only for a docs-only 
     assert.ok(gate(re), `${re} step`);
     assert.match(gate(re).text, /^\s+if: needs\.changes\.outputs\.code != 'false'$/m, `${re} gated on code`);
   }
+});
+
+test('T-1407: ci.yml triggers on opened, synchronize, reopened and ready_for_review, keeps workflow_dispatch, and skips every job while the PR is a draft', () => {
+  assert.match(ciText, /^on:\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}workflow_dispatch:\n/m);
+  assert.match(ifOf(changesJob), /github\.event\.pull_request\.draft != true/, '`changes` skips a draft');
+  assert.match(ifOf(ciJobs['semgrep']), /github\.event\.pull_request\.draft != true/, 'semgrep (no needs) skips a draft itself');
+  for (const [id, jobLines] of Object.entries(ciJobs)) {
+    if (id === 'changes' || id === 'semgrep') continue;
+    assert.equal(needsOf(jobLines), 'changes', `${id} skips a draft through needs: changes`);
+  }
+  // the draft test is `!= true`, never `== false`: a run with no pull_request payload (workflow_dispatch) must still run
+  assert.doesNotMatch(ciText.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'), /draft == false|draft != false|draft == 'false'/);
+  const header = ciText.slice(0, ciText.indexOf('\nname: ci'));
+  assert.match(header, /T-1407/);
+  assert.match(header, /CI_RUNS_ON/);
+  // the control is that no self-hosted runner is reachable from this public repo, not an unset variable (a fork PR runs its own ci.yml)
+  assert.match(header, /no self-hosted runner/i);
+  assert.match(header, /fork/i);
+  assert.match(header, /runner group/);
+  assert.match(header, /Allow public repositories/);
+  assert.match(header, /Require approval for all outside collaborators/);
+  assert.match(header, /vars\.\*/);
+  assert.match(header, /never go in `vars`/);
+  assert.doesNotMatch(header, /must not be set while the repo is public/, 'CI_RUNS_ON unset is not the control');
+});
+
+test('T-1407: ci.yml uses no secret, grants no id-token: write, and keeps github.base_ref out of inline shell', () => {
+  const code = ciText.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.doesNotMatch(code, /secrets\./, 'a fork PR runs its own ci.yml; this one must read no secret');
+  assert.doesNotMatch(code, /id-token\s*:\s*write/, 'no OIDC token for any job');
+  const oasdiff = ciText.split('\n').filter((l) => /git show/.test(l));
+  assert.equal(oasdiff.length, 1);
+  assert.match(oasdiff[0], /"origin\/\$BASE_REF:contracts\/openapi\.yaml"/);
+  assert.match(ciText, /^ {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}$/m);
+  const stray = code.split('\n').filter((l) => !/^\s*BASE_REF:/.test(l) && /github\.base_ref/.test(l));
+  assert.deepEqual(stray, [], 'github.base_ref only appears as the BASE_REF env value');
+});
+
+test('T-1407: no workflow in this repository uses pull_request_target', () => {
+  for (const f of fs.readdirSync(workflowsDir).filter((x) => /\.ya?ml$/.test(x))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(workflowsDir, f), 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'), /pull_request_target/, f);
+  }
+});
+
+test('T-1407: every job that reads a secret or assumes an AWS role on a pull_request run guards on the head repository', () => {
+  const GUARD = 'github.event.pull_request.head.repo.full_name == github.repository';
+  for (const f of ['terraform-plan.yml', 'preview.yml']) {
+    const text = fs.readFileSync(path.join(workflowsDir, f), 'utf8');
+    for (const [id, jobLines] of Object.entries(jobsOf(text))) {
+      const body = jobLines.filter((l) => !/^\s*#/.test(l)).join('\n');
+      const touches = /secrets\.|role-to-assume|id-token/.test(body);
+      const guarded = (ifOf(jobLines) ?? '').includes(GUARD);
+      // contract and zap carry no credential and reach the repository's role only through `needs: deploy`, which is guarded
+      if (touches) assert.ok(guarded, `${f} job ${id} touches a secret or an AWS role and must guard on the head repository`);
+    }
+  }
+  const preview = jobsOf(fs.readFileSync(path.join(workflowsDir, 'preview.yml'), 'utf8'));
+  for (const id of ['contract', 'zap']) assert.match(needsOf(preview[id]), /deploy/, `${id} hangs off the guarded deploy job`);
 });
 
 test('the workflow keeps cancel-in-progress and never uses pull_request_target', () => {

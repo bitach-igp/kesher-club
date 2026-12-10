@@ -97,6 +97,8 @@ const step = (name) => {
 test('runs only on pull requests that touch infra/** or this workflow', () => {
   const on = under('on:', 0);
   assert.deepEqual(on.filter((l) => indentOf(l) === 2).map((l) => l.trim()), ['pull_request:']);
+  // T-1407: a draft is skipped, and marking it ready runs the plan
+  assert.ok(on.some((l) => indentOf(l) === 4 && l.trim() === 'types: [opened, synchronize, reopened, ready_for_review]'), 'types include ready_for_review');
   assert.deepEqual(under('paths:', 4, on).map((l) => l.trim()), ['- "infra/**"', `- "${workflowPath}"`]);
   assert.doesNotMatch(code, /pull_request_target|workflow_run|workflow_dispatch|^\s+push:|schedule:/m);
 });
@@ -113,6 +115,7 @@ test('one job, no GitHub environment (staging is the read-write role), a timeout
   assert.doesNotMatch(code, /^\s+environment:/m);
   assert.match(plan.props['timeout-minutes'] ?? '', /^\d+$/);
   assert.match(plan.props.if ?? '', /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+  assert.match(plan.props.if ?? '', /github\.event\.pull_request\.draft != true/, 'T-1407: the plan skips a draft');
 });
 
 test('the role is vars.TF_PLAN_ROLE_ARN and the region vars.AWS_REGION: no literal region, no account id', () => {
