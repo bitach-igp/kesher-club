@@ -111,7 +111,7 @@ through the same DNS records (T-1307).
    (the eight module calls and `zuz-prod-backup`; break-glass is exempt by name, T-1297). `zuz-deploy` also carries the managed policy
    `zuz-prod-boundary-guard`: no `zuz-*` role may be created, or have its policies or boundary changed, unless its boundary is
    `zuz-prod-boundary`; no boundary may be removed; neither policy may change. The legacy, tag and send fences are not in the boundary
-   yet (it would exceed 6,144 characters and stop AWS Backup): T-1399. Both policies are created and changed by an operator apply only.
+   yet (it would exceed 6,144 characters and stop AWS Backup): T-1400. Both policies are created and changed by an operator apply only.
 
    **Prod's legacy fence (T-1312).** Prod also runs older systems (databases, Lambdas, the `bpay-terraform-state` bucket, email and SMS
    identities), and `PowerUserAccess` reaches all of them. `zuz-deploy` therefore has a third inline policy, `zuz-prod-legacy-fence`

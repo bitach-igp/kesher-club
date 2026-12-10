@@ -69,6 +69,18 @@ Date: 2026-12-10. Owner answer (a), `docs/ops/phase-1-decisions.md` E1: "members
 
 Every route the funder screens push exists and no raw key is printed. The off states of `/funder/plans` and `/funder/invite` are now known up front from the existing capabilities read (no new API); the family, member and billing screens learn it from their first call, which already answers with the off state instead of content.
 
+## The last three "not available yet" keys (T-1394)
+
+Date: 2026-12-10. The three keys T-1273 allowlisted are reworded to what is true (English and Hebrew; the Hebrew is unreviewed, owner or native review), the allowlist in `apps/mobile/src/i18n.dead-ends.test.ts` is deleted, and the "not available yet" test now runs over every key in both locales. Read from the source; nothing was rendered.
+
+| Key | Route | File | Cause traced | What the screen showed before | Verdict |
+|---|---|---|---|---|---|
+| `pay.link.unavailable` | `/pay/request-link` | `app/pay/request-link.tsx` | The API answers `FEATURE_OFF` on all request-link routes unless `p2p.enabled` and `phase1.requestLink` are on; or the build has no web base URL. `phase1.requestLink` is not client-visible, so the first list read is the only signal | The amount, note and currency rows and the Share footer rendered and were tappable until the list read answered `FEATURE_OFF`. Now the screen shows the title and a skeleton until that read has answered (`loaded`), then the off line or the form. The no-base-URL banner is `info`, not `danger`. After a first failure other than `FEATURE_OFF` the live form still shows with the generic error (unchanged behaviour) | fixed in T-1394 |
+| `join.off` | `/join?token=` | `app/(auth)/join.tsx` | `billing.stripe` off (membership billing waived, ADR-019). `GET /funder-invites/{token}` (preview) is not guarded, so a valid token previewed as `open` and only Accept answered `FEATURE_OFF` | The funder, plan, price and Accept footer, then the off line after a tap. Now the model reads the member's capabilities first: `billing.stripe` not true (false or missing) shows the off line and never previews; a failed read changes nothing; `FEATURE_OFF` on preview or accept stays the fallback | fixed in T-1394 |
+| `referral.unavailable` | `/settings/referral` | `app/settings/referral.tsx` | `growth.referral` off for the party; `GET /me/referral` answers `FEATURE_OFF` | The screen starts as a skeleton with no control and turns to the off line on the first call, so no action was ever shown | copy only, fixed in T-1394 |
+
+The allowlist is empty. The English problem `detail` strings in `apps/api` that still say "not available yet" are not shown by the app and are out of scope. Gating the invite preview on `billing.stripe` server-side is a billing API change and would need its own card.
+
 ## Found, not fixed here
 
 | What | Where | Verdict |

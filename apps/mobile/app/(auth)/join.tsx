@@ -15,7 +15,7 @@ export default function JoinScreen() {
   const router = useRouter();
   const params = useParams();
   const session = useSession();
-  const model = useMemo(() => createJoinModel({ api: api.funder, router, token: params['token'], signedIn: () => session.accessToken() !== undefined }), [api, router, params, session]);
+  const model = useMemo(() => createJoinModel({ api: api.funder, router, token: params['token'], signedIn: () => session.accessToken() !== undefined, capabilities: () => api.club.getCapabilities() }), [api, router, params, session]);
   return <JoinView model={model} />;
 }
 
