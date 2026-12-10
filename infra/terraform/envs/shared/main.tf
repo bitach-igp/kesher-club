@@ -905,7 +905,7 @@ resource "aws_securityhub_standards_subscription" "fsbp" {
 # T-1317: AWS Backup copies between accounts only when cross-account backup is on in the management account (this one); prod's
 # copy_action to the locked vault does nothing without it. The setting is organization-wide (UpdateGlobalSettings, once).
 #
-# T-1398: GetGlobalSettings always returns all three keys, so listing only the first made every plan show an in-place update that removes
+# T-1400: GetGlobalSettings always returns all three keys, so listing only the first made every plan show an in-place update that removes
 # the other two (seen in the owner's applies of 2026-12-09/10). The two are set to what AWS returns today, "false", so the plan is clean and
 # behaviour is unchanged: no delegated administrator and no multi-party approval (isMpaEnabled; this config sets up neither).
 resource "aws_backup_global_settings" "this" {
