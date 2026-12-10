@@ -389,13 +389,15 @@ changes() { terraform -chdir=infra/terraform/envs/prod show -json "$1" | jq -S '
 diff <(changes ../../../../before-prod.tfplan) <(changes ../../../../after-prod.tfplan) && echo "prod plan unchanged"
 ```
 
-(Run the two `show` commands from the same directory as the plans' root, adjusting the relative paths; any layout works as long as both
-plans come from `envs/prod` with the same variables.) The two lists of `resource_changes` must be identical: the SCP has changed
+(Run every command from the repository root; the plan files are saved there, and `-chdir` makes the relative paths resolve.) The two lists of `resource_changes` must be identical: the SCP has changed
 nothing that ZuZ plans in prod. If they differ, or a smoke check fails, **detach the SCP at once**: re-apply `envs/shared` with
 `attach_region_scp_to_prod=false`, run the audit and smoke checks again, and read the difference before trying again. Back out the same
 way at any later time.
 
 **The account-block gate** (`envs/prod`, an operator apply as `OrganizationAccountAccessRole`).
+
+**Before a: close the window.** Disable the transition into the prod pipeline's deploy stage (or approve no pending release) until step d
+passes.
 
 a. **Does a block exist already?** Read the `INFO account-block` row (or `aws s3control get-public-access-block --account-id <prod id>`).
    - *None:* the apply creates it.
@@ -403,9 +405,6 @@ a. **Does a block exist already?** Read the `INFO account-block` row (or `aws s3
      `terraform import -var manage_account_public_access_block=true <the same -var flags as the plan> 'aws_s3_account_public_access_block.this[0]' <prod account id>`.
 b. **Plan** `envs/prod` with `-var manage_account_public_access_block=true`. Expected: exactly one `aws_s3_account_public_access_block.this[0]`
    and nothing else, a create when there was no block, an in-place update (settings to true) when it was imported. Apply that saved plan.
-   **Close the window between b and d.** From the apply until step d passes, a prod pipeline run would plan the block's destroy. Before
-   step b, disable the transition into the prod pipeline's deploy stage (or do not approve any pending release), and re-enable it only
-   after step d passes.
 c. **Make the gate stick, in the same sitting.** The prod pipeline plans `envs/prod` from the values in SSM
    `/zuz/prod/pipeline/terraform-vars` (`docs/setup/prod-pipeline.md`, "Parameters"), not from your `-var`. If the value is missing
    there, the next pipeline plan sees the gate false and plans to **destroy** the block, and a destroy calls `DeletePublicAccessBlock`,
@@ -416,7 +415,7 @@ d. **Verify with the pipeline's own vars, not yours.** Write the parameter's val
    and the release's `image_tag` and `image_digests`, and check the plan shows no change to `aws_s3_account_public_access_block.this[0]`:
    `terraform show -json plan | jq -e '[.resource_changes[] | select(.address=="aws_s3_account_public_access_block.this[0]") | .change.actions] == [["no-op"]]'`.
    Repeat this check after any later edit of the parameter: the parameter and the state can drift apart, and Terraform never reads the
-   parameter back.
+   parameter back. Then re-enable the deploy-stage transition.
 e. **Plan after.** A plan of `envs/prod` with the same variables as step 2 plus the gate must be empty.
 
 **Back-out of the account block: never `terraform destroy` and never set the gate false while the resource is in state.** Either deletes
