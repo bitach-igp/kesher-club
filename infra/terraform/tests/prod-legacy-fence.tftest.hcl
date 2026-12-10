@@ -1755,3 +1755,72 @@ run "send_model_does_not_judge_what_it_does_not_know" {
     error_message = "an unmodelled condition judges no probe"
   }
 }
+
+# ---- zuz-prod-boundary refuses everything these fences refuse (T-1401) ---------------------------------------------------------------
+# zuz-deploy's fences cannot be copied into a boundary (6,144 characters), so a role zuz-deploy creates carries zuz-prod-boundary: an
+# allow-list of the services the runtime roles use, with a compact name fence for secrets and log groups and the send fence for ses and
+# sms-voice. This holds the boundary to the same probes: every legacy probe and every send probe that zuz-deploy's fences deny is denied
+# by the boundary too (by its ceiling when the service is outside the allow-list, by a statement of its own when it is inside). The
+# probes are the ones above, in this file's account; tests/prod-iam-boundary.tftest.hcl has the boundary's own.
+
+run "boundary_plan" {
+  command = plan
+
+  module {
+    source = "./envs/prod"
+  }
+
+  plan_options {
+    target = [aws_iam_policy.deploy_boundary]
+  }
+
+  assert {
+    condition     = length(replace(output.deploy_boundary_document, "/\\s/", "")) <= 4000
+    error_message = "the boundary is at most 4,000 characters here too (this file's inputs: the shared identity, two SMS ARNs, an extra configuration set)"
+  }
+}
+
+run "boundary_refuses_every_legacy_and_send_probe_the_fences_refuse" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = run.boundary_plan.deploy_boundary_document
+    probes      = { for k, p in merge(var.probes, var.send_probes) : k => p if p.denied }
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "the boundary refuses every probe zuz-deploy's legacy and send fences refuse (let through: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = output.probe_count > 60
+    error_message = "the denied legacy and send probes were all judged (got ${output.probe_count})"
+  }
+}
+
+# Broken: the old boundary, a ceiling of every action. The services outside the allow-list (s3, rds, es, lambda, dynamodb, ssm) are let
+# through; the ones inside it (secrets, logs, ses, sms-voice) are still refused by the boundary's own fences.
+run "boundary_model_broken_ceiling_of_everything_lets_the_legacy_stores_through" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.boundary_plan.deploy_boundary_document).Statement : merge(s, s.Sid == "Ceiling" ? { Action = ["*"] } : {})] })
+    probes      = { for k, p in merge(var.probes, var.send_probes) : k => p if p.denied }
+  }
+
+  assert {
+    condition     = length(output.mismatches) > 20 && alltrue([for m in output.mismatches : anytrue([for svc in ["s3_", "rds_", "es_", "lambda_", "dynamodb_", "ssm_", "iam_"] : startswith(m, svc)])])
+    error_message = "exactly the probes of services outside the allow-list are let through (got: ${join(", ", output.mismatches)})"
+  }
+}

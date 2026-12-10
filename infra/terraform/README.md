@@ -108,25 +108,25 @@ through the same DNS records (T-1307).
    `zuz-deploy`, `zuz-break-glass` and the guard. Only T-1314's `zuz-prod-boundary` with `DenyUnboundedRoles` and `DenyIamWrites`
    closes it, so **T-1314 must be applied before the first prod pipeline deploy**, as well as this change (both by an operator).
 
-   The guarded set also holds four managed policies (T-1314, T-1315, T-1405; in `guard.sh`'s list, and the resources `zuz-prod-boundary-guard`
+   The guarded set also holds four managed policies (T-1314, T-1315, T-1401; in `guard.sh`'s list, and the resources `zuz-prod-boundary-guard`
    denies `zuz-deploy` any version, delete or tag change on, `boundary_policy_arns` in `envs/prod`): `zuz-prod-boundary`
    (`aws_iam_policy.deploy_boundary`), `zuz-prod-boundary-guard` (`aws_iam_policy.deploy_boundary_guard`, with its attachment to
    `zuz-deploy`, `aws_iam_role_policy_attachment.deploy_boundary_guard`) and `zuz-prod-pipeline-boundary`
    (`aws_iam_policy.pipeline_boundary`, the boundary of the four `zuz-prod-pipeline-*` roles of `envs/prod-pipeline`) and
-   `zuz-prod-service-role-boundary` (`aws_iam_policy.service_role_boundary`, T-1405: `Allow *` and the IAM denies; the boundary of
-   `zuz-prod-backup` and the RDS monitoring role, which are in the guarded list with their attachments, and which `zuz-deploy` may not
-   re-trust or re-policy). All are created and changed by an operator apply of `envs/prod`; `envs/prod-pipeline` only reads the pipeline
-   boundary, so apply `envs/prod` first.
+   `zuz-prod-service-role-boundary` (`aws_iam_policy.service_role_boundary`, T-1401: the boundary of `zuz-prod-backup` and the RDS monitoring
+   role; those two roles and their attachments are in the guarded list too). All are created and changed by an operator apply of
+   `envs/prod`; `envs/prod-pipeline` only reads the pipeline boundary, so apply `envs/prod` first.
 
-   **Prod's permission boundary (T-1314, option D).** `aws_iam_policy.deploy_boundary` (`zuz-prod-boundary`) is `Allow *` minus every
-   IAM write, minus passing or assuming `zuz-deploy` and `zuz-break-glass`, minus changes to the break-glass alarm rules
-   (`DenyBreakGlassAlarm`) and minus the T-0085 pipeline guard's statements (one local, shared with `zuz-prod-pipeline-guard`), so a role
-   `zuz-deploy` creates and assumes cannot approve or start the prod pipeline, change its projects, parameters, bucket, key or secret, or
-   assume break-glass. Every role `envs/prod` creates but those two carries it
-   (the eight module calls and `zuz-prod-backup`, the last and the RDS monitoring role on `zuz-prod-service-role-boundary`, T-1405; break-glass is exempt by name, T-1297). `zuz-deploy` also carries the managed policy
-   `zuz-prod-boundary-guard`: no `zuz-*` role may be created, or have its policies or boundary changed, unless its boundary is
-   `zuz-prod-boundary` (the two service roles: the service-role boundary, and no change to them at all); no boundary may be removed; neither policy may change. The legacy, tag and send fences are the one thing not in the boundary
-   yet (they would exceed 6,144 characters and stop AWS Backup): T-1401. Both policies are created and changed by an operator apply only.
+   **Prod's permission boundary (T-1314, rebuilt by T-1401: an allow-list).** `aws_iam_policy.deploy_boundary` (`zuz-prod-boundary`) has
+   one `Allow` of `ecr`, `logs`, `secretsmanager`, `kms`, `ses` and `sms-voice` (`local.boundary_allow_actions`: the services the runtime
+   roles use; every other service is refused), minus every IAM write, minus passing or assuming `zuz-deploy` and `zuz-break-glass`, minus
+   changes to the break-glass alarm rules, minus the pipeline's data (`DenyPipelineData`, `ArtifactKey`), plus a name fence on secrets and log
+   groups (`local.legacy_fence_zuz_names`, shared with zuz-deploy's legacy fence), the send fence and the Project tag on KMS keys. About 3,700 of
+   6,144 characters. Every role `envs/prod` creates carries it except `zuz-prod-backup` and the RDS monitoring role, which carry
+   `zuz-prod-service-role-boundary` (`Allow *` and the IAM denies; AWS Backup and Enhanced Monitoring need what the allow-list refuses);
+   break-glass is exempt by name (T-1297). `zuz-deploy` also carries the managed policy `zuz-prod-boundary-guard`: every `zuz-*` role but the
+   two service roles needs `zuz-prod-boundary`, those two need the service-role boundary and may not be re-trusted or re-policied, no
+   boundary may be removed, and no boundary policy may change. All are created and changed by an operator apply only.
 
    **Prod's legacy fence (T-1312).** Prod also runs older systems (databases, Lambdas, the `bpay-terraform-state` bucket, email and SMS
    identities), and `PowerUserAccess` reaches all of them. `zuz-deploy` therefore has a third inline policy, `zuz-prod-legacy-fence`

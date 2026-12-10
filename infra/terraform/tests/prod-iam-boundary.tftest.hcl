@@ -1,14 +1,16 @@
-# T-1314, option D (owner decision 2026-12-10): prod's permission boundary, the IAM half. Every zuz-* role envs/prod creates, other
-# than zuz-deploy and zuz-break-glass, carries zuz-prod-boundary: Allow * (a ceiling that grants nothing) minus every IAM write and
-# minus passing or assuming the two guarded roles, the equivalents of staging's DenyIamWrites and DenyDeployRoles (T-0039). The legacy,
-# tag and send fences are NOT in the boundary yet (a boundary is one managed policy of at most 6,144 characters, and the fences would
-# also refuse AWS Backup's own work): the follow-up card in specs/tasks/T-1314.md designs that. zuz-deploy gets the matching denies in a
-# small managed policy of its own (zuz-prod-boundary-guard; its inline policies have no room): no zuz-* role may be created, or have
-# its policies or boundary changed, unless it carries zuz-prod-boundary, no boundary may be removed, and neither policy may change.
-# The boundary also carries the break-glass alarm deny and the T-0085 pipeline guard's statements (the same locals as zuz-deploy's own), so
-# a role zuz-deploy creates, trusts to itself and assumes cannot do what those protect. Providers are mocked, so nothing reaches AWS. The fence evaluator judges the guard policy's rendering against fixed probes.
-# T-1405 (split out of T-1401, 2026-12-10): zuz-prod-backup and the RDS Enhanced Monitoring role carry zuz-prod-service-role-boundary (Allow *, the IAM denies), and the guard policy exempts them from zuz-prod-boundary and refuses zuz-deploy any change to them.
-# Not covered: that AWS accepts iam:CreateRole under these statements (the operator's post-apply check does).
+# T-1314 (option D, owner decision 2026-12-10), rebuilt by T-1401 ("option 1 with a positive allow-list", owner decision 2026-12-10): prod's
+# permission boundaries. zuz-prod-boundary is an allow-list: one Allow of the services some ZuZ runtime role uses (ecr, logs, secretsmanager,
+# kms, ses, sms-voice), so every other service (ec2, route53, sqs, dynamodb, the pipeline's codepipeline and codebuild) is outside the ceiling and
+# refused; plus T-1314's IAM-write and guarded-role denies, the break-glass alarm deny, the pipeline's data (parameters, artifact bucket,
+# GitHub token secret, key alias and key), and a compact fence for each allowed service that could reach a legacy resource: secrets and log
+# groups by ZuZ name (the very patterns zuz-deploy's fence uses), SES and SMS by the send allow-list, KMS by the Project tag. The two roles an
+# AWS service assumes (zuz-prod-backup, the RDS Enhanced Monitoring role) carry zuz-prod-service-role-boundary (Allow *, the IAM denies)
+# instead, since they need what the allow-list and fences refuse. zuz-deploy gets the matching denies in a small managed policy of its own
+# (zuz-prod-boundary-guard): every zuz-* role but those two needs zuz-prod-boundary, those two need the service-role boundary, none of the
+# boundaries may change, and the two service roles may not be re-trusted or re-policied. Providers are mocked, so nothing reaches AWS. The fence
+# evaluator (tests/fence-evaluator, with its Allow ceiling) judges the renderings against probes, and against the grants of the runtime roles.
+# Not covered: that AWS accepts iam:CreateRole under these statements (the operator's post-apply check does), and AWS's own managed
+# policies (the probes for AmazonECSTaskExecutionRolePolicy list its documented actions).
 
 mock_provider "aws" {
   mock_resource "aws_acm_certificate" {
@@ -118,38 +120,68 @@ override_resource {
 }
 
 variables {
+  # zuz-prod-boundary's probes (account 333333333333). `aws:ResourceTag/Project` in the context is the tag of the resource being changed (absent:
+  # untagged). Outside the allow-list a probe is refused by the ceiling alone; inside it, by the statement the key names.
   boundary_probes = {
-    pipeline_approve               = { action = "codepipeline:PutApprovalResult", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release/Approve/Manual", denied = true }
-    pipeline_start                 = { action = "codepipeline:StartPipelineExecution", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = true }
-    pipeline_update                = { action = "codepipeline:UpdatePipeline", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = true }
-    pipeline_read_stays_open       = { action = "codepipeline:GetPipelineState", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = false }
-    pipeline_other_not_judged      = { action = "codepipeline:StartPipelineExecution", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-other", denied = false }
-    build_deploy_start             = { action = "codebuild:StartBuild", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-prod-deploy", denied = true }
-    build_verify_update            = { action = "codebuild:UpdateProject", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-prod-verify", denied = true }
-    build_other_start_not_judged   = { action = "codebuild:StartBuild", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-other", denied = false }
-    pipeline_role_passrole         = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", denied = true }
-    pipeline_params_put            = { action = "ssm:PutParameter", resource = "arn:aws:ssm:eu-west-1:333333333333:parameter/zuz/prod/pipeline/terraform-vars", denied = true }
-    other_param_put_not_judged     = { action = "ssm:PutParameter", resource = "arn:aws:ssm:eu-west-1:333333333333:parameter/zuz/prod/other", denied = false }
-    artifact_bucket_put            = { action = "s3:PutObject", resource = "arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333/source/x.zip", denied = true }
-    artifact_bucket_policy         = { action = "s3:PutBucketPolicy", resource = "arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333", denied = true }
-    other_bucket_put_not_judged    = { action = "s3:PutObject", resource = "arn:aws:s3:::zuz-prod-logs-333333333333/x", denied = false }
-    artifact_key_disable           = { action = "kms:DisableKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = true, context = { "kms:ResourceAliases" = ["alias/zuz-prod-pipeline-artifacts"] } }
-    other_key_disable_not_judged   = { action = "kms:DisableKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = false }
+    pipeline_approve                   = { action = "codepipeline:PutApprovalResult", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release/Approve/Manual", denied = true }
+    pipeline_start                     = { action = "codepipeline:StartPipelineExecution", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = true }
+    pipeline_update                    = { action = "codepipeline:UpdatePipeline", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = true }
+    pipeline_read_is_outside_the_list  = { action = "codepipeline:GetPipelineState", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-prod-release", denied = true }
+    pipeline_other_is_outside_the_list = { action = "codepipeline:StartPipelineExecution", resource = "arn:aws:codepipeline:eu-west-1:333333333333:zuz-other", denied = true }
+    build_deploy_start                 = { action = "codebuild:StartBuild", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-prod-deploy", denied = true }
+    build_verify_update                = { action = "codebuild:UpdateProject", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-prod-verify", denied = true }
+    build_other_is_outside_the_list    = { action = "codebuild:StartBuild", resource = "arn:aws:codebuild:eu-west-1:333333333333:project/zuz-other", denied = true }
+    pipeline_role_passrole             = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", denied = true }
+    pipeline_params_put                = { action = "ssm:PutParameter", resource = "arn:aws:ssm:eu-west-1:333333333333:parameter/zuz/prod/pipeline/terraform-vars", denied = true }
+    other_param_is_outside_the_list    = { action = "ssm:PutParameter", resource = "arn:aws:ssm:eu-west-1:333333333333:parameter/zuz/prod/other", denied = true }
+    artifact_bucket_put                = { action = "s3:PutObject", resource = "arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333/source/x.zip", denied = true }
+    artifact_bucket_policy             = { action = "s3:PutBucketPolicy", resource = "arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333", denied = true }
+    other_bucket_is_outside_the_list   = { action = "s3:PutObject", resource = "arn:aws:s3:::zuz-prod-logs-333333333333/x", denied = true }
+    # In the list (kms), so only ArtifactKey refuses these: the key is tagged, as ZuZ's keys are.
+    artifact_key_disable           = { action = "kms:DisableKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = true, context = { "kms:ResourceAliases" = ["alias/zuz-prod-pipeline-artifacts"], "aws:ResourceTag/Project" = ["zuz"] } }
+    other_tagged_key_disable_stays = { action = "kms:DisableKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
     artifact_key_alias_delete      = { action = "kms:DeleteAlias", resource = "arn:aws:kms:eu-west-1:333333333333:alias/zuz-prod-pipeline-artifacts", denied = true }
     github_secret_put              = { action = "secretsmanager:PutSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/pipeline/github-read-token-AbCdEf", denied = true }
     assume_break_glass             = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/zuz-break-glass", denied = true }
     assume_access_role             = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole", denied = true }
-    assume_task_role_not_judged    = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = false }
+    assume_task_role_is_outside    = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = true }
     connection_delete              = { action = "codeconnections:DeleteConnection", resource = "arn:aws:codeconnections:eu-west-1:333333333333:connection/abc", denied = true }
     alarm_rule_delete              = { action = "events:DeleteRule", resource = "arn:aws:events:eu-west-1:333333333333:rule/zuz-prod-break-glass-assumed", denied = true }
     alarm_rule_retarget            = { action = "events:PutTargets", resource = "arn:aws:events:eu-west-1:333333333333:rule/zuz-prod-access-role-assumed", denied = true }
-    other_rule_put_not_judged      = { action = "events:PutRule", resource = "arn:aws:events:eu-west-1:333333333333:rule/zuz-prod-other", denied = false }
+    other_rule_is_outside_the_list = { action = "events:PutRule", resource = "arn:aws:events:eu-west-1:333333333333:rule/zuz-prod-other", denied = true }
     iam_inline_star_policy         = { action = "iam:PutRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = true }
     iam_passrole_deploy            = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-deploy", denied = true }
-    iam_passrole_task_stays_open   = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = false }
-    runtime_logs_stay_open         = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/prod/api:log-stream:x", denied = false }
-    runtime_secret_read_stays_open = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/db-app-password-AbCdEf", denied = false }
-    backup_copy_stays_open         = { action = "backup:StartCopyJob", resource = "arn:aws:backup:eu-west-1:333333333333:backup-vault:zuz-prod", denied = false }
+    iam_passrole_task_is_outside   = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-prod-api-il-task", denied = true }
+    # The ceiling refuses what no runtime role uses (T-1401): the card's two examples, and the backup service the service-role boundary carries.
+    route53_change_records                         = { action = "route53:ChangeResourceRecordSets", resource = "arn:aws:route53:::hostedzone/Z0000000000000000000", denied = true }
+    sqs_send                                       = { action = "sqs:SendMessage", resource = "arn:aws:sqs:eu-west-1:333333333333:zuz-prod-queue", denied = true }
+    ec2_describe                                   = { action = "ec2:DescribeInstances", resource = "*", denied = true }
+    backup_copy_moved_to_the_service_role_boundary = { action = "backup:StartCopyJob", resource = "arn:aws:backup:eu-west-1:333333333333:backup-vault:zuz-prod", denied = true }
+    # What the runtime roles do stays open.
+    runtime_logs_stay_open          = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/prod/api:log-stream:x", denied = false }
+    runtime_secret_read_stays_open  = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/db-app-password-AbCdEf", denied = false }
+    rds_master_secret_stays_open    = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf", denied = false }
+    kms_decrypt_tagged_key          = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/11111111-1111-1111-1111-111111111111", denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+    kms_decrypt_untagged_key        = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = true }
+    kms_decrypt_key_of_other_tag    = { action = "kms:Decrypt", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = true, context = { "aws:ResourceTag/Project" = ["legacy"] } }
+    kms_describe_untagged_stays     = { action = "kms:DescribeKey", resource = "arn:aws:kms:eu-west-1:333333333333:key/22222222-2222-2222-2222-222222222222", denied = false }
+    ses_send_zuz_identity           = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:identity/zuz.example", denied = false }
+    ses_send_zuz_configuration_set  = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:configuration-set/zuz-prod", denied = false }
+    ses_send_shared_identity        = { action = "ses:SendEmail", resource = "arn:aws:ses:il-central-1:333333333333:identity/shared.example", denied = false }
+    ses_send_legacy_identity        = { action = "ses:SendEmail", resource = "arn:aws:ses:eu-west-1:333333333333:identity/legacy.example", denied = true }
+    ses_manage_legacy_identity      = { action = "ses:DeleteEmailIdentity", resource = "arn:aws:ses:eu-west-1:333333333333:identity/legacy.example", denied = true }
+    ses_manage_shared_identity      = { action = "ses:PutEmailIdentityDkimAttributes", resource = "arn:aws:ses:il-central-1:333333333333:identity/shared.example", denied = true }
+    sms_send_shared_number          = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", denied = false }
+    sms_send_legacy_pool            = { action = "sms-voice:SendTextMessage", resource = "arn:aws:sms-voice:eu-west-1:333333333333:pool/pool-0123456789abcdef0123456789abcdef", denied = true }
+    sms_release_shared_number       = { action = "sms-voice:ReleasePhoneNumber", resource = "arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", denied = true }
+    logs_legacy_lambda_group_delete = { action = "logs:DeleteLogGroup", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/aws/lambda/legacy-etl", denied = true }
+    logs_legacy_rds_group_read      = { action = "logs:GetLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/aws/rds/instance/legacy-mariadb/error:log-stream:x", denied = true }
+    logs_legacy_other_group_write   = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/legacy/metabase:log-stream:x", denied = true }
+    logs_zuz_waf_group_create       = { action = "logs:CreateLogGroup", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:aws-waf-logs-zuz-prod", denied = false }
+    secret_legacy_read              = { action = "secretsmanager:GetSecretValue", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:legacy/db-AbCdEf", denied = true }
+    secret_legacy_delete            = { action = "secretsmanager:DeleteSecret", resource = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:legacy/db-AbCdEf", denied = true }
+    s3_legacy_state_read            = { action = "s3:GetObject", resource = "arn:aws:s3:::bpay-terraform-state/envs/prod.tfstate", denied = true }
+    rds_legacy_delete               = { action = "rds:DeleteDBInstance", resource = "arn:aws:rds:eu-west-1:333333333333:db:legacy-mariadb", denied = true }
   }
 
   # The two service roles' probes (T-1401): what AWS Backup and RDS Enhanced Monitoring do, which zuz-prod-boundary refuses. The service-role
@@ -167,6 +199,18 @@ variables {
     teeth_iam_write                       = { action = "iam:PutRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-backup", denied = true }
     teeth_assume_break_glass              = { action = "sts:AssumeRole", resource = "arn:aws:iam::333333333333:role/zuz-break-glass", denied = true }
     teeth_pass_deploy                     = { action = "iam:PassRole", resource = "arn:aws:iam::333333333333:role/zuz-deploy", denied = true }
+  }
+
+  # Granted by AmazonECSTaskExecutionRolePolicy (AWS's, attached to every ECS execution role), as its documentation lists them; the resource is the
+  # one AWS evaluates (the policy says "*"; a log write is judged on the log group). Taken with the roles' own grants below.
+  ecs_execution_managed_probes = {
+    ecr_authorization_token = { action = "ecr:GetAuthorizationToken", resource = "*", denied = false }
+    ecr_layer_availability  = { action = "ecr:BatchCheckLayerAvailability", resource = "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/api", denied = false }
+    ecr_layer_download      = { action = "ecr:GetDownloadUrlForLayer", resource = "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/api", denied = false }
+    ecr_image_read          = { action = "ecr:BatchGetImage", resource = "arn:aws:ecr:eu-west-1:222222222222:repository/zuz/api", denied = false }
+    logs_create_stream      = { action = "logs:CreateLogStream", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/zuz-prod-api-il:log-stream:ecs/api/0123456789abcdef", denied = false }
+    logs_put_events         = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/zuz-prod-api-il:log-stream:ecs/api/0123456789abcdef", denied = false }
+    migrate_logs_put_events = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/zuz-prod-migrate:log-stream:ecs/migrate/0123456789abcdef", denied = false }
   }
 
   guard_probes = {
@@ -230,6 +274,10 @@ variables {
     put_boundary_other_boundary_the_pipelines = { action = "iam:PutRolePermissionsBoundary", resource = "arn:aws:iam::333333333333:role/zuz-api-task", denied = true, context = { "iam:PermissionsBoundary" = ["arn:aws:iam::333333333333:policy/zuz-prod-pipeline-boundary"] } }
     policy_other_new_version_not_judged       = { action = "iam:CreatePolicyVersion", resource = "arn:aws:iam::333333333333:policy/zuz-prod-tag-fence", denied = false }
   }
+  # T-1401: the shared SES identity, the SMS origination identity and the extra configuration set, as prod names them: they size the send fence.
+  shared_ses_identity_arn    = "arn:aws:ses:il-central-1:333333333333:identity/shared.example"
+  ses_configuration_set      = "zuz-prod-notify"
+  eum_send_resource_arns     = ["arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", "arn:aws:sms-voice:eu-west-1:333333333333:configuration-set/zuz-prod-sms"]
   account_id                 = "333333333333"
   shared_account_id          = "222222222222"
   hosted_zone_id             = "Z0000000000000000000"
@@ -262,7 +310,7 @@ run "prod_certificate_database_group_and_boundary_policies" {
 
 # ---- the boundary -----------------------------------------------------------------------------------------------------------
 
-run "the_boundary_is_a_ceiling_with_denies" {
+run "the_boundary_is_an_allow_list_with_denies_and_fences" {
   command = plan
 
   module {
@@ -279,20 +327,35 @@ run "the_boundary_is_a_ceiling_with_denies" {
     error_message = "deploy_boundary_arn is the boundary's ARN"
   }
 
+  # The allow-list is exact: the services some runtime role uses (the audit is the comment above local.boundary_allow_actions and the
+  # grants tests below), in one Allow, on every resource, with no condition and no NotAction.
   assert {
     condition = length([for s in data.aws_iam_policy_document.deploy_boundary.statement : s if s.effect == "Allow"]) == 1 && alltrue([
       for s in data.aws_iam_policy_document.deploy_boundary.statement :
-      toset(s.actions) == toset(["*"]) && toset(s.resources) == toset(["*"]) && length(s.condition) == 0 && s.not_actions == null && s.not_resources == null
+      s.sid == "Ceiling" && toset(s.actions) == toset(["ecr:*", "logs:*", "secretsmanager:*", "kms:*", "ses:*", "sms-voice:*"]) && toset(s.resources) == toset(["*"]) && length(s.condition) == 0 && s.not_actions == null && s.not_resources == null
       if s.effect == "Allow"
     ])
-    error_message = "the boundary has exactly one Allow, of * on * without a condition: a ceiling that grants nothing by itself"
+    error_message = "zuz-prod-boundary has exactly one Allow: ecr, logs, secretsmanager, kms, ses and sms-voice (every action) on every resource, no condition. Nothing else (no wildcard service, no NotAction)"
+  }
+
+  # A service that names legacy resources by ZuZ-style names and is in the allow-list must carry its name fence; the five name patterns are
+  # written once (local.legacy_fence_zuz_names, which zuz-deploy's own fence reads). Adding s3, ssm, rds or rds-db to the list without the fence fails here.
+  assert {
+    condition = alltrue([
+      for svc, key in { "s3:*" = "s3", "rds:*" = "rds", "rds-db:*" = "rds", "ssm:*" = "ssm" } :
+      !contains(local.boundary_allow_actions, svc) || anytrue([
+        for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect == "Deny" && try(contains(s.actions, svc), false) && toset(s.not_resources) == toset(local.legacy_fence_zuz_names[key])
+      ])
+    ])
+    error_message = "every allowed service that has a ZuZ-name pattern (s3, rds, rds-db, ssm) carries its name fence from local.legacy_fence_zuz_names"
   }
 
   assert {
-    condition = alltrue([
-      for s in data.aws_iam_policy_document.deploy_boundary.statement : contains(["Allow", "Deny"], s.effect) && (length(s.condition) == 0 || contains(["GuardAndApproverPolicyDetach", "ArtifactKey"], s.sid))
-    ]) && toset([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.sid]) == toset(concat(["Ceiling", "DenyIamWrites", "DenyDeployRoles", "DenyBreakGlassAlarm"], ["PipelineControl", "BuildProjects", "PipelineRoles", "GuardAndApproverPolicyDetach", "GuardAndApproverPolicyVersions", "ApproverGroupMembership", "PipelineParameters", "ArtifactBucket", "ArtifactKey", "ArtifactKeyAlias", "GitHubTokenSecret", "AdministrationRoles", "SourceConnection"]))
-    error_message = "the boundary holds Ceiling, DenyIamWrites, DenyDeployRoles, DenyBreakGlassAlarm and the pipeline guard's statements, and no legacy, tag or send fence statement (those come with the follow-up card)"
+    condition = toset([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.sid]) == toset([
+      "Ceiling", "DenyIamWrites", "DenyDeployRoles", "DenyBreakGlassAlarm", "DenyPipelineData", "ArtifactKey",
+      "LegacySecrets", "LegacyLogs", "SendFenceAll", "SendFenceManage", "TagKms",
+    ]) && length(data.aws_iam_policy_document.deploy_boundary.statement) == 11
+    error_message = "the boundary holds the Ceiling, T-1314's three IAM and alarm denies, the pipeline's data, the artifact key, one name fence each for secrets and logs, the send fences and the KMS tag fence; nothing else (the pipeline's service-level statements are outside the allow-list, so the ceiling refuses them)"
   }
 
   assert {
@@ -306,17 +369,7 @@ run "the_boundary_is_a_ceiling_with_denies" {
       ]) && toset(one([
         for s in data.aws_iam_policy_document.deploy_boundary.statement : s.resources if s.sid == "DenyIamWrites"
     ])) == toset(["*"])
-    error_message = "a bounded role may make no IAM write anywhere, so it cannot widen itself or another role"
-  }
-
-  assert {
-    condition = alltrue([
-      for a in ["iam:PassRole", "iam:GetRole", "iam:ListRoles", "iam:GetPolicy", "iam:SimulatePrincipalPolicy"] : alltrue([
-        for p in one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.actions if s.sid == "DenyIamWrites"]) :
-        !can(regex("^${replace(p, "*", ".*")}$", a))
-      ])
-    ])
-    error_message = "the IAM write deny leaves iam:PassRole and IAM reads alone (the backup role's restore policy passes roles)"
+    error_message = "a bounded role may make no IAM write anywhere, so it cannot widen itself or another role (kept although iam is outside the allow-list: a second line)"
   }
 
   assert {
@@ -338,19 +391,7 @@ run "the_boundary_is_a_ceiling_with_denies" {
     error_message = "the boundary's DenyDeployRoles names exactly guard.sh's two guarded roles"
   }
 
-  # The pipeline guard's statements in the boundary are those of zuz-prod-pipeline-guard, the inline policy on zuz-deploy (one local), and
-  # DenyBreakGlassAlarm is zuz-iam-scope's (two locals): compared statement by statement so a copy cannot drift.
-  assert {
-    condition = alltrue([
-      for g in jsondecode(aws_iam_role_policy.deploy_pipeline_guard.policy).Statement : (
-        toset(flatten([one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.actions if s.sid == g.Sid])])) == toset(flatten([g.Action])) &&
-        toset(flatten([one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.resources if s.sid == g.Sid])])) == toset(flatten([g.Resource])) &&
-        one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect if s.sid == g.Sid]) == g.Effect
-      )
-    ]) && length(jsondecode(aws_iam_role_policy.deploy_pipeline_guard.policy).Statement) == 13
-    error_message = "every statement of zuz-prod-pipeline-guard is in the boundary with the same actions, resources and effect (13 statements)"
-  }
-
+  # DenyBreakGlassAlarm is zuz-iam-scope's (two locals): compared so a copy cannot drift.
   assert {
     condition = alltrue([
       for a in ["actions", "resources"] : toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s[a] if s.sid == "DenyBreakGlassAlarm"])) == toset(one([for s in data.aws_iam_policy_document.deploy_iam.statement : s[a] if s.sid == "DenyBreakGlassAlarm"]))
@@ -358,21 +399,75 @@ run "the_boundary_is_a_ceiling_with_denies" {
     error_message = "the boundary's DenyBreakGlassAlarm is zuz-iam-scope's: the same actions and the break-glass and access-role rules"
   }
 
-  # IAM counts a managed policy's characters without white space; this is the document the plan renders, statement by statement.
+  # The pipeline's data: DenyPipelineData is the parameters, artifact bucket, GitHub token secret and key alias statements of the pipeline guard
+  # (the list zuz-prod-pipeline-guard renders), as one Deny; ArtifactKey is that statement verbatim (it carries the alias condition).
   assert {
-    condition = length(replace(jsonencode({
-      Version = "2012-10-17"
-      Statement = [for s in data.aws_iam_policy_document.deploy_boundary.statement : merge(
-        { Sid = s.sid, Effect = s.effect, Action = tolist(s.actions), Resource = tolist(s.resources) },
-        length(s.condition) == 0 ? {} : { Condition = { for c in s.condition : c.test => { (c.variable) = tolist(c.values) } } },
-      )]
-    }), "/\\s/", "")) <= 6144 - 400
-    error_message = "zuz-prod-boundary stays under IAM's 6,144-character limit with 400 to spare, measured ${length(replace(jsonencode(output.deploy_boundary_statements), "/\\s/", ""))} as the output writes it (it holds the pipeline guard's and the alarm's denies as well)"
+    condition = alltrue([
+      for a in ["Action", "Resource"] : toset(flatten([for g in jsondecode(aws_iam_role_policy.deploy_pipeline_guard.policy).Statement : g[a] if contains(["PipelineParameters", "ArtifactBucket", "GitHubTokenSecret", "ArtifactKeyAlias"], g.Sid)])) == toset(one([
+        for s in data.aws_iam_policy_document.deploy_boundary.statement : s[lower(a) == "action" ? "actions" : "resources"] if s.sid == "DenyPipelineData"
+      ]))
+    ]) && one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect if s.sid == "DenyPipelineData"]) == "Deny" && length(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.condition if s.sid == "DenyPipelineData"])) == 0
+    error_message = "DenyPipelineData denies exactly the actions and resources of the pipeline guard's PipelineParameters, ArtifactBucket, GitHubTokenSecret and ArtifactKeyAlias, unconditionally"
   }
 
   assert {
-    condition     = length(output.deploy_boundary_statements) == 4 + 13
-    error_message = "the boundary exposes its 17 statements for the probes"
+    condition = alltrue([
+      for g in [one([for g in jsondecode(aws_iam_role_policy.deploy_pipeline_guard.policy).Statement : g if g.Sid == "ArtifactKey"])] : (
+        toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.actions if s.sid == "ArtifactKey"])) == toset(g.Action) &&
+        toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.resources if s.sid == "ArtifactKey"])) == toset(g.Resource) &&
+        one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect if s.sid == "ArtifactKey"]) == "Deny" &&
+        jsonencode([for c in one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.condition if s.sid == "ArtifactKey"]) : { (c.test) = { (c.variable) = tolist(c.values) } }]) == jsonencode([g.Condition])
+      )
+    ])
+    error_message = "ArtifactKey is the pipeline guard's statement verbatim: actions, resources and the kms:ResourceAliases condition"
+  }
+
+  # The name fences read the same patterns as zuz-deploy's fence (one local): equal as sets, and the pattern text is written once.
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.not_resources if s.sid == "LegacyLogs"])) == toset(one([for s in data.aws_iam_policy_document.legacy_fence.statement : s.not_resources if s.sid == "LegacyLogs"])) && toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.not_resources if s.sid == "LegacySecrets"])) == toset(concat(
+      tolist(one([for s in data.aws_iam_policy_document.legacy_fence.statement : s.not_resources if s.sid == "LegacySecrets"])), ["arn:aws:secretsmanager:*:333333333333:secret:rds!db-*"]
+    )) && length(regexall("\"aws-waf-logs-zuz-\\*\"", file("envs/prod/main.tf"))) == 1 && length(regexall("secret:zuz/\\*\"", file("envs/prod/main.tf"))) == 1
+    error_message = "LegacyLogs and LegacySecrets read zuz-deploy's own ZuZ-name patterns (secrets add RDS's managed master secret, which the migrate task's execution role reads), and the patterns are written once"
+  }
+
+  assert {
+    condition = alltrue([
+      for sid, svc in { LegacySecrets = "secretsmanager:*", LegacyLogs = "logs:*" } :
+      one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect if s.sid == sid]) == "Deny" && toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.actions if s.sid == sid])) == toset([svc]) && try(length(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.resources if s.sid == sid])), 0) == 0
+    ])
+    error_message = "each name fence denies every action of its service (service:*) on everything but the ZuZ names, by NotResource"
+  }
+
+  # The send fence: every ses and sms-voice action outside local.send_fence_allowed, and SendFenceManage and TagKms as T-1318 and T-1313 render them.
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.not_resources if s.sid == "SendFenceAll"])) == toset(local.send_fence_allowed) && toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.actions if s.sid == "SendFenceAll"])) == toset(["ses:*", "sms-voice:*"]) && (
+      toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.not_actions if s.sid == "SendFenceManage"])) == toset(local.send_fence_sends) &&
+      toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.resources if s.sid == "SendFenceManage"])) == toset(local.send_fence_shared) &&
+      one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect if s.sid == "SendFenceManage"]) == "Deny"
+    )
+    error_message = "SendFenceAll denies ses and sms-voice outside the send allow-list; SendFenceManage is the send fence's own statement (every action but the sends, on the shared ARNs)"
+  }
+
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.not_actions if s.sid == "TagKms"])) == toset(["kms:Describe*", "kms:Get*", "kms:List*"]) && toset(one([
+      for s in data.aws_iam_policy_document.deploy_boundary.statement : s.resources if s.sid == "TagKms"
+      ])) == toset(["arn:aws:kms:*:333333333333:key/*"]) && one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.effect if s.sid == "TagKms"]) == "Deny" && jsonencode([
+      for c in one([for s in data.aws_iam_policy_document.deploy_boundary.statement : s.condition if s.sid == "TagKms"]) : [c.test, c.variable, tolist(c.values)]
+    ]) == jsonencode([["StringNotEquals", "aws:ResourceTag/Project", ["zuz"]]]) && length(regexall("sid\\s+= \"TagKms\"", file("envs/prod/main.tf"))) == 1
+    error_message = "TagKms is the tag fence's KMS statement verbatim: every action but the reads on a key not tagged Project = zuz (one definition, local.tag_fence_tag_statements)"
+  }
+
+  # IAM counts a managed policy's characters without white space. This is the rendered document (output deploy_boundary_document, minified; the
+  # provider sends single-element lists as strings, so its own is a little shorter), measured with this file's realistic inputs: the shared
+  # identity, the SMS ARNs and the extra configuration set all widen the send allow-list. Owner bound (T-1401): about 4,600 or tighter; measured 3,703, so 4,000.
+  assert {
+    condition     = length(replace(output.deploy_boundary_document, "/\\s/", "")) <= 4000
+    error_message = "zuz-prod-boundary stays at 4,000 characters or fewer (IAM's limit is 6,144), measured ${length(replace(output.deploy_boundary_document, "/\\s/", ""))}"
+  }
+
+  assert {
+    condition     = length(output.deploy_boundary_statements) == 11
+    error_message = "the boundary exposes its 11 statements for the probes"
   }
 }
 
@@ -481,7 +576,7 @@ run "pipeline_boundary_allows_every_grant_of_the_four_roles" {
       }]
     })
     probes = merge(
-      { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid}/${a}/${r}", action = a, resource = r, denied = false }]]]) : p.key => p },
+      { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}", action = a, resource = r, denied = false }]]]) : p.key => p },
       {
         teeth_put_role_policy = { action = "iam:PutRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", denied = true }
         teeth_create_role     = { action = "iam:CreateRole", resource = "arn:aws:iam::333333333333:role/zuz-anything", denied = true }
@@ -496,7 +591,7 @@ run "pipeline_boundary_allows_every_grant_of_the_four_roles" {
   }
 
   assert {
-    condition     = output.probe_count == 3 + length(distinct(flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : "${g.role}/${g.sid}/${a}/${r}"]]])))
+    condition     = output.probe_count == 3 + length(distinct(flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}"]]])))
     error_message = "every grant became a probe"
   }
 }
@@ -517,7 +612,7 @@ run "pipeline_boundary_broken_a_role_granted_an_iam_write" {
       }]
     })
     probes = merge(
-      { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid}/${a}/${r}", action = a, resource = r, denied = false }]]]) : p.key => p },
+      { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}", action = a, resource = r, denied = false }]]]) : p.key => p },
       { added_grant_iam_put_role_policy = { action = "iam:PutRolePolicy", resource = "arn:aws:iam::333333333333:role/zuz-prod-pipeline-deploy", denied = false } },
     )
   }
@@ -538,15 +633,10 @@ run "pipeline_boundary_broken_zuz_prod_boundary_would_deny_the_pipelines_own_gra
   }
 
   variables {
-    policy_json = jsonencode({
-      Version = "2012-10-17"
-      Statement = [for s in run.the_boundary_is_a_ceiling_with_denies.deploy_boundary_statements : merge(
-        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
-        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
-      ) if s.sid != "GuardAndApproverPolicyDetach"]
-    })
+    ceiling     = true
+    policy_json = run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document
     # The module's ARNs carry the mock region il-central-1; envs/prod's guard is written for its own region, eu-west-1.
-    probes = { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid}/${a}/${r}", action = a, resource = replace(r, "il-central-1", "eu-west-1"), denied = false }]]]) : p.key => p }
+    probes = { for p in flatten([for g in run.pipeline_role_grants.role_grants : [for a in g.actions : [for r in g.resources : { key = "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}", action = a, resource = replace(r, "il-central-1", "eu-west-1"), denied = false }]]]) : p.key => p }
   }
 
   assert {
@@ -556,11 +646,14 @@ run "pipeline_boundary_broken_zuz_prod_boundary_would_deny_the_pipelines_own_gra
       "pipeline/ArtifactObjects/s3:PutObject/arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333/*",
       "verify/ArtifactObjects/s3:PutObject/arn:aws:s3:::zuz-prod-pipeline-artifacts-333333333333/*",
     ] : contains(output.mismatches, k)])
-    error_message = "zuz-prod-boundary would deny the starter's StartPipelineExecution, the pipeline role's StartBuild and the artifact writes (got: ${join(", ", output.mismatches)})"
+    error_message = "zuz-prod-boundary (codepipeline, codebuild and s3 are outside its allow-list) would deny the starter's StartPipelineExecution, the pipeline role's StartBuild and the artifact writes (got: ${join(", ", output.mismatches)})"
   }
 }
 
-# ---- every role carries it ---------------------------------------------------------------------------------------------------
+# ---- the service roles' boundary (T-1401) -----------------------------------------------------------------------------------------
+# zuz-prod-backup (AWS Backup: ec2, dynamodb, rds, awsbackup:* snapshot names, the copy into the shared vault) and the RDS Enhanced Monitoring
+# role (the account-wide RDSOSMetrics log group) would break under zuz-prod-boundary's allow-list and fences. They carry
+# zuz-prod-service-role-boundary: the same ceiling and IAM denies as the pipeline's boundary (the same two locals), and nothing else.
 
 run "the_service_role_boundary_is_the_ceiling_and_the_iam_denies" {
   command = plan
@@ -643,6 +736,27 @@ run "service_role_boundary_allows_what_backup_and_monitoring_do" {
 
 # Broken: the backup role (and the monitoring role) on zuz-prod-boundary. Every probe they need is refused: the allow-list has no backup, ec2,
 # dynamodb or rds, and the log fence refuses the account-wide RDSOSMetrics group.
+run "service_role_broken_on_zuz_prod_boundary" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document
+    probes      = var.service_probes
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(sort([for k, p in var.service_probes : k if !p.denied]))
+    error_message = "exactly the nine probes the service roles need are refused (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# ---- every role carries it ---------------------------------------------------------------------------------------------------
+
 run "every_prod_role_but_the_guarded_two_is_bounded" {
   command = plan
 
@@ -1076,14 +1190,9 @@ run "boundary_model_faithful_rendering" {
   }
 
   variables {
-    policy_json = jsonencode({
-      Version = "2012-10-17"
-      Statement = [for s in run.the_boundary_is_a_ceiling_with_denies.deploy_boundary_statements : merge(
-        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
-        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
-      ) if s.sid != "GuardAndApproverPolicyDetach"]
-    })
-    probes = var.boundary_probes
+    ceiling     = true
+    policy_json = run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document
+    probes      = var.boundary_probes
   }
 
   assert {
@@ -1092,13 +1201,13 @@ run "boundary_model_faithful_rendering" {
   }
 
   assert {
-    condition     = output.probe_count == 31
-    error_message = "the probe set is the one this file lists (31)"
+    condition     = output.probe_count == length(var.boundary_probes) && alltrue([for k in ["route53_change_records", "sqs_send"] : contains(output.refused_by[k], "(no Allow)")])
+    error_message = "every probe was judged, and the Route 53 and SQS probes are refused by the ceiling (no Allow covers them)"
   }
 }
 
-# A boundary built without the pipeline guard's statements lets a bounded role approve, start or retarget the prod pipeline.
-run "boundary_model_broken_without_the_pipeline_guard" {
+# The probe verdicts, one by one, for the statements that carry them (a probe refused by the right statement, not by luck).
+run "boundary_model_refuses_by_the_expected_statement" {
   command = plan
 
   module {
@@ -1106,24 +1215,39 @@ run "boundary_model_broken_without_the_pipeline_guard" {
   }
 
   variables {
-    policy_json = jsonencode({
-      Version = "2012-10-17"
-      Statement = [for s in run.the_boundary_is_a_ceiling_with_denies.deploy_boundary_statements : merge(
-        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
-        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
-      ) if contains(["Ceiling", "DenyIamWrites", "DenyDeployRoles", "DenyBreakGlassAlarm"], s.sid)]
-    })
-    probes = var.boundary_probes
+    ceiling     = true
+    policy_json = run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document
+    probes      = var.boundary_probes
   }
 
   assert {
-    condition     = jsonencode(output.mismatches) == jsonencode(sort([for k, p in var.boundary_probes : k if p.denied && !startswith(k, "alarm_") && !startswith(k, "iam_") && k != "assume_break_glass"]))
-    error_message = "exactly the pipeline guard's probes are let through, assume_break_glass staying denied by DenyDeployRoles (got: ${join(", ", output.mismatches)})"
+    condition = alltrue([
+      for k, sid in {
+        artifact_key_disable            = "ArtifactKey"
+        artifact_key_alias_delete       = "DenyPipelineData"
+        github_secret_put               = "DenyPipelineData"
+        kms_decrypt_untagged_key        = "TagKms"
+        kms_decrypt_key_of_other_tag    = "TagKms"
+        secret_legacy_read              = "LegacySecrets"
+        logs_legacy_lambda_group_delete = "LegacyLogs"
+        logs_legacy_other_group_write   = "LegacyLogs"
+        ses_send_legacy_identity        = "SendFenceAll"
+        ses_manage_shared_identity      = "SendFenceManage"
+        sms_release_shared_number       = "SendFenceManage"
+        sms_send_legacy_pool            = "SendFenceAll"
+        alarm_rule_delete               = "DenyBreakGlassAlarm"
+        iam_inline_star_policy          = "DenyIamWrites"
+        iam_passrole_deploy             = "DenyDeployRoles"
+      } : contains(output.refused_by[k], sid)
+    ])
+    error_message = "each probe is refused by the statement meant for it"
   }
 }
 
-# A boundary without DenyBreakGlassAlarm lets a bounded role delete or retarget the rule that pages on an assume of break-glass.
-run "boundary_model_broken_without_the_break_glass_alarm" {
+# Every action and resource of the pipeline guard (the list zuz-prod-pipeline-guard renders), as a probe generated from that list: the boundary
+# refuses it, by a Deny or by the ceiling (the guard's other services are outside the allow-list). This replaces the statement-by-statement
+# equality of T-1314: the boundary no longer copies the guard, it need only refuse the same requests.
+run "boundary_refuses_every_probe_the_pipeline_guard_refuses" {
   command = plan
 
   module {
@@ -1131,23 +1255,122 @@ run "boundary_model_broken_without_the_break_glass_alarm" {
   }
 
   variables {
-    policy_json = jsonencode({
-      Version = "2012-10-17"
-      Statement = [for s in run.the_boundary_is_a_ceiling_with_denies.deploy_boundary_statements : merge(
-        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
-        length(s.conditions) == 0 ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
-      ) if s.sid != "GuardAndApproverPolicyDetach" && s.sid != "DenyBreakGlassAlarm"]
-    })
-    probes = var.boundary_probes
+    ceiling     = true
+    policy_json = run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document
+    probes = { for p in flatten([
+      for g in run.the_boundary_is_an_allow_list_with_denies_and_fences.pipeline_guard_statements : [
+        for a in flatten([g.Action]) : [
+          for r in flatten([g.Resource]) : {
+            key      = "${g.Sid}/${a}/${r}"
+            action   = replace(a, "*", "")
+            resource = replace(replace(r, "*", "x"), "?", "A")
+            denied   = true
+            context  = merge({ "aws:ResourceTag/Project" = ["zuz"] }, try(g.Condition["ForAnyValue:StringEquals"], {}))
+          }
+        ]
+      ] if g.Sid != "GuardAndApproverPolicyDetach"
+    ]) : p.key => p }
   }
 
   assert {
-    condition     = jsonencode(output.mismatches) == jsonencode(["alarm_rule_delete", "alarm_rule_retarget"])
-    error_message = "exactly the alarm probes are let through (got: ${join(", ", output.mismatches)})"
+    condition     = length(output.mismatches) == 0
+    error_message = "the boundary refuses everything the pipeline guard refuses (let through: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = output.probe_count > 100
+    error_message = "the pipeline guard's actions and resources became probes (got ${output.probe_count})"
   }
 }
 
-# A boundary whose ArtifactKey statement lost its alias condition would deny key changes on every key in the account: the unjudged-key probe catches it.
+# Broken: a boundary without DenyPipelineData lets a bounded role overwrite the GitHub token secret and delete or repoint the artifact key's alias (the
+# parameters and the bucket are outside the allow-list, so the ceiling still refuses those).
+run "boundary_model_broken_without_deny_pipeline_data" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : s if s.Sid != "DenyPipelineData"] })
+    probes = { for p in flatten([
+      for g in run.the_boundary_is_an_allow_list_with_denies_and_fences.pipeline_guard_statements : [
+        for a in flatten([g.Action]) : [
+          for r in flatten([g.Resource]) : {
+            key      = "${g.Sid}/${a}/${r}"
+            action   = replace(a, "*", "")
+            resource = replace(replace(r, "*", "x"), "?", "A")
+            denied   = true
+            context  = merge({ "aws:ResourceTag/Project" = ["zuz"] }, try(g.Condition["ForAnyValue:StringEquals"], {}))
+          }
+        ]
+      ] if g.Sid != "GuardAndApproverPolicyDetach"
+    ]) : p.key => p }
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 7 && alltrue([for m in output.mismatches : startswith(m, "GitHubTokenSecret/") || startswith(m, "ArtifactKeyAlias/")])
+    error_message = "exactly the five secret writes and the two alias changes are let through (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: without ArtifactKey a bounded role can disable the artifact key, replace its policy or schedule its deletion.
+run "boundary_model_broken_without_the_artifact_key_statement" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : s if s.Sid != "ArtifactKey"] })
+    probes = { for p in flatten([
+      for g in run.the_boundary_is_an_allow_list_with_denies_and_fences.pipeline_guard_statements : [
+        for a in flatten([g.Action]) : [
+          for r in flatten([g.Resource]) : {
+            key      = "${g.Sid}/${a}/${r}"
+            action   = replace(a, "*", "")
+            resource = replace(replace(r, "*", "x"), "?", "A")
+            denied   = true
+            context  = merge({ "aws:ResourceTag/Project" = ["zuz"] }, try(g.Condition["ForAnyValue:StringEquals"], {}))
+          }
+        ]
+      ] if g.Sid != "GuardAndApproverPolicyDetach"
+    ]) : p.key => p }
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 3 && alltrue([for m in output.mismatches : startswith(m, "ArtifactKey/")])
+    error_message = "exactly the three key actions are let through (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: a boundary without the break-glass alarm deny is still safe (events is outside the allow-list), so the ceiling refuses the probes anyway;
+# the deny is kept as a second line, and this pins that the ceiling is what holds.
+run "boundary_model_alarm_deny_is_a_second_line" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : s if s.Sid != "DenyBreakGlassAlarm"] })
+    probes      = var.boundary_probes
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0 && contains(output.refused_by["alarm_rule_delete"], "(no Allow)")
+    error_message = "without DenyBreakGlassAlarm the ceiling still refuses the alarm probes (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: a boundary whose ArtifactKey statement lost its alias condition would deny key changes on every tagged key in the account: the probe of
+# another tagged key catches it.
 run "boundary_model_broken_key_deny_without_the_alias_condition" {
   command = plan
 
@@ -1156,18 +1379,256 @@ run "boundary_model_broken_key_deny_without_the_alias_condition" {
   }
 
   variables {
-    policy_json = jsonencode({
-      Version = "2012-10-17"
-      Statement = [for s in run.the_boundary_is_a_ceiling_with_denies.deploy_boundary_statements : merge(
-        { Sid = s.sid, Effect = s.effect, Action = s.actions, Resource = s.resources },
-        length(s.conditions) == 0 || s.sid == "ArtifactKey" ? {} : { Condition = { for c in s.conditions : c.test => { (c.variable) = c.values } } },
-      ) if s.sid != "GuardAndApproverPolicyDetach"]
-    })
-    probes = var.boundary_probes
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : { for k, v in s : k => v if !(s.Sid == "ArtifactKey" && k == "Condition") }] })
+    probes      = var.boundary_probes
   }
 
   assert {
-    condition     = jsonencode(output.mismatches) == jsonencode(["other_key_disable_not_judged"])
-    error_message = "exactly the unjudged-key probe is refused (got: ${join(", ", output.mismatches)})"
+    condition     = jsonencode(output.mismatches) == jsonencode(["other_tagged_key_disable_stays"])
+    error_message = "exactly the probe of another tagged key is refused (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: logs dropped from the allow-list. The execution roles' managed policy and the flow-log role write logs: their probes are refused.
+run "boundary_model_broken_logs_dropped_from_the_list" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : merge(s, s.Sid == "Ceiling" ? { Action = [for a in s.Action : a if a != "logs:*"] } : {})] })
+    probes      = merge(var.ecs_execution_managed_probes, { flow_logs_write = { action = "logs:PutLogEvents", resource = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/zuz-prod/vpc-flow-logs:log-stream:eni-0", denied = false } })
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["flow_logs_write", "logs_create_stream", "logs_put_events", "migrate_logs_put_events"])
+    error_message = "every log probe is refused without logs in the list (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: /aws/* added to the log-group pattern lets a bounded role into the AWS-created groups of legacy systems (Lambda, RDS).
+run "boundary_model_broken_log_pattern_of_aws" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : merge(s, s.Sid == "LegacyLogs" ? { NotResource = concat(s.NotResource, ["arn:aws:logs:*:333333333333:log-group:/aws/*"]) } : {})] })
+    probes      = var.boundary_probes
+  }
+
+  assert {
+    condition     = jsonencode(output.mismatches) == jsonencode(["logs_legacy_lambda_group_delete", "logs_legacy_rds_group_read"])
+    error_message = "exactly the two legacy /aws/ log-group probes are let through (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# Broken: a Ceiling of every action (the old Allow *) lets Route 53, SQS, EC2 and the backup service through.
+run "boundary_model_broken_ceiling_of_everything" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : merge(s, s.Sid == "Ceiling" ? { Action = ["*"] } : {})] })
+    probes      = var.boundary_probes
+  }
+
+  assert {
+    condition     = alltrue([for k in ["route53_change_records", "sqs_send", "ec2_describe", "backup_copy_moved_to_the_service_role_boundary", "pipeline_read_is_outside_the_list", "other_param_is_outside_the_list"] : contains(output.mismatches, k)])
+    error_message = "a ceiling of * lets the services outside the list through (got: ${join(", ", output.mismatches)})"
+  }
+}
+
+# ---- every runtime role's grant is inside the boundary -----------------------------------------------------------------------------
+# The grants are read from the modules' rendered policies (output iam_role_grants), each module planned with prod-shaped inputs, plus the
+# managed policy AmazonECSTaskExecutionRolePolicy (var.ecs_execution_managed_probes). Probes carry the Project = zuz tag of ZuZ's keys.
+
+run "grants_of_module_ses_task_policy" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    name                  = "zuz-prod"
+    domain                = null
+    existing_identity_arn = "arn:aws:ses:il-central-1:333333333333:identity/shared.example"
+    sms_resource_arns     = ["arn:aws:sms-voice:eu-west-1:333333333333:phone-number/phone-0123456789abcdef0123456789abcdef", "arn:aws:sms-voice:eu-west-1:333333333333:configuration-set/zuz-prod-sms"]
+  }
+}
+
+run "grants_of_module_ecs_service" {
+  command = plan
+
+  module {
+    source = "./modules/ecs-service"
+  }
+
+  variables {
+    name                = "zuz-prod-api-il"
+    cluster_arn         = "arn:aws:ecs:eu-west-1:333333333333:cluster/zuz-prod"
+    cluster_name        = "zuz-prod"
+    vpc_id              = "vpc-00000000000000000"
+    subnet_ids          = ["subnet-0000000000000000a", "subnet-0000000000000000b"]
+    image               = "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/api:test"
+    log_kms_key_arn     = "arn:aws:kms:eu-west-1:333333333333:key/00000000-0000-0000-0000-000000000003"
+    secret_kms_key_arns = ["arn:aws:kms:eu-west-1:333333333333:key/00000000-0000-0000-0000-000000000002"]
+    secrets = {
+      PGPASSWORD      = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/db-app-password-AbCdEf"
+      JWT_SIGNING_KEY = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/jwt-signing-key-AbCdEf"
+    }
+    task_policy_json = run.grants_of_module_ses_task_policy.task_policy_json
+  }
+
+  assert {
+    condition     = toset([for g in output.iam_role_grants : g.role]) == toset(["execution", "task"]) && length(output.iam_role_grants) == 4
+    error_message = "the execution role's secrets and keys and the task role's two send grants are listed"
+  }
+}
+
+run "grants_of_module_migrate_task" {
+  command = plan
+
+  module {
+    source = "./modules/migrate-task"
+  }
+
+  variables {
+    name                  = "zuz-prod-migrate"
+    vpc_id                = "vpc-00000000000000000"
+    subnet_ids            = ["subnet-0000000000000000a", "subnet-0000000000000000b"]
+    vpc_cidr              = "10.10.0.0/16"
+    image                 = "222222222222.dkr.ecr.eu-west-1.amazonaws.com/zuz/migrate:test"
+    rds_security_group_id = "sg-0000000000000000a"
+    rds_address           = "db.test.internal"
+    rds_port              = 5432
+    database_name         = "club"
+    master_secret_arn     = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf"
+    secrets = {
+      DB_APP_PASSWORD = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:zuz/prod/db-app-password-AbCdEf"
+    }
+    rds_kms_key_arn     = "arn:aws:kms:eu-west-1:333333333333:key/00000000-0000-0000-0000-000000000001"
+    secret_kms_key_arns = ["arn:aws:kms:eu-west-1:333333333333:key/00000000-0000-0000-0000-000000000002"]
+    log_kms_key_arn     = "arn:aws:kms:eu-west-1:333333333333:key/00000000-0000-0000-0000-000000000003"
+  }
+
+  assert {
+    condition     = length(output.iam_role_grants) == 2
+    error_message = "the migrate execution role's secret read and key decrypt are listed"
+  }
+}
+
+run "grants_of_module_network" {
+  command = apply
+
+  module {
+    source = "./modules/network"
+  }
+
+  variables {
+    name            = "zuz-prod"
+    cidr            = "10.10.0.0/16"
+    log_kms_key_arn = "arn:aws:kms:eu-west-1:333333333333:key/00000000-0000-0000-0000-000000000003"
+  }
+
+  # An apply against the mocks, so the flow-log group's ARN is known (a plan leaves it unknown).
+  override_resource {
+    target = aws_cloudwatch_log_group.flow
+    values = { arn = "arn:aws:logs:eu-west-1:333333333333:log-group:/zuz/zuz-prod/vpc-flow-logs" }
+  }
+
+  override_resource {
+    target = aws_iam_role.flow
+    values = { arn = "arn:aws:iam::333333333333:role/zuz-prod-vpc-flow-logs" }
+  }
+
+  assert {
+    condition     = length(output.iam_role_grants) == 1
+    error_message = "the flow-log role's one grant is listed"
+  }
+}
+
+run "boundary_allows_every_runtime_role_grant" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document
+    probes = merge(
+      var.ecs_execution_managed_probes,
+      { for p in flatten([
+        for g in concat(run.grants_of_module_ecs_service.iam_role_grants, run.grants_of_module_migrate_task.iam_role_grants, run.grants_of_module_network.iam_role_grants) : [
+          for a in g.actions : [
+            for r in g.resources : { key = "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}", action = a, resource = r, denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+          ]
+        ]
+      ]) : p.key => p },
+      # One module's grants again with the tag dropped: the key grants are refused (the tag fence has teeth).
+      { for p in flatten([
+        for g in run.grants_of_module_migrate_task.iam_role_grants : [
+          for a in g.actions : [
+            for r in g.resources : { key = "untagged/${g.role}/${g.sid}/${a}/${r}", action = a, resource = r, denied = startswith(a, "kms:") }
+          ]
+        ]
+      ]) : p.key => p },
+    )
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 0
+    error_message = "every action on every resource the runtime roles are granted is allowed by zuz-prod-boundary, and the same key grants without the tag are refused (wrong: ${join(", ", output.mismatches)})"
+  }
+
+  assert {
+    condition     = output.probe_count == length(var.ecs_execution_managed_probes) + length(distinct(flatten([for g in concat(run.grants_of_module_ecs_service.iam_role_grants, run.grants_of_module_migrate_task.iam_role_grants, run.grants_of_module_network.iam_role_grants) : [for a in g.actions : [for r in g.resources : "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}"]]]))) + length(distinct(flatten([for g in run.grants_of_module_migrate_task.iam_role_grants : [for a in g.actions : [for r in g.resources : "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}"]]])))
+    error_message = "every grant became a probe"
+  }
+
+  # The master secret the migrate task reads is not a ZuZ name: the carve-out is what lets it through.
+  assert {
+    condition     = length([for g in run.grants_of_module_migrate_task.iam_role_grants : g if anytrue([for r in g.resources : strcontains(r, "secret:rds!db-")])]) == 1
+    error_message = "the migrate execution role reads RDS's managed master secret (secret:rds!db-...), which the boundary's secret fence carves out"
+  }
+}
+
+# Broken: the boundary without the RDS master-secret carve-out refuses the migrate task's own secret read.
+run "boundary_model_broken_without_the_rds_master_secret_carve_out" {
+  command = plan
+
+  module {
+    source = "./tests/fence-evaluator"
+  }
+
+  variables {
+    ceiling     = true
+    policy_json = jsonencode({ Version = "2012-10-17", Statement = [for s in jsondecode(run.the_boundary_is_an_allow_list_with_denies_and_fences.deploy_boundary_document).Statement : merge(s, s.Sid == "LegacySecrets" ? { NotResource = [for r in s.NotResource : r if !strcontains(r, "rds!db-")] } : {})] })
+    probes = { for p in flatten([
+      for g in run.grants_of_module_migrate_task.iam_role_grants : [
+        for a in g.actions : [
+          for r in g.resources : { key = "${g.role}/${g.sid == null ? "none" : g.sid}/${a}/${r == null ? "none" : r}", action = a, resource = r, denied = false, context = { "aws:ResourceTag/Project" = ["zuz"] } }
+        ]
+      ]
+    ]) : p.key => p }
+  }
+
+  assert {
+    condition     = length(output.mismatches) == 1 && strcontains(output.mismatches[0], "secret:rds!db-")
+    error_message = "exactly the master-secret read is refused (got: ${join(", ", output.mismatches)})"
   }
 }
