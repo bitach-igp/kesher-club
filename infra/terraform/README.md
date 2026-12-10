@@ -95,9 +95,11 @@ through the same DNS records (T-1307).
    Later applies (and all CI applies) use the default `zuz-deploy`, which the CI roles may
    assume (prod's only the prod CI role, T-0070). Prod additionally takes `break_glass_principal_arns`.
 
-   **Prod's guarded set (T-1302, T-1326).** `zuz-deploy`, its `PowerUserAccess` attachment, its inline policies `zuz-iam-scope` and
-   `zuz-prod-pipeline-guard`, `zuz-break-glass` and its `AdministratorAccess` attachment are applied by an operator, never by the
-   pipeline (T-1302's `guard.sh` refuses a plan that changes them). IAM enforces it too: `zuz-iam-scope` denies `zuz-deploy` every
+   **Prod's guarded set (T-1302, T-1326, T-1387).** `zuz-deploy`, its `PowerUserAccess` attachment, its inline policies `zuz-iam-scope`,
+   `zuz-prod-pipeline-guard` and `zuz-prod-legacy-fence`, the managed fence policies `zuz-prod-tag-fence`, `zuz-prod-service-fence` and
+   `zuz-prod-send-fence` with their three attachments to `zuz-deploy`, `zuz-break-glass` and its `AdministratorAccess` attachment are
+   applied by an operator, never by the pipeline (T-1302's `guard.sh` refuses a plan that changes them, at the guard rather than late at
+   apply; T-1314's boundary resources join `guard.sh`'s list in T-1314 or a follow-up). IAM enforces it too: `zuz-iam-scope` denies `zuz-deploy` every
    IAM write on, `iam:PassRole` of, and `sts:AssumeRole`/`sts:TagSession` on `zuz-deploy` and `zuz-break-glass`
    (`DenyGuardedRoles`, `DenyGuardedRoleSessions`), and attaching `AdministratorAccess`, `IAMFullAccess` or `PowerUserAccess` to any
    `zuz-*` role (`DenyAdminPolicies`); it still manages the service roles otherwise. **This is not a full self-deny on its own.**

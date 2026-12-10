@@ -42,12 +42,12 @@ export const NOTE_MAX = 140;
 
 /** `phase1.recipientContext` (T-1105): off in prod; not a money flag, it changes no amount, fee, limit or hold. */
 export const RECIPIENT_CONTEXT_FLAG = 'phase1.recipientContext';
-const CONTEXT_COL = 'ops.transfer_recipient_context.israel_connection';
+export const CONTEXT_COL = 'ops.transfer_recipient_context.israel_connection';
 const CONTEXT_KEYS = new Set(['category', 'israelConnection']);
 
 /** `phase1.sendWizard` (T-1183): with `phase1.recipientContext` also on, POST /transfers requires the whole context. Not a money flag. */
 export const SEND_WIZARD_FLAG = 'phase1.sendWizard';
-const NAME_COL = 'ops.transfer_send_wizard.recipient_name';
+export const NAME_COL = 'ops.transfer_send_wizard.recipient_name';
 export const RECIPIENT_NAME_MAX = 80;
 /** The wizard's fields in the order a missing one is named. */
 const WIZARD_ORDER = ['recipientName', 'category', 'israelConnection', 'qualificationBasis', 'organizationId'] as const;

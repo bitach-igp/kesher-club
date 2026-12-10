@@ -5,8 +5,9 @@
 # Usage: guard.sh <plan.json> (`terraform show -json` of the whole-root plan of envs/prod, made with the full plan's inputs).
 # Refuses when that plan would create, update, replace, delete, forget or move a resource that gives the deploy role (zuz-deploy) or the
 # break-glass role its reach, or fences it: the roles, their PowerUserAccess and AdministratorAccess attachments, zuz-deploy's IAM scope
-# policy (which can write role policies and trust policies on zuz-*, itself and break-glass included) and the T-0085 pipeline guard (a Deny
-# policy). A deploy that changed them would run with the weakened or widened role in the same apply. Nothing is applied and no in-progress
+# policy (which can write role policies and trust policies on zuz-*, itself and break-glass included), the T-0085 pipeline guard (a Deny
+# policy) and the legacy fences (T-1312 inline zuz-prod-legacy-fence; T-1313 tag and service fences and T-1318 send fence, managed policies and
+# their attachments). A deploy that changed them would run with the weakened or widened role in the same apply. Nothing is applied and no in-progress
 # mark is set. They change only by an operator applying envs/prod by hand, after review. Two checks, at any module depth:
 #   1. by address: a guarded type.name, matched on the address and on previous_address (a moved or renamed resource), at any index;
 #   2. by target: any aws_iam_* resource whose before or after names one of the two roles (role, roles, name, role_name, or an arn ending in
@@ -29,6 +30,13 @@ guarded=(
   aws_iam_role_policy_attachment.deploy_power_user
   aws_iam_role_policy.deploy_iam
   aws_iam_role_policy.deploy_pipeline_guard
+  aws_iam_role_policy.deploy_legacy_fence
+  aws_iam_policy.deploy_tag_fence
+  aws_iam_role_policy_attachment.deploy_tag_fence
+  aws_iam_policy.deploy_service_fence
+  aws_iam_role_policy_attachment.deploy_service_fence
+  aws_iam_policy.deploy_send_fence
+  aws_iam_role_policy_attachment.deploy_send_fence
   aws_iam_role.break_glass
   aws_iam_role_policy_attachment.break_glass
   aws_cloudwatch_event_rule.break_glass_assumed
