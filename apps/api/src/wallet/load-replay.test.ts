@@ -171,7 +171,7 @@ describe.each(['sim', 'crowded'] as const)('R6: a key reused for another load is
   const refused = async (i: LoadInput, key = KEY, svc: LoadService = r.svc) => {
     const [tn, jn, before] = [await transfers(), await journalsAll(), await r.state(m.t.id)];
     const e = await runLoad(svc, i, key, T).then(() => undefined, (x: unknown) => x as { code: string; message: string });
-    expect(e).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(e).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', message: 'This Idempotency-Key already names another load', extra: {} });
     expect(JSON.stringify(e)).not.toContain(m.t.id);
     expect(r.port.createLoad).not.toHaveBeenCalled();
     expect(r.port.getLoad).not.toHaveBeenCalled();

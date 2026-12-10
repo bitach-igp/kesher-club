@@ -65,7 +65,23 @@ export type { FundingDetails };
 const FAMILY_MARKER = 'load_method_family';
 const KEY_REUSED = () => new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another load');
 /** card, Apple Pay and Google Pay are one family, ACH and RTP another, and hosted (the payer picks on the vendor's page) its own. */
-const methodFamily = (m: LoadInput['method']): string => (m === 'ach' || m === 'rtp' ? 'bank' : m === 'hosted' ? 'hosted' : 'card');
+const methodFamily = (m: LoadInput['method']): 'card' | 'bank' | 'hosted' => {
+  switch (m) {
+    case 'card':
+    case 'apple_pay':
+    case 'google_pay':
+      return 'card';
+    case 'ach':
+    case 'rtp':
+      return 'bank';
+    case 'hosted':
+      return 'hosted';
+    default: {
+      const never: never = m;
+      throw new Error(`unknown load method ${String(never)}`);
+    }
+  }
+};
 
 /** The answer `parse` gives a payer who does not fund the member, so a refusal says nothing about the member's account. */
 const CLOSED_ANSWER = 'You can load your own purse or one you fund';
