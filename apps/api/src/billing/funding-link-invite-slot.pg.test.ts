@@ -16,6 +16,7 @@ import { CeremonyRateLimiter } from '../auth/rate-limit.ts';
 import { createPiiCipher } from '../crypto/pii.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { PG_WAIT_MS, roundNames, tagTransaction, waitForLockWait } from '../test-pg-wait.ts';
 import { StaticFlags } from './capabilities.ts';
 import { FundingLinkInvites, type FundingLinkInvite, type FundingLinkInviteDeps } from './funding-link-invites.ts';
 import { FundingLinks } from './funding-links.ts';
@@ -26,7 +27,7 @@ const appUrl = process.env['TEST_PG_URL_APP'];
 const run = url && appUrl ? describe : describe.skip;
 
 const NOW = new Date('2026-12-10T09:00:00Z');
-const WAIT_MS = 5_000;
+const WAIT_MS = PG_WAIT_MS;
 const ROUND_MS = 20_000;
 
 const deferred = () => {
@@ -48,7 +49,6 @@ const holdAfter = (marker: RegExp) => {
 };
 type Held = ReturnType<typeof holdAfter>;
 const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -58,12 +58,16 @@ const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =
   }
 };
 
-/** The pool with a 15 s `lock_timeout` on every transaction and, optionally, a hook run after each statement inside it (the barrier). */
-const wrap = (base: Database, after?: (text: string) => Promise<void>): Database => ({
+/**
+ * The pool with a 15 s `lock_timeout` on every transaction, optionally a hook run after each statement inside it (the barrier) and, for a side of a forced race, the
+ * side's `name` as the transaction's `application_name` (T-1433: `waitForLockWait` counts that side's own backend and no other file's).
+ */
+const wrap = (base: Database, after?: (text: string) => Promise<void>, name?: string): Database => ({
   query: (t, p) => base.query(t, p),
   transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> =>
     base.transaction(async (raw) => {
       await raw.query(`set local lock_timeout = '15s'`);
+      if (name) await tagTransaction(raw, name);
       return fn({
         query: async <R,>(t: string, p?: readonly unknown[]) => {
           const r = await raw.query<R>(t, p);
@@ -100,21 +104,11 @@ run('T-1412 the free invite minute slot under the sender lock, on real Postgres 
       rate: new CeremonyRateLimiter({ repo: new PostgresIdentityRepository(app, pii), index: (v, c) => pii.index(v, c), limitPerMinute: LIMIT }),
     } satisfies FundingLinkInviteDeps);
 
-  /** Waits until a backend of `club_app` is blocked on a lock in a statement that matches `like`. */
-  const waiting = async (like: string): Promise<void> => {
-    const until = Date.now() + WAIT_MS;
-    while (Date.now() < until) {
-      const r = await admin.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and usename = 'club_app' and pid <> pg_backend_pid() and query like $1`, [like]);
-      if (r.rows[0]!.n >= 1) return;
-      await sleep(25);
-    }
-    throw new Error(`no backend waited on a lock for ${like}`);
-  };
   /**
-   * Starts `first` and waits until it holds its barrier, then starts `second` and waits until it is blocked on a lock in a statement matching `like`;
-   * the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
+   * Starts `first` (the side named `holder`) and waits until it holds its barrier, then starts `second` (the side named `waiter`) and waits until that side's own
+   * backend is blocked by the holder's on a lock in a statement matching `like` (T-1433: `waitForLockWait`); the barrier is opened in `finally` whatever happens, and both outcomes are returned settled.
    */
-  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
+  const race = async <A, B>(h: Held, first: () => Promise<A>, second: () => Promise<B>, like: string, holder: string, waiter: string): Promise<[PromiseSettledResult<A>, PromiseSettledResult<B>]> => {
     const a = quiet(first());
     let s: Promise<B> | undefined;
     try {
@@ -124,7 +118,7 @@ run('T-1412 the free invite minute slot under the sender lock, on real Postgres 
         throw new Error('the first call settled without reaching its barrier');
       }
       s = quiet(second());
-      await waiting(like);
+      await waitForLockWait(admin, { like, waiter, holder });
     } finally {
       h.release();
     }
@@ -160,7 +154,8 @@ run('T-1412 the free invite minute slot under the sender lock, on real Postgres 
   /** The same-key double send: the first send of `key` is held after its insert, the second is seen waiting on the sender's advisory lock; both are released. */
   const doubleSend = async (sender: string, contact: string, key: string): Promise<void> => {
     const h = holdAfter(INSERT);
-    const [first, second] = await race(h, () => send(wrap(app, h.hook), sender, contact, key), () => send(wrap(app), sender, contact, key), '%pg_advisory_xact_lock%');
+    const side = roundNames('t1412', 'first', 'second');
+    const [first, second] = await race(h, () => send(wrap(app, h.hook, side.first), sender, contact, key), () => send(wrap(app, undefined, side.second), sender, contact, key), '%pg_advisory_xact_lock%', side.first, side.second);
     expect([first.status, second.status]).toEqual(['fulfilled', 'fulfilled']);
     expect((second as PromiseFulfilledResult<FundingLinkInvite>).value.id).toBe((first as PromiseFulfilledResult<FundingLinkInvite>).value.id);
     expect(await admin.query('select 1 from billing.funding_link_invite where sent_by = $1 and idempotency_key = $2', [sender, key]).then((r) => r.rows)).toHaveLength(1);

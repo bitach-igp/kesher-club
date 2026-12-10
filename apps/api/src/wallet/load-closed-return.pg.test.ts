@@ -7,8 +7,8 @@
 // advisory lock is added (P8 in `identity/phase1-races.pg.test.ts` reads the sources). S0 pins the source text the barriers and waits depend on and runs without Postgres.
 // Runs only when TEST_PG_URL (owner: seeds, `pg_stat_activity`, reads) and TEST_PG_URL_APP (`club_app`: every service under test) name a migrated Postgres 16.
 // Each side runs on its OWN wrapped `Database` over one pool, so a barrier pauses only its transaction. "Waiting" is observed in `pg_stat_activity` (bounded 5 s),
-// never slept for: the waiting side's own backend (its per-round `application_name`), blocked by the holding side's (T-1432; vitest runs the other `*.pg.test.ts`
-// files at the same time on the same database). Every transaction sets a 15 s `lock_timeout`. Every party and key is fresh per run.
+// never slept for: the waiting side's own backend (its per-round `application_name`), blocked by the holding side's (T-1432, shared as `test-pg-wait.ts` by T-1433;
+// vitest runs the other `*.pg.test.ts` files at the same time on the same database). P6 (T-1433) forces the refund-read-`cancelled`-before-apply interleaving with no lock wait. Every transaction sets a 15 s `lock_timeout`. Every party and key is fresh per run.
 import { randomBytes, randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -23,6 +23,7 @@ import { createPiiCipher } from '../crypto/pii.ts';
 import type { Database, SqlClient } from '../db.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
 import { freshSimulatorIds } from '../test-sim-ids.ts';
+import { PG_WAIT_MS, roundNames, tagTransaction, waitForLockWait } from '../test-pg-wait.ts';
 import { settleKey } from '../transfers/journal-keys.ts';
 import type { Transfer } from '../transfers/service.ts';
 import { CLOSED_REFUND_FAILED_CASE, CLOSED_RETURNED_CASE, ClosedRaceLost, closedKey, closedRefundCaseKey, closedRefundKey, closedReturnedCaseKey } from './load-closed.ts';
@@ -36,7 +37,7 @@ const run = url && appUrl ? describe : describe.skip;
 
 const NOW = new Date('2026-12-10T09:00:00Z');
 const ROUNDS = 10;
-const WAIT_MS = 5_000;
+const WAIT_MS = PG_WAIT_MS;
 const ROUND_MS = 20_000;
 /** `TransferService.apply`'s refund-row lock, the only statement either forced wait blocks on (it does not match `lockLoad`'s `select state …`). */
 const REFUND_ROW_LOCK = 'select * from ops.transfer where id = $1 for update';
@@ -130,7 +131,6 @@ type Held = ReturnType<typeof holdWhen>;
 /** A barrier after the state update whose new state is `to`. */
 const afterUpdateTo = (to: string): Held => holdWhen((t, p) => STATE_UPDATE.test(t) && p?.[1] === to);
 const quiet = <T,>(p: Promise<T>): Promise<T> => (p.catch(() => undefined), p);
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const within = async <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -150,7 +150,7 @@ const wrap = (base: Database, name: string, after?: (text: string, params: reado
   transaction: <T,>(fn: (tx: SqlClient) => Promise<T>): Promise<T> =>
     base.transaction(async (raw) => {
       await raw.query(`set local lock_timeout = '15s'`);
-      await raw.query(`select set_config('application_name', $1, true)`, [name]);
+      await tagTransaction(raw, name);
       return fn({
         query: async <R,>(t: string, p?: readonly unknown[]) => {
           const r = await raw.query<R>(t, p);
@@ -199,25 +199,6 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
   const stateOf = async (id: string): Promise<string> => (await one<{ s: string }>('select state::text as s from ops.transfer where id = $1', [id]))!.s;
 
   /**
-   * Waits until the `waiter` side's own backend (its `application_name`) is blocked on a lock in a statement that matches `like`, and a backend of the `holder`
-   * side is among the pids blocking it (`pg_blocking_pids`). Matching on the statement alone (T-1410 as merged) also counted a `club_app` backend of another
-   * `*.pg.test.ts` file waiting in its own `TransferService.apply`: the barrier then opened before this round's waiter had reached the row, and the order was
-   * not forced (T-1432).
-   */
-  const waiting = async (like: string, waiter: string, holder: string): Promise<void> => {
-    const until = Date.now() + WAIT_MS;
-    while (Date.now() < until) {
-      const r = await admin.query<{ n: number }>(
-        `select count(*)::int as n from pg_stat_activity w
-          where w.wait_event_type = 'Lock' and w.usename = 'club_app' and w.application_name = $2 and w.query like $1
-            and exists (select 1 from pg_stat_activity h where h.application_name = $3 and h.usename = 'club_app' and h.pid = any(pg_blocking_pids(w.pid)))`,
-        [like, waiter, holder]);
-      if (r.rows[0]!.n >= 1) return;
-      await sleep(25);
-    }
-    throw new Error(`${waiter} did not wait on ${holder} for a lock in ${like}`);
-  };
-  /**
    * Starts `first` (the side named `holder`) and waits until it holds its barrier, then starts `second` (the side named `waiter`) and waits until that side's own
    * backend is blocked by the holder's on a lock in a statement matching `like`; the barrier is opened in `finally` whatever happens.
    */
@@ -231,7 +212,7 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
         throw new Error('the first call settled without reaching its barrier');
       }
       s = quiet(second());
-      await waiting(like, waiter, holder);
+      await waitForLockWait(admin, { like, waiter, holder });
     } finally {
       h.release();
     }
@@ -279,7 +260,7 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
   const preState = async (): Promise<Fixture> => {
     const partyId = uuidv7(NOW);
     await new PostgresIdentityRepository(admin, pii).createUser({ partyId, phone: `+97250${randomInt(1_000_000, 10_000_000)}`, status: 'active', roles: [], createdAt: NOW.toISOString() });
-    const base = sideApp(`t1410-${randomBytes(4).toString('hex')}-pre`);
+    const base = sideApp(roundNames('t1410', 'pre').pre);
     const svc = base.services.loads;
     const workflowId = `t1410-load-${uuidv7()}`;
     const input: LoadInput = { payerPartyId: partyId, memberPartyId: partyId, method: 'card', amount: money(5_000n, 'USD'), paymentMethodId: 'pm_ok' };
@@ -287,7 +268,7 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
     const vendor = await svc.pull(input, workflowId);
     await svc.link(submitted, vendor);
     expect((await base.services.closure.close(partyId, NOW)).state).toBe('closed');
-    const crash = sideApp(`t1410-${randomBytes(4).toString('hex')}-crash`, async (t, p) => {
+    const crash = sideApp(roundNames('t1410', 'crash').crash, async (t, p) => {
       if (STATE_UPDATE.test(collapse(t)) && p?.[1] === 'submitted') throw new Error('t1410 crash before the refund submit commits');
     });
     await expect(crash.services.loads.applyVendorLoad(vendor.loadId, NOW)).rejects.toThrow('t1410 crash before the refund submit commits');
@@ -312,10 +293,10 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
   const refExists = (refundId: string): Promise<number> => n(`select count(*)::int as n from ops.external_ref where entity_type = 'refund' and entity_id = $1`, [refundId]);
   const cancelledRows = (refundId: string): Promise<number> => n(`select count(*)::int as n from ops.transfer_event where transfer_id = $1 and to_state = 'cancelled'`, [refundId]);
 
-  /** The two sides' `application_name`s, fresh per round (8 random hex characters), so no other backend can carry them. */
+  /** The two sides' `application_name`s, fresh per round (T-1433: `roundNames`, 8 random hex characters), so no other backend can carry them. */
   const sides = (): { a: string; r: string } => {
-    const tag = randomBytes(4).toString('hex');
-    return { a: `t1410-${tag}-refund`, r: `t1410-${tag}-return` };
+    const n = roundNames('t1410', 'refund', 'return');
+    return { a: n.refund, r: n.return };
   };
 
   /** P1: A (the refund's gated `submit`) is held after its update; R (the return) waits on the refund row, then finds the refund `submitted`. */
@@ -382,6 +363,61 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
     returnFirst += 1;
   };
 
+  /**
+   * P6 (T-1433): the refund side reads the refund `cancelled` BEFORE any `apply`, the interleaving the T-1432 flake took by accident, forced here with no lock wait. R's
+   * `cancelUnsent` commits (refund `cancelled`) and R is held right after it, before it fails the load or reverses `:closed`. A then runs whole: `refundClosed` reads
+   * the cancelled refund and throws `refund_cancelled` outside `apply`, so the refund never reaches `submit`, and A answers with the load as it stands. What is asserted
+   * is the database after R is released, not what A returned (A returns the load still `submitted`: T-1396's designed lost race, not a refund sent after a cancel).
+   */
+  const cancelledBeforeApplyRound = async (): Promise<void> => {
+    const f = await preState();
+    const names = roundNames('t1410', 'refund', 'return');
+    const r = sideApp(names.return);
+    const a = sideApp(names.refund);
+    const aApply = vi.spyOn(a.services.transfers, 'apply');
+    // R is held once `apply(refund, 'cancel')` has committed, before `fail` goes on to fail the load and reverse `:closed`.
+    const cancelled = deferred();
+    const gate = deferred();
+    const realApply = r.services.transfers.apply.bind(r.services.transfers);
+    vi.spyOn(r.services.transfers, 'apply').mockImplementation(async (...args: Parameters<typeof realApply>) => {
+      const out = await realApply(...args);
+      if (args[0] === f.refund.id && args[1] === 'cancel') {
+        cancelled.release();
+        await gate.p;
+      }
+      return out;
+    });
+    const refund = vi.spyOn(host.simulators.funding, 'refund');
+    const returning = quiet(r.services.loads.fail(f.load, 'RETURNED', NOW));
+    let aRes: PromiseSettledResult<unknown>;
+    try {
+      await within(Promise.race([cancelled.p, returning]), WAIT_MS, 'the return after its cancel');
+      expect(await stateOf(f.refund.id), 'R has committed the cancel').toBe('cancelled');
+      expect(await stateOf(f.load.id), 'R has not failed the load yet').toBe('submitted');
+      [aRes] = await within(Promise.allSettled([a.services.loads.applyVendorLoad(f.vendorLoadId, NOW)]), ROUND_MS, 'the refund side');
+      // A met the refund already cancelled: it lost in `refundClosed`, before any `apply`, so no `submit` was even attempted.
+      expect(aApply.mock.calls.filter((c) => c[0] === f.refund.id)).toEqual([]);
+      expect(await stateOf(f.load.id), 'A did not fail the load').toBe('submitted');
+    } finally {
+      gate.release();
+    }
+    const rRes = (await within(Promise.allSettled([returning]), ROUND_MS, 'the return'))[0];
+    noLockFailure(aRes, rRes);
+    // The database after both: A's return value is not asserted (it is the load as A found it).
+    expect(await one<{ state: string; failure_code: string | null }>('select state::text as state, failure_code from ops.transfer where id = $1', [f.load.id])).toEqual({ state: 'failed', failure_code: 'RETURNED' });
+    expect(await stateOf(f.refund.id)).toBe('cancelled');
+    expect(await n(`select count(*)::int as n from ops.transfer_event where transfer_id = $1 and to_state = 'submitted'`, [f.refund.id])).toBe(0);
+    expect(await cancelledRows(f.refund.id)).toBe(1);
+    expect(await refExists(f.refund.id)).toBe(0);
+    expect(refundCalls(refund, f.vendorLoadId)).toBe(0);
+    expect(await journals(settleKey(closedRefundKey(f.load.id)))).toBe(0);
+    expect(await reversals(f.workflowId)).toBe(1);
+    expect(await suspenseNet(f.load.id, f.refund.id)).toBe(0n);
+    expect(await casesOf(CLOSED_RETURNED_CASE, closedReturnedCaseKey(f.load.id))).toHaveLength(0);
+    expect(await casesOf(CLOSED_REFUND_FAILED_CASE, closedRefundCaseKey(f.load.id))).toHaveLength(0);
+    refund.mockRestore();
+  };
+
   beforeAll(async () => {
     app = createPgDatabase(appUrl!, { max: 8 });
     admin = createPgDatabase(url!, { max: 2 });
@@ -416,4 +452,5 @@ run('T-1410 the closed-refund send gate against a vendor return on real Postgres
     expect(sendFirst).toBeGreaterThanOrEqual(ROUNDS + 1);
     expect(returnFirst).toBeGreaterThanOrEqual(ROUNDS + 1);
   });
+  it('P6 the refund is read `cancelled` before apply (the return held after its cancel): load failed RETURNED, refund cancelled with no submit and no ref, 0 vendor refunds, :closed reversed once', cancelledBeforeApplyRound, 60_000);
 });
