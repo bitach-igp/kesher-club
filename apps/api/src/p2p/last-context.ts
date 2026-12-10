@@ -54,7 +54,7 @@ export class LastRecipientContextReader {
          join ops.transfer_send_wizard w on w.transfer_id = t.id
          cross join lateral (select min(e.id) as first_event from ops.transfer_event e where e.transfer_id = t.id) ce
         where t.from_party_id = $1 and t.to_party_id = $2 and t.kind = 'p2p' and t.state <> 'created'
-        order by t.created_at desc, ce.first_event desc
+        order by t.created_at desc, ce.first_event desc nulls last
         limit 1`,
       [senderPartyId, recipientPartyId],
     );

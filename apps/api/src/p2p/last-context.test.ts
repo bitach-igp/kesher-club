@@ -199,7 +199,7 @@ describe('(b) per sender, never across senders', () => {
 });
 
 describe('(c) what counts as the last time', () => {
-  it('skips a newer T-1105-only send, a transfer still created, a payment request, an agent-shaped send and a per-diem leg', async () => {
+  it('skips a newer T-1105-only send, a transfer still created, a payment request, and context-less p2p rows (as an agent send or a per-diem leg leaves)', async () => {
     const x = await register('+972501391030');
     const y = await register('+972501391031');
     await fund(x, 300_000n);
@@ -213,7 +213,7 @@ describe('(c) what counts as the last time', () => {
     // A paid payment request: a transfer with no context rows.
     const asked = await app.services.requests.create(y.partyId, { payerPartyId: x.partyId, amount: ils('1500') }, fresh(), at(3));
     await app.services.requests.pay(x.partyId, asked.id, at(3));
-    // An agent intent and a per-diem leg: p2p transfers with both parties and no context rows.
+    // Planted stand-ins, not the real intent or per-diem paths: a p2p transfer with both parties and no context rows, the shape an agent send or a per-diem leg leaves.
     await plant({ from: x.partyId, to: y.partyId, when: at(4), context: false, wizard: false });
     await plant({ from: x.partyId, to: y.partyId, kind: 'p2p', when: at(5), context: false, wizard: false });
     // Only one of the two tables is not enough either.
@@ -264,7 +264,7 @@ describe("(d) re-checked against today's lists, field by field", () => {
   it('a stored text that fails today\'s rule (a zero-width character, over length, blank) is dropped and the answer is still 200', async () => {
     const x = await register(`+97250139${String(1500 + ++n)}`);
     const y = await register(`+97250139${String(1600 + n)}`);
-    await plant({ from: x.partyId, to: y.partyId, name: 'Da​ni', connection: 'x'.repeat(281) });
+    await plant({ from: x.partyId, to: y.partyId, name: 'Da\u200Bni', connection: 'x'.repeat(281) });
     const res = await get(x, y.partyId);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ context: { category: 'camper', qualificationBasis: 'volunteering', organizationId: 'camp-zuz' } });
@@ -276,7 +276,7 @@ describe("(d) re-checked against today's lists, field by field", () => {
   it('when nothing survives, the answer is {}', async () => {
     const x = await register(`+97250139${String(1800 + ++n)}`);
     const y = await register(`+97250139${String(1900 + n)}`);
-    await plant({ from: x.partyId, to: y.partyId, name: 'Da​ni', connection: null });
+    await plant({ from: x.partyId, to: y.partyId, name: 'Da\u200Bni', connection: null });
     orgs.splice(0, orgs.length);
     const reader = new LastRecipientContextReader({ db, pii, organizations: orgs, bases: [], categories: [] });
     expect(await reader.read(x.partyId, y.partyId)).toEqual({});
