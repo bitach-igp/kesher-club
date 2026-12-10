@@ -72,4 +72,5 @@ test('ATLAS_IMAGE is pinned to the version the migrate image uses (T-0091)', () 
   const m = /^ARG ATLAS_IMAGE=(\S+)$/m.exec(dockerfile);
   assert.ok(m, 'tools/migrate/Dockerfile declares ARG ATLAS_IMAGE=');
   assert.equal(ATLAS_IMAGE, m[1], 'one Atlas version for developers, CI and the deploy image');
+  assert.doesNotMatch(dockerfile, /atlas:latest/, 'T-1207: not even a comment says the image pulls :latest');
 });
