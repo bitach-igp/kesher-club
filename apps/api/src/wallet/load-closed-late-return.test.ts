@@ -14,7 +14,8 @@ import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
 import { LoadService, settleKey, type LoadInput } from './loads.ts';
-import { applyClosedRefund, closedRefundKey } from './load-closed.ts';
+import type { Transfer } from '../transfers/service.ts';
+import { applyClosedRefund, closedRefundKey, closedReturnedCaseKey, openClosedLateReturnCase, openClosedReturnedCase } from './load-closed.ts';
 import { MEMBER_CLOSED } from './member-closed.ts';
 
 let db: TestDatabase;
@@ -232,5 +233,143 @@ describe('TST-WAL-005, TST-WAL-002: a vendor return reported after a MEMBER_CLOS
     await app.services.loads.applyVendorLoad(p.vendorLoadId, NOW);
     expect(await lateCases(p.transfer.id)).toHaveLength(0);
     expect(await app.services.transfers.get(p.transfer.id)).toMatchObject({ state: 'failed', failureCode: t.failureCode });
+  });
+});
+
+
+/** The load as `fail(RETURNED)` read it before the refusal committed: live, no failure code. */
+function liveOf(load: Transfer): Transfer {
+  const { failureCode: _code, ...rest } = load;
+  return { ...rest, state: 'submitted' };
+}
+const oneCase = async (loadId: string) => (await db.query<{ status: string; severity: string; assigned_to: string | null; resolution: string | null; resolved_at: string | null; payload: Record<string, unknown> }>(`select status, severity, assigned_to, resolution, resolved_at, payload from ops.case where dedupe_key = $1`, [closedReturnedCaseKey(loadId)])).rows;
+/** A returned case as the merged T-1396 opener wrote it: high, no stage. */
+async function legacyCase(m: { transfer: Transfer; partyId: string; rt: Transfer }, o: { status?: string; assignedTo?: string } = {}) {
+  await db.query(
+    `insert into ops.case (id, kind, dedupe_key, severity, status, payload, opened_at, assigned_to) values (gen_random_uuid(), 'load_member_closed_returned', $1, 'high', $2, $3::jsonb, $4, $5)`,
+    [closedReturnedCaseKey(m.transfer.id), o.status ?? 'open', JSON.stringify({ transferId: m.transfer.id, partyId: m.partyId, refundTransferId: m.rt.id, refundState: 'settled', failureCode: 'RETURNED' }), NOW, o.assignedTo ?? null],
+  );
+}
+
+describe('T-1408: one reopenable opener for load_member_closed_returned', () => {
+  it('X1 the race in its racing order: the live opener then the late opener end critical with stage before_refusal', async () => {
+    const m = await refused('+12125551001', 'pm_ok');
+    expect(m.rt.state).toBe('settled');
+    const live = liveOf((await app.services.transfers.get(m.transfer.id))!);
+    await openClosedReturnedCase(db, live, { ...m.rt, state: 'submitted' }, 'RETURNED', NOW);
+    await openClosedLateReturnCase(db, (await app.services.transfers.get(m.transfer.id))!, m.rt, 'RETURNED', NOW);
+    const cs = await oneCase(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'critical', payload: { refundTransferId: m.rt.id, failureCode: 'RETURNED', stage: 'before_refusal' } });
+    failedRead(host.simulators.funding, 'RETURNED');
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    const after = await oneCase(m.transfer.id);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ severity: 'critical' });
+  });
+
+  it('X2 the raise: an open and an investigating high row go critical, status and assignee kept, payload raised once', async () => {
+    for (const [phone, o] of [['+12125551002', {}], ['+12125551003', { status: 'investigating', assignedTo: 'staff-1' }]] as const) {
+      const m = await refused(phone, 'pm_ok');
+      await legacyCase(m, o);
+      const load = (await app.services.transfers.get(m.transfer.id))!;
+      await openClosedLateReturnCase(db, load, m.rt, 'RETURNED', NOW);
+      const first = await oneCase(m.transfer.id);
+      expect(first).toHaveLength(1);
+      expect(first[0]).toMatchObject({ status: o.status ?? 'open', severity: 'critical', assigned_to: o.assignedTo ?? null, payload: { stage: 'after_refusal', raised: { was: 'high', refundState: 'settled', stage: null } } });
+      await openClosedLateReturnCase(db, load, m.rt, 'RETURNED', NOW);
+      expect(await oneCase(m.transfer.id)).toEqual(first);
+    }
+  });
+
+  it('X3 reopen: a resolved late-return case is reopened by the next RETURNED read', async () => {
+    const m = await refused('+12125551004', 'pm_ok');
+    failedRead(host.simulators.funding, 'RETURNED');
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect((await oneCase(m.transfer.id))[0]).toMatchObject({ severity: 'critical', payload: { stage: 'after_refusal' } });
+    await db.query(`update ops.case set status = 'resolved', resolved_at = $2, resolution = 'checked by hand' where dedupe_key = $1`, [closedReturnedCaseKey(m.transfer.id), NOW]);
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    const cs = await oneCase(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'critical', resolution: null, resolved_at: null, payload: { reopened: { was: 'resolved', resolution: 'checked by hand' } } });
+  });
+
+  it('X4 (pin) never lowered: a critical case stays critical and unchanged after a high read', async () => {
+    const m = await refused('+12125551005', 'pm_norefund');
+    expect(m.rt.state).toBe('failed');
+    const load = (await app.services.transfers.get(m.transfer.id))!;
+    await openClosedLateReturnCase(db, load, { ...m.rt, state: 'settled' }, 'RETURNED', NOW);
+    const before = await oneCase(m.transfer.id);
+    expect(before[0]).toMatchObject({ severity: 'critical' });
+    failedRead(host.simulators.funding, 'RETURNED');
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(await oneCase(m.transfer.id)).toEqual(before);
+  });
+
+  it('X5 (pin) the REFUNDED exclusion: a resolved case stays resolved and no case is opened', async () => {
+    const m = await refused('+12125551006', 'pm_ok');
+    const load = (await app.services.transfers.get(m.transfer.id))!;
+    await openClosedLateReturnCase(db, load, m.rt, 'RETURNED', NOW);
+    await db.query(`update ops.case set status = 'resolved', resolved_at = $2, resolution = 'done' where dedupe_key = $1`, [closedReturnedCaseKey(m.transfer.id), NOW]);
+    const before = await oneCase(m.transfer.id);
+    failedRead(host.simulators.funding, 'REFUNDED');
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    expect(await oneCase(m.transfer.id)).toEqual(before);
+    vi.restoreAllMocks();
+    const n = await refused('+12125551007', 'pm_ok');
+    failedRead(host.simulators.funding, 'REFUNDED');
+    await app.services.loads.applyVendorLoad(n.vendorLoadId, NOW);
+    expect(await oneCase(n.transfer.id)).toHaveLength(0);
+  });
+
+  it('X6 (pin) no nag: the same high read twice leaves the payload unchanged, no raised or reopened', async () => {
+    const m = await refused('+12125551008', 'pm_norefund');
+    failedRead(host.simulators.funding, 'RETURNED');
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    const first = await oneCase(m.transfer.id);
+    expect(first[0]).toMatchObject({ status: 'open', severity: 'high' });
+    await app.services.loads.applyVendorLoad(m.vendorLoadId, NOW);
+    const second = await oneCase(m.transfer.id);
+    expect(second).toEqual(first);
+    expect(second[0]!.payload).not.toHaveProperty('raised');
+    expect(second[0]!.payload).not.toHaveProperty('reopened');
+  });
+
+  it('X7 the live path: a submitted refund opens critical with stage before_refusal; REFUNDED with a settled one opens high with the stage', async () => {
+    const m = await refused('+12125551009', 'pm_ok');
+    const live = liveOf((await app.services.transfers.get(m.transfer.id))!);
+    await openClosedReturnedCase(db, live, { ...m.rt, state: 'submitted' }, 'RETURNED', NOW);
+    expect(await oneCase(m.transfer.id)).toMatchObject([{ status: 'open', severity: 'critical', payload: { stage: 'before_refusal', refundState: 'submitted' } }]);
+    const n = await refused('+12125551010', 'pm_ok');
+    await openClosedReturnedCase(db, liveOf((await app.services.transfers.get(n.transfer.id))!), { ...n.rt, state: 'settled' }, 'REFUNDED', NOW);
+    expect(await oneCase(n.transfer.id)).toMatchObject([{ status: 'open', severity: 'high', payload: { stage: 'before_refusal', refundState: 'settled', failureCode: 'REFUNDED' } }]);
+  });
+
+  it('X8 (pin) a failed refund opens the refund-failed case and no returned case', async () => {
+    const m = await refused('+12125551011', 'pm_norefund');
+    expect(m.rt.state).toBe('failed');
+    await openClosedReturnedCase(db, liveOf((await app.services.transfers.get(m.transfer.id))!), m.rt, 'RETURNED', NOW);
+    expect(await oneCase(m.transfer.id)).toHaveLength(0);
+    expect((await cases('load_member_closed_refund_failed')).filter((c) => c.dedupe_key === `load-member-closed-refund:${m.transfer.id}`)).toHaveLength(1);
+  });
+
+  it('X9 the raise keeps reopened: a resolved high legacy row comes back open, critical, with reopened and raised', async () => {
+    const m = await refused('+12125551012', 'pm_ok');
+    await legacyCase(m, { status: 'resolved' });
+    await db.query(`update ops.case set resolved_at = $2, resolution = 'checked by hand' where dedupe_key = $1`, [closedReturnedCaseKey(m.transfer.id), NOW]);
+    await openClosedLateReturnCase(db, (await app.services.transfers.get(m.transfer.id))!, m.rt, 'RETURNED', NOW);
+    const cs = await oneCase(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'critical', payload: { stage: 'after_refusal', reopened: { was: 'resolved', resolution: 'checked by hand' }, raised: { was: 'high', refundState: 'settled', stage: 'after_refusal' } } });
+  });
+
+  it('X10 (pin) the reverse order: the late opener then the live opener end critical with stage after_refusal', async () => {
+    const m = await refused('+12125551013', 'pm_ok');
+    const load = (await app.services.transfers.get(m.transfer.id))!;
+    await openClosedLateReturnCase(db, load, m.rt, 'RETURNED', NOW);
+    await openClosedReturnedCase(db, liveOf(load), m.rt, 'RETURNED', NOW);
+    const cs = await oneCase(m.transfer.id);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ status: 'open', severity: 'critical', payload: { stage: 'after_refusal' } });
   });
 });
