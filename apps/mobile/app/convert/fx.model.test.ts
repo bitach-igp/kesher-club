@@ -2,14 +2,26 @@
 // counts down from 30 s; confirming an expired quote answers QUOTE_EXPIRED and the screen fetches a
 // fresh one; a step-up keeps the quote's key; a fresh quote is a fresh key.
 import { describe, expect, it } from 'vitest';
+import { money, format } from '@zuz/domain';
+import { ApiError, createClient } from '@zuz/sdk';
 import type { Account, FxApi, FxConversion, FxQuote } from '../../src/api.ts';
+import { intlLocale } from '../../src/i18n.ts';
 import { createFxModel, markupPercent, other, parseAmount, problemFor } from './fx.model.ts';
 
 const T0 = new Date('2026-11-10T09:00:00Z');
 const problem = (code: string, status: number, extra: Record<string, unknown> = {}) => Object.assign(new Error(code), { code, status, ...extra });
 
+// T-1423: a refusal thrown by the SDK itself, caught from the given POST.
+async function sdkRefusal(status: number, body: Record<string, unknown>, path: '/fx/quotes' | '/fx/conversions' = '/fx/quotes'): Promise<ApiError> {
+  const fetch = (async () => new Response(JSON.stringify({ type: 'about:blank', title: String(body['code']), status, detail: 'd', traceId: 't', ...body }), { status, headers: { 'content-type': 'application/problem+json' } })) as unknown as typeof globalThis.fetch;
+  const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su', newIdempotencyKey: () => 'key-12345678' });
+  const e = await client.post(path, { body: { from: { minor: '10000', currency: 'USD' }, to: 'ILS', quoteId: 'fxq_1' } as never, idempotencyKey: 'key-12345678' }).then(() => undefined, (x: unknown) => x);
+  expect(e).toBeInstanceOf(ApiError);
+  return e as ApiError;
+}
+
 /** `serverAheadMs`: how far the server's clock runs ahead of the phone's (T-0533). */
-function fakeFx(opts: { expiredOnce?: boolean; stepUpOnce?: boolean; serverAheadMs?: number } = {}) {
+function fakeFx(opts: { expiredOnce?: boolean; stepUpOnce?: boolean; serverAheadMs?: number; failQuote?: unknown; failConvert?: unknown } = {}) {
   const quotes: { key: string; from: string; to: string }[] = [];
   const converts: { quoteId: string; key: string }[] = [];
   let expired = opts.expiredOnce ?? false;
@@ -19,6 +31,7 @@ function fakeFx(opts: { expiredOnce?: boolean; stepUpOnce?: boolean; serverAhead
   const server = () => now.getTime() + (opts.serverAheadMs ?? 0);
   const api: FxApi = {
     async quote(input, key) {
+      if (opts.failQuote) throw opts.failQuote;
       quotes.push({ key, from: input.from.minor, to: input.to });
       const minor = BigInt(input.from.minor);
       const gross = input.to === 'ILS' ? minor * 371n / 100n : minor * 269_542n / 1_000_000n;
@@ -27,6 +40,7 @@ function fakeFx(opts: { expiredOnce?: boolean; stepUpOnce?: boolean; serverAhead
       return q;
     },
     async convert(quoteId, key) {
+      if (opts.failConvert) throw opts.failConvert;
       if (stepUp) {
         stepUp = false;
         throw problem('STEP_UP_REQUIRED', 401);
@@ -55,7 +69,14 @@ describe('helpers', () => {
     expect(markupPercent(100)).toBe('1%');
     expect(markupPercent(0)).toBe('0%');
     expect(problemFor(problem('QUOTE_EXPIRED', 409), 'en')).toBe('expired');
-    expect(problemFor(problem('INSUFFICIENT_FUNDS', 422, { available: '1234', currency: 'USD' }), 'en')).toEqual({ key: 'fx.insufficient', vars: { available: '$12.34' } });
+  });
+
+  it('X1, X4: the SDK-built INSUFFICIENT_FUNDS reads the server\'s amount, or says there is none', async () => {
+    const e = await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '1234', currency: 'USD' });
+    expect(problemFor(e, 'en')).toEqual({ key: 'fx.insufficient', vars: { available: '$12.34' } });
+    expect(problemFor(e, 'he')).toEqual({ key: 'fx.insufficient', vars: { available: format(money(1234n, 'USD'), intlLocale('he')) } });
+    expect(problemFor(await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS' }), 'en')).toEqual({ key: 'fx.insufficientNoAmount' });
+    expect(problemFor(await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '1234', currency: 'EUR' }), 'en')).toEqual({ key: 'fx.insufficientNoAmount' });
   });
 });
 
@@ -142,5 +163,31 @@ describe('TST-FX-001/002 at the screen', () => {
     m.stepUpDone();
     await m.confirm();
     expect(f.converts).toEqual([{ quoteId: 'fxq_1', key: 'k2' }]);
+  });
+});
+
+describe('T-1423 the server\'s amount at the screen', () => {
+  it('X2: a quote refused for funds shows the server\'s available, not the cached purse', async () => {
+    const failQuote = await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '20000', currency: 'USD' });
+    const f = fakeFx({ failQuote });
+    const m = createFxModel({ fx: f.api, accounts: f.accounts, newKey: () => 'k', now: f.nowRef });
+    await m.load();
+    m.setAmount('100');
+    await m.getQuote();
+    expect(m.store.get()).toMatchObject({ error: { key: 'fx.insufficient', vars: { available: '$200.00' } }, quote: undefined, busy: false });
+  });
+
+  it('X3: a conversion refused for funds shows the server\'s available and keeps the quote and key', async () => {
+    const failConvert = await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '5000', currency: 'USD' }, '/fx/conversions');
+    const f = fakeFx({ failConvert });
+    let k = 0;
+    const m = createFxModel({ fx: f.api, accounts: f.accounts, newKey: () => `k${++k}`, now: f.nowRef });
+    await m.load();
+    m.setAmount('100');
+    await m.getQuote();
+    const { quote, convertKey } = m.store.get();
+    await m.confirm();
+    expect(m.store.get()).toMatchObject({ error: { key: 'fx.insufficient', vars: { available: '$50.00' } }, quote, convertKey, busy: false });
+    expect(f.converts).toEqual([]);
   });
 });

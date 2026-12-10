@@ -3,7 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import { createClient } from '@zuz/sdk';
-import { errorIs, problemOf, sdkApi, surfaceOn } from './api.ts';
+import { money } from '@zuz/domain';
+import { errorIs, problemMoney, problemOf, sdkApi, surfaceOn } from './api.ts';
 import { COPY, t as copy, type CopyKey } from './i18n.ts';
 import { memorySession } from './session.ts';
 
@@ -427,5 +428,44 @@ describe('problemOf (T-1419)', () => {
     const models = ['../app/pay/pay.model.ts', '../app/per-diem/per-diem.model.ts', '../app/(auth)/profile.model.ts', '../app/settings/name.model.ts'];
     for (const f of [...models, './api.ts']) expect(cast.test(read(f)), f).toBe(false);
     for (const f of models) expect(read(f), f).toContain('problemOf(');
+  });
+});
+
+// T-1423: the amount a refusal carries, as Money.
+async function sdkRefusal(status: number, body: Record<string, unknown>): Promise<unknown> {
+  const fetch = (async () => new Response(JSON.stringify({ type: 'about:blank', title: String(body['code']), status, detail: 'd', traceId: 't', ...body }), { status, headers: { 'content-type': 'application/problem+json' } })) as unknown as typeof globalThis.fetch;
+  const client = createClient({ baseUrl: 'http://localhost:3000/v1', fetch, getAccessToken: () => 'tok', getStepUpToken: () => 'su', newIdempotencyKey: () => 'key-12345678' });
+  return client.post('/transfers', { body: { toPartyId: '22222222-2222-7222-8222-222222222222', amount: { minor: '5000', currency: 'ILS' } } as never, idempotencyKey: 'key-12345678' }).then(() => undefined, (e: unknown) => e);
+}
+
+describe('problemMoney (T-1423)', () => {
+  it('M1: reads the amount and currency of a real refusal as bigint Money', async () => {
+    const funds = await sdkRefusal(422, { code: 'INSUFFICIENT_FUNDS', available: '900', currency: 'ILS' });
+    expect(problemMoney(funds, 'available')).toEqual(money(900n, 'ILS'));
+    const limit = await sdkRefusal(422, { code: 'LIMIT_EXCEEDED', remaining: '100000', currency: 'USD', limitedBy: 'risk' });
+    expect(problemMoney(limit, 'remaining')).toEqual(money(100000n, 'USD'));
+    expect(typeof problemMoney(limit, 'remaining')?.minor).toBe('bigint');
+    expect(problemMoney(limit, 'available')).toBeUndefined();
+  });
+
+  it('M2: undefined for a missing or malformed amount or currency, and never throws', async () => {
+    const bodies: Record<string, unknown>[] = [
+      {},
+      { remaining: '2500', key: 'p2p.monthly' },
+      { remaining: 2500, currency: 'ILS' },
+      { remaining: '', currency: 'ILS' },
+      { remaining: '12.5', currency: 'ILS' },
+      { remaining: '-5', currency: 'ILS' },
+      { remaining: '1e3', currency: 'ILS' },
+      { remaining: 'abc', currency: 'ILS' },
+      { remaining: '100', currency: 'EUR' },
+    ];
+    for (const b of bodies) {
+      const e = await sdkRefusal(422, { code: 'LIMIT_EXCEEDED', ...b });
+      expect(problemMoney(e, 'remaining'), JSON.stringify(b)).toBeUndefined();
+    }
+    const plain = Object.assign(new Error('x'), { code: 'LIMIT_EXCEEDED', remaining: '100', currency: 'ILS' });
+    expect(problemMoney(plain, 'remaining')).toBeUndefined();
+    expect(problemMoney(undefined, 'available')).toBeUndefined();
   });
 });

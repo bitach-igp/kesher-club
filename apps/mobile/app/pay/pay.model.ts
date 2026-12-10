@@ -8,7 +8,7 @@
 // money in it; M15 shows what the recipient receives from the server's preview (T-0518), which prices
 // exactly as the send does, and the sent sheet shows both amounts from the transfer itself.
 import { format, fromWire, isUuidShape, money, toWire, type Currency, type Money } from '@zuz/domain';
-import { errorIs, problemOf, type Account, type LastRecipientAnswer, type LastRecipientContext, type MoneyWire, type PayApi, type PaymentRequest, type QualificationBasis, type RecipientCategory, type SendOrganization, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
+import { errorIs, problemMoney, problemOf, type Account, type LastRecipientAnswer, type LastRecipientContext, type MoneyWire, type PayApi, type PaymentRequest, type QualificationBasis, type RecipientCategory, type SendOrganization, type Split, type Transfer, type TransferPreview } from '../../src/api.ts';
 import type { Camera, Contacts } from '../../src/device.ts';
 import { intlLocale, t, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
@@ -311,11 +311,16 @@ export function convertedTo(x: { amount: MoneyWire; received?: MoneyWire | undef
 
 /** Server refusals as copy with the server's numbers. */
 export function problemFor(e: unknown, locale: Locale): Problem | 'stepUp' {
-  const err = e as { code?: string; status?: number; remaining?: string; currency?: string; limitedBy?: string; available?: string };
   if (errorIs(e, { code: 'STEP_UP_REQUIRED' })) return 'stepUp';
-  const fmt = (minor: string | undefined, currency: string | undefined) => (minor && (currency === 'USD' || currency === 'ILS') ? format(money(BigInt(minor), currency), intlLocale(locale)) : '');
-  if (errorIs(e, { code: 'LIMIT_EXCEEDED' })) return { key: err.limitedBy === 'entitlement' ? 'pay.amount.overLimitPlan' : 'pay.amount.overLimit', vars: { remaining: fmt(err.remaining, err.currency) } };
-  if (errorIs(e, { code: 'INSUFFICIENT_FUNDS' })) return { key: 'pay.amount.insufficient', vars: { available: fmt(err.available, err.currency) } };
+  if (errorIs(e, { code: 'LIMIT_EXCEEDED' })) {
+    const plan = problemOf(e)?.['limitedBy'] === 'entitlement';
+    const m = problemMoney(e, 'remaining');
+    return m ? { key: plan ? 'pay.amount.overLimitPlan' : 'pay.amount.overLimit', vars: { remaining: format(m, intlLocale(locale)) } } : { key: plan ? 'pay.amount.overLimitPlanNoAmount' : 'pay.amount.overLimitNoAmount' };
+  }
+  if (errorIs(e, { code: 'INSUFFICIENT_FUNDS' })) {
+    const m = problemMoney(e, 'available');
+    return m ? { key: 'pay.amount.insufficient', vars: { available: format(m, intlLocale(locale)) } } : { key: 'pay.amount.insufficientNoAmount' };
+  }
   if (errorIs(e, { code: 'NOT_FOUND' })) return { key: 'pay.confirm.recipientGone' };
   if (errorIs(e, { code: 'FORBIDDEN' })) return { key: 'pay.confirm.unverified' };
   if (errorIs(e, { code: 'VALIDATION_FAILED' })) return { key: 'pay.recipient.invalid' };
