@@ -514,3 +514,68 @@ test('a PR that changes the classifier runs everything without running its own c
     assert.equal(outputs, 'everything=true\ndocs_only=false\ncode=true\npostgres=true\nopenapi=true\ninfra=true\n');
   });
 });
+
+test('T-1389: terraform tests run one file per process, keep going after a failure, and fail if any file failed', () => {
+  const step = stepsOf(ciJobs.terraform).find((s) => /^Module tests/.test(s.name));
+  assert.ok(step, 'the terraform job has a terraform test step');
+  const lines = step.run.split('\n');
+  assert.equal(lines.filter((l) => /terraform test/.test(l) && !/echo/.test(l)).length, 1, 'one terraform test invocation, inside a loop');
+  assert.match(step.run, /for f in "\$\{files\[@\]\}"; do/, 'loops over the test files');
+  assert.match(step.run, /terraform test -filter="\$f"/, 'each run is filtered to one file');
+  assert.match(step.run, /failed\+=\("\$f"\)/, 'a failed file is recorded');
+  assert.match(step.run, /::group::[^\n]*\$f/);
+  assert.match(step.run, /::endgroup::/);
+  assert.match(step.run, /exit 1/, 'exits non-zero when any file failed');
+  assert.match(step.run, /\$\{#failed\[@\]\}/, 'the exit depends on the failed list');
+  assert.ok(step.run.indexOf('terraform init -backend=false') < step.run.indexOf('terraform test'), 'init once, before the loop');
+  assert.equal((step.run.match(/terraform init/g) ?? []).length, 1);
+  assert.match(step.text, /^ {8}shell: bash$/m);
+  assert.match(step.text, /AWS_EC2_METADATA_DISABLED: 'true'/);
+  assert.match(step.text, /AWS_CONFIG_FILE: ''/);
+  assert.match(step.text, /AWS_SHARED_CREDENTIALS_FILE: ''/);
+  for (const k of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_PROFILE']) assert.match(step.text, new RegExp(`^ {10}${k}: ''$`, 'm'), `${k} is cleared`);
+  assert.match(step.run, /shopt -s nullglob/);
+  assert.doesNotMatch(ciJobs.terraform.join('\n'), /aws-actions\/configure-aws-credentials|AWS_ACCESS_KEY_ID: (?!'')|secrets\.AWS|role-to-assume/, 'no AWS credentials in this job');
+});
+
+test('T-1389: the terraform test step, run as GitHub runs it (bash -eo pipefail) against a stub terraform', () => {
+  const step = stepsOf(ciJobs.terraform).find((s) => /^Module tests/.test(s.name));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-tf-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'bin'));
+    fs.mkdirSync(path.join(dir, 'infra/terraform/tests'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'bin/terraform'), '#!/bin/sh\necho "terraform $*" >> "$TF_CALLS"\nif [ "$1" = test ]; then echo "AWSENV[$AWS_ACCESS_KEY_ID$AWS_PROFILE]" >> "$TF_CALLS"; [ -n "$FAIL" ] && case "$2" in *"$FAIL"*) exit 1;; esac; fi\nexit 0\n', { mode: 0o755 });
+    const files = ['a', 'b', 'c'];
+    for (const f of files) fs.writeFileSync(path.join(dir, `infra/terraform/tests/${f}.tftest.hcl`), '');
+    const calls = path.join(dir, 'calls.log');
+    const run = (fail) => {
+      fs.rmSync(calls, { force: true });
+      // The step's own env block clears the ambient credentials; apply it the way the runner does.
+      const stepEnv = Object.fromEntries([...step.text.matchAll(/^ {10}(AWS_\w+): '(.*)'$/gm)].map((m) => [m[1], m[2]]));
+      const r = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
+        cwd: dir, encoding: 'utf8',
+        env: { ...process.env, AWS_ACCESS_KEY_ID: 'AKIAFAKE', AWS_PROFILE: 'leak', ...stepEnv, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, TF_CALLS: calls, FAIL: fail },
+      });
+      const log = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '';
+      return { status: r.status, out: `${r.stdout}${r.stderr}`, log };
+    };
+    const failing = run('tests/b.tftest.hcl');
+    assert.equal(failing.status, 1, 'one failed file fails the step');
+    for (const f of files) assert.match(failing.log, new RegExp(`terraform test -filter=tests/${f}\\.tftest\\.hcl`), `${f} ran`);
+    assert.match(failing.out, /Failed terraform test files \(1\):\n\s+tests\/b\.tftest\.hcl/, 'the failed file is listed');
+    assert.doesNotMatch(failing.out, /tests\/a\.tftest\.hcl\n\s+tests\/c/, 'only the failed file is listed');
+    assert.equal((failing.log.match(/terraform init/g) ?? []).length, 1, 'init once');
+    assert.match(failing.log, /AWSENV\[\]/, 'ambient AWS credentials do not reach terraform');
+    assert.doesNotMatch(failing.log, /AKIAFAKE|leak/);
+    const ok = run('');
+    assert.equal(ok.status, 0, 'all pass exits 0');
+    for (const f of files) assert.match(ok.log, new RegExp(`tests/${f}\\.tftest\\.hcl`));
+    for (const f of files) fs.rmSync(path.join(dir, `infra/terraform/tests/${f}.tftest.hcl`));
+    const none = run('');
+    assert.equal(none.status, 1, 'no test files is a failure, not a silent pass');
+    assert.match(none.out, /No tests\/\*\.tftest\.hcl files found/);
+    assert.doesNotMatch(none.log, /terraform test/, 'the unexpanded glob is never passed to terraform');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
