@@ -5,9 +5,10 @@
 // IdempotencyStore. Webhooks: Stripe-Signature verified, deduped by event id, amount cross-checked
 // against the load this adapter created when it knows it. Refunds (REQ-WAL-005) are Stripe Refunds
 // against the PaymentIntent; a refund Stripe refuses comes back `failed` with its failure_reason.
-// A load that reads `failed` (cancelled, or an ACH debit returned) is never refunded (T-1411): `refund` reads the PaymentIntent
-// first; on a `failed` read it lists the PaymentIntent's refunds and returns the one whose metadata.refundKey is the key (a
-// refund made whose answer was lost), else VALIDATION_FAILED with no POST. Stripe has no filter on metadata, so ours.
+// `refund` reads the PaymentIntent, then on every call lists its refunds and returns the one whose metadata.refundKey is the
+// key (a refund made whose answer was lost), with no POST (T-1411, T-1416). That lookup, not Stripe's 24-hour Idempotency-Key
+// replay, is what makes a same-key retry safe at any age. Not found on a load that reads `failed` (cancelled, or an ACH debit
+// returned) is VALIDATION_FAILED with no POST; otherwise the POST. Stripe has no filter on metadata, so ours.
 import { money, type Currency, type Money } from '@zuz/domain';
 import { addBusinessDays, type Clock, FundingError, type FundingMethod, type FundingPort, type FundingStatementPort, IdempotencyStore, type Load, type LoadStatus, type Refund, type RefundStatus, type SettledEntry, type SettledPage } from '@zuz/ports';
 import { isRecord, str } from '../json.ts';
@@ -89,11 +90,10 @@ export class StripeFundingAdapter implements FundingPort, FundingStatementPort {
   async refund(input: { loadId: string; amount: Money }, idempotencyKey: string): Promise<Refund> {
     if (input.amount.minor <= 0n) throw new FundingError('VALIDATION_FAILED', 'Refund amount must be positive');
     return this.refundIdem.run(idempotencyKey, async () => {
-      if ((await this.getLoad(input.loadId)).status === 'failed') {
-        const made = await this.refundMadeUnder(input.loadId, idempotencyKey);
-        if (!made) throw new FundingError('VALIDATION_FAILED', 'A failed or returned load is never refunded');
-        return made;
-      }
+      const load = await this.getLoad(input.loadId);
+      const made = await this.refundMadeUnder(input.loadId, idempotencyKey);
+      if (made) return made;
+      if (load.status === 'failed') throw new FundingError('VALIDATION_FAILED', 'A failed or returned load is never refunded');
       const r = await this.call(() => this.client.post('/v1/refunds', { payment_intent: input.loadId, amount: input.amount.minor, metadata: { refundKey: idempotencyKey } }, idempotencyKey), {
         missing: () => new FundingError('UNKNOWN_LOAD', input.loadId),
       });

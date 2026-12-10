@@ -145,12 +145,15 @@ export interface FundingPort {
    * A load the vendor reads `failed` (declined, cancelled, or returned: it succeeded and the bank or card network sent it back;
    * on Crowded also already refunded or reversed) is never refunded under a key that has not already refunded it (REQ-WAL-005,
    * T-1411): `FundingError('VALIDATION_FAILED')`, for the full amount or any part, and no refund request reaches the vendor.
-   * The order inside `refund`: (1) the key's in-memory replay; (2) the implementation's own read of the vendor's load; (3) only
-   * when that read is `failed`, the lookup of a refund already made under this key, at the vendor or in a durable record the
-   * implementation keeps (found: that refund is returned, whatever its status; not found: VALIDATION_FAILED); (4) otherwise the
-   * refund request. The lookup keeps the refusal from undoing a refund the vendor already made whose answer was lost: a refusal
-   * is final for callers (the refund transfer fails, no journal posts). An outage on the read or the lookup is
-   * `PROVIDER_UNAVAILABLE`, with no refund request sent and nothing refused.
+   * The order inside `refund`: (1) the key's in-memory replay; (2) the implementation's own read of the vendor's load; (3) ALWAYS,
+   * whatever that read says, the lookup of a refund already made under this key, at the vendor or in a durable record the
+   * implementation keeps (found: that refund is returned, whatever its status or amount, and no refund request is sent);
+   * (4) not found and the read is `failed`: VALIDATION_FAILED; (5) otherwise the refund request. The lookup keeps the refusal
+   * from undoing a refund the vendor already made whose answer was lost: a refusal is final for callers (the refund transfer
+   * fails, no journal posts). It runs on every call because a vendor's replay window for a key (Stripe: 24 hours) is shorter
+   * than the server's retries, so "same key, same refund" holds at any age of the key and across a new instance without
+   * relying on that window (T-1416). An outage on the read or the lookup is `PROVIDER_UNAVAILABLE`, with no refund request
+   * sent and nothing refused.
    *
    * Callers: `apps/api` asks only for a load its own records hold live and settled (T-1396's sendGate and no-ref gate;
    * ClosureService reads settled loads), and may re-ask with the same key after `PROVIDER_UNAVAILABLE`. The refusal covers what
