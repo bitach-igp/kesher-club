@@ -13,3 +13,9 @@ Steps (from repo root, PowerShell on Windows unless stated):
 10. docker rm -f t1398-pg
 Expected: step 6 prints `ok` for every schema; step 9 shows exactly 6 tests passed (R1 both orders, R2 (a) and (b), R3, the source pin), 0 skipped and 0 failed (a skip is a failure here). A fresh container per run is the safe default, though every party, token and key in the file is random per run.
 Report back: the console output of step 6 and the trimmed step 9 output (test names, the summary line), the date; then step 10.
+
+## Result
+PASS, 2026-12-10 (Asia/Jerusalem, desktop checker), runner worktree at claude/t-1398 (1edd8a4e), docker 29.10.1, postgres:16.
+- Step 6: `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent.
+- Step 9: Test Files 1 passed (1); Tests 6 passed (6), 0 skipped, 0 failed (R1 both orders, R2 (a) and (b), R3, source pin). Duration 5.24s.
+- Step 10: container t1398-pg removed.
