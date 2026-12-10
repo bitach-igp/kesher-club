@@ -61,6 +61,13 @@ export interface SendOrganization {
   id: string;
   name: string;
 }
+/** T-1392: the caller's own last five wizard values for one recipient (`GET /p2p/recipients/{partyId}/last-context`). Every field is optional and untrusted until the app re-checks it. */
+export type LastRecipientContext = Schemas['LastRecipientContext'];
+/** What `lastRecipientContext` answers: the party id it was asked for (so a late answer is told apart), and the values, absent when there is nothing to prefill. */
+export interface LastRecipientAnswer {
+  partyId: string;
+  context?: LastRecipientContext | undefined;
+}
 export type MyReferral = Schemas['MyReferral'];
 export type OtpPurpose = 'register' | 'recovery';
 
@@ -145,6 +152,8 @@ export interface PayApi {
   listAccounts(): Promise<{ items: readonly Account[] }>;
   /** T-1186 (`GET /p2p/organizations`): the organizations a wizard send may name, in configured order, possibly none. Answers FEATURE_OFF (404) unless both wizard flags are on. A read: no key, no step-up. */
   organizations(): Promise<{ items: readonly SendOrganization[] }>;
+  /** T-1392 (`GET /p2p/recipients/{partyId}/last-context`): the sender's own last values for this recipient, for the wizard to offer again. A read; `{}` or a 404 (FEATURE_OFF) means nothing to prefill. Optional on the type so a fake that never prefills need not name it; the app's client always has it. */
+  lastRecipientContext?(partyId: string): Promise<LastRecipientAnswer>;
   /** Who a payment would go to (T-0530): their id, the name they set ("Avi E."), whether they can receive. Moves nothing. */
   resolveRecipient(input: { phone: string } | { memberId: string }): Promise<ResolvedRecipient>;
   /** `recipientContext` (T-1105): who the sender says the recipient is. Sent only while `phase1.recipientContext` is on; with it off the API ignores it. T-1186: with both wizard flags on it carries all five fields (`recipientName`, `category`, `israelConnection`, `qualificationBasis`, `organizationId`) in the one send. */
@@ -471,6 +480,10 @@ export function sdkApi(client: Client, session: Session, extras: { esim: EsimUsa
       resolveRecipient: (input) => client.post('/p2p/recipients/resolve', { body: input }),
       listAccounts: () => client.get('/accounts'),
       organizations: () => client.get('/p2p/organizations'),
+      lastRecipientContext: async (partyId) => {
+        const r = await client.get('/p2p/recipients/{partyId}/last-context', { path: { partyId } });
+        return { partyId, ...(r.context ? { context: r.context } : {}) };
+      },
       send: (input, idempotencyKey) => client.post('/transfers', { body: input, idempotencyKey }),
       preview: (input) => client.post('/transfers/preview', { body: input }),
       cancelTransfer: (id, idempotencyKey) => client.post('/transfers/{id}/cancel', { path: { id }, idempotencyKey }),
