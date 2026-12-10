@@ -192,7 +192,7 @@ assume itself or `zuz-break-glass` (trust, inline and attached policies, boundar
 That is not yet a full self-deny: until T-1314 is applied, `zuz-deploy` can still write an inline `"Action": "*"` policy on another
 `zuz-*` role, create a new unguarded `zuz-*` role, and then retrust or assume it. T-1314's `zuz-prod-boundary` on every role `envs/prod`
 creates, with `DenyUnboundedRoles`, closes that retrust and assume route. **T-1326 and T-1314 must both be applied by an operator before the
-first prod pipeline deploy.** T-1314 is not built yet, so the first prod deploy waits for it. Until it is applied, the approver's reading of the `infra/` diff (Verify flags it in `SENSITIVE_PATHS`) and
+first prod pipeline deploy.** T-1314 (option D, the IAM half: the boundary denies IAM writes and passing or assuming the two guarded roles; the legacy, tag and send fences join it with T-1399) is built, but until it is applied the first prod deploy waits for it. Until it is applied, the approver's reading of the `infra/` diff (Verify flags it in `SENSITIVE_PATHS`) and
 of the plan the deploy prints is the only control on inline grants.
 
 **What `guard.sh` refuses, and what it passes.** It refuses a plan that changes a guarded address (`zuz-deploy`, `zuz-break-glass`, their

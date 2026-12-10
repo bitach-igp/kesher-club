@@ -383,6 +383,8 @@ module "network" {
     server_certificate_arn = aws_acm_certificate_validation.this.certificate_arn
     saml_provider_arn      = aws_iam_saml_provider.identity_center[0].arn
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 resource "aws_acm_certificate" "this" {
@@ -520,6 +522,8 @@ module "rds" {
   create_read_replica = var.create_read_replica
   deletion_protection = var.deletion_protection
   skip_final_snapshot = !var.deletion_protection
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # ---- database preparation (T-0044) ---------------------------------------------------------------
@@ -546,6 +550,8 @@ module "migrate" {
   rds_kms_key_arn     = module.kms_rds.key_arn
   secret_kms_key_arns = [module.kms_secrets.key_arn]
   log_kms_key_arn     = module.kms_logs.key_arn
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # ---- Amazon SES (T-1153) -----------------------------------------------------------------------
@@ -703,6 +709,8 @@ module "api" {
     priority          = 10 + each.value.rule
     health_check_path = "/v1/status"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # The IL API service also takes the console's calls from the internal ALB: a second listener rule on the same target group, and the
@@ -787,6 +795,8 @@ module "jit" {
     priority              = 20 + each.value.rule
     health_check_path     = "/v1/status" # the API serves no /healthz; the status route is on the jit role (T-0063)
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 module "worker" {
@@ -809,6 +819,8 @@ module "worker" {
   database_security_group_id = module.rds.security_group_id
   task_policy_json           = one(module.ses[*].task_policy_json)
   log_kms_key_arn            = module.kms_logs.key_arn
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 module "admin" {
@@ -853,6 +865,8 @@ module "admin" {
     priority              = 10
     health_check_path     = "/healthz"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 # The institution console (T-0047): a Next server app, so it runs as a service, not from a bucket. It is
@@ -886,6 +900,8 @@ module "console" {
     priority              = 30
     health_check_path     = "/healthz"
   }
+
+  permissions_boundary_arn = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 resource "aws_vpc_security_group_ingress_rule" "db_from_services" {
@@ -1122,8 +1138,9 @@ data "aws_iam_policy_document" "backup_trust" {
 }
 
 resource "aws_iam_role" "backup" {
-  name               = "${local.name}-backup"
-  assume_role_policy = data.aws_iam_policy_document.backup_trust.json
+  name                 = "${local.name}-backup"
+  assume_role_policy   = data.aws_iam_policy_document.backup_trust.json
+  permissions_boundary = aws_iam_policy.deploy_boundary.arn # T-1314
 }
 
 resource "aws_iam_role_policy_attachment" "backup" {
@@ -1336,6 +1353,138 @@ resource "aws_iam_role_policy" "deploy_iam" {
   name   = "zuz-iam-scope"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.deploy_iam.json
+}
+
+# ---- permissions boundary (T-1314, option D: the IAM half) ---------------------------------------------------------------------------
+# Owner decision 2026-12-10 (specs/tasks/T-1314.md): the boundary built now is Allow * minus the IAM escalation paths, the equivalents of
+# staging's DenyIamWrites and DenyDeployRoles (T-0039). It is set on every role this root creates other than zuz-deploy and
+# zuz-break-glass (break-glass is administration by design, T-1297; the explicit denies guard both, and an operator changes them), and
+# required by DenyUnboundedRoles on any zuz-* role zuz-deploy creates or changes. A ceiling, not a grant: a bounded role has only what its
+# own policies give, minus what is denied here, so a role zuz-deploy creates cannot make an IAM write (no inline "*" policy on a task
+# role, no retrusting) or pass or assume zuz-deploy or zuz-break-glass. iam:PassRole on other roles and IAM reads stay (the backup role's
+# restore policy passes roles).
+# NOT in the boundary yet: the legacy, tag and send fences. They cannot fit one managed policy (6,144 characters; they total about 13,500)
+# and, as they stand, would stop AWS Backup (snapshots named awsbackup:*, the copy into the shared account's zuz-locked vault). Until the
+# follow-up card lands, a created role is bounded against IAM escalation but not against legacy resources.
+# Guarded set: the boundary and its guard policy are created and changed only by an operator apply; zuz-deploy has no iam:CreatePolicy,
+# and zuz-prod-boundary-guard denies it the rest.
+
+locals {
+  deploy_boundary_arn       = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-boundary"
+  boundary_guard_policy_arn = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/zuz-prod-boundary-guard"
+  guarded_role_arns         = [for n in ["zuz-deploy", "zuz-break-glass"] : "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${n}"]
+  boundary_policy_arns      = [local.deploy_boundary_arn, local.boundary_guard_policy_arn]
+}
+
+data "aws_iam_policy_document" "deploy_boundary" {
+  # tfsec:ignore:aws-iam-no-policy-wildcards A permissions boundary is a ceiling, not a grant: it allows nothing a role's own policies do not.
+  statement {
+    sid       = "Ceiling"
+    effect    = "Allow"
+    actions   = ["*"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "DenyIamWrites"
+    effect = "Deny"
+    actions = [
+      "iam:Create*", "iam:Delete*", "iam:Put*", "iam:Attach*", "iam:Detach*", "iam:Update*", "iam:Add*", "iam:Remove*", "iam:Set*",
+      "iam:Tag*", "iam:Untag*", "iam:Upload*", "iam:Change*", "iam:Reset*", "iam:Enable*", "iam:Deactivate*", "iam:Resync*",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "DenyDeployRoles"
+    effect    = "Deny"
+    actions   = ["iam:PassRole", "sts:AssumeRole", "sts:TagSession"]
+    resources = local.guarded_role_arns
+  }
+}
+
+resource "aws_iam_policy" "deploy_boundary" {
+  name        = "zuz-prod-boundary"
+  description = "Permissions boundary of every zuz-* role envs/prod creates and zuz-deploy creates or changes (T-1314): no IAM write, no pass or assume of zuz-deploy or zuz-break-glass. Operator apply only."
+  policy      = data.aws_iam_policy_document.deploy_boundary.json
+  tags        = local.tags
+}
+
+# zuz-deploy's side, in a managed policy of its own: its inline policies (zuz-iam-scope, the pipeline guard, the legacy fence) have no room.
+# Attached to zuz-deploy below; zuz-iam-scope's DenyGuardedRoles refuses zuz-deploy any attach or detach on itself, so it cannot drop this.
+locals {
+  boundary_guard_statements = [
+    {
+      # No zuz-* role may be created, have its policies changed or get a boundary unless its boundary is zuz-prod-boundary. A role with no
+      # boundary has no iam:PermissionsBoundary key, and StringNotEquals is true for an absent key, so this denies it.
+      sid        = "DenyUnboundedRoles"
+      effect     = "Deny"
+      actions    = ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary"]
+      resources  = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
+      conditions = [{ test = "StringNotEquals", variable = "iam:PermissionsBoundary", values = [aws_iam_policy.deploy_boundary.arn] }]
+    },
+    {
+      sid       = "DenyBoundaryRemoval"
+      effect    = "Deny"
+      actions   = ["iam:DeleteRolePermissionsBoundary"]
+      resources = ["arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/zuz-*"]
+    },
+    {
+      sid       = "DenyBoundaryPolicies"
+      effect    = "Deny"
+      actions   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:TagPolicy", "iam:UntagPolicy"]
+      resources = local.boundary_policy_arns
+    },
+    {
+      # Terraform's refresh of the two aws_iam_policy resources: read them, nothing else.
+      sid       = "ReadBoundaryPolicies"
+      effect    = "Allow"
+      actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyTags", "iam:ListPolicyVersions"]
+      resources = local.boundary_policy_arns
+    },
+  ]
+}
+
+data "aws_iam_policy_document" "deploy_boundary_guard" {
+  dynamic "statement" {
+    for_each = local.boundary_guard_statements
+    content {
+      sid       = statement.value.sid
+      effect    = statement.value.effect
+      actions   = statement.value.actions
+      resources = statement.value.resources
+      dynamic "condition" {
+        for_each = try(statement.value.conditions, [])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_boundary_guard" {
+  name        = "zuz-prod-boundary-guard"
+  description = "T-1314: zuz-deploy may not create or change an unbounded zuz-* role, remove a boundary, or change zuz-prod-boundary or this policy"
+  policy      = data.aws_iam_policy_document.deploy_boundary_guard.json
+  tags        = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_boundary_guard" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_boundary_guard.arn
+}
+
+output "deploy_boundary_arn" {
+  description = "The ARN of zuz-prod-boundary, the permissions boundary of every zuz-* role this root creates but zuz-deploy and zuz-break-glass (T-1314); infra/prod-pipeline's roles name it (T-1315)."
+  value       = aws_iam_policy.deploy_boundary.arn
+}
+
+output "deploy_boundary_guard_statements" {
+  description = "The statements of the managed policy zuz-prod-boundary-guard (sid, effect, actions, resources, conditions), for the test that judges them."
+  value       = local.boundary_guard_statements
 }
 
 # ---- legacy fence (T-1312) -------------------------------------------------------------------------------------------------------

@@ -96,9 +96,13 @@ ones listed under "left out" above.
 
 ## What the fence does not stop (read this)
 
-- **A new `zuz-*` role.** `zuz-deploy` may create a role named `zuz-*`, give it any permissions and assume it (`ManageZuzRoles` in
-  `zuz-iam-scope`). That new role is not under this fence, so until T-1314's permission boundary lands the fence can be walked around by
-  a reviewed `envs/prod` change that does so. T-1314 must be applied before the first pipeline deploy.
+- **A new `zuz-*` role, against legacy resources.** `zuz-deploy` may create a role named `zuz-*` and give it permissions
+  (`ManageZuzRoles` in `zuz-iam-scope`). Since T-1314 (option D, owner decision 2026-12-10) every such role must carry
+  `zuz-prod-boundary`, which stops it making any IAM write or passing or assuming `zuz-deploy` or `zuz-break-glass`, so it can no longer
+  be used to rewrite this fence or `zuz-deploy`. It is **not yet bounded against legacy resources**: the boundary does not contain this
+  fence, the tag fence or the send fence (they exceed the 6,144-character limit of one boundary and would stop AWS Backup), so a role
+  `zuz-deploy` creates with its own policy for a legacy bucket or database could still reach it. T-1399 closes that. T-1314 must be
+  applied before the first pipeline deploy.
 - **The email identity legacy shares.** `var.domain` may be the very identity the older systems also send from (T-1318). This fence lets
   `zuz-deploy` manage that name when it equals `var.domain`, so the pipeline could delete or change it. Prod must therefore bring it in
   with `shared_ses_identity_arn` (T-1318: the send fence below denies every manage action on it) and never let `envs/prod` manage it;
@@ -290,7 +294,7 @@ Why the allow-lists are what they are (Service Authorization Reference, read 202
 
 What this part does not do: it does not stop the pipeline's `zuz-deploy` **sending** through the shared identity or number (that is the
 carve-out; the task roles do the same), and it does not rotate anything. Rotating DKIM keys or DNS records, or changing the number's
-registration, is the identity's owner's process, outside Terraform. `T-1314`'s boundary reuses `local.send_fence_statements`, so the
+registration, is the identity's owner's process, outside Terraform. `T-1399`'s boundary (the fences in it, after T-1314's IAM half) reuses `local.send_fence_statements`, so the
 boundary carries the same carve-out (its probes are that card's).
 
 Open owner question: who owns the number and the identity, legacy (ZuZ only sends, as built here), ZuZ (a later card imports them and
