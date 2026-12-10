@@ -103,8 +103,10 @@ describe('a funder invites a member, who accepts (TST-WAL-015, T-1369)', () => {
     expect(inv).toMatchObject({ status: 'accepted', member_party_id: people['dana']!.partyId, link_id: body(r)['linkId'] });
     expect(inv.decided_at).not.toBeNull();
     expect(await audits()).toBe(audit0 + 1);
-    const entry = (await db.query<{ actor_id: string; subject: string; payload: unknown }>(`select actor_id, subject, payload from audit.entry where action = 'funding_link.created' order by seq desc limit 1`)).rows[0]!;
-    expect(entry).toMatchObject({ actor_id: people['dana']!.partyId, subject: body(r)['linkId'], payload: { kind: 'from_funder' } });
+    const entry = (await db.query<{ actor_id: string; actor_role: string; subject: string; payload: unknown }>(`select actor_id, actor_role, subject, payload from audit.entry where action = 'funding_link.created' order by seq desc limit 1`)).rows[0]!;
+    // The actor is the acceptor (the consumer token's role is `member` for both kinds); `payload.kind` says which side that is.
+    expect(entry).toMatchObject({ actor_id: people['dana']!.partyId, actor_role: 'member', subject: body(r)['linkId'], payload: { kind: 'from_funder' } });
+    expect(entry.payload).toEqual({ kind: 'from_funder' });
     expect(JSON.stringify(entry.payload)).not.toMatch(/Dana|Ben|5555550201/);
     expect(await new FundingLinks({ db, flags: app.services.flags }).funderCandidates(people['dana']!.partyId)).toEqual([{ partyId: people['ben']!.partyId, source: 'funder_invite' }]);
     // The same key again, and a new key by Dana: the same link, one row, one audit row.
@@ -165,7 +167,9 @@ describe('the institution link, accepted by a T1-verified funder (TST-INS-030, T
     expect(inv).toEqual({ status: 'accepted', funder_party_id: people['paul']!.partyId, link_id: body(r)['linkId'] });
     expect((await db.query<{ funder_party_id: string | null }>('select funder_party_id from org.member where id = $1', [orgMemberId])).rows[0]!.funder_party_id).toBeNull();
     expect((await db.query<{ source: string }>('select source from billing.funding_link where id = $1', [body(r)['linkId']])).rows[0]!.source).toBe('institution_link');
-    expect((await db.query<{ payload: unknown }>(`select payload from audit.entry where subject = $1`, [body(r)['linkId']])).rows[0]!.payload).toMatchObject({ kind: 'from_institution' });
+    const entry = (await db.query<{ actor_id: string; actor_role: string; payload: unknown }>(`select actor_id, actor_role, payload from audit.entry where subject = $1`, [body(r)['linkId']])).rows[0]!;
+    expect(entry).toMatchObject({ actor_id: people['paul']!.partyId, actor_role: 'member' });
+    expect(entry.payload).toEqual({ kind: 'from_institution' });
   });
 
   it('Quinn (no T1) previews needsVerification true and is refused 403 with nothing written; after T1 the same key accepts', async () => {
