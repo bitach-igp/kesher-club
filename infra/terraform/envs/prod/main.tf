@@ -1456,6 +1456,365 @@ output "legacy_fence_statements" {
   value       = local.legacy_fence_statements
 }
 
+# ---- tag and name fence (T-1313) --------------------------------------------------------------------------------------------------
+# Part 2 of 3 of the legacy scoping. T-1312 fenced the services whose resources carry a name ZuZ chooses. EC2 and VPC, ELB, ECS, KMS, ACM,
+# CloudFront, WAF, CloudWatch, SNS and Backup name most of their resources by a generated id (instances, security groups, keys,
+# distributions), so a name rule cannot fence them; a tag can, provided ZuZ cannot put its tag on someone else's resource. Prod's legacy
+# systems carry no Project tag; everything this root creates does (default_tags = local.tags on every provider that creates resources in
+# the prod account), so "the resource is tagged Project = zuz" is what ZuZ may change. Two mechanisms, one per service, by what the Service
+# Authorization Reference (SAR) lets IAM judge:
+#   TAG  (EC2/VPC, KMS, ACM, CloudFront, Backup plans and recovery points): Deny unless aws:ResourceTag/Project is zuz. A create has no
+#        resource tag yet, so EC2 takes aws:RequestTag/Project = zuz as its create exemption (and the parents a create builds on, a VPC, a
+#        subnet, a security group, a transit gateway, a volume, a snapshot or an image, must themselves be tagged); creates in the other
+#        TAG services carry the tag through TagRequiredOnCreate.
+#   NAME (ELB, ECS, WAF, SNS, CloudWatch, Backup vaults): Deny unless the ARN carries a zuz-prod* name (local.name), the same shape as T-1312.
+#        SAR gives these services' modify and delete actions no aws:ResourceTag key (ECS, WAF, SNS, Backup) or a name in the ARN (ELB, ECS,
+#        WAF, CloudWatch), and a name needs no tag to be applied first. A pure create names no resource IAM can match (its ARN is not known
+#        yet), so it takes the tag in TagRequiredOnCreate instead.
+# No tag hijack: ec2:CreateTags setting Project on a resource that is not already tagged zuz is denied unless it is part of a create
+# (ec2:CreateAction is present then), and the tag actions of the other TAG services are plain writes on the resource, denied on an untagged
+# one; no tag action may remove the Project key. KMS, ACM and CloudFront have no create-action key, so tagging at create (kms:TagResource
+# on a key that does not exist yet) is a plain tag write too: UNVERIFIED against AWS whether the pipeline can create a tagged key,
+# certificate or distribution; if not, an operator creates them, and the pipeline changes the tagged ones (docs/setup/prod-legacy.md).
+# The SAR gives no resource at all to the write actions of a few resource types (CloudFront cache and origin policies, access controls and
+# response headers policies; Backup's other types ...); they stay with PowerUserAccess (the residual list in docs/setup/prod-legacy.md).
+#
+# Where it lives: zuz-deploy's inline policies are full (T-1312 left about 340 of IAM's 10,240), so the statements are two customer-managed
+# policies (6,144 characters each), zuz-prod-tag-fence (EC2/VPC and the tag rules) and zuz-prod-service-fence (the other services), attached to zuz-deploy. Both are in the guarded set:
+# zuz-iam-scope's DenyGuardedRoles refuses zuz-deploy any attach or detach on itself, DenyFencePolicyChanges (below) refuses any new
+# version, default version or delete of either policy (zuz-deploy has no such Allow anyway: the operator applies them), and the policies
+# allow reads of themselves so a pipeline plan can refresh them. guard.sh's list gets the policies' addresses in T-1387.
+# The statements are locals so T-1314's boundary reuses them (local.tag_fence_statements: the Deny statements only).
+locals {
+  tag_fence_in = {
+    for svc in ["ec2", "kms", "acm", "elasticloadbalancing", "ecs", "wafv2", "sns", "cloudwatch", "backup"] :
+    svc => "arn:${data.aws_partition.current.partition}:${svc}:*:${var.account_id}"
+  }
+  tag_fence_cloudfront = "arn:${data.aws_partition.current.partition}:cloudfront::${var.account_id}"
+  tag_fence_policy_arns = {
+    for n in ["zuz-prod-tag-fence", "zuz-prod-service-fence"] : n => "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:policy/${n}"
+  }
+  # The tag: Project = zuz is local.tags' own, so the fence and the provider's default_tags cannot drift.
+  tag_fence_res_cond = { test = "StringNotEquals", variable = "aws:ResourceTag/Project", values = [local.tags["Project"]] }
+  tag_fence_req_cond = { test = "StringNotEquals", variable = "aws:RequestTag/Project", values = [local.tags["Project"]] }
+  # The name ZuZ gives its own in the NAME services: zuz-prod, zuz-prod-api-il, zuz-prod-admin ...
+  tag_fence_name = local.name
+
+  # EC2 write verbs, every one of them (each checked against SAR: no read action starts with one, except two client-configuration exports).
+  tag_fence_ec2_verbs = [for v in [
+    "Accept", "Advertise", "Allocate", "Apply", "Assign", "Associate", "Attach", "Authorize", "Batch", "Bundle", "Cancel", "Confirm", "Copy",
+    "Create", "Delete", "Deprovision", "Deregister", "Detach", "Disable", "Disassociate", "Enable", "Export", "Failover", "Import", "Inject",
+    "Lock", "Modify", "Monitor", "Move", "Pause", "Provision", "Purchase", "Put", "Reboot", "Register", "Reject", "Release", "Replace",
+    "Report", "Request", "Reset", "Restore", "Revoke", "Run", "Send", "Start", "Stop", "Terminate", "Unassign", "Unlock", "Unmonitor",
+    "Update", "Withdraw",
+  ] : "ec2:${v}*"]
+
+  # The tag statements: each a Deny, its `conditions` ANDed.
+  tag_fence_tag_statements = [
+    {
+      # Any EC2 write on a resource that is not tagged zuz, unless the request itself sets Project = zuz (a create of a new ZuZ resource, where
+      # the resource has no tag yet). Resource "*" also catches the account-level writes (ec2:Enable*EbsEncryption*, ...): ZuZ uses none.
+      # The sensitive reads of a legacy host (its password, its console) are in too.
+      sid        = "TagEc2Writes"
+      actions    = concat(local.tag_fence_ec2_verbs, ["ec2:GetPasswordData", "ec2:GetConsole*"])
+      resources  = ["*"]
+      conditions = [local.tag_fence_res_cond, local.tag_fence_req_cond]
+    },
+    {
+      # The parents of a create: building in, attaching to or copying from a legacy VPC, subnet, security group, transit gateway, volume,
+      # snapshot or image is judged on the parent's own tag, whatever tag the request sets (a request tagged Project = zuz would pass the
+      # statement above). Grouped so that no action in a group creates a type in its Resource list (SAR: each group's actions only name
+      # those types as existing resources). Not covered, left to PowerUserAccess (docs/setup/prod-legacy.md): the source of ec2:CopySnapshot
+      # and ec2:CopyImage (SAR lists only the new resource), and parents that ZuZ does not use (IPAM, local gateways, Verified Access ...).
+      sid = "TagEc2ParentsNet"
+      actions = [
+        "ec2:CreateTransitGateway?*", "ec2:CreateVpc?*", "ec2:CreateTraffic*", "ec2:Request*", "ec2:CreateMac*", "ec2:CreateNat*", "ec2:CreateFlow*",
+        "ec2:CreateImage", "ec2:CreateLocal*", "ec2:CreateSubnet", "ec2:CreateRoute*", "ec2:CreateEgress*", "ec2:CreateClient*", "ec2:CreateCarrier*",
+        "ec2:CreateReplace*", "ec2:CreateInstance*", "ec2:CreateVerified*", "ec2:CreateSecurity*", "ec2:CreateSnapshots", "ec2:CreateDelegate*",
+        "ec2:CreateNetworkAcl", "ec2:CreateVpnConnection", "ec2:CreateVpnConcentrator", "ec2:CreateNetworkInsights*",
+      ]
+      resources  = [for t in ["vpc", "instance", "transit-gateway", "network-interface", "elastic-ip", "internet-gateway", "vpn-gateway"] : "${local.tag_fence_in["ec2"]}:${t}/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      sid = "TagEc2ParentsSubnet"
+      actions = [
+        "ec2:Request*", "ec2:Authorize*", "ec2:CreateNetwork*", "ec2:Register*", "ec2:CreateNat*", "ec2:ImportImage", "ec2:CreateFleet", "ec2:CreateFlow*",
+        "ec2:CreateVolume", "ec2:RunInstances", "ec2:CreateClient*", "ec2:CreateTransit*", "ec2:CreateReplace*", "ec2:CreateInstance*",
+        "ec2:CreateVerified*", "ec2:CreateVpcBlock*", "ec2:CreateVpcEndpoint", "ec2:CreateRouteServer*", "ec2:CreateApplication*",
+      ]
+      resources = concat(
+        [for t in ["subnet", "security-group", "route-table", "launch-template", "key-pair", "vpc-peering-connection"] : "${local.tag_fence_in["ec2"]}:${t}/*"],
+        ["arn:${data.aws_partition.current.partition}:ec2:*::snapshot/*"],
+      )
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      sid = "TagEc2ParentsVolume"
+      actions = [
+        "ec2:CreateVpn*", "ec2:CreateFlow*", "ec2:CreateSnapshot", "ec2:CreateTraffic*", "ec2:CreateNetwork*", "ec2:CreateSnapshots",
+        "ec2:CreateTransitGatewayRoute*", "ec2:CreateTransitGatewayConnect?*", "ec2:CreateTransitGatewayMetering*",
+      ]
+      resources  = [for t in ["volume", "vpc-endpoint", "transit-gateway-attachment"] : "${local.tag_fence_in["ec2"]}:${t}/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      sid        = "TagEc2ParentsImage"
+      actions    = ["ec2:Request*", "ec2:Export*", "ec2:CreateFleet", "ec2:RunInstances", "ec2:CreateImage?*", "ec2:CreateReplace*"]
+      resources  = ["arn:${data.aws_partition.current.partition}:ec2:*::image/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      # No hijack: ec2:CreateTags that sets Project on a resource not already tagged zuz, unless it is part of a create (ec2:CreateAction
+      # is set only then, by EC2 itself).
+      sid       = "TagEc2HijackAdd"
+      actions   = ["ec2:CreateTags"]
+      resources = ["*"]
+      conditions = [
+        { test = "Null", variable = "aws:RequestTag/Project", values = ["false"] },
+        local.tag_fence_res_cond,
+        { test = "Null", variable = "ec2:CreateAction", values = ["true"] },
+      ]
+    },
+    {
+      # The Project key can be removed by no tag action, from any resource (a request that removes it among other keys included).
+      sid = "TagProjectRemove"
+      actions = [
+        "ec2:DeleteTags", "kms:UntagResource", "acm:RemoveTagsFromCertificate", "cloudfront:UntagResource", "backup:UntagResource",
+      ]
+      resources  = ["*"]
+      conditions = [{ test = "ForAnyValue:StringEquals", variable = "aws:TagKeys", values = ["Project"] }]
+    },
+    {
+      # ec2:DeleteTags with no Tags parameter deletes every user tag, Project included, and then aws:TagKeys is absent from the request, so
+      # TagProjectRemove cannot see it. Terraform always names the keys it removes.
+      sid        = "TagEc2DeleteAllTags"
+      actions    = ["ec2:DeleteTags"]
+      resources  = ["*"]
+      conditions = [{ test = "Null", variable = "aws:TagKeys", values = ["true"] }]
+    },
+    {
+      # Everything on a KMS key but the reads (Describe/Get/List: metadata, never the key's use) is judged on the key's tag. CreateKey has
+      # resource "*", so key/* does not match it (TagRequiredOnCreate); aliases are not keys (the alias actions also name the key).
+      sid         = "TagKms"
+      not_actions = ["kms:Describe*", "kms:Get*", "kms:List*"]
+      resources   = ["${local.tag_fence_in["kms"]}:key/*"]
+      conditions  = [local.tag_fence_res_cond]
+    },
+    {
+      sid        = "TagAcm"
+      actions    = ["acm:Delete*", "acm:Renew*", "acm:Revoke*", "acm:Update*", "acm:Resend*", "acm:AddTags*", "acm:RemoveTags*", "acm:ExportCertificate"]
+      resources  = ["${local.tag_fence_in["acm"]}:certificate/*"]
+      conditions = [local.tag_fence_res_cond]
+    },
+    {
+      # CloudFront: the taggable types only (the others have no tag to judge).
+      sid         = "TagCloudFront"
+      not_actions = ["cloudfront:Get*", "cloudfront:List*", "cloudfront:Describe*"]
+      resources   = [for t in ["distribution", "streaming-distribution", "distribution-tenant", "function", "vpcorigin"] : "${local.tag_fence_cloudfront}:${t}/*"]
+      conditions  = [local.tag_fence_res_cond]
+    },
+    {
+      # Backup plans, frameworks, report plans and recovery points have generated ids (vaults are NAME, below).
+      sid         = "TagBackup"
+      not_actions = ["backup:Describe*", "backup:Get*", "backup:List*", "backup:Search*"]
+      resources   = [for t in ["backup-plan", "framework", "report-plan", "recovery-point"] : "${local.tag_fence_in["backup"]}:${t}:*"]
+      conditions  = [local.tag_fence_res_cond]
+    },
+    {
+      # A create of a TAG or NAME resource carries Project = zuz (the provider tags at create from default_tags). These actions name no
+      # resource IAM can match, so the request tag is the rule. A create without it, or with another value, is denied.
+      sid = "TagRequiredOnCreate"
+      actions = [
+        "kms:CreateKey", "acm:RequestCertificate", "acm:ImportCertificate", "backup:CreateBackupPlan", "backup:CreateBackupVault",
+        "elasticloadbalancing:CreateLoadBalancer", "elasticloadbalancing:CreateTargetGroup", "ecs:CreateCluster", "ecs:CreateService",
+        "wafv2:CreateWebACL", "wafv2:CreateIPSet", "wafv2:CreateRuleGroup", "wafv2:CreateRegexPatternSet", "sns:CreateTopic",
+      ]
+      resources  = ["*"]
+      conditions = [local.tag_fence_req_cond]
+    },
+  ]
+
+  # The name statements: Deny unless every resource the request names is a ZuZ name. The Action lists leave out the actions whose resource is
+  # "*" (so Terraform's refresh and ecs:DeregisterTaskDefinition stay open) and the pure creates (TagRequiredOnCreate).
+  tag_fence_name_statements = [
+    {
+      sid = "NameElb"
+      actions = [
+        "elasticloadbalancing:Add*", "elasticloadbalancing:Apply*", "elasticloadbalancing:Attach*", "elasticloadbalancing:Configure*",
+        "elasticloadbalancing:CreateAppCookieStickinessPolicy", "elasticloadbalancing:CreateLBCookieStickinessPolicy",
+        "elasticloadbalancing:CreateListener", "elasticloadbalancing:CreateLoadBalancer?*", "elasticloadbalancing:CreateRule",
+        "elasticloadbalancing:Delete*", "elasticloadbalancing:Deregister*", "elasticloadbalancing:Detach*", "elasticloadbalancing:Disable*",
+        "elasticloadbalancing:Enable*", "elasticloadbalancing:Modify*", "elasticloadbalancing:Register*", "elasticloadbalancing:Remove*",
+        "elasticloadbalancing:Set*",
+      ]
+      not_resources = [
+        "${local.tag_fence_in["elasticloadbalancing"]}:loadbalancer/${local.tag_fence_name}*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:loadbalancer/*/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:targetgroup/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:listener/*/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["elasticloadbalancing"]}:listener-rule/*/${local.tag_fence_name}*/*",
+      ]
+    },
+    {
+      sid = "NameEcs"
+      actions = [
+        "ecs:CreateTaskSet", "ecs:Delete*", "ecs:DeregisterContainerInstance", "ecs:ExecuteCommand", "ecs:Put*", "ecs:RunTask", "ecs:StartTask",
+        "ecs:StopTask", "ecs:TagResource", "ecs:UntagResource", "ecs:Update*",
+      ]
+      not_resources = [
+        "${local.tag_fence_in["ecs"]}:cluster/${local.tag_fence_name}*",
+        "${local.tag_fence_in["ecs"]}:service/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["ecs"]}:task/${local.tag_fence_name}*/*",
+        "${local.tag_fence_in["ecs"]}:task-definition/${local.tag_fence_name}*:*",
+        "${local.tag_fence_in["ecs"]}:task-set/${local.tag_fence_name}*/*/*",
+        "${local.tag_fence_in["ecs"]}:container-instance/${local.tag_fence_name}*/*",
+      ]
+    },
+    {
+      # AssociateWebACL names the web ACL and the ALB it protects: both must be ZuZ's.
+      sid     = "NameWaf"
+      actions = ["wafv2:Associate*", "wafv2:Delete*", "wafv2:Disassociate*", "wafv2:Put*", "wafv2:TagResource", "wafv2:UntagResource", "wafv2:Update*"]
+      not_resources = concat(
+        [for t in ["webacl", "ipset", "rulegroup", "regexpatternset"] : "${local.tag_fence_in["wafv2"]}:*/${t}/${local.tag_fence_name}*/*"],
+        ["${local.tag_fence_in["elasticloadbalancing"]}:loadbalancer/app/${local.tag_fence_name}*/*"],
+      )
+    },
+    {
+      sid = "NameSns"
+      actions = [
+        "sns:Add*", "sns:Confirm*", "sns:Delete*", "sns:Publish", "sns:Put*", "sns:Remove*", "sns:Set*", "sns:Subscribe", "sns:TagResource",
+        "sns:Unsubscribe", "sns:UntagResource",
+      ]
+      not_resources = ["${local.tag_fence_in["sns"]}:${local.tag_fence_name}*"]
+    },
+    {
+      # The dataset type is left out: PutMetricAlarm names it for metric-math alarms and its ARN has no ZuZ name to match.
+      sid     = "NameCloudWatch"
+      actions = ["cloudwatch:Delete*", "cloudwatch:Disable*", "cloudwatch:Enable*", "cloudwatch:Put*", "cloudwatch:SetAlarmState", "cloudwatch:TagResource", "cloudwatch:UntagResource"]
+      not_resources = [
+        "${local.tag_fence_in["cloudwatch"]}:alarm:${local.tag_fence_name}*",
+        "arn:${data.aws_partition.current.partition}:cloudwatch::${var.account_id}:dashboard/${local.tag_fence_name}*",
+        "${local.tag_fence_in["cloudwatch"]}:dataset/*",
+      ]
+    },
+    {
+      sid = "NameBackupVault"
+      actions = [
+        "backup:AssociateBackupVault*", "backup:CopyIntoBackupVault", "backup:DeleteBackupVault*", "backup:DisassociateBackupVault*",
+        "backup:PutBackupVault*", "backup:StartBackupJob",
+      ]
+      not_resources = ["${local.tag_fence_in["backup"]}:backup-vault:${local.tag_fence_name}*"]
+    },
+  ]
+
+  # What T-1314's boundary reuses: the fence's Deny statements, both policies.
+  tag_fence_statements = concat(local.tag_fence_tag_statements, local.tag_fence_name_statements)
+
+  # The two policy documents, as built below.
+  tag_fence_policies = {
+    "zuz-prod-tag-fence" = concat(
+      [for s in slice(local.tag_fence_tag_statements, 0, 8) : merge({ effect = "Deny" }, s)],
+      [
+        {
+          # zuz-deploy has no iam:CreatePolicyVersion and so on (an Allow would be needed): this is the explicit Deny, in case T-1314 or a
+          # later change gives it IAM policy permissions. The operator applies these policies, as it does zuz-iam-scope.
+          sid       = "DenyFencePolicyChanges"
+          effect    = "Deny"
+          actions   = ["iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion"]
+          resources = values(local.tag_fence_policy_arns)
+        },
+        {
+          # Terraform's refresh of aws_iam_policy: read the two policies, nothing else.
+          sid       = "ReadFencePolicies"
+          effect    = "Allow"
+          actions   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyTags", "iam:ListPolicyVersions"]
+          resources = values(local.tag_fence_policy_arns)
+        },
+      ],
+    )
+    "zuz-prod-service-fence" = [for s in concat(slice(local.tag_fence_tag_statements, 8, length(local.tag_fence_tag_statements)), local.tag_fence_name_statements) : merge({ effect = "Deny" }, s)]
+  }
+}
+
+data "aws_iam_policy_document" "tag_fence" {
+  dynamic "statement" {
+    for_each = local.tag_fence_policies["zuz-prod-tag-fence"]
+    content {
+      sid           = statement.value.sid
+      effect        = statement.value.effect
+      actions       = try(statement.value.actions, null)
+      not_actions   = try(statement.value.not_actions, null)
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
+      dynamic "condition" {
+        for_each = try(statement.value.conditions, [])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+}
+
+data "aws_iam_policy_document" "service_fence" {
+  dynamic "statement" {
+    for_each = local.tag_fence_policies["zuz-prod-service-fence"]
+    content {
+      sid           = statement.value.sid
+      effect        = statement.value.effect
+      actions       = try(statement.value.actions, null)
+      not_actions   = try(statement.value.not_actions, null)
+      resources     = try(statement.value.resources, null)
+      not_resources = try(statement.value.not_resources, null)
+      dynamic "condition" {
+        for_each = try(statement.value.conditions, [])
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_tag_fence" {
+  name        = "zuz-prod-tag-fence"
+  description = "T-1313: zuz-deploy may change EC2/VPC only where it is tagged Project = zuz, and may not hijack or strip the tag"
+  policy      = data.aws_iam_policy_document.tag_fence.json
+  tags        = local.tags
+}
+
+resource "aws_iam_policy" "deploy_service_fence" {
+  name        = "zuz-prod-service-fence"
+  description = "T-1313: zuz-deploy may change KMS, ACM, CloudFront and Backup plans only where tagged Project = zuz, and ELB, ECS, WAF, SNS, CloudWatch and Backup vaults only where named zuz-prod*"
+  policy      = data.aws_iam_policy_document.service_fence.json
+  tags        = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_tag_fence" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_tag_fence.arn
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_service_fence" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_service_fence.arn
+}
+
+output "tag_fence_policies" {
+  description = "The statements of the two managed fence policies (sid, effect, actions or not_actions, resources or not_resources, conditions), for the test that judges them."
+  value       = local.tag_fence_policies
+}
+
+output "tag_fence_statements" {
+  description = "The tag and name fence's Deny statements, for T-1314's boundary."
+  value       = local.tag_fence_statements
+}
+
 # T-0085: the prod pipeline's guard, inline on zuz-deploy. The pipeline's deploy build reaches this role (through zuz-github-ci-prod),
 # and PowerUserAccess plus IAM on zuz-* roles would otherwise let a reviewed envs/prod change rewrite the gate it passed through:
 # approve, edit or start the pipeline, re-point its roles, or change what Verify reads. The same statements as
