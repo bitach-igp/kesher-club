@@ -29,6 +29,8 @@ export interface RequestLinkState {
   /** The link just made: its shareable URL stays in memory so "share again" needs no second link. */
   link?: { id: string; url: string; amount: MoneyWire } | undefined;
   links: RequestLinkItem[];
+  /** The first list read has answered (success or failure, T-1394): until then the screen shows no control, since it cannot know it is off. */
+  loaded: boolean;
   /** The API answered FEATURE_OFF: every control on the screen is hidden. */
   off: boolean;
   error?: Problem | undefined;
@@ -85,7 +87,7 @@ export function parseRequestLinkUrl(url: string, base: string): string | undefin
 
 export function createRequestLinkModel(deps: RequestLinkDeps): RequestLinkModel {
   const locale = deps.locale ?? 'en';
-  const store = createStore<RequestLinkState>({ currency: 'ILS', amountText: '', note: '', busy: false, off: false, links: [] });
+  const store = createStore<RequestLinkState>({ currency: 'ILS', amountText: '', note: '', busy: false, loaded: false, off: false, links: [] });
   const fail = (e: unknown): void => {
     if (errorIs(e, { code: 'RATE_LIMITED' })) return store.patch({ busy: false, error: { key: 'pay.link.tooMany' } });
     if (errorIs(e, { code: 'FEATURE_OFF' })) return store.patch({ busy: false, off: true, error: { key: 'pay.link.unavailable' } });
@@ -127,8 +129,10 @@ export function createRequestLinkModel(deps: RequestLinkDeps): RequestLinkModel 
     async load() {
       try {
         await refresh();
+        store.patch({ loaded: true });
       } catch (e) {
         fail(e);
+        store.patch({ loaded: true });
       }
     },
     async cancel(id) {

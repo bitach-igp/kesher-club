@@ -396,3 +396,26 @@ describe('copy', () => {
     expect(COPY.he['pay.link.shareMessage']).toContain('{url}');
   });
 });
+
+describe('T-1394 TST-PAY-004 the model knows when the first read has answered', () => {
+  const build = (list: RequestLinkApi['list']) => {
+    const api: RequestLinkApi = { create: async () => Promise.reject(problem('NOT_FOUND', 404)), list, cancel: async () => item(), claim: async () => paymentRequest };
+    return createRequestLinkModel({ links: api, router: memoryRouter('/'), linkBase: BASE, share: async () => undefined });
+  };
+
+  it('starts with loaded false; load sets it on success, on FEATURE_OFF (off) and on any other failure (generic error)', async () => {
+    const ok = build(async () => ({ items: [item()] }));
+    expect(ok.store.get().loaded).toBe(false);
+    await ok.load();
+    expect(ok.store.get()).toMatchObject({ loaded: true, off: false });
+
+    const off = build(() => Promise.reject(problem('FEATURE_OFF', 404)));
+    expect(off.store.get().loaded).toBe(false);
+    await off.load();
+    expect(off.store.get()).toMatchObject({ loaded: true, off: true, error: { key: 'pay.link.unavailable' } });
+
+    const down = build(() => Promise.reject(problem('PROVIDER_UNAVAILABLE', 503)));
+    await down.load();
+    expect(down.store.get()).toMatchObject({ loaded: true, off: false, error: { key: 'common.error.generic' } });
+  });
+});
