@@ -13,3 +13,8 @@ Steps (from repo root, PowerShell on Windows unless stated; the passwords below 
 10. docker rm -f t1431-pg
 Expected: step 6 prints `ok` for every schema; step 9 shows exactly 1 test passed (G2), 0 skipped and 0 failed (a skip is a failure here). A fresh container per run is the safe default, though every party, plan and key in the file is random per run.
 Report back: the console output of step 6 and the trimmed step 9 output (test name, the summary line), the date; then step 10.
+
+## Result
+PASS (2026-12-10, desktop checker, runner at main 638ab0c6, Docker 29.10.1, postgres:16, container t1431-pg removed).
+- Step 6: `ok` for all 9 schemas (ledger, identity, org, billing, legal, addons, notify, audit, agent), migrating to version 0048.
+- Step 9: `src/p2p/plan-usage.pg.test.ts > G2 two sends in two currencies, forced to overlap: exactly one settles, the other fails before its money moves` passed. Test Files 1 passed (1), Tests 1 passed (1), 0 skipped, 0 failed.
