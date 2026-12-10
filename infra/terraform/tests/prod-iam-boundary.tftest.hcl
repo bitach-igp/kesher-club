@@ -1804,9 +1804,11 @@ run "boundary_model_broken_without_the_rds_master_secret_carve_out" {
 }
 
 # T-1406: every action and resource of the pipeline guard (the list zuz-prod-pipeline-guard renders), as a probe generated from that list, is
-# refused by the service-role boundary. Allow * has no ceiling to refuse them, so each is refused by a Deny of its own: a dropped guard statement
-# lets its probes through. (GuardAndApproverPolicyDetach has an ArnEquals condition the evaluator does not model; the statement-by-statement
-# comparison above covers it.)
+# refused by the service-role boundary. Allow * has no ceiling to refuse them, so a probe is refused by a Deny: for the statements no other Deny
+# overlaps (PipelineControl, BuildProjects, ArtifactKey and the like) a dropped guard statement lets its probes through. It does NOT for the
+# IAM-flavoured statements (PipelineRoles, GuardAndApproverPolicyVersions, ApproverGroupMembership): DenyIamWrites overlaps them, so dropping one
+# leaves its probes refused; those are caught only by the statement-by-statement comparison above, not by this probe run. (GuardAndApproverPolicyDetach
+# has an ArnEquals condition the evaluator does not model; the comparison covers it too.)
 run "service_role_boundary_refuses_every_probe_the_pipeline_guard_refuses" {
   command = plan
 
@@ -1882,8 +1884,12 @@ run "service_role_boundary_broken_without_one_guard_statement" {
   }
 
   assert {
-    condition     = length(output.mismatches) > 0 && alltrue([for m in output.mismatches : startswith(m, "BuildProjects/")])
-    error_message = "exactly the dropped statement's probes are let through (got: ${join(", ", output.mismatches)})"
+    condition = length(output.mismatches) > 0 && toset(output.mismatches) == toset(flatten([
+      for g in run.the_service_role_boundary_is_the_ceiling_and_the_iam_denies.pipeline_guard_statements : [
+        for a in flatten([g.Action]) : [for r in flatten([g.Resource]) : "${g.Sid}/${a}/${r}"]
+      ] if g.Sid == "BuildProjects"
+    ]))
+    error_message = "exactly the dropped statement's probes, all of them, are let through (got: ${join(", ", output.mismatches)})"
   }
 }
 
