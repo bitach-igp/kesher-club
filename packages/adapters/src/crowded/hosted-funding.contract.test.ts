@@ -219,6 +219,50 @@ describe('CrowdedHostedFunding (T-1452, TST-WAL-002, TST-WAL-003)', () => {
       expect(fresh.chapterCount).toBe(1);
     });
 
+    it('R1 (T-1458): two processes, one key, one owner: one wins, the other is retryable, one intent in all, and the retry replays the winner', async () => {
+      // The first POST to collections is held until the second router has listed collections or has settled, whichever comes first.
+      let armed = false;
+      let reached!: () => void;
+      const arrived = new Promise<void>((r) => (reached = r));
+      let listed!: () => void;
+      const saw = new Promise<void>((r) => (listed = r));
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let first = true;
+      const w = world({
+        wrap: (real) => async (input, init) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const method = init?.method ?? 'GET';
+          if (first && method === 'POST' && /\/collections$/.test(url)) {
+            first = false;
+            armed = true;
+            reached();
+            await gate;
+          } else if (armed && method === 'GET' && /\/collections(\?|$)/.test(url)) listed();
+          return real(input, init);
+        },
+      });
+      const [r1, r2] = [w.router(), w.router()];
+      const oa = await w.owner(w.A);
+      const key = 'two-process-key-1';
+      const p1 = attempt(start(r1, oa, key));
+      await arrived;
+      const p2 = attempt(start(r2, oa, key));
+      await Promise.race([p2, saw]);
+      release();
+      const [x, y] = await Promise.all([p1, p2]);
+      const wins = [x, y].filter((v) => !(v instanceof Error)) as Load[];
+      const refused = [x, y].filter((v): v is Error => v instanceof Error);
+      expect(wins.map((l) => l.status)).toEqual(['requires_action']);
+      expect(refused).toMatchObject([{ code: 'PROVIDER_UNAVAILABLE' }]);
+      expect([w.fake.count('collections'), w.fake.count('intents')]).toEqual([1, 1]);
+      const loser = x instanceof Error ? r1 : r2;
+      const mark = w.fake.calls.length;
+      const again = await start(loser, oa, key);
+      expect(again).toEqual(wins[0]);
+      expect(w.fake.calls.slice(mark).filter((c) => c.method === 'POST')).toEqual([]);
+    });
+
     it('refuses a ledger without putIfAbsent at construction', () => {
       const w = world();
       expect(() => w.router({ ledger: { get: (k) => w.ledger.get(k), put: (k, e) => w.ledger.put(k, e) } })).toThrow('CrowdedHostedFunding needs a key ledger with putIfAbsent');
