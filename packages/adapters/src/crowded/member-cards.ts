@@ -32,6 +32,7 @@
 import {
   authorizationWindow,
   cardTransition,
+  isIsoInstant,
   MemberCardError,
   type MemberCardAction,
   type MemberCardAuthorization,
@@ -44,7 +45,7 @@ import {
 } from '@zuz/ports';
 import { CrowdedApiError, type CrowdedClient } from './client.ts';
 import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
-import { date, fromCents, isRecord, low, macOf, parsePerDiemRef } from './map.ts';
+import { fromCents, isRecord, low, macOf, parsePerDiemRef } from './map.ts';
 
 export interface CrowdedMemberCardsOptions {
   client: CrowdedClient;
@@ -189,6 +190,9 @@ export class CrowdedMemberCards implements MemberCardPort {
       for await (const raw of this.c.list(`/chapters/${t.chapterId}/cards/${t.id}/authorizations`, query)) {
         const row = this.authorization(raw, t);
         const at = Date.parse(row.createdAt);
+        const seen = rows.get(row.authorizationRef);
+        // A repeated id (a list that shifted between pages) must be the same row; a copy that differs fails the read, we do not pick one.
+        if (seen && JSON.stringify(seen.row, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)) !== JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
         if (at >= from.getTime() && at < to.getTime()) rows.set(row.authorizationRef, { at, row });
       }
     } catch (e) {
@@ -199,10 +203,14 @@ export class CrowdedMemberCards implements MemberCardPort {
 
   private authorization(raw: unknown, t: Target): MemberCardAuthorization {
     if (!isRecord(raw) || String(raw['cardId']) !== t.id) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
-    const id = String(raw['id']);
+    const rawId = raw['id'];
+    // Only a non-empty string or a safe integer is an id: a missing, null, boolean, fractional or object id must not turn into text that passes.
+    const id = typeof rawId === 'string' ? rawId : typeof rawId === 'number' && Number.isSafeInteger(rawId) ? String(rawId) : '';
     const status = AUTH_STATUS[low(raw['status'])];
     const amount = fromCents(raw['amount']);
     if (!VENDOR_ID.test(id) || status === undefined || amount.minor < 0n) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    const created = raw['createdAt'];
+    if (!isIsoInstant(created)) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
     const mcc = isRecord(raw['merchant']) ? raw['merchant']['mcc'] : undefined;
     return {
       authorizationRef: `a:${t.chapterId}:${t.id}:${id}`,
@@ -210,7 +218,7 @@ export class CrowdedMemberCards implements MemberCardPort {
       amount,
       ...(typeof mcc === 'string' && /^\d{4}$/.test(mcc) ? { mcc } : {}),
       recurring: raw['recurring'] === true,
-      createdAt: date(raw['createdAt']).toISOString(),
+      createdAt: new Date(created).toISOString(),
     };
   }
 

@@ -99,6 +99,8 @@ const rewrite = (method: string, path: RegExp, make: (real: Response) => Respons
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
     return (init?.method ?? 'GET') === method && path.test(url.pathname) ? make(res) : res;
   };
+/** A number as the vendor's JSON carries cents (the lint rule keeps literals under amount: for bigint). */
+const wire = (n: number): number => n;
 const POST = /\/cards\/\d+\/[a-z-]+$/;
 
 describe('CrowdedMemberCards: refs, reads and the table (T-1169, TST-CRD-003)', () => {
@@ -440,5 +442,78 @@ describe('CrowdedMemberCards authorizations (T-1445, TST-CRD-005)', () => {
     const res = await h.client.post('/sandbox/card-authorizations/' + a + '/increase', { amount: toCents({ minor: 250n, currency: 'USD' }), recurring: true });
     expect(res.status).toBe(200);
     expect(await read(h.adapter, ref)).toEqual([{ authorizationRef: `a:${h.chapter}:${id}:${a}`, status: 'authorized', amount: { minor: 1250n, currency: 'USD' }, mcc: '5812', recurring: true, createdAt: at(5).toISOString() }]);
+  });
+
+  it('A4: a status the adapter does not know fails the whole read: nothing is yielded, with fixed text', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    h.fake.addAuthorization(id, { amount: 1n, at: at(1) });
+    h.fake.addAuthorization(id, { amount: 2n, at: at(2), status: 'Reversed' });
+    const it = h.adapter.authorizations({ cardRef: ref, from: FROM, to: TO })[Symbol.asyncIterator]();
+    const e = await attempt(it.next());
+    expect(e).toBeInstanceOf(MemberCardError);
+    expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+  });
+
+  it('A5: a malformed ref or window never reaches the fake; a wallet card, another chapter\'s card and an unknown card are UNKNOWN_CARD', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    for (const bad of ['', 'k:', 'k:../x', `${ref}:x`, ` ${ref}`, `k:${h.chapter}:%2e%2e`, `d:${h.chapter}:${id}`]) await expect(read(h.adapter, bad), bad).rejects.toMatchObject({ code: 'UNKNOWN_CARD' });
+    await expect(read(h.adapter, ref, 'yesterday', TO)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(read(h.adapter, ref, TO, FROM)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(h.fake.calls).toHaveLength(0);
+    const wallet = h.card('Active', 'wallet');
+    const foreign = h.card('Active', 'perdiem', h.elsewhere);
+    for (const r of [wallet.ref, foreign.ref.replace(h.elsewhere, h.chapter), `k:${h.chapter}:999999`]) await expect(read(h.adapter, r), r).rejects.toMatchObject({ code: 'UNKNOWN_CARD' });
+    expect(listCalls(h)).toHaveLength(0);
+  });
+
+  it('never returns what the vendor adds (merchant name, location, decline reason)', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    h.fake.addAuthorization(id, { amount: 9n, at: at(1), status: 'Declined' });
+    const out = await read(h.adapter, ref);
+    expect(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))).not.toMatch(/Merchant Example|Example City|Insufficient|declineReason/);
+  });
+
+  it('fails the whole read, with fixed text, for a row that is another card\'s, has a bad amount, id or date, or a repeated id with another amount', async () => {
+    const tampers: Record<string, unknown>[] = [
+      { cardId: '1' }, { amount: wire(-5) }, { amount: wire(1.5) }, { amount: '12x' },
+      { id: undefined }, { id: null }, { id: true }, { id: 1.5 }, { id: {} }, { id: '' }, { id: 'a/b' },
+      { createdAt: 'nope' }, { createdAt: 1_764_547_200_000 }, { createdAt: '2026-12-01' }, { createdAt: '2026-12-01 00:05:00' },
+    ];
+    for (const tamper of tampers) {
+      const bad = harness({ wrap: rewrite('GET', /\/authorizations$/, async (real) => {
+        const b = (await real.json()) as { data: Record<string, unknown>[] };
+        return json(200, { ...b, data: b.data.map((r) => ({ ...r, ...tamper })) });
+      }) });
+      const c = bad.card();
+      bad.fake.addAuthorization(c.id, { amount: 1n, at: at(1) });
+      bad.fake.addAuthorization(c.id, { amount: 2n, at: at(2) });
+      await expect(read(bad.adapter, c.ref), JSON.stringify(tamper)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    }
+    // a safe integer id as a number is fine, and a repeated id with the SAME row is read once
+    const ok = harness({ wrap: rewrite('GET', /\/authorizations$/, async (real) => {
+      const b = (await real.json()) as { data: Record<string, unknown>[] };
+      return json(200, { ...b, data: [...b.data, b.data[0]!].map((r) => ({ ...r, id: Number(r['id']) })) });
+    }) });
+    const c = ok.card();
+    ok.fake.addAuthorization(c.id, { amount: 1n, at: at(1) });
+    expect(await read(ok.adapter, c.ref)).toHaveLength(1);
+    // the same id with another amount: no copy is chosen
+    const twice = harness({ wrap: rewrite('GET', /\/authorizations$/, async (real) => {
+      const b = (await real.json()) as { data: Record<string, unknown>[] };
+      return json(200, { ...b, data: [...b.data, { ...b.data[0]!, amount: wire(99) }] });
+    }) });
+    const t = twice.card();
+    twice.fake.addAuthorization(t.id, { amount: 1n, at: at(1) });
+    await expect(read(twice.adapter, t.ref)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+  });
+
+  it('maps an outage or a refusal of the list to PROVIDER_UNAVAILABLE with fixed text', async () => {
+    const h = harness({ wrap: rewrite('GET', /\/authorizations$/, () => json(503, { message: 'down 4242' })) });
+    const { ref } = h.card();
+    const e = await attempt(read(h.adapter, ref));
+    expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
   });
 });

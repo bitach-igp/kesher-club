@@ -130,6 +130,11 @@ export function cardTransition(current: MemberCardStatus, action: MemberCardActi
   return ended && current !== end ? undefined : end;
 }
 
+/** True for the strict ISO-8601 instant the window takes (`2026-12-01T00:00:00Z`, optional milliseconds, a `Z` or an offset) and a real date. */
+export function isIsoInstant(v: unknown): v is string {
+  return typeof v === 'string' && INSTANT.test(v) && !Number.isNaN(new Date(v).getTime());
+}
+
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
@@ -140,13 +145,13 @@ export function authorizationWindow(from: unknown, to: unknown): { from: Date; t
   const bad = (): never => {
     throw new MemberCardError('VALIDATION_FAILED', 'The window must be two ISO-8601 instants, from not after to');
   };
-  if (typeof from !== 'string' || typeof to !== 'string' || !INSTANT.test(from) || !INSTANT.test(to)) return bad();
+  if (!isIsoInstant(from) || !isIsoInstant(to)) return bad();
   const a = new Date(from);
   const b = new Date(to);
-  return Number.isNaN(a.getTime()) || Number.isNaN(b.getTime()) || a.getTime() > b.getTime() ? bad() : { from: a, to: b };
+  return a.getTime() > b.getTime() ? bad() : { from: a, to: b };
 }
 
-/** True when a binding implements MemberCardPort. All six methods are required; `freezeCard` and `reportLost` are what tell it apart. */
+/** True when a binding has the six methods of T-1165 (`freezeCard` and `reportLost` tell it apart). It does NOT check `authorizations` (T-1445): a caller of that read (T-1446) checks `typeof port.authorizations === 'function'` itself. */
 export function isMemberCardPort(port: unknown): port is MemberCardPort {
   const p = port as Partial<Record<keyof MemberCardPort, unknown>> | null | undefined;
   return (

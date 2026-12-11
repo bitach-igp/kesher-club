@@ -57,6 +57,9 @@
 // it on), and the sandbox routes `POST /sandbox/card-authorizations` (a new one, `Authorized` or `Declined`), `.../{id}/increase` (UNCONFIRMED: the fake
 // ADDS `amount` to the held amount) and `.../{id}/cancel`, the last two only from `Authorized` (else 409). Controls: `addAuthorization` (any status text,
 // `at`), `setAuthorizationStatus` (there is no sandbox route to complete one).
+// UNCONFIRMED guesses of this fake, none seen on the live sandbox: (1) `filter[createdAt][min|max]` inclusive on both ends; (2) the default order of the list
+// (newest first here) and (3) whether `sort[direction]` is honoured at all; (4) `increase` ADDS `amount` (the docs say only "post-increase amount"). The adapter
+// relies on none of them: it cuts `[from, to)`, sorts and dedupes itself.
 import { createHash } from 'node:crypto';
 
 type Json = Record<string, unknown>;
@@ -430,6 +433,7 @@ export class FakeCrowded {
     if (method === 'GET' && m[2] === undefined) return card ? ok(this.cardJson(card)) : err(404, 'Card not found', undefined, 'NotExistError');
     if (method === 'GET' && m[2] === 'authorizations') {
       if (!card) return err(404, 'Card not found', undefined, 'NotExistError');
+      // UNCONFIRMED: inclusive bounds, default order and `sort[direction]` (see the header).
       const min = q['filter[createdAt][min]'] ? new Date(q['filter[createdAt][min]']) : undefined;
       const max = q['filter[createdAt][max]'] ? new Date(q['filter[createdAt][max]']) : undefined;
       const rows = this.cardAuths.filter((a) => a.cardId === card.id && (!min || a.at >= min) && (!max || a.at <= max)).sort((x, y) => x.at.getTime() - y.at.getTime());
