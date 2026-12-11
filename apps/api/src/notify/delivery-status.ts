@@ -7,6 +7,9 @@ import type { Database, SqlClient } from '../db.ts';
 
 export const NOTIFY_MESSAGE_REF = 'notify_message';
 
+/** The channels `ops.notify_delivery.channel` allows (migration 0049). */
+const STORED_CHANNELS: readonly Delivery['channel'][] = ['email', 'sms'];
+
 type Status = Delivery['status'];
 type FailureCode = NonNullable<Delivery['failureCode']>;
 
@@ -35,6 +38,8 @@ export class DeliveryStatusStore {
    */
   async record(r: DeliveryRecord): Promise<{ messageRef: string }> {
     if ((r.status === 'failed') !== (r.failureCode !== undefined)) throw new DomainError('VALIDATION_FAILED', 'A failed delivery carries a failure code; no other status does');
+    // The table's check allows email and sms only; the port's Channel also has push and whatsapp, which have no delivery events (T-1426 review).
+    if (!STORED_CHANNELS.includes(r.channel)) throw new DomainError('VALIDATION_FAILED', 'Delivery status is stored for the email and sms channels only');
     return this.db.transaction(async (tx: SqlClient) => {
       await tx.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ($1, $2, $3, $4) on conflict (provider, external_id) do nothing`, [
         NOTIFY_MESSAGE_REF,

@@ -133,11 +133,45 @@ export interface SnsCertificatesOptions {
 const MAX_PEM_BYTES = 16 * 1024;
 const FETCH_TIMEOUT_MS = 5_000;
 const HOST_RE = /^sns\.[a-z]{2}(?:-[a-z]+)+-\d{1,2}\.amazonaws\.com$/;
+/** A URL whose fetch failed is not fetched again for this long, and the source makes at most this many network fetches a minute in all (T-1426 review). */
+const NEGATIVE_TTL_MS = 60_000;
+const MAX_FETCHES_PER_MINUTE = 10;
+const MAX_NEGATIVE_ENTRIES = 256;
 
-/** The default certificate source: https and the SNS host of some commercial region only, the pinned path, bounded cache. */
+/** The response body as text, never more than `max` bytes: Content-Length first, then the stream with a running byte count (a stream past the cap is cancelled). */
+async function readCapped(res: Response, max: number): Promise<string> {
+  const declared = res.headers.get('content-length');
+  if (declared !== null) {
+    if (!/^\d{1,12}$/.test(declared.trim())) throw new Error('certificate length unusable');
+    if (Number(declared) > max) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error('certificate too large');
+    }
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error('certificate too large');
+    }
+    parts.push(value);
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts));
+}
+
+/** The default certificate source: https and the SNS host of some commercial region only, the pinned path, bounded cache, failed fetches remembered briefly and fetches budgeted. */
 export function snsCertificates(o: SnsCertificatesOptions): SnsCertificates {
   if (!Number.isInteger(o.max) || o.max < 1) throw new Error('snsCertificates max must be a positive integer');
   const cache = new Map<string, X509Certificate>();
+  const failedUntil = new Map<string, number>();
+  let windowStart = 0;
+  let fetches = 0;
   return {
     async publicKeyFor(certUrl, now) {
       let cert = cache.get(certUrl);
@@ -146,11 +180,21 @@ export function snsCertificates(o: SnsCertificatesOptions): SnsCertificates {
         const u = new URL(certUrl);
         if (u.protocol !== 'https:' || !HOST_RE.test(u.hostname) || u.username || u.password || u.port || u.search || u.hash ||
           !CERT_PATH.test(u.pathname) || certUrl !== `https://${u.hostname}${u.pathname}`) throw new Error('certificate URL refused');
-        const res = await o.fetch(certUrl, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-        if (!res.ok) throw new Error(`certificate fetch answered ${res.status}`);
-        const pem = await res.text();
-        if (pem.length > MAX_PEM_BYTES) throw new Error('certificate too large');
-        cert = new X509Certificate(pem);
+        const at = now.getTime();
+        if ((failedUntil.get(certUrl) ?? 0) > at) throw new Error('certificate fetch failed recently');
+        if (at - windowStart >= NEGATIVE_TTL_MS || at < windowStart) { windowStart = at; fetches = 0; }
+        if (fetches >= MAX_FETCHES_PER_MINUTE) throw new Error('certificate fetches throttled');
+        fetches += 1;
+        try {
+          const res = await o.fetch(certUrl, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+          if (!res.ok) throw new Error(`certificate fetch answered ${res.status}`);
+          cert = new X509Certificate(await readCapped(res, MAX_PEM_BYTES));
+        } catch (e) {
+          failedUntil.set(certUrl, at + NEGATIVE_TTL_MS);
+          while (failedUntil.size > MAX_NEGATIVE_ENTRIES) failedUntil.delete(failedUntil.keys().next().value as string);
+          throw e;
+        }
+        failedUntil.delete(certUrl);
         cache.set(certUrl, cert);
         while (cache.size > o.max) cache.delete(cache.keys().next().value as string);
       }

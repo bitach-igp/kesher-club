@@ -1121,3 +1121,41 @@ describe('FX_PROVIDERS and FX_PROVIDER_MODE (T-1195)', () => {
     expect(simulatorFlagViolations(() => 'sim', (k) => on.has(k))).toEqual([{ port: 'fx', flag: 'fx.secondProvider' }]);
   });
 });
+
+// T-1426 (T-1154 D7): the delivery-events topic ARNs are optional plain values, each refused without its provider and configuration set.
+describe('delivery-events topic ARNs (T-1426, E6)', () => {
+  const SES_ARN = 'arn:aws:sns:il-central-1:123456789012:zuz-prod-ses-events';
+  const EUM_ARN = 'arn:aws:sns:il-central-1:123456789012:zuz-prod-eum-sms-events';
+  const ses = { ...SETS['ses']!.choose, ...SETS['ses']!.keys, SES_CONFIGURATION_SET: 'zuz-email' };
+  const eum = { ...SETS['eum-sms']!.choose, ...SETS['eum-sms']!.keys, EUM_CONFIGURATION_SET: 'zuz-sms' };
+
+  it('both are optional and absent by default; each is accepted with its provider and configuration set, on the API and the worker', () => {
+    const none = loadApiConfig({ ...env });
+    expect(none.SES_EVENTS_TOPIC_ARN).toBeUndefined();
+    expect(none.EUM_EVENTS_TOPIC_ARN).toBeUndefined();
+    const c = loadApiConfig({ ...env, ...ses, ...eum, SES_EVENTS_TOPIC_ARN: SES_ARN, EUM_EVENTS_TOPIC_ARN: EUM_ARN });
+    expect(c.SES_EVENTS_TOPIC_ARN).toBe(SES_ARN);
+    expect(c.EUM_EVENTS_TOPIC_ARN).toBe(EUM_ARN);
+    expect(loadWorkerConfig({ ...env, ...ses, SES_EVENTS_TOPIC_ARN: SES_ARN }).SES_EVENTS_TOPIC_ARN).toBe(SES_ARN);
+  });
+  it('SES_EVENTS_TOPIC_ARN is refused without PROVIDER_NOTIFY_EMAIL=ses, and without SES_CONFIGURATION_SET', () => {
+    expect(thrown(() => loadApiConfig({ ...env, SES_EVENTS_TOPIC_ARN: SES_ARN })).invalid.join()).toMatch(/SES_EVENTS_TOPIC_ARN/);
+    const { SES_CONFIGURATION_SET: _drop, ...noSet } = ses;
+    expect(thrown(() => loadApiConfig({ ...env, ...noSet, SES_EVENTS_TOPIC_ARN: SES_ARN })).invalid.join()).toMatch(/SES_EVENTS_TOPIC_ARN/);
+    expect(thrown(() => loadApiConfig({ ...env, ...ses, PROVIDER_NOTIFY_EMAIL: 'sim', SES_EVENTS_TOPIC_ARN: SES_ARN })).invalid.join()).toMatch(/SES_EVENTS_TOPIC_ARN/);
+  });
+  it('EUM_EVENTS_TOPIC_ARN is refused without PROVIDER_NOTIFY_SMS=eum-sms, and without EUM_CONFIGURATION_SET', () => {
+    expect(thrown(() => loadApiConfig({ ...env, EUM_EVENTS_TOPIC_ARN: EUM_ARN })).invalid.join()).toMatch(/EUM_EVENTS_TOPIC_ARN/);
+    const { EUM_CONFIGURATION_SET: _drop, ...noSet } = eum;
+    expect(thrown(() => loadApiConfig({ ...env, ...noSet, EUM_EVENTS_TOPIC_ARN: EUM_ARN })).invalid.join()).toMatch(/EUM_EVENTS_TOPIC_ARN/);
+    expect(thrown(() => loadApiConfig({ ...env, ...eum, PROVIDER_NOTIFY_SMS: 'sim', EUM_EVENTS_TOPIC_ARN: EUM_ARN })).invalid.join()).toMatch(/EUM_EVENTS_TOPIC_ARN/);
+  });
+  it('a malformed ARN is refused naming the key and quoting nothing', () => {
+    for (const bad of ['zuz-events', 'arn:aws-cn:sns:cn-north-1:123456789012:t', 'arn:aws:sns:il-central-1:12345:t', 'arn:aws:sns:il-central-1:123456789012:has space do-not-print', 'arn:aws:sqs:il-central-1:123456789012:q', 'arn:aws:sns:il-central-1:123456789012:t\n']) {
+      const e = thrown(() => loadApiConfig({ ...env, ...ses, SES_EVENTS_TOPIC_ARN: bad }));
+      expect(e.invalid.join(), bad).toMatch(/SES_EVENTS_TOPIC_ARN/);
+      expect(`${e.message} ${e.invalid.join()}`).not.toContain('do-not-print');
+    }
+    expect(thrown(() => loadApiConfig({ ...env, ...eum, EUM_EVENTS_TOPIC_ARN: 'nope' })).invalid.join()).toMatch(/EUM_EVENTS_TOPIC_ARN/);
+  });
+});

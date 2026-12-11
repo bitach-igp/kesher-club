@@ -154,6 +154,8 @@ const emailAddress = () => z.string().max(254).regex(/^[^\s@<>,;"'()[\]\\\p{Cc}]
  * but may be non-ASCII (the SES adapter encodes it as RFC 2047).
  */
 const SES_ADDR = String.raw`[^\s@<>,;"\p{Cc}]+@[^\s@<>,;"\p{Cc}]+\.[^\s@<>,;"\p{Cc}]+`;
+/** An SNS topic ARN in the aws partition; the verifier (T-1415) derives the certificate host's region from it. */
+const SNS_TOPIC_ARN = /^arn:aws:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$/;
 const SES_FROM_PATTERN = new RegExp(String.raw`^(?:[^\s@<>,;"\p{Cc}][^@<>,;"\p{Cc}]*<${SES_ADDR}>|${SES_ADDR})$`, 'u');
 
 /**
@@ -515,6 +517,9 @@ const shared = {
   /** The verified sender: `club@example.org` or `Zuz <club@example.org>`. No line break, so it cannot become a second header. */
   SES_FROM: z.string().regex(SES_FROM_PATTERN, 'must be an email address, or "Name <address>"').optional(),
   SES_CONFIGURATION_SET: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'must be a configuration set name (letters, digits, - and _)').optional(),
+  /** T-1426 (T-1154 D7): the SNS topic that carries this provider's delivery events; set, it binds `/hooks/ses-events` (and `/hooks/eum-sms-events` for the EUM one). Plain values, no secret. */
+  SES_EVENTS_TOPIC_ARN: z.string().regex(SNS_TOPIC_ARN, 'must be an SNS topic ARN: arn:aws:sns:<region>:<account>:<name>').optional(),
+  EUM_EVENTS_TOPIC_ARN: z.string().regex(SNS_TOPIC_ARN, 'must be an SNS topic ARN: arn:aws:sns:<region>:<account>:<name>').optional(),
   /** Our template name to `{ "en": { subject, html, text? }, "he": { … } }`. */
   SES_TEMPLATES: templateMap('{ "en": { "subject", "html", "text"? }, "he": { … } }', perLocale(sesTemplate), MAX_TEMPLATE_MAP_BYTES).optional(),
   EUM_REGION: awsRegion().optional(),
@@ -640,6 +645,12 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
       if (c[port.env] !== adapter && !(keys as readonly string[]).some((k) => c[k] !== undefined)) continue;
       for (const k of keys) if (c[k] === undefined) ctx.addIssue({ code: 'custom', path: [k], message: `required when any ${adapter} key is set or ${port.env}=${adapter}` });
     }
+  }
+  // T-1426: an events topic without its provider receives nothing useful, and a configuration set on another provider describes messages this process never sent.
+  for (const [arn, env, provider, set] of [['SES_EVENTS_TOPIC_ARN', 'PROVIDER_NOTIFY_EMAIL', 'ses', 'SES_CONFIGURATION_SET'], ['EUM_EVENTS_TOPIC_ARN', 'PROVIDER_NOTIFY_SMS', 'eum-sms', 'EUM_CONFIGURATION_SET']] as const) {
+    if (c[arn] === undefined) continue;
+    if (c[env] !== provider) ctx.addIssue({ code: 'custom', path: [arn], message: `requires ${env}=${provider}` });
+    else if (c[set] === undefined) ctx.addIssue({ code: 'custom', path: [arn], message: `requires ${set} (an ARN with no configuration set receives nothing)` });
   }
   try {
     parseFxProviders(c['FX_PROVIDERS'] as string | undefined, c['FX_PROVIDER_MODE'] as string | undefined);
