@@ -8,9 +8,9 @@
 // Known limits of the encoding: it is plain JSON, so a result shaped exactly like {"$bigint":"5"} reads back as 5n (the key is not
 // escaped), and an undefined inside an array becomes null and undefined fields, Dates and the like do not survive. Port results are
 // plain data, so none has these shapes today. Only a top-level undefined (SQL NULL) and null are told apart.
-// Known limit: get-then-put is not atomic, so two identical concurrent calls (same key, same body) can both miss `get` and both
-// reach Crowded. KeyLedger returns no "who won", the loser's put is a no-op and its caller keeps its own result. The workflow id
-// serialises retries, so this does not arise for retries that run one after another.
+// Known limit of get-then-put: it is not atomic, so two identical concurrent calls (same key, same body) can both miss `get` and both
+// reach Crowded, and `put` returns no "who won". `putIfAbsent` (T-1453) is the atomic claim: true when this call stored the entry. An
+// adapter that claims through it (CrowdedMemberCards, CrowdedFunding, CrowdedHostedFunding) replays the winner's entry when it loses.
 import type { KeyLedger } from '@zuz/adapters';
 import { InstitutionBankingError } from '@zuz/ports';
 import type { SqlClient } from '../db.ts';
@@ -48,13 +48,18 @@ export class PostgresVendorKeyLedger implements KeyLedger {
   }
 
   async put(key: string, entry: { body: string; result: unknown }): Promise<void> {
+    if (await this.putIfAbsent(key, entry)) return;
+    // Someone wrote this key first (an earlier attempt, or a concurrent one): the same request is a repeat, another is a conflict.
+    const prior = await this.get(key);
+    if (prior && prior.body !== entry.body) throw new InstitutionBankingError('IDEMPOTENCY_CONFLICT', 'Idempotency key reused with a different body');
+  }
+
+  /** T-1453: insert if absent, atomically. True when this call stored the entry; false when one was there, left as it was (never throws for another body: the caller reads it). */
+  async putIfAbsent(key: string, entry: { body: string; result: unknown }): Promise<boolean> {
     const inserted = await this.db.query<{ key: string }>(
       'insert into ops.vendor_idempotency (provider, key, body_hash, result, created_at) values ($1, $2, $3, $4::jsonb, $5) on conflict (provider, key) do nothing returning key',
       [this.provider, key, entry.body, entry.result === undefined ? null : encodeResult(entry.result), this.clock()],
     );
-    if (inserted.rows.length > 0) return;
-    // Someone wrote this key first (an earlier attempt, or a concurrent one): the same request is a repeat, another is a conflict.
-    const prior = await this.get(key);
-    if (prior && prior.body !== entry.body) throw new InstitutionBankingError('IDEMPOTENCY_CONFLICT', 'Idempotency key reused with a different body');
+    return inserted.rows.length > 0;
   }
 }
