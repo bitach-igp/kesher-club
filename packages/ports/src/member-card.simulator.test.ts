@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_CODES } from '@zuz/domain';
+import { ERROR_CODES, money } from '@zuz/domain';
 import { CardIssuingSimulator } from './card-issuing.simulator.ts';
 import { FundingAccountSimulator } from './funding-account.simulator.ts';
 import { isFundingAccountPort } from './funding-account.ts';
@@ -21,6 +21,35 @@ memberCardContract('simulator', () => new MemberCardSimulator(), {
     loseAnswer: (p, ref) => sim(p).loseAnswer(ref),
     applied: (p, ref) => sim(p).applied(ref),
   },
+  authorizations: {
+    authorize: (p, card, minor, o) => sim(p).authorize(card, money(minor, 'USD'), o),
+    increase: (p, ref, by) => sim(p).increase(ref, money(by, 'USD')),
+    cancel: (p, ref) => sim(p).cancel(ref),
+    complete: (p, ref) => sim(p).complete(ref),
+  },
+});
+
+describe('MemberCardSimulator authorization hooks (T-1445, TST-CRD-005)', () => {
+  const read = async (s: MemberCardSimulator, cardRef: string) => {
+    const out = [];
+    for await (const a of s.authorizations({ cardRef, from: '2026-01-01T00:00:00Z', to: '2027-01-01T00:00:00Z' })) out.push(a);
+    return out;
+  };
+
+  it('stamps the clock by default, keeps ties in the order made and refuses misuse of the hooks', async () => {
+    const s = new MemberCardSimulator();
+    const card = s.addCard('ch-1');
+    const a = s.authorize(card, money(5n, 'USD'));
+    const b = s.authorize(card, money(6n, 'USD'));
+    expect((await read(s, card)).map((x) => [x.authorizationRef, x.createdAt])).toEqual([[a, '2026-11-01T09:00:00.000Z'], [b, '2026-11-01T09:00:00.000Z']]);
+    expect(() => s.authorize('k:ch-1:nope', money(1n, 'USD'))).toThrow(MemberCardError);
+    expect(() => s.authorize(card, money(-1n, 'USD'))).toThrow(MemberCardError);
+    expect(() => s.authorize(card, money(1n, 'ILS'))).toThrow(MemberCardError);
+    expect(() => s.authorize(card, money(1n, 'USD'), { mcc: '54' })).toThrow(MemberCardError);
+    expect(() => s.increase(a, money(0n, 'USD'))).toThrow(MemberCardError);
+    s.cancel(a);
+    for (const f of [() => s.increase(a, money(1n, 'USD')), () => s.complete(a), () => s.cancel(a), () => s.cancel('a:nope')]) expect(f).toThrow(MemberCardError);
+  });
 });
 
 describe('MemberCardSimulator refs, guard, mapping and controls (T-1165, TST-CRD-003)', () => {

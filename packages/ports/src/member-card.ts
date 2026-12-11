@@ -32,7 +32,14 @@
 //   IDEMPOTENCY_CONFLICT   -> IDEMPOTENCY_CONFLICT (409, a fixed message)
 //   VALIDATION_FAILED      -> VALIDATION_FAILED (422)
 //   PROVIDER_UNAVAILABLE   -> PROVIDER_UNAVAILABLE (503)
-import type { ErrorCode } from '@zuz/domain';
+//
+// `authorizations` (T-1445, REQ-CRD-005, ADR-019 consequence (c) option (ii)) is a READ of a card's authorizations in a time window: status,
+// amount, MCC, recurring and times, and NOTHING else. The merchant's name and location are untrusted text and more data than is needed, and the
+// decline reason is not needed either, so none of them is returned (nor read by an adapter). `from <= createdAt < to`, oldest first, each once
+// (a list that cannot promise that fails whole, never half). A malformed, foreign or non-per-diem card ref is `UNKNOWN_CARD` and a window that is
+// not two ISO-8601 instants with `from <= to` is `VALIDATION_FAILED`, both before any vendor call, and both when the list is first read (it is an
+// async iterable). An amount of zero is allowed (a $0 card-verification authorization exists). Nothing calls it until T-1446 (dormant).
+import type { ErrorCode, Money } from '@zuz/domain';
 
 /** Crowded's Active, Frozen, ClosedByCustomer, Lost and Stolen. Only `active` can spend; `closed`, `lost` and `stolen` are final. */
 export type MemberCardStatus = 'active' | 'frozen' | 'closed' | 'lost' | 'stolen';
@@ -42,6 +49,30 @@ export type MemberCardAction = 'freeze' | 'unfreeze' | 'close' | 'lost' | 'stole
 /** Every answer: the card's status and nothing else. */
 export interface MemberCardResult {
   status: MemberCardStatus;
+}
+
+/** Crowded's Authorized, Completed, Canceled and Declined. An authorization that is not one of these fails the read. */
+export type MemberCardAuthorizationStatus = 'authorized' | 'completed' | 'canceled' | 'declined';
+
+/** One authorization on a card. No merchant name, location or decline reason: see the header. `amount` is the held amount now, in USD. */
+export interface MemberCardAuthorization {
+  /** Opaque to callers; unique across cards. */
+  authorizationRef: string;
+  status: MemberCardAuthorizationStatus;
+  amount: Money;
+  /** The merchant category code, 4 digits, when the vendor gave one. */
+  mcc?: string;
+  recurring: boolean;
+  /** ISO-8601 UTC instant the authorization was made (it does not move when the amount changes). */
+  createdAt: string;
+}
+
+export interface MemberCardAuthorizationWindow {
+  cardRef: string;
+  /** ISO-8601 instant, inclusive. */
+  from: string;
+  /** ISO-8601 instant, exclusive. */
+  to: string;
 }
 
 export interface MemberCardPort {
@@ -57,6 +88,8 @@ export interface MemberCardPort {
   reportStolen(cardRef: string, idempotencyKey: string): Promise<MemberCardResult>;
   /** The card's live status. `UNKNOWN_CARD` for a ref that is not a card of this port. Takes no key. */
   cardStatus(cardRef: string): Promise<MemberCardResult>;
+  /** The card's authorizations with `from <= createdAt < to`, oldest first, each once. Takes no key. Errors surface when the iterable is read. */
+  authorizations(input: MemberCardAuthorizationWindow): AsyncIterable<MemberCardAuthorization>;
 }
 
 export type MemberCardErrorCode = 'VALIDATION_FAILED' | 'UNKNOWN_CARD' | 'ILLEGAL_TRANSITION' | 'IDEMPOTENCY_CONFLICT' | 'PROVIDER_UNAVAILABLE';
@@ -97,7 +130,28 @@ export function cardTransition(current: MemberCardStatus, action: MemberCardActi
   return ended && current !== end ? undefined : end;
 }
 
-/** True when a binding implements MemberCardPort. All six methods are required; `freezeCard` and `reportLost` are what tell it apart. */
+/** True for the strict ISO-8601 instant the window takes (`2026-12-01T00:00:00Z`, optional milliseconds, a `Z` or an offset) and a real date. */
+export function isIsoInstant(v: unknown): v is string {
+  return typeof v === 'string' && INSTANT.test(v) && !Number.isNaN(new Date(v).getTime());
+}
+
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * The window of an `authorizations` read as two dates, or `VALIDATION_FAILED` with fixed text. One parser for the simulator and every adapter.
+ * `from === to` is a valid, empty window; `from > to` is refused.
+ */
+export function authorizationWindow(from: unknown, to: unknown): { from: Date; to: Date } {
+  const bad = (): never => {
+    throw new MemberCardError('VALIDATION_FAILED', 'The window must be two ISO-8601 instants, from not after to');
+  };
+  if (!isIsoInstant(from) || !isIsoInstant(to)) return bad();
+  const a = new Date(from);
+  const b = new Date(to);
+  return a.getTime() > b.getTime() ? bad() : { from: a, to: b };
+}
+
+/** True when a binding has the six methods of T-1165 (`freezeCard` and `reportLost` tell it apart). It does NOT check `authorizations` (T-1445): a caller of that read (T-1446) checks `typeof port.authorizations === 'function'` itself. */
 export function isMemberCardPort(port: unknown): port is MemberCardPort {
   const p = port as Partial<Record<keyof MemberCardPort, unknown>> | null | undefined;
   return (
