@@ -13,3 +13,9 @@ Steps (from repo root, PowerShell on Windows unless stated):
 10. docker rm -f t1395-pg
 Expected: step 6 prints `ok` for every schema; step 9 shows exactly 3 tests passed (P1, P2, P3), 0 skipped and 0 failed (a skip is a failure here). A fresh container per run is the safe default, though every party and key in the file is random per run.
 Report back: the console output of step 6 and the trimmed step 9 output (test names, the summary line), the date; then step 10.
+
+## Result
+PASS, 2026-12-10 (Asia/Jerusalem), runner worktree at claude/t-1395 4ec50e76, docker 29.10.1, postgres:16.
+- Step 6 (`db/migrate.mjs --docker`): `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent.
+- Step 9 (`load-closed-refund.pg.test.ts`, verbose): Test Files 1 passed (1); Tests 3 passed (3), 0 skipped, 0 failed (P1, P2, P3). Duration 5.19s.
+- Step 10: container t1395-pg removed.
