@@ -19,3 +19,12 @@ Steps (from repo root, PowerShell on Windows unless stated):
 16. docker rm -f kesher-pg
 Expected: step 4 applies billing 0007 with `ok` and Atlas accepts `atlas.sum`; step 5 applies nothing; steps 6, 8 and 11 succeed (INSERT 0 1); step 7 fails on unique index funding_link_invite_one_open_funder_contact (same funder and contact, both open); step 9 fails on funding_link_invite_one_open_enrolment (same org_member_id, both open); step 10 fails on check funding_link_invite_kind_fields (a from_funder row with no contact); step 12 fails on funding_link_one_active_pair (same active pair); step 13 fails on the member <> funder check; step 14 lists select, insert and update for club_app on both tables and no delete; step 15 lists both partial unique indexes, funding_link_active_funder, and the (sent_by, created_at) index on funding_link_invite.
 Report back: the output of steps 4 to 15 (trimmed), the date, and any difference from the expected. Then step 16.
+
+## Result
+PASS (2026-12-10, runner worktree at main b96161f6, postgres:16, docker 29.10.1).
+- Step 4: ok for all nine schemas (billing 0007 applied, Atlas accepted atlas.sum). Step 5: 'No migration files to execute', ok for all.
+- Step 6 INSERT 0 1. Step 7 fails: funding_link_invite_one_open_funder_contact. Step 8 INSERT 0 1. Step 9 fails: funding_link_invite_one_open_enrolment. Step 10 fails: check funding_link_invite_kind_fields. Step 11 INSERT 0 1. Step 12 fails: funding_link_one_active_pair.
+- Step 13 fails on check constraint named funding_link_check (the member <> funder check; auto-named by Postgres, not a custom name).
+- Step 14: club_app has INSERT, SELECT, UPDATE on both tables, no DELETE.
+- Step 15: funding_link_active_funder, funding_link_invite_id_idx, both partial unique indexes, funding_link_one_active_pair, sender_key, token_hash_key, pkeys and funding_link_invite_sent_by_created_at_idx all present.
+- Step 16: container removed. No difference from expected apart from the constraint name in step 13.
