@@ -2,7 +2,9 @@
 // `pinpoint-sms-voice-v2` API `SendTextMessage` (never Pinpoint campaigns, templates or SendOTPMessage).
 // The API has no idempotency key, no message GET and no template rendering we use, so this adapter
 // renders the template (`{{var}}`), dedupes by key and remembers what it sent, as the SES and Twilio
-// adapters do. Not bound anywhere until T-1152. The key dedupe is per process and per instance, in memory
+// adapters do. Bound by T-1152. `getDelivery` reads the delivery status store first when one is given
+// (T-1427, events arrive through T-1426), then what `send` returned in this process; a store read that
+// fails is PROVIDER_UNAVAILABLE, never a fallback. `send` never writes the store. The key dedupe is per process and per instance, in memory
 // only: a send the API accepted whose response was lost maps to PROVIDER_UNAVAILABLE and the key is
 // dropped, so a retry, a second ECS task or a restart can send a duplicate SMS (SendTextMessage has no
 // idempotency key).
@@ -21,6 +23,11 @@ import type { EumSmsClientLike, EumSmsSendInput } from './client.ts';
 /** Our template name to one body per locale, with `{{var}}` placeholders. Plain text: no escaping. */
 export type EumSmsTemplates = Record<string, Record<'en' | 'he', string>>;
 
+/** What `getDelivery` reads: structural, so the adapter imports no store (T-1154 D9). The store maps the vendor message id itself (D2). */
+export interface EumSmsDeliveryStatusRead {
+  latest(messageId: string): Promise<Delivery | undefined>;
+}
+
 export interface EumSmsOptions {
   client: EumSmsClientLike;
   /** Phone number, sender ID or pool (id or ARN) the messages are sent from. */
@@ -28,6 +35,8 @@ export interface EumSmsOptions {
   /** Optional: without it the send carries none and no event destination is attached (T-1154 needs it). */
   configurationSet?: string;
   templates: EumSmsTemplates;
+  /** T-1427: the delivery status store (T-1154 D9). `getDelivery` asks it first, then falls back to what `send` returned in this process. Without it, only the latter. */
+  deliveryStatus?: EumSmsDeliveryStatusRead;
 }
 
 const E164 = /^\+[1-9]\d{6,14}$/;
@@ -104,9 +113,20 @@ export class EumSmsNotifyAdapter implements NotifyPort {
   }
 
   async getDelivery(messageId: string): Promise<Delivery> {
+    const store = this.opts.deliveryStatus;
+    if (store) {
+      let row: Delivery | undefined;
+      try {
+        row = await store.latest(messageId);
+      } catch {
+        // The store's error text is never copied: it can carry the id or the driver's detail. A failed read is not read as "nothing recorded".
+        throw new NotifyError('PROVIDER_UNAVAILABLE', 'End User Messaging SMS delivery status is unavailable');
+      }
+      if (row && row.channel === 'sms') return row;
+    }
     const d = this.known.get(messageId);
     if (!d) throw new NotifyError('UNKNOWN_MESSAGE', 'Unknown message id');
-    return d; // delivery events arrive with T-1154; until then this is what send returned
+    return d;
   }
 
   private async deliver(n: Notification, body: string, key: string): Promise<Delivery> {

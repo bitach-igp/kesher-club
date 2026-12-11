@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { notifyContract } from '@zuz/ports/contracts';
-import type { Notification } from '@zuz/ports';
+import type { Delivery, Notification } from '@zuz/ports';
 import { SesNotifyAdapter, type SesTemplates } from './ses.ts';
 import type { SesClientLike, SesSendInput } from './client.ts';
 import { createSesClient, sesV2Client, wrapSesV2 } from './client.ts';
@@ -192,3 +192,63 @@ describe('SES client wrapper', () => {
     await expect(wrapSesV2(sdk({})).sendEmail(input)).rejects.toThrow('no MessageId');
   });
 });
+
+// T-1427: getDelivery reads the delivery status store first (T-1154 D9, D2, D3), then what send returned in this process.
+describe('SesNotifyAdapter getDelivery with a delivery status store (T-1427)', () => {
+  const failedRow = (messageId: string): Delivery => ({ messageId, channel: 'email', status: 'failed', failureCode: 'INVALID_RECIPIENT' });
+  const fakeStore = (rows: Record<string, Delivery> = {}) => {
+    const asked: string[] = [];
+    return { asked, latest: async (id: string) => (asked.push(id), rows[id]) };
+  };
+  const withStore = (deliveryStatus: { latest(id: string): Promise<Delivery | undefined> }) => {
+    const f = fakeSes();
+    return { ...f, adapter: new SesNotifyAdapter({ client: f.client, from: 'Zuz <club@zuz.example>', templates, deliveryStatus }) };
+  };
+
+  it('A1 the store says failed after send: failed with that code; a fresh adapter over the same store answers the same; no row answers what send returned; an unknown id is UNKNOWN_MESSAGE', async () => {
+    const store = fakeStore();
+    const { adapter } = withStore(store);
+    const sent = await adapter.send(n(), 'key-ses-1427');
+    expect(await adapter.getDelivery(sent.messageId)).toEqual(sent); // no store row: what send returned
+    const rows = { [sent.messageId]: failedRow(sent.messageId) };
+    const withRow = withStore(fakeStore(rows)).adapter;
+    expect(await withRow.getDelivery(sent.messageId)).toEqual({ messageId: sent.messageId, channel: 'email', status: 'failed', failureCode: 'INVALID_RECIPIENT' });
+    const live = new SesNotifyAdapter({ client: fakeSes().client, from: 'Zuz <club@zuz.example>', templates, deliveryStatus: fakeStore(rows) });
+    expect(await live.getDelivery(sent.messageId)).toMatchObject({ status: 'failed', failureCode: 'INVALID_RECIPIENT' }); // fresh adapter, empty `known`
+    await expect(withStore(fakeStore()).adapter.getDelivery('neither')).rejects.toMatchObject({ code: 'UNKNOWN_MESSAGE' });
+  });
+
+  it('A1 the store answer wins over the in-memory entry for the same send', async () => {
+    const f = fakeSes();
+    const rows: { current?: Delivery } = {};
+    const adapter = new SesNotifyAdapter({ client: f.client, from: 'Zuz <club@zuz.example>', templates, deliveryStatus: { latest: async () => rows.current } });
+    const sent = await adapter.send(n(), 'key-ses-1427b');
+    rows.current = failedRow(sent.messageId);
+    expect((await adapter.getDelivery(sent.messageId)).status).toBe('failed');
+  });
+
+  it('A3 a store that throws is PROVIDER_UNAVAILABLE and the message names no recipient and no id; a row for another channel is ignored', async () => {
+    const f = fakeSes();
+    const boom = new SesNotifyAdapter({ client: f.client, from: 'Zuz <club@zuz.example>', templates, deliveryStatus: { latest: async () => { throw new Error('db down for noa@example.com'); } } });
+    const sent = await boom.send(n(), 'key-ses-1427c');
+    const err = await boom.getDelivery(sent.messageId).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect((err as Error).message).not.toContain('noa@example.com');
+    expect((err as Error).message).not.toContain(sent.messageId);
+    const other = new SesNotifyAdapter({ client: f.client, from: 'Zuz <club@zuz.example>', templates, deliveryStatus: { latest: async (id) => ({ messageId: id, channel: 'sms', status: 'failed', failureCode: 'INVALID_RECIPIENT' }) } });
+    const s2 = await other.send(n(), 'key-ses-1427d');
+    expect(await other.getDelivery(s2.messageId)).toEqual(s2); // the sms row is ignored: send's entry stands
+    await expect(other.getDelivery('unknown-id')).rejects.toMatchObject({ code: 'UNKNOWN_MESSAGE' });
+  });
+
+  it('send never writes the store', async () => {
+    const calls: string[] = [];
+    const store = { latest: async (id: string) => (calls.push(id), undefined), record: () => { throw new Error('send must not write'); } };
+    const { adapter } = withStore(store);
+    await adapter.send(n(), 'key-ses-1427e');
+    expect(calls).toEqual([]);
+  });
+});
+
+// A4: the contract still holds with a store (an empty fake).
+notifyContract('ses+store', () => new SesNotifyAdapter({ client: fakeSes().client, from: 'Zuz <club@zuz.example>', templates, deliveryStatus: { latest: async () => undefined } }), { channel: 'email', goodRecipient: 'noa@example.com', badRecipient: 'not-an-email', outageRecipient: 'outage@example.com' });
