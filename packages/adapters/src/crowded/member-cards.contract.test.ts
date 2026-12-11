@@ -517,18 +517,19 @@ describe('CrowdedMemberCards authorizations (T-1445, TST-CRD-005)', () => {
     expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
   });
 
-  it('B1: a row repeated on a LATER page (offset > 0; a list that shifted) is yielded once, in order', async () => {
-    let first: unknown;
+  it('B1: a row repeated at the FRONT of a LATER page (offset > 0; a list that shifted) is yielded once, in order, and no row of that page is lost', async () => {
+    let first: Record<string, unknown> | undefined;
     const h = harness({ wrap: (real) => async (input, init) => {
       const res = await real(input, init);
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
       if (!url.pathname.endsWith('/authorizations')) return res;
       const b = (await res.json()) as { data: unknown[] };
       if (url.searchParams.get('pagination[offset]') === '0') {
-        first = b.data[0];
+        first = b.data[0] as Record<string, unknown> | undefined;
         return json(200, b);
       }
-      return json(200, { ...b, data: [...b.data, first] });
+      if (first === undefined) throw new Error('page 0 gave no first row to repeat');
+      return json(200, { ...b, data: [first, ...b.data] });
     } });
     const { id, ref } = h.card();
     for (let m = 0; m < 4; m++) h.fake.addAuthorization(id, { amount: BigInt(m), at: at(m) });
@@ -551,6 +552,9 @@ describe('CrowdedMemberCards authorizations (T-1445, TST-CRD-005)', () => {
     expect((await sandbox('', { cardId: '999999', amount: usd(1n) })).status).toBe(404);
     const a = made.body.data!.id;
     for (const bad of [{ amount: usd(0n), recurring: false }, { amount: usd(5n) }, { recurring: false }]) expect((await sandbox(`/${a}/increase`, bad)).status, JSON.stringify(bad)).toBe(400);
+    expect((await sandbox(`/${declined.body.data!.id}/increase`, { amount: usd(1n), recurring: false })).status).toBe(409);
+    const noToken = await h.fake.fetch(`${BASE}/sandbox/card-authorizations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: { cardId: id, amount: usd(1n) } }) });
+    expect(noToken.status).toBe(401);
     const up = await sandbox(`/${a}/increase`, { amount: usd(250n), recurring: false });
     expect([up.status, up.body.data?.amount]).toEqual([200, 1250]);
     expect((await sandbox(`/${a}/cancel`, {})).body.data?.status).toBe('Canceled');

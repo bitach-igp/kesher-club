@@ -61,10 +61,11 @@ describe('MemberCardSimulator authorization hooks (T-1445, TST-CRD-005)', () => 
       return out;
     };
     expect(await list()).toEqual([]);
+    const lower = s.authorize(card, money(4n, 'USD'), { at: window.from });
     const inside = s.authorize(card, money(5n, 'USD'), { at: '2026-12-01T12:00:00.000Z' });
     s.authorize(card, money(6n, 'USD'), { at: '2026-11-30T23:59:59.999Z' });
     s.authorize(card, money(7n, 'USD'), { at: '2026-12-02T00:00:00.000Z' });
-    expect(await list()).toEqual([inside]);
+    expect(await list()).toEqual([lower, inside]);
   });
 });
 
