@@ -594,6 +594,7 @@ describe('member-chapter payment events move a hosted load (T-0703, TST-WAL-003)
         const l = await startInst('ic-lookup-0001');
         const ref = `crowded:${instChapter}:${l.intentId}`;
         expect(await lookup()(ref)).toBe(true);
+        // Own external ids, not the transfer's: ops.external_ref is unique on (provider, external_id); the rows still prove the entity and provider filters.
         await link('fee_item_us_intent', 'crowded', `crowded:${instChapter}:feeintent1`);
         await link('transfer', 'other-provider', `crowded:${instChapter}:otherprov1`);
         expect(await lookup()(`crowded:${instChapter}:feeintent1`)).toBe(false);
