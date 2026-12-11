@@ -40,6 +40,10 @@ The owner answered these in chat on 2026-12-10. Each is recorded in the card nam
 - **E3** (T-1183 OPEN 2 / T-1106(c), a recipient who fits no category): allow it as a plain transfer. `other` stays accepted and the send goes through as an ordinary transfer with no donation treatment. Counsel may still overrule this on tax or charity grounds (T-1106).
 - **E4** (T-1206, the age before an unclear hedged conversion opens an ops case): 1 hour, as assumed (`FX_UNCLEAR_CASE_AFTER_MS`).
 
+## F. Decided 2026-12-11
+
+- **F1** (T-1430 OPEN QUESTION 1, where a hosted load pays into and whose contact pays): "Institution chapter", as recommended. The payment page pays into the paying member's institution chapter (ADR-019 consequence (f)), and the payer's Crowded contact is the per-diem account owner's contact (`member-account`, `CrowdedPerDiemAccounts`), never the retired `FundingAccountPort`. Recorded in T-1450.
+
 ## A. Only you, counsel or a partner can decide (not assumable)
 
 | # | Decision | Why it cannot be assumed | What it blocks | What I do meanwhile |
