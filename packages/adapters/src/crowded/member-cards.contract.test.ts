@@ -24,7 +24,7 @@ import { CrowdedMemberCards } from './member-cards.ts';
 import { CrowdedMemberSubAccounts } from './member-sub-accounts.ts';
 import { CrowdedMirror } from './mirror.ts';
 import { CrowdedPerDiemAccounts } from './per-diem-accounts.ts';
-import { parsePerDiemRef } from './map.ts';
+import { parsePerDiemRef, toCents } from './map.ts';
 
 const TOKEN = 'crowded_test_token_not_a_secret';
 const BASE = 'https://sandbox.fake.invalid/api/v1';
@@ -76,6 +76,15 @@ memberCardContract('crowded member cards (fake)', make, {
     loseAnswer: (p, ref) => w(p).fake.loseCardAnswer(idOf(ref)),
     applied: (p, ref) => w(p).fake.cardApplied(idOf(ref)),
   },
+  authorizations: {
+    authorize: (p, ref, minor, o) => {
+      const id = w(p).fake.addAuthorization(idOf(ref), { amount: minor, at: new Date(o.at), ...(o.mcc ? { mcc: o.mcc } : {}), ...(o.status === 'declined' ? { status: 'Declined' } : {}), ...(o.recurring ? { recurring: true } : {}) });
+      return `a:${ref.split(':')[1]}:${idOf(ref)}:${id}`;
+    },
+    increase: (p, ref, by) => w(p).fake.increaseAuthorization(ref.split(':')[3]!, by),
+    cancel: (p, ref) => w(p).fake.setAuthorizationStatus(ref.split(':')[3]!, 'Canceled'),
+    complete: (p, ref) => w(p).fake.setAuthorizationStatus(ref.split(':')[3]!, 'Completed'),
+  },
 });
 
 // ---- the adapter's own cases ------------------------------------------------------------------------------------
@@ -90,6 +99,8 @@ const rewrite = (method: string, path: RegExp, make: (real: Response) => Respons
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
     return (init?.method ?? 'GET') === method && path.test(url.pathname) ? make(res) : res;
   };
+/** A number as the vendor's JSON carries cents (the lint rule keeps literals under amount: for bigint). */
+const wire = (n: number): number => n;
 const POST = /\/cards\/\d+\/[a-z-]+$/;
 
 describe('CrowdedMemberCards: refs, reads and the table (T-1169, TST-CRD-003)', () => {
@@ -393,5 +404,116 @@ describe('FakeCrowded cards (T-1169): the routes, the lifecycle and the per-diem
     expect((await call(h, 'POST', '/cards/999999/freeze')).status).toBe(404);
     expect((await call(h, 'GET', `/cards/${h.card('Active', 'perdiem', h.elsewhere).id}`)).status).toBe(404);
     expect((await call(h, 'POST', `/cards/${c.id}/replace`)).status).toBe(404);
+  });
+});
+
+describe('CrowdedMemberCards authorizations (T-1445, TST-CRD-005)', () => {
+  const FROM = '2026-12-01T00:00:00.000Z';
+  const TO = '2026-12-02T00:00:00.000Z';
+  const at = (min: number) => new Date(Date.UTC(2026, 11, 1, 0, min));
+  const read = async (a: MemberCardPort, cardRef: string, from = FROM, to = TO) => {
+    const out = [];
+    for await (const x of a.authorizations({ cardRef, from, to })) out.push(x);
+    return out;
+  };
+  const listCalls = (h: Harness) => h.fake.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/authorizations'));
+
+  it('A1: sends the window and sort to the list route, and cuts the vendor\'s inclusive bounds to [from, to)', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    for (const m of [0, 30, 60 * 24]) h.fake.addAuthorization(id, { amount: 5n, at: at(m) });
+    expect((await read(h.adapter, ref)).map((x) => x.createdAt)).toEqual([at(0).toISOString(), at(30).toISOString()]);
+    expect(listCalls(h)[0]!.query).toMatchObject({ 'filter[createdAt][min]': FROM, 'filter[createdAt][max]': TO, 'sort[direction]': 'asc' });
+  });
+
+  it('A2: reads three pages and returns each authorization once', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    for (let m = 0; m < 5; m++) h.fake.addAuthorization(id, { amount: BigInt(m), at: at(m) });
+    const got = await read(h.adapter, ref);
+    expect(got.map((x) => x.amount.minor)).toEqual([0n, 1n, 2n, 3n, 4n]);
+    expect(listCalls(h).map((c) => c.query['pagination[offset]'])).toEqual(['0', '2', '4']);
+  });
+
+  it('A3: an increase shows the new amount in USD bigint cents, and the row keeps its createdAt', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    const a = h.fake.addAuthorization(id, { amount: 1000n, at: at(5), mcc: '5812', recurring: true });
+    const res = await h.client.post('/sandbox/card-authorizations/' + a + '/increase', { amount: toCents({ minor: 250n, currency: 'USD' }), recurring: true });
+    expect(res.status).toBe(200);
+    expect(await read(h.adapter, ref)).toEqual([{ authorizationRef: `a:${h.chapter}:${id}:${a}`, status: 'authorized', amount: { minor: 1250n, currency: 'USD' }, mcc: '5812', recurring: true, createdAt: at(5).toISOString() }]);
+  });
+
+  it('A4: a status the adapter does not know fails the whole read: nothing is yielded, with fixed text', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    h.fake.addAuthorization(id, { amount: 1n, at: at(1) });
+    h.fake.addAuthorization(id, { amount: 2n, at: at(2), status: 'Reversed' });
+    const it = h.adapter.authorizations({ cardRef: ref, from: FROM, to: TO })[Symbol.asyncIterator]();
+    const e = await attempt(it.next());
+    expect(e).toBeInstanceOf(MemberCardError);
+    expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+  });
+
+  it('A5: a malformed ref or window never reaches the fake; a wallet card, another chapter\'s card and an unknown card are UNKNOWN_CARD', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    for (const bad of ['', 'k:', 'k:../x', `${ref}:x`, ` ${ref}`, `k:${h.chapter}:%2e%2e`, `d:${h.chapter}:${id}`]) await expect(read(h.adapter, bad), bad).rejects.toMatchObject({ code: 'UNKNOWN_CARD' });
+    await expect(read(h.adapter, ref, 'yesterday', TO)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(read(h.adapter, ref, TO, FROM)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(h.fake.calls).toHaveLength(0);
+    const wallet = h.card('Active', 'wallet');
+    const foreign = h.card('Active', 'perdiem', h.elsewhere);
+    for (const r of [wallet.ref, foreign.ref.replace(h.elsewhere, h.chapter), `k:${h.chapter}:999999`]) await expect(read(h.adapter, r), r).rejects.toMatchObject({ code: 'UNKNOWN_CARD' });
+    expect(listCalls(h)).toHaveLength(0);
+  });
+
+  it('never returns what the vendor adds (merchant name, location, decline reason)', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    h.fake.addAuthorization(id, { amount: 9n, at: at(1), status: 'Declined' });
+    const out = await read(h.adapter, ref);
+    expect(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))).not.toMatch(/Merchant Example|Example City|Insufficient|declineReason/);
+  });
+
+  it('fails the whole read, with fixed text, for a row that is another card\'s, has a bad amount, id or date, or a repeated id with another amount', async () => {
+    const tampers: Record<string, unknown>[] = [
+      { cardId: '1' }, { amount: wire(-5) }, { amount: wire(1.5) }, { amount: '12x' },
+      { id: undefined }, { id: null }, { id: true }, { id: 1.5 }, { id: {} }, { id: '' }, { id: 'a/b' },
+      { createdAt: 'nope' }, { createdAt: 1_764_547_200_000 }, { createdAt: '2026-12-01' }, { createdAt: '2026-12-01 00:05:00' },
+    ];
+    for (const tamper of tampers) {
+      const bad = harness({ wrap: rewrite('GET', /\/authorizations$/, async (real) => {
+        const b = (await real.json()) as { data: Record<string, unknown>[] };
+        return json(200, { ...b, data: b.data.map((r) => ({ ...r, ...tamper })) });
+      }) });
+      const c = bad.card();
+      bad.fake.addAuthorization(c.id, { amount: 1n, at: at(1) });
+      bad.fake.addAuthorization(c.id, { amount: 2n, at: at(2) });
+      await expect(read(bad.adapter, c.ref), JSON.stringify(tamper)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+    }
+    // a safe integer id as a number is fine, and a repeated id with the SAME row is read once
+    const ok = harness({ wrap: rewrite('GET', /\/authorizations$/, async (real) => {
+      const b = (await real.json()) as { data: Record<string, unknown>[] };
+      return json(200, { ...b, data: [...b.data, b.data[0]!].map((r) => ({ ...r, id: Number(r['id']) })) });
+    }) });
+    const c = ok.card();
+    ok.fake.addAuthorization(c.id, { amount: 1n, at: at(1) });
+    expect(await read(ok.adapter, c.ref)).toHaveLength(1);
+    // the same id with another amount: no copy is chosen
+    const twice = harness({ wrap: rewrite('GET', /\/authorizations$/, async (real) => {
+      const b = (await real.json()) as { data: Record<string, unknown>[] };
+      return json(200, { ...b, data: [...b.data, { ...b.data[0]!, amount: wire(99) }] });
+    }) });
+    const t = twice.card();
+    twice.fake.addAuthorization(t.id, { amount: 1n, at: at(1) });
+    await expect(read(twice.adapter, t.ref)).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
+  });
+
+  it('maps an outage or a refusal of the list to PROVIDER_UNAVAILABLE with fixed text', async () => {
+    const h = harness({ wrap: rewrite('GET', /\/authorizations$/, () => json(503, { message: 'down 4242' })) });
+    const { ref } = h.card();
+    const e = await attempt(read(h.adapter, ref));
+    expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
   });
 });
