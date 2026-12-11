@@ -12,3 +12,6 @@ Steps (from repo root, PowerShell on Windows):
 7. `aws logs tail /zuz/zuz-staging-api-il --since 15m --format short | Select-String '"service":"bootstrap"'`
 Expected: exit code `0`; the log shows `created` lines for `system account suspense USD` and `system account suspense ILS` (and every other account as existing), then `done` with `created: 2, existing: 8`. On a database bootstrapped after T-1351: `created: 0, existing: 10`.
 Report back: the exit code and the bootstrap log lines from step 7 (they hold no secret: the command prints no URL, password or address).
+
+## Blocked
+2026-12-10: not run. Every step uses the owner's AWS credentials (ecs run-task, logs) against staging; the checker never touches AWS. Zvi runs these by hand (staging, then prod with zuz-prod, or the first prod bootstrap).

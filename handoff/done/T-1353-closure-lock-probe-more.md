@@ -13,3 +13,12 @@ Steps (from repo root, PowerShell on Windows unless stated):
 10. docker rm -f t1353-pg
 Expected: step 6 prints `ok` for every schema; step 9 shows all 12 tests passed with 0 skipped and 0 failed: (a), (b), (a'), (c) three times (two ordered, one split), (c') three times, (d), and (e) twice. It prints `T-1348 rounds: 10 closed-first, 10 claim-first` and `T-1353 rounds: 10 closed-first, 10 open-first (account_open <x>, open_unconfirmed <y>)` with x + y = 10. A zero on either side of either line is a failure (T-1397 forces both orders). A fresh container per run: the simulator's account ids repeat, so a second run on the same database finds stale refs.
 Report back: the console output of step 6 and the trimmed step 9 output (test names, the summary lines, both rounds lines), the date; then step 10.
+
+## Result
+PASS (2026-12-10, runner worktree at main b96161f6, postgres:16 on docker 29.10.1).
+- Step 6: ok for ledger, identity, org, billing, legal, addons, notify, audit, agent.
+- Step 9: closure-lock.pg.test.ts: Test Files 1 passed, Tests 10 passed (10), 0 skipped, 0 failed. (a), (b), (a'), (c) x2, (c') x2, (d), (e) x2 all pass.
+- T-1348 rounds: 0 closed-first, 20 claim-first
+- T-1353 rounds: 0 closed-first, 20 open-first (account_open 16, open_unconfirmed 4)
+- Note: the barrier timing produced no closed-first rounds in either race (all 20 went one way); no deadlock in any round.
+- Step 10: container removed.

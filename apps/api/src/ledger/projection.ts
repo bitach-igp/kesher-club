@@ -15,6 +15,7 @@ import type { Database, SqlClient } from '../db.ts';
 import { openCase } from '../ops/cases.ts';
 import { entityOf, linkRef, refOf } from '../ops/external-ref.ts';
 import { PER_DIEM_FLAG } from '../wallet/member-accounts.ts';
+import { linkEntry } from './projection-link.ts';
 
 export const PROJECTION_FLAG = 'ledger.projection';
 export const PROJECTION_ENTRY_REF = 'projection_entry';
@@ -203,12 +204,17 @@ export class ProjectionService {
           `insert into ledger.projection_entry (id, account_id, direction, amount_minor, currency, posted_at, recorded_at) values ($1, $2, $3, $4, 'USD', $5, $6)`,
           [entryId, accountId, row.kind, row.amount.minor, row.postedAt, now],
         );
+        if (row.paymentRef !== undefined) await linkEntry(tx, { entryId, provider, paymentRef: row.paymentRef, now });
         return 'posted' as const;
       }
       const existingId = await entityOf(tx, PROJECTION_ENTRY_REF, provider, key);
       const e = existingId === undefined ? undefined : (await tx.query<{ direction: string; amount_minor: string; posted_at: Date | string }>('select direction, amount_minor, posted_at from ledger.projection_entry where id = $1', [existingId])).rows[0];
       if (existingId === undefined || !e) throw new DomainError('NOT_FOUND', 'The projection entry is not known');
-      if (e.direction === row.kind && BigInt(e.amount_minor) === row.amount.minor && new Date(e.posted_at).getTime() === row.postedAt.getTime()) return 'seen' as const;
+      if (e.direction === row.kind && BigInt(e.amount_minor) === row.amount.minor && new Date(e.posted_at).getTime() === row.postedAt.getTime()) {
+        // T-1441: a row listed before its instruction stored the payment ref is linked on a later listing. A row shown differently is not linked.
+        if (row.paymentRef !== undefined) await linkEntry(tx, { entryId: existingId, provider, paymentRef: row.paymentRef, now });
+        return 'seen' as const;
+      }
       await openCase(tx, {
         kind: PROJECTION_ROW_CHANGED_CASE,
         dedupeKey: `projection-row:${existingId}`,
