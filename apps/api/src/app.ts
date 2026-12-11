@@ -316,7 +316,7 @@ function buildServices(o: AppOptions) {
   // An authorization event is a hint for the card projection (T-1446): wired only where a member-card binding exists (the service itself checks the port has `authorizations`).
   const authorizationBinding = o.registry.bindingFor('member-card', o.market);
   const authorizationHandler = authorizationBinding ? authorizationHint(o.db, new ProjectionCardService({ db: o.db, flags, port: o.registry.resolve<unknown>('member-card', o.market), provider: authorizationBinding.provider }), authorizationBinding.provider) : undefined;
-  const crowdedWebhook = new CrowdedWebhook({ store: inbound, flags, now: clock.now, ...(projectionBinding ? { projectionAccountOf: projectionAccountLookup(o.db, projectionBinding.provider) } : {}), secrets: () => o.crowdedWebhookSecrets ?? [], port: () => o.registry.resolve<InstitutionBankingPort>('institution-banking', o.market), ...(o.crowdedMemberChapterId ? { memberChapterId: o.crowdedMemberChapterId } : {}), ...crowdedChapterLookup(), handlers: {
+  const crowdedWebhook = new CrowdedWebhook({ store: inbound, flags, now: clock.now, ...(projectionBinding ? { projectionAccountOf: projectionAccountLookup(o.db, projectionBinding.provider) } : {}), isLinkedLoad: async (ref) => (await loads.byVendorLoad(ref)) !== undefined, secrets: () => o.crowdedWebhookSecrets ?? [], port: () => o.registry.resolve<InstitutionBankingPort>('institution-banking', o.market), ...(o.crowdedMemberChapterId ? { memberChapterId: o.crowdedMemberChapterId } : {}), ...crowdedChapterLookup(), handlers: {
       ...o.crowdedHandlers,
       ...(projectionHandler ? { projection: projectionHandler } : {}),
       ...(authorizationHandler ? { authorization: authorizationHandler } : {}),
