@@ -419,7 +419,7 @@ describe('payment page (T-1451)', () => {
 
   it('E2 the enrolment copy, English and Hebrew', () => {
     expect(COPY.en['fund.hosted.enrolment']).toBe('You are enrolled at more than one institution, so we cannot tell which one this payment is for. Contact support and we will help.');
-    expect(COPY.he['fund.hosted.enrolment']).toBe('אתם רשומים ביותר ממוסד אחד, ולכן איננו יודעים לאיזה מוסד מיועד התשלום. פנו לתמיכה ונעזור.');
+    expect(COPY.he['fund.hosted.enrolment']).toBe('אתם רשומים ביותר ממוסד אחד, ולכן אנחנו לא יודעים לאיזה מוסד מיועד התשלום. פנו לתמיכה ונעזור.');
     expect(COPY.en['fund.hosted.enrolment']).not.toMatch(/top[- ]?up|wallet|soon|choose/i);
   });
 
