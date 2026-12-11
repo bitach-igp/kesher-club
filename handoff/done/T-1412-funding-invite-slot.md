@@ -13,3 +13,11 @@ Steps (from repo root, PowerShell on Windows unless stated):
 10. docker rm -f t1412-pg
 Expected: step 6 prints `ok` for every schema; step 9 shows exactly 3 tests passed (L1, L2, L3), 0 skipped and 0 failed (a skip is a failure here). A fresh container per run is the safe default, though every party, token and key in the file is random per run.
 Report back: the console output of step 6 and the trimmed step 9 output (test names, the summary line), the date; then step 10.
+
+## Result
+
+PASS, 2026-12-10 (Asia/Jerusalem, ~21:07), runner worktree at main 506aded3, Docker 29.10.1, postgres:16, fresh container removed afterwards.
+
+- Migrations (`node db/migrate.mjs --docker`): `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent.
+- `funding-link-invite-slot.pg.test.ts`: 3 passed (L1, L2, L3), 0 skipped, 0 failed.
+- Run with `node node_modules/vitest/vitest.mjs` from apps/api (pnpm.cmd does not resolve in detached processes); same test file and env vars as the request.

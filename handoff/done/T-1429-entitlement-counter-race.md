@@ -15,3 +15,11 @@ Steps (from repo root, PowerShell on Windows unless stated; the passwords below 
 12. docker rm -f t1429-pg
 Expected: step 6 prints `ok` for every schema; step 11 shows exactly 12 tests passed (G1, G2, G3 and the nine `jit.pg.test.ts` tests: the privilege matrix, an authorisation as club_jit, an unknown card, and the six statements club_jit is refused with 42501), 0 skipped and 0 failed (a skip is a failure here). A fresh container per run is the safe default, though every plan, party and key in the files is random per run.
 Report back: the console output of step 6 and the trimmed step 11 output (test names, the summary line), the date; then step 12.
+
+## Result
+PASS, 2026-12-10 23:05 (Asia/Jerusalem). Runner at main 1f11020f, Docker 29.10.1, postgres:16 (container t1429-pg, removed after).
+- Step 6 migrate: `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent (9 schemas).
+- Step 11 (run via `node node_modules/vitest/vitest.mjs` from apps/api): Test Files 2 passed (2), Tests 12 passed (12), 0 skipped, 0 failed.
+  - entitlement-counter.pg.test.ts: G1 (exactly one passes, used 80), G2 (one row, +30, neither throws), G3 (as club_jit, consume/refusal/giveBack, no privilege error).
+  - jit.pg.test.ts: privilege matrix, authorisation as club_jit with replay, unknown card, and six 42501 refusals.
+- Step 12: container removed.
