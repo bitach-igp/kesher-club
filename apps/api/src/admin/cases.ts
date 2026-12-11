@@ -85,11 +85,16 @@ interface Row {
 const COLUMNS = 'id, kind, severity, status, payload, opened_at, assigned_to, assigned_at, decided_by, decided_at, decision_note';
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const spaced = (v: unknown): string => str(v).replace(/_/g, ' ');
+/** An id as the job wrote it: only a uuid is echoed. */
+const uuidText = (v: unknown): string => (typeof v === 'string' && isUuidShape(v) ? v : '');
+/** The projection account kinds; any other word is not echoed. */
+const projectionKind = (v: unknown): string => (v === 'per_diem' || v === 'home' ? v : '');
 /** A whole number of minor units as the job wrote it (a string of digits); anything else is not echoed. */
 const minorText = (v: unknown): string => (typeof v === 'string' && /^-?\d{1,20}$/.test(v) ? v : '');
 /** The Israel calendar day of an ISO instant, or '' when the value is not one. */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 const ilDay = (v: unknown): string => {
-  const t = typeof v === 'string' ? Date.parse(v) : NaN;
+  const t = typeof v === 'string' && ISO_INSTANT.test(v) ? Date.parse(v) : NaN;
   return Number.isNaN(t) ? '' : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
 };
 const money = (v: unknown): string => {
@@ -126,11 +131,11 @@ function summaryOf(r: Row): string {
       case PER_DIEM_CLOSURE_CASE:
         return [spaced(p['why']), Array.isArray(p['enrolmentIds']) ? p['enrolmentIds'].filter((x): x is string => typeof x === 'string').join(', ') : ''];
       case PROJECTION_BREAK_CASE:
-        return [minorText(p['deltaMinor']) ? `USD ${minorText(p['deltaMinor'])}` : '', str(p['kind']) ? `${str(p['kind'])} account` : '', str(p['accountId'])];
+        return [minorText(p['deltaMinor']) ? `USD ${minorText(p['deltaMinor'])}` : '', projectionKind(p['kind']) ? `${projectionKind(p['kind'])} account` : '', uuidText(p['accountId'])];
       case PROJECTION_STALE_CASE:
-        return [ilDay(p['listedThrough']) ? `stale since ${ilDay(p['listedThrough'])}` : 'stale', str(p['accountId'])];
+        return [ilDay(p['listedThrough']) ? `stale since ${ilDay(p['listedThrough'])}` : 'stale', uuidText(p['accountId'])];
       case PROJECTION_ROW_CHANGED_CASE:
-        return ['row changed', str(p['entryId'])];
+        return ['row changed', uuidText(p['entryId'])];
       default:
         return [str(p['summary']) || str(p['reason']).replace(/_/g, ' ')];
     }
