@@ -80,7 +80,28 @@ them (T-1318).
 
 Owner question (not code): should the send fence also pin the From address (`ses:FromAddress`) so `zuz-deploy` and the task roles cannot send as the legacy systems' addresses from the shared identity?
 
+## Delivery events, apply 1 (T-1428, T-1154 slice 6a)
+
+Off unless `delivery_events` is set (it needs `ses_enabled`, `provider_notify_email = "ses"` and `ses_configuration_set` equal to the
+environment's name). Staging first, after T-1426 and T-1427 are deployed. A person runs it; nothing here is applied by an agent.
+
+1. **Apply 1**: `delivery_events = { endpoint_base_url = "https://<api host>" }` (staging and prod). It creates a customer-managed key (rotation on, alias
+   `alias/<name>-notify-events`; SES and End User Messaging may use it only for this account), the SNS topic `<name>-ses-events` (signature
+   version 2) with a policy that lets only `ses.amazonaws.com` publish from the configuration set, and the SES event destination
+   (`DELIVERY`, `BOUNCE`, `COMPLAINT`, `REJECT`). It puts `SES_EVENTS_TOPIC_ARN` in the api and worker task env from this first apply. No
+   subscription exists yet, so events published before the subscription slice is applied are dropped (status then comes from `send`).
+2. **SMS**: with `provider_notify_sms = "eum-sms"` and an `eum_configuration_set` (a name or an ARN; it must be `zuz-*`, in `eum_region`, which must be
+   the SES region), the same apply adds `<name>-eum-sms-events` and `EUM_EVENTS_TOPIC_ARN`. The pinned AWS provider has no End User Messaging
+   event-destination resource, so an operator runs the module's output `eum_event_destination_command` once. In prod, if the configuration set is
+   also in `eum_send_resource_arns`, `SendFenceManage` denies `zuz-deploy` everything on it but the sends, so the command is the operator's anyway.
+3. **Prod, the key**: the fence's creation of a tagged KMS key from the pipeline is UNVERIFIED. If apply 1 is denied `kms:CreateKey` or its tagging, an
+   operator creates a key in the SES region with tag `Project = zuz`, the policy in the module output `delivery_events_key_policy` and the alias,
+   and passes its ARN as `delivery_events.kms_key_arn`. The rendered key policy has the End User Messaging statement only when an EUM configuration set is configured, so if the key was created by hand and SMS is turned on later, update that key policy by hand to add it.
+4. **Redeploy** the api (staging: the apply's own service update; prod: the release pipeline) and check that `POST <base>/hooks/ses-events` with a
+   `text/plain` body `{}` answers anything but 404. The subscription slice follows.
+5. Turning off: `delivery_events = null` removes the topics, destination and env together (after the subscription slice, `subscribe = false` first).
+
 ## Not here
 
-The event destination that feeds delivery status (T-1154), the SMS origination identity and sender ID registration, SES production
+The HTTPS subscriptions of delivery events (the next slice of T-1154), the SMS origination identity and sender ID registration, SES production
 access, and any change to the Postmark records.

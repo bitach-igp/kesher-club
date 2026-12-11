@@ -204,6 +204,10 @@ locals {
         EUM_SMS_TEMPLATES        = var.eum_sms_templates
       }) : tomap({}),
       tomap({ EUM_CONFIGURATION_SET = var.eum_configuration_set }),
+      tomap({
+        SES_EVENTS_TOPIC_ARN = one(module.ses[*].ses_events_topic_arn)
+        EUM_EVENTS_TOPIC_ARN = one(module.ses[*].eum_sms_events_topic_arn)
+      }),
     ) : k => v if v != null
   }
   provider_secrets = merge(
@@ -550,6 +554,10 @@ resource "terraform_data" "ses_region_required" {
       condition     = !var.ses_enabled || try(trimspace(var.ses_region) != "", false)
       error_message = "ses_enabled = true needs ses_region set (not null or empty): the SES identity is created in ses_region and the adapter's SES_REGION is read from it, so the two must name the same region."
     }
+    precondition {
+      condition     = var.delivery_events == null || (var.ses_enabled && var.provider_notify_email == "ses" && var.ses_configuration_set == local.name)
+      error_message = "delivery_events needs ses_enabled, provider_notify_email = ses and ses_configuration_set = the environment's own name (the configuration set module.ses creates and puts the event destination on): the api refuses SES_EVENTS_TOPIC_ARN without its provider and configuration set."
+    }
   }
 }
 
@@ -560,6 +568,14 @@ module "ses" {
   name              = local.name
   domain            = var.domain
   sms_resource_arns = var.eum_send_resource_arns
+  # T-1428: the key, topics, policies and the SES event destination (apply 1; the subscriptions are the next slice).
+  delivery_events = var.delivery_events == null ? null : {
+    endpoint_base_url = var.delivery_events.endpoint_base_url
+    # A name or an ARN: the module builds the ARN aws:SourceArn needs (in eum_region). No SMS topic without the eum-sms adapter, which T-1426 refuses an ARN without.
+    eum_configuration_set = var.provider_notify_sms == "eum-sms" ? var.eum_configuration_set : null
+    eum_region            = var.eum_region
+    kms_key_arn           = var.delivery_events.kms_key_arn
+  }
 }
 
 output "ses_identity" {
@@ -1850,6 +1866,17 @@ variable "eum_configuration_set" {
   description = "EUM_CONFIGURATION_SET: optional End User Messaging configuration set name or ARN."
   type        = string
   default     = null
+}
+
+# T-1428: delivery events for SES and End User Messaging, apply 1: the key, topics, policies, the SES event destination and the topic ARNs in the api task
+# env. The api is redeployed with them before the subscriptions (a later slice) are applied.
+variable "delivery_events" {
+  description = "Null (the default) plans no delivery-event resource. endpoint_base_url: the api's https origin (no path). kms_key_arn: an operator-created key, when zuz-deploy may not create a tagged one. Needs ses_enabled, provider_notify_email = ses and ses_configuration_set equal to this environment's name."
+  type = object({
+    endpoint_base_url = string
+    kms_key_arn       = optional(string)
+  })
+  default = null
 }
 
 # T-1153: Amazon SES identity and the task roles' send permission. Everything here is off by default.

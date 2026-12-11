@@ -46,3 +46,16 @@ variable "sms_resource_arns" {
     error_message = "sms_resource_arns must be full ARNs with no wildcard."
   }
 }
+
+# T-1428 (T-1154 slice 6a, apply 1): delivery events. Null (the default) plans none of it: the key, topics, policies, the SES event destination and the
+# ARNs for the task env. The subscriptions, dead-letter queues and alarms are slice 6b (second apply, after the api is redeployed).
+variable "delivery_events" {
+  description = "Delivery events (T-1428). endpoint_base_url: the https origin of the api (no path, query or userinfo); checked here, used by the subscriptions of the next slice. eum_configuration_set: the End User Messaging configuration set, a name or an ARN (a name is built into an ARN in eum_region, default this module's region), in this module's region and account and named zuz-*; null plans no SMS topic. eum_region: the region of a configuration set given by name. kms_key_arn: an operator-created key (prod, see delivery_events_key_policy); null makes the module create one."
+  type = object({
+    endpoint_base_url     = string
+    eum_configuration_set = optional(string)
+    eum_region            = optional(string)
+    kms_key_arn           = optional(string)
+  })
+  default = null
+}
