@@ -507,6 +507,111 @@ describe('member-chapter payment events move a hosted load (T-0703, TST-WAL-003)
     });
   });
 
+  // T-1457 (W2, W4): an institution chapter of its own (no member-chapter ref, not the platform member chapter) with its own adapter.
+  describe('an institution chapter\'s linked load (T-1457, W2, W4)', () => {
+    let instChapter: string;
+    let instAdapter: CrowdedFunding;
+    let wallet: App; // wallet.enabled only: US banking off
+    let usOnly: App; // institutions.usBanking only: wallet off
+    let both: App;
+    const rowOf = async (eventId: string) => (await db.query<{ processed_at: unknown; error: string | null }>(`select processed_at, error from ops.inbound_event where event_id = $1`, [eventId])).rows[0]!;
+    beforeAll(async () => {
+      instChapter = fake.seedChapter();
+      const client = new CrowdedClient({ baseUrl: 'https://sandbox.fake.invalid/api/v1', token: TOKEN, fetch: fake.fetch });
+      const members = new CrowdedMemberAccounts({ client, chapterId: instChapter, hmacKey: MAC_KEY, now: () => T });
+      const contactOf = async (customerId: string) => (await members.ensureAccount({ partyId: customerId, firstName: 'Payer', lastName: 'Test', email: `${customerId}@example.test`, mobile: `+1415555${String(5000 + mobiles++)}` }, `ensure-${customerId}`)).contactRef;
+      instAdapter = new CrowdedFunding({ client, chapterId: instChapter, hmacKey: MAC_KEY, achHoldDays: 3, redirectHosts: ['app.example'], contactOf, now: () => T });
+      const host = new SimulatorHost();
+      host.registry.register('funding', 'crowded', () => instAdapter);
+      host.registry.bind({ capability: 'funding', market: 'US', provider: 'crowded', mode: 'sim' });
+      const base = { db, registry: host.registry, market: 'US' as const, signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, crowdedWebhookSecrets: [SECRET] };
+      wallet = createApp({ ...base, flags: new StaticFlags(undefined, { 'wallet.enabled': true }) });
+      usOnly = createApp({ ...base, flags: new StaticFlags(undefined, { [FLAG]: true }) });
+      both = createApp({ ...base, flags: new StaticFlags(undefined, { [FLAG]: true, 'wallet.enabled': true }) });
+    }, 60_000);
+
+    async function startInst(key: string) {
+      const s = wallet.services;
+      const party = uuidv7(T);
+      await s.accounts.provisionMember(party);
+      const amount = money(10_000n, 'USD');
+      const t = await s.loads.submit(await s.loads.begin({ payerPartyId: party, memberPartyId: party, method: 'hosted', amount }, key, T), T);
+      const l = await instAdapter.createLoad({ customerId: party, method: 'hosted', amount, hosted: { payerIp: '203.0.113.7', userConsented: true } }, key);
+      await s.loads.link(t, l);
+      const intentId = l.loadId.split(':')[2]!;
+      return { party, transfer: t, intentId, intentRef: `${instChapter}:-:${intentId}` };
+    }
+
+    it('with the wallet flag off and US banking on the event throws FEATURE_OFF (wallet) and stays unprocessed; once the wallet is on, replay applies it once', async () => {
+      const l = await startInst('ic-flag-0001');
+      const p = fake.payIntent(l.intentRef, 'card');
+      const e = paymentEvent('collect.payment.succeeded', p, l.intentId, instChapter);
+      expect((await deliver(usOnly, e)).status).toBe(200);
+      expect((await rowOf(e.eventId)).processed_at).toBeNull();
+      expect((await rowOf(e.eventId)).error).toContain('The wallet is not enabled');
+      expect(await stateOf(l.transfer.id)).toMatchObject({ state: 'submitted' });
+      await replay(wallet);
+      await replay(wallet);
+      expect((await rowOf(e.eventId)).processed_at).not.toBeNull();
+      expect(await stateOf(l.transfer.id)).toMatchObject({ state: 'settled' });
+      expect(await journals(settleKey('ic-flag-0001'))).toBe(1);
+    });
+
+    it('with only the wallet flag on the same event is applied: the linked route does not need US banking', async () => {
+      const l = await startInst('ic-wallet-0001');
+      const p = fake.payIntent(l.intentRef, 'card');
+      const e = paymentEvent('collect.payment.succeeded', p, l.intentId, instChapter);
+      await deliver(wallet, e);
+      expect((await rowOf(e.eventId)).error).toBeNull();
+      expect((await rowOf(e.eventId)).processed_at).not.toBeNull();
+      expect(await stateOf(l.transfer.id)).toMatchObject({ state: 'settled' });
+      expect(await journals(settleKey('ic-wallet-0001'))).toBe(1);
+    });
+
+    it('a linked event with an intent and no payment id is stored and processed, and moves nothing', async () => {
+      const l = await startInst('ic-nopay-0001');
+      fake.payIntent(l.intentRef, 'card');
+      const e = event(`hl-${++ev}-nopay`, 'collect.payment.succeeded', instChapter, { intentId: l.intentId });
+      await deliver(both, e);
+      expect((await rowOf(e.eventId)).processed_at).not.toBeNull();
+      expect((await rowOf(e.eventId)).error).toBeNull();
+      expect(await stateOf(l.transfer.id)).toMatchObject({ state: 'submitted' });
+      expect(await journals(settleKey('ic-nopay-0001'))).toBe(0);
+    });
+
+    it('an unlinked intent keeps the institution path (US banking text with the wallet alone)', async () => {
+      const e = paymentEvent('collect.payment.succeeded', 'px9', 'no-such-intent', instChapter);
+      await deliver(wallet, e);
+      expect((await rowOf(e.eventId)).processed_at).toBeNull();
+      expect((await rowOf(e.eventId)).error).toContain('US banking');
+    });
+
+    describe('the isLinkedLoad lookup as app.ts wires it (W4)', () => {
+      const lookup = () => (both.services.crowdedWebhook as unknown as { d: { isLinkedLoad?: (ref: string) => Promise<boolean> } }).d.isLinkedLoad!;
+      const link = (type: string, provider: string, externalId: string) => db.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ($1, $2, $3, $4)`, [type, uuidv7(T), provider, externalId]);
+
+      it('answers true for a transfer ref of the funding provider, and false for a fee-item intent ref, another provider and an unknown ref', async () => {
+        const l = await startInst('ic-lookup-0001');
+        const ref = `crowded:${instChapter}:${l.intentId}`;
+        expect(await lookup()(ref)).toBe(true);
+        await link('fee_item_us_intent', 'crowded', `crowded:${instChapter}:feeintent1`);
+        await link('transfer', 'other-provider', `crowded:${instChapter}:otherprov1`);
+        expect(await lookup()(`crowded:${instChapter}:feeintent1`)).toBe(false);
+        expect(await lookup()(`crowded:${instChapter}:otherprov1`)).toBe(false);
+        expect(await lookup()(`crowded:${instChapter}:nothing`)).toBe(false);
+      });
+
+      it('chapter B naming chapter A\'s intent asks for a ref no transfer owns and moves nothing', async () => {
+        const l = await startInst('ic-cross-0001');
+        const p = fake.payIntent(l.intentRef, 'card');
+        const e = paymentEvent('collect.payment.succeeded', p, l.intentId, 'other-inst-chapter');
+        await deliver(both, e);
+        expect(await stateOf(l.transfer.id)).toMatchObject({ state: 'submitted' });
+        expect(await journals(settleKey('ic-cross-0001'))).toBe(0);
+      });
+    });
+  });
+
   describe('subAccountChapters: the ops.external_ref lookup', () => {
     const lookup = () => subAccountChapters(db, 'crowded');
     const ref = (type: string, party: string, externalId: string, provider = 'crowded') => db.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ($1, $2, $3, $4)`, [type, party, provider, externalId]);
@@ -590,6 +695,74 @@ describe('member-chapter payment events move a hosted load (T-0703, TST-WAL-003)
       await feed(event('rt-6', 'collect.payment.succeeded', MEMBER_CHAPTER, { paymentId: '../x', intentId: 'a?b' }));
       // The refs are opaque strings to the handler; the adapter refuses anything that is not a plain id (UNKNOWN_LOAD, no request).
       expect(funding).toHaveBeenCalledTimes(1);
+    });
+
+    // T-1457: an institution chapter's payment event whose intent a transfer owns goes to the load, by the link, before the institution path.
+    describe('linked hosted loads on any chapter (T-1457, W1)', () => {
+      function linkedRig(handlers: CrowdedHandlers, asked: string[]) {
+        const store = new InboundEventStore(db);
+        const isLinkedLoad = vi.fn(async (ref: string) => {
+          asked.push(ref);
+          return ref === 'crowded:ch9:i1';
+        });
+        const crowded = new CrowdedWebhook({ store, flags: new StaticFlags(undefined, { [FLAG]: true, 'wallet.enabled': true }), secrets: () => [SECRET], port: () => ({}) as InstitutionBankingPort, handlers, memberChapterId: MEMBER_CHAPTER, isLinkedLoad });
+        return async (e: ReturnType<typeof event>) => {
+          const { event: stored } = await store.record({ provider: 'crowded', eventId: e.eventId, signatureOk: true, payload: e, receivedAt: now });
+          await crowded.process(stored);
+        };
+      }
+
+      it('a linked intent goes to funding with the event\'s own chapter refs and not to collected; every other shape keeps its path', async () => {
+        const funding = vi.fn(async () => undefined);
+        const collected = vi.fn(async () => undefined);
+        const asked: string[] = [];
+        const feed = linkedRig({ funding, collected }, asked);
+        await feed(event('lk-1', 'collect.payment.succeeded', 'ch9', { paymentId: 'p3', intentId: 'i1' }));
+        expect(funding.mock.calls).toEqual([['ch9', 'crowded:ch9:p3', 'crowded:ch9:i1']]);
+        expect(collected).not.toHaveBeenCalled();
+        // The same event under an intent no transfer owns: today's path.
+        await feed(event('lk-2', 'collect.payment.succeeded', 'ch9', { paymentId: 'p3', intentId: 'i2' }));
+        expect(funding).toHaveBeenCalledTimes(1);
+        expect(collected.mock.calls).toEqual([['ch9']]);
+        // A payment-only event, an intent event and an id that is not a plain id never ask the lookup.
+        asked.length = 0;
+        await feed(event('lk-3', 'collect.payment.succeeded', 'ch9', { paymentId: 'p4' }));
+        await feed(event('lk-4', 'collect.intent.created', 'ch9', { intentId: 'i1' }));
+        await feed(event('lk-5', 'collect.payment.succeeded', 'ch9', { paymentId: 'p5', intentId: 'a?b' }));
+        expect(asked).toEqual([]);
+        expect(funding).toHaveBeenCalledTimes(1);
+        expect(collected.mock.calls).toEqual([['ch9'], ['ch9'], ['ch9'], ['ch9']]);
+        // The lookup is asked with the event's own chapter.
+        await feed(event('lk-6', 'collect.payment.succeeded', 'ch8', { paymentId: 'p6', intentId: 'i1' }));
+        expect(asked).toEqual(['crowded:ch8:i1']);
+        expect(funding).toHaveBeenCalledTimes(1);
+        expect(collected).toHaveBeenCalledTimes(5);
+      });
+
+      it('a linked event that names an intent but no payment calls nothing and is not sent to the institution path', async () => {
+        const funding = vi.fn(async () => undefined);
+        const collected = vi.fn(async () => undefined);
+        const feed = linkedRig({ funding, collected }, []);
+        await expect(feed(event('lk-7', 'collect.payment.succeeded', 'ch9', { intentId: 'i1' }))).resolves.toBeUndefined();
+        expect(funding).not.toHaveBeenCalled();
+        expect(collected).not.toHaveBeenCalled();
+      });
+
+      it('the member chapter keeps its path with the lookup present, and never asks it', async () => {
+        const funding = vi.fn(async () => undefined);
+        const collected = vi.fn(async () => undefined);
+        const asked: string[] = [];
+        const feed = linkedRig({ funding, collected }, asked);
+        await feed(event('lk-8', 'collect.payment.processing', MEMBER_CHAPTER, { paymentId: 'p1', intentId: 'i1' }));
+        await feed(event('lk-9', 'collect.payment.succeeded', MEMBER_CHAPTER, { id: 'p2' }));
+        await feed(event('lk-10', 'collect.intent.created', MEMBER_CHAPTER, { intentId: 'i1' }));
+        expect(funding.mock.calls).toEqual([
+          [MEMBER_CHAPTER, `crowded:${MEMBER_CHAPTER}:p1`, `crowded:${MEMBER_CHAPTER}:i1`],
+          [MEMBER_CHAPTER, `crowded:${MEMBER_CHAPTER}:p2`, undefined],
+        ]);
+        expect(collected).not.toHaveBeenCalled();
+        expect(asked).toEqual([]);
+      });
     });
 
     describe('sub-account dispatch (T-0757)', () => {
