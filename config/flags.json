@@ -378,6 +378,20 @@
     "turnOnTrigger": "After T-0062 (consent screen) ships and the demo seed accepts the documents"
   },
   {
+    "key": "ledger.projection",
+    "defaultProd": false,
+    "owner": "Zvi",
+    "gates": "Crowded ingest into the read-only per-account projection, the listing backfill and the nightly projection reconciliation (ADR-019 decision 2 part 2, decision 3)",
+    "turnOnTrigger": "migration 0050 applied on real Postgres (T-1436 handoff passed); T-1437 to T-1443 built; Crowded answers T-1143's and T-1144's questions in writing (ADR-019 decision 7, item 7); wallet.perDiem is on; every projection account has finished one full catch-up with no `projection_break` (an account with bank history before PROJECTION_HISTORY_FROM shows as a steady break: raise the follow-up for an `openedAt` on the account port instead of turning on)"
+  },
+  {
+    "key": "ledger.projection.cardAuthorizations",
+    "defaultProd": false,
+    "owner": "Zvi",
+    "gates": "card authorizations as pending rows of the projection (T-1446)",
+    "turnOnTrigger": "ledger.projection is on; the owner has answered card timing and card features; T-1446's migration applied on real Postgres"
+  },
+  {
     "key": "ui.hebrew",
     "defaultProd": true,
     "owner": "Kathleen",
