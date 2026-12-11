@@ -221,8 +221,8 @@ run "delivery_events_off_plans_nothing_new" {
   }
 
   assert {
-    condition     = length(aws_sns_topic.this) == 0 && length(aws_sns_topic_policy.this) == 0 && length(aws_kms_key.events) == 0 && length(aws_sesv2_configuration_set_event_destination.this) == 0
-    error_message = "with delivery_events null nothing is planned: no topic, policy, key or destination"
+    condition     = length(aws_sns_topic.this) == 0 && length(aws_sns_topic_policy.this) == 0 && length(aws_sns_topic_subscription.this) == 0 && length(aws_kms_key.events) == 0 && length(aws_sesv2_configuration_set_event_destination.this) == 0 && length(aws_sqs_queue.dlq) == 0 && length(aws_cloudwatch_metric_alarm.dlq_depth) == 0 && length(aws_cloudwatch_metric_alarm.cert_unavailable) == 0
+    error_message = "with delivery_events null nothing is planned: no topic, policy, subscription, key, destination, queue or alarm"
   }
 
   assert {
@@ -270,6 +270,11 @@ run "ses_topic_is_encrypted_policy_bound_to_the_configuration_set_and_destinatio
   assert {
     condition     = aws_sesv2_configuration_set_event_destination.this[0].configuration_set_name == "zuz-test" && toset(aws_sesv2_configuration_set_event_destination.this[0].event_destination[0].matching_event_types) == toset(["DELIVERY", "BOUNCE", "COMPLAINT", "REJECT"]) && aws_sesv2_configuration_set_event_destination.this[0].event_destination[0].enabled == true
     error_message = "the destination is on the module's configuration set, enabled, with exactly the four event types (never OPEN, CLICK or SUBSCRIPTION)"
+  }
+
+  assert {
+    condition     = length(aws_sns_topic_subscription.this) == 0 && length(aws_sqs_queue.dlq) == 0 && length(aws_cloudwatch_metric_alarm.dlq_depth) == 0
+    error_message = "subscribe defaults to false: no subscription, queue or alarm in the first apply"
   }
 
   assert {
@@ -397,6 +402,116 @@ run "an_eum_configuration_set_without_a_zuz_name_is_refused" {
   expect_failures = [terraform_data.delivery_events_checks]
 }
 
+run "subscribe_adds_https_subscriptions_with_a_pinned_retry_policy_and_a_dead_letter_queue_each" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    alarm_topic_arn = "arn:aws:sns:il-central-1:111111111111:zuz-test-tickets"
+    delivery_events = {
+      endpoint_base_url         = "https://api.staging.zuzime.com"
+      eum_configuration_set_arn = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms"
+      subscribe                 = true
+    }
+  }
+
+  assert {
+    condition     = aws_sns_topic_subscription.this["ses"].protocol == "https" && aws_sns_topic_subscription.this["ses"].endpoint == "https://api.staging.zuzime.com/hooks/ses-events" && aws_sns_topic_subscription.this["eum-sms"].endpoint == "https://api.staging.zuzime.com/hooks/eum-sms-events"
+    error_message = "both subscriptions are https, to the two exact paths"
+  }
+
+  assert {
+    condition     = alltrue([for s in aws_sns_topic_subscription.this : s.raw_message_delivery == false && s.endpoint_auto_confirms == true && s.confirmation_timeout_in_minutes == 5])
+    error_message = "no raw delivery, auto-confirm, a five-minute confirmation timeout"
+  }
+
+  # Review item 1: the policy is set on the subscription, not left to SNS's default (3 retries, 20 s apart).
+  assert {
+    condition     = jsondecode(aws_sns_topic_subscription.this["ses"].delivery_policy) == { healthyRetryPolicy = { numRetries = 12, numNoDelayRetries = 2, numMinDelayRetries = 2, minDelayTarget = 10, maxDelayTarget = 300, numMaxDelayRetries = 5, backoffFunction = "exponential" } }
+    error_message = "the healthyRetryPolicy is pinned on the subscription: 12 retries, 2 immediate, 2 at 10 s, 5 at the 300 s cap, exponential"
+  }
+
+  assert {
+    condition     = output.delivery_retry_worst_case_s == 2615
+    error_message = "the worst case is 2,420 s of delay plus 13 attempts at 15 s = 2,615 s, inside AWS's 3,600 s limit and the verifier's one-hour window"
+  }
+
+  # Review item 2: a dead-letter queue per subscription, encrypted, named zuz-*, drained by nobody but the alarm.
+  assert {
+    condition     = aws_sqs_queue.dlq["ses"].name == "zuz-test-ses-events-dlq" && aws_sqs_queue.dlq["eum-sms"].name == "zuz-test-eum-sms-events-dlq" && alltrue([for q in aws_sqs_queue.dlq : q.sqs_managed_sse_enabled == true])
+    error_message = "each queue is named <topic>-dlq and encrypted (SQS-managed SSE: SNS needs no KMS grant on it)"
+  }
+
+  assert {
+    condition     = jsondecode(aws_sns_topic_subscription.this["ses"].redrive_policy) == { deadLetterTargetArn = "arn:aws:sqs:il-central-1:111111111111:zuz-test-ses-events-dlq" } && jsondecode(aws_sns_topic_subscription.this["eum-sms"].redrive_policy) == { deadLetterTargetArn = "arn:aws:sqs:il-central-1:111111111111:zuz-test-eum-sms-events-dlq" }
+    error_message = "each subscription's redrive policy points at its own queue"
+  }
+
+  assert {
+    condition     = jsondecode(aws_sqs_queue_policy.dlq["ses"].policy) == { Version = "2012-10-17", Statement = [{ Sid = "OnlyTheTopicsSubscriptionSends", Effect = "Allow", Principal = { Service = "sns.amazonaws.com" }, Action = "sqs:SendMessage", Resource = "arn:aws:sqs:il-central-1:111111111111:zuz-test-ses-events-dlq", Condition = { ArnEquals = { "aws:SourceArn" = "arn:aws:sns:il-central-1:111111111111:zuz-test-ses-events" } } }] }
+    error_message = "the queue policy lets sns.amazonaws.com send, from that one topic only"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.dlq_depth["ses"].namespace == "AWS/SQS" && aws_cloudwatch_metric_alarm.dlq_depth["ses"].metric_name == "ApproximateNumberOfMessagesVisible" && aws_cloudwatch_metric_alarm.dlq_depth["ses"].threshold == 0 && aws_cloudwatch_metric_alarm.dlq_depth["ses"].comparison_operator == "GreaterThanThreshold" && aws_cloudwatch_metric_alarm.dlq_depth["ses"].dimensions["QueueName"] == "zuz-test-ses-events-dlq"
+    error_message = "the alarm fires on any visible message in the queue"
+  }
+
+  assert {
+    condition     = alltrue([for a in aws_cloudwatch_metric_alarm.dlq_depth : toset(a.alarm_actions) == toset(["arn:aws:sns:il-central-1:111111111111:zuz-test-tickets"]) && toset(a.ok_actions) == toset(["arn:aws:sns:il-central-1:111111111111:zuz-test-tickets"])])
+    error_message = "the dead-letter alarms notify the alarm topic passed in"
+  }
+
+  # Review item 3: the api's own metric, in the repo's namespace, one series per provider label; quiet when nothing is emitted.
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.cert_unavailable["ses"].namespace == "Zuz" && aws_cloudwatch_metric_alarm.cert_unavailable["ses"].metric_name == "notify.delivery_events.cert_unavailable" && aws_cloudwatch_metric_alarm.cert_unavailable["ses"].dimensions["provider"] == "ses" && aws_cloudwatch_metric_alarm.cert_unavailable["eum-sms"].dimensions["provider"] == "eum-sms" && length(aws_cloudwatch_metric_alarm.cert_unavailable["ses"].dimensions) == 1
+    error_message = "the certificate alarms read Zuz / notify.delivery_events.cert_unavailable{provider}, labels ses and eum-sms"
+  }
+
+  assert {
+    condition     = alltrue([for a in aws_cloudwatch_metric_alarm.cert_unavailable : a.statistic == "Sum" && a.period == 300 && a.evaluation_periods == 3 && a.datapoints_to_alarm == 3 && a.threshold == 5 && a.treat_missing_data == "notBreaching" && toset(a.alarm_actions) == toset(["arn:aws:sns:il-central-1:111111111111:zuz-test-tickets"])])
+    error_message = "sustained: at least 5 in each of three consecutive five-minute periods; missing data is quiet"
+  }
+
+  # Prod's fences (zuz-prod*): every SNS, SQS and CloudWatch name here starts with the module's name, which must start with zuz-.
+  assert {
+    condition     = alltrue(concat([for t in aws_sns_topic.this : startswith(t.name, var.name)], [for q in aws_sqs_queue.dlq : startswith(q.name, var.name)], [for a in aws_cloudwatch_metric_alarm.dlq_depth : startswith(a.alarm_name, var.name)], [for a in aws_cloudwatch_metric_alarm.cert_unavailable : startswith(a.alarm_name, var.name)]))
+    error_message = "every topic, queue and alarm name starts with the module's name"
+  }
+}
+
+run "subscribe_needs_an_alarm_topic_in_this_region" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    alarm_topic_arn = "arn:aws:sns:eu-west-1:111111111111:zuz-test-tickets"
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", subscribe = true }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
+run "subscribe_without_an_alarm_topic_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", subscribe = true }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
 run "an_http_base_url_is_refused" {
   command = plan
 
@@ -434,6 +549,34 @@ run "a_base_url_with_userinfo_is_refused" {
 
   variables {
     delivery_events = { endpoint_base_url = "https://user:secret@api.staging.zuzime.com" }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
+run "forty_retries_exceed_the_cap" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", retry_policy = { num_retries = 40 } }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
+run "a_900_second_max_delay_exceeds_the_cap" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", retry_policy = { max_delay_target = 900 } }
   }
 
   expect_failures = [terraform_data.delivery_events_checks]
@@ -492,7 +635,7 @@ run "a_name_without_the_zuz_prefix_is_refused" {
 }
 
 # The env roots pass the ARNs to the task env next to the configuration set, and build the EUM ARN the same way (a name or an ARN).
-run "both_env_roots_wire_the_topic_arns_and_the_eum_expression" {
+run "both_env_roots_wire_the_topic_arns_the_eum_expression_and_the_alarm_topic" {
   command = plan
 
   module {
@@ -505,8 +648,9 @@ run "both_env_roots_wire_the_topic_arns_and_the_eum_expression" {
         strcontains(file("${path.module}/../../envs/${e}/main.tf"), "SES_EVENTS_TOPIC_ARN = one(module.ses[*].ses_events_topic_arn)"),
         strcontains(file("${path.module}/../../envs/${e}/main.tf"), "EUM_EVENTS_TOPIC_ARN = one(module.ses[*].eum_sms_events_topic_arn)"),
         strcontains(file("${path.module}/../../envs/${e}/main.tf"), "startswith(var.eum_configuration_set, \"arn:\") ? var.eum_configuration_set : \"arn:$${data.aws_partition.current.partition}:sms-voice:$${var.eum_region}:$${var.account_id}:configuration-set/$${var.eum_configuration_set}\""),
+        can(regex("alarm_topic_arn\\s+= module\\.alarms\\.tickets_topic_arn", file("${path.module}/../../envs/${e}/main.tf"))),
       ]
     ]))
-    error_message = "staging and prod pass SES_EVENTS_TOPIC_ARN and EUM_EVENTS_TOPIC_ARN, build the EUM ARN from a name or an ARN"
+    error_message = "staging and prod pass SES_EVENTS_TOPIC_ARN and EUM_EVENTS_TOPIC_ARN, build the EUM ARN from a name or an ARN, and pass the tickets topic"
   }
 }

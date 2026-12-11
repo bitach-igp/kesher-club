@@ -51,3 +51,8 @@ output "eum_event_destination_command" {
     "--sns-destination TopicArn=${local.topic_arn["eum-sms"]}",
   ])
 }
+
+output "delivery_retry_worst_case_s" {
+  description = "The worst-case seconds SNS keeps retrying one message (checked at 3,000 s or less). Null when off."
+  value       = local.events ? local.retry_worst_s : null
+}

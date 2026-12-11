@@ -80,7 +80,7 @@ them (T-1318).
 
 Owner question (not code): should the send fence also pin the From address (`ses:FromAddress`) so `zuz-deploy` and the task roles cannot send as the legacy systems' addresses from the shared identity?
 
-## Delivery events, apply 1 (T-1428, T-1154 slice 6a)
+## Delivery events, two applies around a redeploy (T-1428, T-1435, T-1154 slice 6)
 
 Off unless `delivery_events` is set (it needs `ses_enabled`, `provider_notify_email = "ses"` and `ses_configuration_set` equal to the
 environment's name). Staging first, after T-1426 and T-1427 are deployed. A person runs it; nothing here is applied by an agent.
@@ -98,10 +98,20 @@ environment's name). Staging first, after T-1426 and T-1427 are deployed. A pers
    operator creates a key in the SES region with tag `Project = zuz`, the policy in the module output `delivery_events_key_policy` and the alias,
    and passes its ARN as `delivery_events.kms_key_arn`.
 4. **Redeploy** the api (staging: the apply's own service update; prod: the release pipeline) and check that `POST <base>/hooks/ses-events` with a
-   `text/plain` body `{}` answers anything but 404. The subscription slice follows.
-5. Turning off: `delivery_events = null` removes the topics, destination and env together (after the subscription slice, `subscribe = false` first).
+   `text/plain` body `{}` answers anything but 404 (a 422 means the route is bound and the verifier refused the body). 404 means the old task still serves: stop.
+5. **Apply 2 (T-1435)**: the same `delivery_events` with `subscribe = true`, plus the alarm topic (`alarm_topic_arn`, wired to the environment's tickets topic, which must
+   be in the SES region: the plan refuses another). It adds, per provider, an HTTPS subscription to `<base>/hooks/ses-events` (resp.
+   `/hooks/eum-sms-events`) with `endpoint_auto_confirms`, a five-minute confirmation timeout (a backstop: if the api is not serving the topic the apply fails
+   instead of hanging), no raw delivery, and a pinned HTTP/S retry policy (12 retries: 2 at once, 2 at 10 s, 3 backing off, 5 at the 300 s cap; worst case 2,615 s,
+   refused above 3,000 s; AWS's own limit is 3,600 s and the verifier accepts a message for one hour from its SNS `Timestamp`). SNS posts the
+   SubscriptionConfirmation, the api verifies it against its pinned topic and GETs the SubscribeURL. Check `aws sns get-subscription-attributes` shows
+   `PendingConfirmation` `false`; if the apply timed out, confirm the redeploy and run it again (idempotent: the pending subscription is replaced).
+   It also adds an encrypted dead-letter queue per subscription (`<name>-<topic>-dlq`, SQS-managed encryption, a queue policy that lets only that
+   topic's SNS send), an alarm on any visible message in it, and an alarm on the api metric `notify.delivery_events.cert_unavailable{provider}` (Sum at least 5 in each of
+   three 5-minute periods; quiet until the api emits it). A message SNS drops after the last retry lands in the queue; read or redrive it by hand.
+6. Turning off is the reverse: `subscribe = false` first, then `delivery_events = null` (topics, destination and env together).
 
 ## Not here
 
-The HTTPS subscriptions of delivery events (the next slice of T-1154), the SMS origination identity and sender ID registration, SES production
+The SMS origination identity and sender ID registration, SES production
 access, and any change to the Postmark records.
