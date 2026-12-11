@@ -50,6 +50,23 @@ describe('MemberCardSimulator authorization hooks (T-1445, TST-CRD-005)', () => 
     s.cancel(a);
     for (const f of [() => s.increase(a, money(1n, 'USD')), () => s.complete(a), () => s.cancel(a), () => s.cancel('a:nope')]) expect(f).toThrow(MemberCardError);
   });
+
+  it('B3: takes the window from each read, so an authorization made later with `at` is seen by a later read and one outside is not listed', async () => {
+    const s = new MemberCardSimulator();
+    const card = s.addCard('ch-1');
+    const window = { cardRef: card, from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
+    const list = async () => {
+      const out = [];
+      for await (const a of s.authorizations(window)) out.push(a.authorizationRef);
+      return out;
+    };
+    expect(await list()).toEqual([]);
+    const lower = s.authorize(card, money(4n, 'USD'), { at: window.from });
+    const inside = s.authorize(card, money(5n, 'USD'), { at: '2026-12-01T12:00:00.000Z' });
+    s.authorize(card, money(6n, 'USD'), { at: '2026-11-30T23:59:59.999Z' });
+    s.authorize(card, money(7n, 'USD'), { at: '2026-12-02T00:00:00.000Z' });
+    expect(await list()).toEqual([lower, inside]);
+  });
 });
 
 describe('MemberCardSimulator refs, guard, mapping and controls (T-1165, TST-CRD-003)', () => {

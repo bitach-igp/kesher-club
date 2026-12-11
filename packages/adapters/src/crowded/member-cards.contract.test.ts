@@ -516,4 +516,49 @@ describe('CrowdedMemberCards authorizations (T-1445, TST-CRD-005)', () => {
     const e = await attempt(read(h.adapter, ref));
     expect(e).toMatchObject({ code: 'PROVIDER_UNAVAILABLE', message: UNAVAILABLE });
   });
+
+  it('B1: a row repeated at the FRONT of a LATER page (offset > 0; a list that shifted) is yielded once, in order, and no row of that page is lost', async () => {
+    let first: Record<string, unknown> | undefined;
+    const h = harness({ wrap: (real) => async (input, init) => {
+      const res = await real(input, init);
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      if (!url.pathname.endsWith('/authorizations')) return res;
+      const b = (await res.json()) as { data: unknown[] };
+      if (url.searchParams.get('pagination[offset]') === '0') {
+        first = b.data[0] as Record<string, unknown> | undefined;
+        return json(200, b);
+      }
+      if (first === undefined) throw new Error('page 0 gave no first row to repeat');
+      return json(200, { ...b, data: [first, ...b.data] });
+    } });
+    const { id, ref } = h.card();
+    for (let m = 0; m < 4; m++) h.fake.addAuthorization(id, { amount: BigInt(m), at: at(m) });
+    expect((await read(h.adapter, ref)).map((x) => x.amount.minor)).toEqual([0n, 1n, 2n, 3n]);
+    expect(listCalls(h).map((c) => c.query['pagination[offset]'])).toEqual(['0', '2']);
+  });
+
+  it('B2: the fake\'s sandbox routes make an Authorized or Declined one, add on increase, and cancel once', async () => {
+    const h = harness();
+    const { id } = h.card();
+    const sandbox = async (path: string, data: object) => {
+      const res = await h.fake.fetch(`${BASE}/sandbox/card-authorizations${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ data }) });
+      return { status: res.status, body: (await res.json()) as { data?: { id: string; status: string; amount: unknown } } };
+    };
+    const usd = (minor: bigint) => toCents({ minor, currency: 'USD' });
+    const made = await sandbox('', { cardId: id, amount: usd(1000n) });
+    expect([made.status, made.body.data?.status, made.body.data?.amount]).toEqual([201, 'Authorized', 1000]);
+    const declined = await sandbox('', { cardId: id, amount: usd(0n), status: 'Declined' });
+    expect([declined.status, declined.body.data?.status, declined.body.data?.amount]).toEqual([201, 'Declined', 0]);
+    expect((await sandbox('', { cardId: '999999', amount: usd(1n) })).status).toBe(404);
+    const a = made.body.data!.id;
+    for (const bad of [{ amount: usd(0n), recurring: false }, { amount: usd(5n) }, { recurring: false }]) expect((await sandbox(`/${a}/increase`, bad)).status, JSON.stringify(bad)).toBe(400);
+    expect((await sandbox(`/${declined.body.data!.id}/increase`, { amount: usd(1n), recurring: false })).status).toBe(409);
+    const noToken = await h.fake.fetch(`${BASE}/sandbox/card-authorizations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: { cardId: id, amount: usd(1n) } }) });
+    expect(noToken.status).toBe(401);
+    const up = await sandbox(`/${a}/increase`, { amount: usd(250n), recurring: false });
+    expect([up.status, up.body.data?.amount]).toEqual([200, 1250]);
+    expect((await sandbox(`/${a}/cancel`, {})).body.data?.status).toBe('Canceled');
+    expect([(await sandbox(`/${a}/cancel`, {})).status, (await sandbox(`/${a}/increase`, { amount: usd(1n), recurring: false })).status]).toEqual([409, 409]);
+    expect((await sandbox('/999999/cancel', {})).status).toBe(404);
+  });
 });
