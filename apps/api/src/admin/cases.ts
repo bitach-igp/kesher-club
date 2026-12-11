@@ -20,6 +20,7 @@ import { RESUME_BLOCKED_CASE as ALLOWANCE_RESUME_BLOCKED_CASE } from '../institu
 import { PAYMENT_CONFLICT_CASE, LATE_LEG_CASE } from '../institutions/allowance/activities.ts';
 import { OWNER_REJECTED_CASE, OPEN_SETTLE_MS, openAttemptCreatedAt, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE } from '../wallet/member-accounts.ts';
 import { PER_DIEM_CLOSURE_CASE } from '../wallet/closure.ts';
+import { PROJECTION_BREAK_CASE, PROJECTION_ROW_CHANGED_CASE, PROJECTION_STALE_CASE } from '../ledger/projection.ts';
 
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 
@@ -29,6 +30,8 @@ export const OPS_CASE_KINDS = [
   MOVE_STUCK_CASE, MOVE_RESUME_BLOCKED_CASE, CREDIT_STUCK_CASE, RAIL_CASE, ALLOWANCE_RESUME_BLOCKED_CASE, PAYMENT_CONFLICT_CASE, LATE_LEG_CASE, OWNER_REJECTED_CASE,
   // T-1338: the per-diem closure cases.
   PERDIEM_OPEN_UNCONFIRMED_CASE, PER_DIEM_CLOSURE_CASE,
+  // T-1444: the projection's cases (T-1437 names them; T-1442 opens break and stale), shown only; staff decide them like any case.
+  PROJECTION_BREAK_CASE, PROJECTION_STALE_CASE, PROJECTION_ROW_CHANGED_CASE,
 ] as const;
 export type OpsCaseKind = (typeof OPS_CASE_KINDS)[number];
 export type CaseStatus = 'open' | 'investigating' | 'resolved' | 'dismissed';
@@ -82,6 +85,18 @@ interface Row {
 const COLUMNS = 'id, kind, severity, status, payload, opened_at, assigned_to, assigned_at, decided_by, decided_at, decision_note';
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const spaced = (v: unknown): string => str(v).replace(/_/g, ' ');
+/** An id as the job wrote it: only a uuid is echoed. */
+const uuidText = (v: unknown): string => (typeof v === 'string' && isUuidShape(v) ? v : '');
+/** The projection account kinds; any other word is not echoed. */
+const projectionKind = (v: unknown): string => (v === 'per_diem' || v === 'home' ? v : '');
+/** A whole number of minor units as the job wrote it (a string of digits); anything else is not echoed. */
+const minorText = (v: unknown): string => (typeof v === 'string' && /^-?\d{1,20}$/.test(v) ? v : '');
+/** The Israel calendar day of an ISO instant, or '' when the value is not one. */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+const ilDay = (v: unknown): string => {
+  const t = typeof v === 'string' && ISO_INSTANT.test(v) ? Date.parse(v) : NaN;
+  return Number.isNaN(t) ? '' : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
+};
 const money = (v: unknown): string => {
   const m = v as { minor?: unknown; currency?: unknown } | undefined;
   return typeof m?.minor === 'string' && typeof m.currency === 'string' ? `${m.currency} ${m.minor}` : '';
@@ -115,6 +130,12 @@ function summaryOf(r: Row): string {
         return ['open unconfirmed', typeof p['seq'] === 'number' ? `attempt ${p['seq']}` : '', str(p['enrolmentId'])];
       case PER_DIEM_CLOSURE_CASE:
         return [spaced(p['why']), Array.isArray(p['enrolmentIds']) ? p['enrolmentIds'].filter((x): x is string => typeof x === 'string').join(', ') : ''];
+      case PROJECTION_BREAK_CASE:
+        return [minorText(p['deltaMinor']) ? `USD ${minorText(p['deltaMinor'])}` : '', projectionKind(p['kind']) ? `${projectionKind(p['kind'])} account` : '', uuidText(p['accountId'])];
+      case PROJECTION_STALE_CASE:
+        return [ilDay(p['listedThrough']) ? `stale since ${ilDay(p['listedThrough'])}` : 'stale', uuidText(p['accountId'])];
+      case PROJECTION_ROW_CHANGED_CASE:
+        return ['row changed', uuidText(p['entryId'])];
       default:
         return [str(p['summary']) || str(p['reason']).replace(/_/g, ' ')];
     }
