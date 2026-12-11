@@ -40,6 +40,8 @@ export interface LoadInput {
    * to the `pull` activity outside the workflow input, and state the history retention.
    */
   hosted?: HostedLoadInput;
+  /** The enrolment a hosted load's payer was admitted through (T-1450): an enrolment uuid, not personal data. `begin` pins it to the transfer; `pull` reads the pin. */
+  hostedEnrolment?: string;
 }
 
 /** The OpenAPI `Load`. */

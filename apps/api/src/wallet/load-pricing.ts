@@ -10,6 +10,7 @@ import type { RateService } from '../fx/rates.ts';
 import type { AccountService } from '../ledger/accounts.ts';
 import type { Transfer, TransferConversion } from '../transfers/service.ts';
 import type { FundingDetails } from './load-accounts.ts';
+import type { HostedPayer } from './load-payer.ts';
 import { markupOf } from './load-model.ts';
 import { ACH_FLAG, LOAD_METHODS, PURSE_CURRENCIES, type LoadInput } from './load-workflow.ts';
 
@@ -30,6 +31,7 @@ export interface ParseDeps {
   memberships: MembershipService;
   fundingAccounts?: FundingAccountPort | undefined;
   details?: { read(partyId: string): Promise<FundingDetails | undefined> } | undefined;
+  hostedPayer?: HostedPayer | undefined;
 }
 
 /**
@@ -93,7 +95,7 @@ export async function parse(d: ParseDeps, payerPartyId: string, body: unknown): 
   if (b.method === 'hosted') {
     if (b.memberPartyId !== payerPartyId) throw new DomainError('FORBIDDEN', 'You can load your own purse with a hosted payment');
     if (!(await d.flags.isOn(ACH_FLAG))) throw new DomainError('FEATURE_OFF', 'Payment-page loads are not enabled');
-    if (!d.fundingAccounts || !d.details) throw new DomainError('FEATURE_OFF', 'Hosted loads are not enabled');
+    if (!d.hostedPayer && (!d.fundingAccounts || !d.details)) throw new DomainError('FEATURE_OFF', 'Hosted loads are not enabled');
     if (b.consent !== true) throw new DomainError('VALIDATION_FAILED', 'Confirm that you agree to pay on the payment page', { field: 'consent' });
   } else if (b.method === 'rtp') throw new DomainError('FEATURE_OFF', 'Instant bank loads are not enabled');
   if (typeof b.method !== 'string' || (b.method !== 'ach' && b.method !== 'hosted' && !LOAD_METHODS.includes(b.method as FundingMethod))) throw new DomainError('VALIDATION_FAILED', `method must be one of ${[...LOAD_METHODS, 'ach', 'hosted'].join(', ')}`);

@@ -109,6 +109,7 @@ import { memberAccountHandlers } from './wallet/member-account-handlers.ts';
 import { funderLinkHandlers, InstitutionFunderLink } from './institutions/funder-link.ts';
 import { MemberAccountService } from './wallet/member-accounts.ts';
 import type { OwnerDetailsReader } from './wallet/sub-accounts.ts';
+import { perDiemPayer } from './wallet/load-payer.ts';
 import { perDiemHome } from './wallet/per-diem-home.ts';
 import { perDiemReportHandlers } from './wallet/per-diem-report-handlers.ts';
 import { PerDiemFunderService, perDiemFunderHandlers } from './wallet/per-diem-funder.ts';
@@ -386,7 +387,10 @@ function buildServices(o: AppOptions) {
   });
   // Loads (REQ-WAL-002): the vendor's payment events land on /hooks/funding; the port verifies and parses,
   // the service settles or fails the transfer once, whatever the webhook count (SEQ-02).
-  const loads = new LoadService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, memberships, flags, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', rates, markups: fx });
+  // Hosted loads take the payer from the per-diem owner when a `member-account` binding exists (T-1450); a Crowded funding binding takes hosted loads only.
+  const accountBinding = o.registry.bindingFor('member-account', o.market);
+  const fundingProvider = o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator';
+  const loads = new LoadService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, memberships, flags, provider: fundingProvider, rates, markups: fx, ...(accountBinding ? { hostedPayer: perDiemPayer({ db: o.db, provider: accountBinding.provider, homeOf: perDiemHome({ banking: usBanking, kyb: kybGate, provider: accountBinding.provider }) }) } : {}), ...(fundingProvider === CROWDED_PROVIDER ? { hostedOnly: true } : {}) });
   webhooks.bind(FUNDING_PROVIDER, { verifier: loads.webhookVerifier(), process: (e) => loads.applyWebhook(e, clock.now()).then(() => undefined) });
   const autoReload = new AutoReloadService(o.db, accounts, loads, flags, o.market);
   const p2pLimits = new P2pLimitService(o.db, memberships, entitlements, plans);
@@ -435,7 +439,6 @@ function buildServices(o: AppOptions) {
   const usFunding = new InstitutionUsFunding({ db: o.db, flags, audit, kyb: kybGate, registry: o.registry, deposits, usBanking, collectionCounterpartyRef: () => o.usCollectionCounterpartyRef, collectionAccountRef: () => o.usCollectionAccountRef });
   const revoker = new SocialTokenRevoker({ db: o.db, links: socialLinks, port: () => o.registry.resolve<FederatedIdPPort>('federated-idp', o.market) });
   const erasure = new ErasureService({ db: o.db, pii, audit });
-  const accountBinding = o.registry.bindingFor('member-account', o.market);
   const closure = new ClosureService({ db: o.db, port: o.registry.resolve<FundingPort>('funding', o.market), ledger, accounts, transfers, identity, audit, provider: o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator', revoker, erasure, flags, ...(accountBinding ? { perDiem: { port: o.registry.resolve<unknown>('member-account', o.market), provider: accountBinding.provider } } : {}) });
   const outbound = new OutboundEventsService(o.db, eventsPort);
   if (o.registry.bindingFor('billing', o.market)?.mode === 'sim') webhooks.bind('simulator', { verifier: simulatorVerifier, process: async () => undefined });
