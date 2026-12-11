@@ -5,6 +5,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FundApi, Load } from '../../src/api.ts';
+import { recordingOpener } from '../../src/linking.ts';
 import { LocaleProvider, type Locale } from '../../src/i18n.ts';
 import { memoryRouter, RouterProvider } from '../../src/navigation.ts';
 import { createAddMoneyModel } from './add-money.model.ts';
@@ -14,13 +15,14 @@ const NOW = new Date('2026-11-01T09:00:00Z');
 
 const router = memoryRouter('/fund/add-money');
 
-function mount(load: Load, opts: { ach?: boolean; locale?: Locale } = {}) {
-  const fund: FundApi = { members: async () => [{ partyId: 'p1', self: true }], createLoad: async () => load };
+function mount(load: Load | (() => Load), opts: { ach?: boolean; locale?: Locale } = {}) {
+  const fund: FundApi = { members: async () => [{ partyId: 'p1', self: true }], createLoad: async () => (typeof load === 'function' ? load() : load) };
   const model = createAddMoneyModel({
     fund,
     fx: { quote: async (i) => ({ quoteId: 'q', from: i.from, total: { minor: '37000', currency: 'ILS' }, markup: { minor: '278', currency: 'ILS' }, markupBps: 75, rate: '3.7000', rateVersion: 12, quotedAt: NOW.toISOString(), expiresAt: new Date(NOW.getTime() + 30_000).toISOString() }) },
     capabilities: async () => ({ features: { 'funding.ach': opts.ach ?? false } }),
     paymentSheet: { present: async () => 'completed' },
+    opener: recordingOpener(),
     newKey: () => 'k',
     now: () => NOW,
   });
@@ -92,5 +94,39 @@ describe('P07 add money screen (T-0524)', () => {
     mount({ id: 'l1', amount: { minor: '5000', currency: 'USD' }, state: 'settled' }, { locale: 'he' });
     await screen.findByTestId('fund-amount');
     expect(screen.getByTestId('screen-add-money').textContent).toContain('הוספת כסף');
+  });
+
+  it('V1 the payment page flow renders: consent, pending card, check, receipt', async () => {
+    let next: Load = { id: 'l1', amount: { minor: '10000', currency: 'USD' }, state: 'requires_action', action: { type: 'payment_page', url: 'https://pay.simulator.invalid/l1' } };
+    mount(() => next, { ach: false });
+    await screen.findByTestId('fund-amount');
+    expect(screen.queryByTestId('fund-method-hosted')).toBeNull();
+    cleanup();
+    const m = mount(() => next, { ach: true });
+    await screen.findByTestId('fund-method-hosted');
+    await act(async () => void fireEvent.click(screen.getByTestId('fund-method-hosted')));
+    expect(screen.getByTestId('fund-hosted-consent')).toBeTruthy();
+    expect(screen.getByTestId('fund-hosted-notice')).toBeTruthy();
+    await act(async () => m.setAmount('100'));
+    await act(async () => void fireEvent.click(screen.getByTestId('fund-confirm')));
+    expect(m.store.get().pending).toBeUndefined();
+    await act(async () => void fireEvent.click(screen.getByTestId('fund-hosted-consent')));
+    await act(async () => void fireEvent.click(screen.getByTestId('fund-confirm')));
+    expect(screen.getByTestId('fund-hosted-pending')).toBeTruthy();
+    expect(screen.getByTestId('fund-hosted-reopen')).toBeTruthy();
+    expect(screen.queryByTestId('fund-amount')).toBeNull();
+    next = { id: 'l1', amount: { minor: '10000', currency: 'USD' }, state: 'on_hold', holdUntil: '2026-11-04T00:00:00Z' };
+    await act(async () => void fireEvent.click(screen.getByTestId('fund-hosted-check')));
+    expect(screen.getByTestId('fund-receipt-hold')).toBeTruthy();
+  });
+
+  it('V2 the pending card reads in Hebrew', async () => {
+    const m = mount({ id: 'l1', amount: { minor: '10000', currency: 'USD' }, state: 'requires_action', action: { type: 'payment_page', url: 'https://pay.simulator.invalid/l1' } }, { ach: true, locale: 'he' });
+    await screen.findByTestId('fund-method-hosted');
+    await act(async () => m.setMethod('hosted'));
+    await act(async () => m.setAmount('100'));
+    await act(async () => m.setConsent(true));
+    await act(async () => m.confirm());
+    expect(screen.getByTestId('fund-hosted-pending').textContent).toContain('ממתינים לתשלום בדף התשלום');
   });
 });

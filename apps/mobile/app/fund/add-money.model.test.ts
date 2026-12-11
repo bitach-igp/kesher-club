@@ -1,8 +1,12 @@
 // T-0524 P07 add money (screen rows of TST-WAL-002 card and wallet loads, TST-WAL-003 ACH hold,
 // TST-WAL-006 the other purse at the club rate). Money is compared as bigint.
 import { describe, expect, it } from 'vitest';
-import type { FundApi, FxQuote, Load } from '../../src/api.ts';
-import { createAddMoneyModel, type PaymentSheet } from './add-money.model.ts';
+import { readFileSync } from 'node:fs';
+import { ApiError, type ApiProblem } from '@zuz/sdk';
+import type { FundApi, FundMember, FxQuote, Load } from '../../src/api.ts';
+import { COPY } from '../../src/i18n.ts';
+import { recordingOpener, type Opener } from '../../src/linking.ts';
+import { createAddMoneyModel, HOSTED_DETAILS, methodsFor, type PaymentSheet } from './add-money.model.ts';
 
 const NOW = new Date('2026-11-01T09:00:00Z');
 const SELF = '0190a0a0-0000-7000-8000-000000000001';
@@ -19,15 +23,16 @@ class Problem extends Error {
 
 const quoteFor = (fromMinor: string, totalMinor: string, expiresInS = 30): FxQuote => ({ quoteId: 'q1', from: { minor: fromMinor, currency: 'USD' }, total: { minor: totalMinor, currency: 'ILS' }, markup: { minor: '278', currency: 'ILS' }, markupBps: 75, rate: '3.7000', rateVersion: 12, quotedAt: NOW.toISOString(), expiresAt: new Date(NOW.getTime() + expiresInS * 1000).toISOString() });
 
-function setup(opts: { ach?: boolean; loads?: (Load | Error)[]; quotes?: (FxQuote | Error)[]; sheet?: 'completed' | 'cancelled'; now?: () => Date } = {}) {
+function setup(opts: { ach?: boolean; members?: FundMember[]; opener?: Opener & { opened: string[] }; loads?: (Load | Error)[]; quotes?: (FxQuote | Error)[]; sheet?: 'completed' | 'cancelled'; now?: () => Date } = {}) {
   const loads: { input: Parameters<FundApi['createLoad']>[0]; key: string }[] = [];
   const quotes: unknown[] = [];
   const sheets: string[] = [];
+  const opener = opts.opener ?? recordingOpener();
   const queue = [...(opts.loads ?? [])];
   const quoteQueue = [...(opts.quotes ?? [])];
   let n = 0;
   const fund: FundApi = {
-    members: async () => [{ partyId: SELF, self: true }],
+    members: async () => opts.members ?? [{ partyId: SELF, self: true }],
     async createLoad(input, key) {
       loads.push({ input, key });
       await Promise.resolve();
@@ -54,10 +59,11 @@ function setup(opts: { ach?: boolean; loads?: (Load | Error)[]; quotes?: (FxQuot
     },
     capabilities: async () => ({ features: { 'funding.ach': opts.ach ?? false } }),
     paymentSheet,
+    opener,
     newKey: () => `key-${++n}`,
     now: opts.now ?? (() => NOW),
   });
-  return { model, loads, quotes, sheets };
+  return { model, loads, quotes, sheets, opener };
 }
 
 describe('P07 add money (T-0524)', () => {
@@ -181,5 +187,217 @@ describe('P07 add money (T-0524)', () => {
     expect(model.store.get()).toMatchObject({ needsStepUp: false, attemptKey: undefined });
     await model.confirm();
     expect(loads.map((l) => [l.key, l.input.amount.minor])).toEqual([['key-1', '5000'], ['key-2', '6000']]);
+  });
+});
+
+const OTHER = '0190a0a0-0000-7000-8000-000000000002';
+const PAGE = 'https://pay.simulator.invalid/l1';
+const AMOUNT = { minor: '10000', currency: 'USD' } as const;
+const pageLoad = (url = PAGE): Load => ({ id: 'l1', amount: AMOUNT, state: 'requires_action', action: { type: 'payment_page', url, expiresAt: '2026-11-01T10:00:00Z' } });
+const refuse = (status: number, code: string, detail?: string, extra: Record<string, unknown> = {}) => new ApiError(status, { type: 'about:blank', title: code, status, code, ...(detail ? { detail } : {}), ...extra } as ApiProblem);
+const HOSTED_BODY = { memberPartyId: SELF, amount: AMOUNT, method: 'hosted', purseCurrency: 'USD', consent: true };
+
+async function hosted(opts: Parameters<typeof setup>[0] = {}) {
+  const t = setup({ ach: true, ...opts });
+  await t.model.load();
+  t.model.setMethod('hosted');
+  t.model.setAmount('100');
+  t.model.setConsent(true);
+  return t;
+}
+
+describe('payment page (T-1451)', () => {
+  it('A1 hosted is offered only with funding.ach and a self-load', async () => {
+    expect(methodsFor(true, true)).toEqual(['card', 'apple_pay', 'google_pay', 'ach', 'hosted']);
+    const on = setup({ ach: true, members: [{ partyId: SELF, self: true }, { partyId: OTHER, self: false }] });
+    await on.model.load();
+    on.model.setMethod('hosted');
+    expect(on.model.store.get().method).toBe('hosted');
+    on.model.setMember(OTHER);
+    expect(on.model.store.get().method).toBe('card');
+    on.model.setMethod('hosted');
+    expect(on.model.store.get().method).toBe('card');
+    const off = setup({ ach: false });
+    await off.model.load();
+    off.model.setMethod('hosted');
+    expect(off.model.store.get().method).toBe('card');
+  });
+
+  it('A2 consent is explicit and alone puts consent: true on the wire', async () => {
+    const { model, loads } = await hosted();
+    model.setConsent(false);
+    await model.confirm();
+    expect(loads).toHaveLength(0);
+    expect(model.store.get().error).toEqual({ key: 'fund.hosted.consent.needed' });
+    model.setConsent(true);
+    await model.confirm();
+    expect(loads).toEqual([{ input: HOSTED_BODY, key: 'key-1' }]);
+    model.setAmount('50');
+    expect(model.store.get().consent).toBe(false);
+    const card = setup();
+    await card.model.load();
+    card.model.setAmount('100');
+    await card.model.confirm();
+    expect(card.loads[0]!.input).toEqual({ memberPartyId: SELF, amount: AMOUNT, method: 'card', purseCurrency: 'USD' });
+    expect('consent' in card.loads[0]!.input).toBe(false);
+  });
+
+  it('A3 the page opens in the browser, not the payment sheet', async () => {
+    const { model, opener, sheets } = await hosted({ loads: [pageLoad()] });
+    await model.confirm();
+    expect(opener.opened).toEqual([PAGE]);
+    expect(sheets).toEqual([]);
+    expect(model.store.get().pending).toEqual({ url: PAGE });
+    expect(model.store.get()).toMatchObject({ attemptKey: 'key-1', receipt: undefined, error: undefined });
+  });
+
+  it('A4 check replays the same key until the bank answers', async () => {
+    const settled: Load = { id: 'l1', amount: AMOUNT, state: 'settled' };
+    const t = await hosted({ loads: [pageLoad(), pageLoad(), settled] });
+    await t.model.confirm();
+    await t.model.checkPending();
+    expect(t.loads[1]).toEqual({ input: HOSTED_BODY, key: 'key-1' });
+    expect(t.model.store.get().notice).toEqual({ key: 'fund.hosted.stillPending' });
+    expect(t.opener.opened).toHaveLength(1);
+    await t.model.reopen();
+    expect(t.opener.opened).toHaveLength(2);
+    expect(t.loads).toHaveLength(2);
+    await t.model.checkPending();
+    const s = t.model.store.get();
+    expect(s.receipt).toMatchObject({ state: 'settled' });
+    expect([s.receipt!.paid.minor, s.receipt!.credited.minor]).toEqual([10000n, 10000n]);
+    expect([s.pending, s.attemptKey]).toEqual([undefined, undefined]);
+    expect(t.loads.map((l) => l.key)).toEqual(['key-1', 'key-1', 'key-1']);
+
+    const held = await hosted({ loads: [pageLoad(), { id: 'l1', amount: AMOUNT, state: 'on_hold', holdUntil: '2026-11-04' }] });
+    await held.model.confirm();
+    await held.model.checkPending();
+    expect(held.model.store.get().receipt).toMatchObject({ state: 'on_hold', holdUntil: '2026-11-04' });
+
+    const failed = await hosted({ loads: [pageLoad(), { id: 'l1', amount: AMOUNT, state: 'failed' }] });
+    await failed.model.confirm();
+    await failed.model.checkPending();
+    expect(failed.model.store.get()).toMatchObject({ error: { key: 'fund.hosted.failed' } });
+    expect([failed.model.store.get().receipt, failed.model.store.get().pending, failed.model.store.get().attemptKey]).toEqual([undefined, undefined, undefined]);
+
+    const first = await hosted({ loads: [{ id: 'l1', amount: AMOUNT, state: 'failed' }] });
+    await first.model.confirm();
+    expect(first.model.store.get().error).toEqual({ key: 'fund.hosted.failed' });
+    const card = setup({ loads: [{ id: 'l1', amount: AMOUNT, state: 'failed' }] });
+    await card.model.load();
+    card.model.setAmount('100');
+    await card.model.confirm();
+    expect(card.model.store.get().error).toEqual({ key: 'fund.declined' });
+  });
+
+  it('A5 refusals read as their copy and no toggle drops the key', async () => {
+    const unusable = 'The funding provider sent an unusable payment page';
+    const cases: [Error, string][] = [
+      [refuse(422, 'VALIDATION_FAILED', 'Confirm that you agree to pay on the payment page', { field: 'consent' }), 'fund.hosted.consent.needed'],
+      [refuse(422, 'VALIDATION_FAILED', 'Your funding details are needed first', { detailsRequired: true }), 'fund.hosted.details'],
+      [refuse(422, 'VALIDATION_FAILED', 'Your funding details were not accepted', { detailsRequired: true }), 'fund.hosted.details'],
+      [refuse(422, 'VALIDATION_FAILED', 'Your network address could not be read; try again'), 'fund.hosted.address'],
+      [refuse(404, 'FEATURE_OFF', 'Payment-page loads are not enabled'), 'fund.hosted.off'],
+      [refuse(404, 'FEATURE_OFF', 'Hosted loads are not enabled'), 'fund.hosted.off'],
+      [refuse(404, 'FEATURE_OFF', 'Your funding account is frozen'), 'fund.hosted.account'],
+      [refuse(404, 'FEATURE_OFF', 'Your funding account is not set up'), 'fund.hosted.account'],
+      [refuse(503, 'PROVIDER_UNAVAILABLE', unusable), 'fund.hosted.pageUnavailable'],
+      [refuse(422, 'VALIDATION_FAILED', 'This funding method is not supported'), 'common.error.generic'],
+      [refuse(422, 'VALIDATION_FAILED', 'The vendor load differs from the transfer'), 'common.error.generic'],
+      [refuse(422, 'VALIDATION_FAILED'), 'common.error.generic'],
+      [refuse(404, 'FEATURE_OFF', 'The wallet is not enabled'), 'fund.off'],
+      [refuse(503, 'PROVIDER_UNAVAILABLE', 'Funding is temporarily unavailable; try again with the same key'), 'common.error.unavailable'],
+    ];
+    for (const [err, key] of cases) {
+      const { model } = await hosted({ loads: [err] });
+      await model.confirm();
+      expect(model.store.get().error).toEqual({ key });
+      expect(model.store.get().attemptKey).toBe('key-1');
+      if (key === 'fund.hosted.consent.needed') expect(model.store.get().consent).toBe(false);
+    }
+    const page = await hosted({ loads: [refuse(503, 'PROVIDER_UNAVAILABLE', unusable)] });
+    await page.model.confirm();
+    page.model.setConsent(false);
+    page.model.setConsent(true);
+    await page.model.confirm();
+    expect(page.loads.map((l) => l.key)).toEqual(['key-1', 'key-1']);
+    const consent = await hosted({ loads: [refuse(422, 'VALIDATION_FAILED', 'Confirm that you agree to pay on the payment page', { field: 'consent' })] });
+    await consent.model.confirm();
+    consent.model.setConsent(true);
+    await consent.model.confirm();
+    expect(consent.loads.map((l) => l.key)).toEqual(['key-1', 'key-1']);
+    for (const [err, key] of [[refuse(404, 'FEATURE_OFF', 'Hosted loads are not enabled'), 'fund.off'], [refuse(422, 'VALIDATION_FAILED', 'Your network address could not be read; try again'), 'fund.amount.invalid'], [refuse(503, 'PROVIDER_UNAVAILABLE', unusable), 'common.error.unavailable']] as const) {
+      const card = setup({ loads: [err] });
+      await card.model.load();
+      card.model.setAmount('100');
+      await card.model.confirm();
+      expect(card.model.store.get().error).toEqual({ key });
+    }
+  });
+
+  it('A6 a page that will not open keeps the pending state', async () => {
+    let calls = 0;
+    const opener = recordingOpener();
+    opener.openURL = async () => {
+      calls += 1;
+      throw new Error('no browser');
+    };
+    const t = await hosted({ loads: [pageLoad()], opener });
+    await t.model.confirm();
+    expect(t.model.store.get()).toMatchObject({ pending: { url: PAGE }, notice: { key: 'fund.hosted.pageUnavailable' } });
+    await t.model.reopen();
+    expect(calls).toBe(2);
+  });
+
+  it('A7 a double tap on check is one request', async () => {
+    const t = await hosted({ loads: [pageLoad(), pageLoad()] });
+    await t.model.confirm();
+    await Promise.all([t.model.checkPending(), t.model.checkPending()]);
+    expect(t.loads).toHaveLength(2);
+  });
+
+  it('A8 pins: a client secret still goes to the sheet, neither is still generic', async () => {
+    const sheet = setup({ ach: true, loads: [{ id: 'l1', amount: AMOUNT, state: 'requires_action', clientSecret: 's1' }] });
+    await sheet.model.load();
+    sheet.model.setAmount('100');
+    await sheet.model.confirm();
+    expect(sheet.sheets).toEqual(['s1']);
+    const none = setup({ loads: [{ id: 'l1', amount: AMOUNT, state: 'requires_action' }] });
+    await none.model.load();
+    none.model.setAmount('100');
+    await none.model.confirm();
+    expect(none.model.store.get().error).toEqual({ key: 'common.error.generic' });
+  });
+
+  it('A9 the copy says payment page, sixteen keys, no top-up or wallet', () => {
+    const keys = Object.keys(COPY.en).filter((k) => k.startsWith('fund.hosted.') || k === 'fund.method.hosted');
+    expect(keys).toHaveLength(16);
+    for (const k of keys) {
+      expect(COPY.en[k as keyof typeof COPY.en]).not.toMatch(/top[- ]?up|wallet/i);
+    }
+    expect(COPY.en['fund.method.hosted']).toBe('Payment page');
+    expect(COPY.en['fund.hosted.failed']).not.toContain('Nothing was charged');
+  });
+
+  it('A10 only https is opened', async () => {
+    for (const url of ['http://pay.example/x', 'javascript:alert(1)', 'not a url']) {
+      const t = await hosted({ loads: [pageLoad(url)] });
+      await t.model.confirm();
+      expect(t.opener.opened).toEqual([]);
+      expect(t.model.store.get()).toMatchObject({ error: { key: 'fund.hosted.pageUnavailable' }, attemptKey: 'key-1' });
+      expect(t.model.store.get().pending).toBeUndefined();
+    }
+    const t = await hosted({ loads: [pageLoad(), pageLoad('http://pay.example/x')] });
+    await t.model.confirm();
+    await t.model.checkPending();
+    expect(t.model.store.get().pending).toEqual({ url: PAGE });
+    expect(t.opener.opened).toEqual([PAGE]);
+  });
+
+  it('A11 the matched strings are pinned against the server source', () => {
+    const src = ['loads.ts', 'load-pricing.ts', 'load-accounts.ts'].map((f) => readFileSync(new URL(`../../../api/src/wallet/${f}`, import.meta.url), 'utf8')).join('\n');
+    for (const d of [HOSTED_DETAILS.address, ...HOSTED_DETAILS.off, HOSTED_DETAILS.accountPrefix, HOSTED_DETAILS.pageUnusable]) expect(src).toContain(d);
+    expect(src).toContain('detailsRequired: true');
+    expect(src).toContain("field: 'consent'");
   });
 });
