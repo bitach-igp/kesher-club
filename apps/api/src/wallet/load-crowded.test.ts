@@ -4,9 +4,9 @@
 // its OWN institution's chapter, with its own owner's contact. No network.
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CrowdedClient, CrowdedPerDiemAccounts, FakeCrowded, InMemoryKeyLedger } from '@zuz/adapters';
+import { computeCrowdedSignature, CrowdedClient, CrowdedPerDiemAccounts, FakeCrowded, InMemoryKeyLedger } from '@zuz/adapters';
 import { Secret, uuidv7 } from '@zuz/domain';
-import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type InstitutionBankingSimulator, type ProviderRegistry } from '@zuz/ports';
+import { fixedClock, SIM_OTP_CODE, SimPasskeyDevice, type AdvanceableClock, type FundingPort, type InstitutionBankingSimulator, type ProviderRegistry } from '@zuz/ports';
 import { createApp, type App } from '../app.ts';
 import { PostgresIdentityRepository } from '../auth/pg-repository.ts';
 import { generateSigningKey } from '../auth/tokens.ts';
@@ -17,16 +17,18 @@ import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { decideKyb } from '../test-institution.ts';
 import { MemberAccountService } from './member-accounts.ts';
-import { settleKey, type LoadView } from './loads.ts';
+import { applyVendorState, holdKey, settleKey, type LoadView } from './loads.ts';
 
 const T = new Date('2026-12-11T09:00:00Z');
 const TOKEN = 'crowded-token-do-not-print';
 const USD_100 = { minor: '10000', currency: 'USD' };
 const XFF = '198.51.100.20, 203.0.113.7';
+const HOOK_SECRET = 'crowded_endpoint_secret_0123456789abcdef';
 const OWNER = { firstName: 'Dovid', lastName: 'Levi' };
 let db: TestDatabase;
 let fake: FakeCrowded;
 let app: App;
+let hook: App; // T-1457: the same database and registry, wallet and ACH on, US banking OFF, with a webhook secret
 let registry: ProviderRegistry;
 // Opens the per-diems. `MemberAccountService.open` calls the vendor inside a transaction, and PGlite has one connection, so an adapter whose key ledger is the same
 // database would wait on its own transaction (a pool does not). The app's binding is the one under test; this opener is a second adapter on the same fake with an in-memory ledger.
@@ -72,6 +74,7 @@ beforeAll(async () => {
   const pii = createPiiCipher({ dataKey: new Secret(randomBytes(32).toString('base64')), indexKey: new Secret(randomBytes(32).toString('base64')) });
   const flags = new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true, 'institutions.usBanking': true, 'institutions.deposits': true });
   app = createApp({ db, registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, flags, pii, identity: new PostgresIdentityRepository(db, pii) });
+  hook = createApp({ db, registry, market: 'US', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T, flags: new StaticFlags(undefined, { 'wallet.enabled': true, 'funding.ach': true }), crowdedWebhookSecrets: [HOOK_SECRET], pii, identity: new PostgresIdentityRepository(db, pii) });
 }, 60_000);
 afterAll(async () => db.close());
 
@@ -183,5 +186,82 @@ describe('B5 Crowded through the app, a chapter per load (T-1453)', () => {
     expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED', detail: 'This funding method is not supported' });
     expect(await count(`select count(*) as n from ops.transfer where from_party_id = $1`, [m.partyId])).toBe(0);
     expect(fake.calls.length).toBe(before);
+  }, 60_000);
+});
+
+// T-1457 (W3): an institution chapter's payment event moves the hosted load it is linked to. Set-up on the B5 app (US banking on, the payer's home goes through it);
+// delivery and replay through a SECOND app over the same database and registry with US banking OFF.
+describe('an institution chapter\'s payment event moves its hosted load (T-1457, W3)', () => {
+  let evSeq = 0;
+  const paymentEvent = (type: string, chapter: string, paymentId: string, intentId: string) => ({ eventId: `w3-${++evSeq}-${type}`, eventType: type, version: '1.0', timestamp: '2026-12-11T08:59:00Z', context: { partnerId: 'p1', chapterId: chapter }, data: { paymentId, intentId, collectionId: 'col1' } });
+  const deliver = async (...events: ReturnType<typeof paymentEvent>[]) => {
+    const rawBody = JSON.stringify({ batchId: 'b-w3', count: events.length, events });
+    const res = await dispatch(hook, { method: 'POST', url: '/v1/webhooks/crowded', headers: { 'x-webhook-signature': computeCrowdedSignature(HOOK_SECRET, rawBody) }, rawBody, now: T });
+    await hook.services.webhooks.replay({ provider: 'crowded', now: T });
+    return { res, rawBody };
+  };
+  const journals = (key: string) => count(`select count(*) as n from ledger.journal where idempotency_key = $1`, [key]);
+  const stateOf = async (id: string) => (await app.services.transfers.get(id))!;
+  const rowError = async (eventId: string) => (await db.query<{ processed_at: unknown; error: string | null }>(`select processed_at, error from ops.inbound_event where event_id = $1`, [eventId])).rows[0]!;
+
+  async function hosted(chapter: string, key: string) {
+    const m = await member(chapter);
+    const res = await post(m, {}, key);
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const view = res.body as LoadView;
+    const intent = (await linkOf(view.id))!.split(':')[2]!;
+    return { m, view, intent, ref: `${chapter}:-:${intent}` };
+  }
+
+  it('a card payment settles once; a duplicate batch, a re-delivery, a port read plus applyVendorState and a replay of the load leave one journal', async () => {
+    const l = await hosted(chapters.A, 'w3-card-0001');
+    const p = fake.payIntent(l.ref, 'card');
+    const { res, rawBody } = await deliver(paymentEvent('collect.payment.succeeded', chapters.A, p, l.intent));
+    expect(res.status).toBe(200);
+    const t = await stateOf(l.view.id);
+    expect(t.state).toBe('settled');
+    const posted = (await db.query<{ n: string }>(`select coalesce(sum(p.amount_minor) filter (where p.amount_minor > 0), 0)::text as n from ledger.posting p join ledger.journal j on j.id = p.journal_id where j.idempotency_key = $1`, [settleKey('w3-card-0001')])).rows[0]!;
+    expect(BigInt(posted.n)).toBe(10_000n);
+    expect(await journals(settleKey('w3-card-0001'))).toBe(1);
+    expect((await app.services.accounts.purses(l.m.partyId)).find((x) => x.currency === 'USD')!.available.minor).toBe(10_000n);
+    // The same bytes again.
+    const dup = await dispatch(hook, { method: 'POST', url: '/v1/webhooks/crowded', headers: { 'x-webhook-signature': computeCrowdedSignature(HOOK_SECRET, rawBody) }, rawBody, now: T });
+    expect(dup.body).toEqual({ received: 1, stored: 0, duplicates: 1 });
+    // A re-delivery under a new event id.
+    await deliver(paymentEvent('collect.payment.succeeded', chapters.A, p, l.intent));
+    // What the worker's sweep resume ends in: a port read of the intent ref, then applyVendorState.
+    const link = (await linkOf(l.view.id))!;
+    await applyVendorState(app.services.loads, t, await registry.resolve<FundingPort>('funding', 'US').getLoad(link), t.idempotencyKey, T);
+    expect(await journals(settleKey('w3-card-0001'))).toBe(1);
+    const replay = await post(l.m, {}, 'w3-card-0001');
+    expect(replay.body).toMatchObject({ state: 'settled' });
+    expect(await journals(settleKey('w3-card-0001'))).toBe(1);
+    expect((await app.services.accounts.purses(l.m.partyId)).find((x) => x.currency === 'USD')!.available.minor).toBe(10_000n);
+  }, 60_000);
+
+  it('a bank-transfer payment, processing then succeeded, holds the load once', async () => {
+    const l = await hosted(chapters.A, 'w3-ach-0001');
+    const p = fake.payIntent(l.ref, 'ach');
+    fake.process(p);
+    fake.settle(p);
+    await deliver(paymentEvent('collect.payment.processing', chapters.A, p, l.intent), paymentEvent('collect.payment.succeeded', chapters.A, p, l.intent));
+    const t = await stateOf(l.view.id);
+    expect(t.state).toBe('pending_hold');
+    expect(t.holdReleasesAt).toBeDefined();
+    expect(await journals(holdKey('w3-ach-0001'))).toBe(1);
+    await deliver(paymentEvent('collect.payment.succeeded', chapters.A, p, l.intent));
+    expect(await journals(holdKey('w3-ach-0001'))).toBe(1);
+    expect(await journals(settleKey('w3-ach-0001'))).toBe(0);
+  }, 60_000);
+
+  it('chapter B\'s event naming A\'s intent moves nothing', async () => {
+    const l = await hosted(chapters.A, 'w3-cross-0001');
+    const p = fake.payIntent(l.ref, 'card');
+    const e = paymentEvent('collect.payment.succeeded', chapters.B, p, l.intent);
+    await deliver(e);
+    expect((await stateOf(l.view.id)).state).toBe('submitted');
+    expect(await journals(settleKey('w3-cross-0001'))).toBe(0);
+    // Not linked, so it took the institution path, which is off on this app.
+    expect((await rowError(e.eventId)).error).toContain('US banking');
   }, 60_000);
 });

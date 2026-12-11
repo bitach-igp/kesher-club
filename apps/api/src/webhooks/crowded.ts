@@ -69,6 +69,11 @@ export interface CrowdedWebhookDeps {
   isMemberChapter?(chapterId: string): Promise<boolean>;
   /** The projection account bound to this per-diem account ref (`d:<chapter>:<account>`), if any (T-1439; `projectionAccountLookup`). */
   projectionAccountOf?(accountRef: string): Promise<string | undefined>;
+  /**
+   * Does a transfer own this hosted-load ref (`crowded:<chapter>:<intent>`, `ops.external_ref`, T-1457)? Asked for a `collect.payment.*` event
+   * of a chapter that is not a member chapter. Absent: no event is routed by link.
+   */
+  isLinkedLoad?(intentRef: string): Promise<boolean>;
   /** The instant handed to the projection handler. Absent: the wall clock. */
   now?: () => Date;
 }
@@ -234,6 +239,20 @@ export class CrowdedWebhook {
       const intent = idOf(data['intentId']);
       if (payment && h.funding) await h.funding(chapter, crowdedRef('crowded', chapter, payment), intent ? crowdedRef('crowded', chapter, intent) : undefined);
       return;
+    }
+    // T-1457: an institution chapter's payment event whose intent a transfer owns is a hosted load's too. The link decides, on the event's own
+    // chapter (so another chapter naming this intent asks for a ref no transfer owns); fee items and unlinked intents fall through.
+    if (kind === 'payment' && this.d.isLinkedLoad) {
+      const intentId = refPart(data['intentId']);
+      if (intentId !== undefined) {
+        const intentRef = crowdedRef('crowded', chapter, intentId);
+        if (await this.d.isLinkedLoad(intentRef)) {
+          if (!(await this.d.flags.isOn(CROWDED_WALLET_FLAG))) throw new DomainError('FEATURE_OFF', 'The wallet is not enabled');
+          const payment = idOf(data['paymentId']) ?? idOf(data['id']);
+          if (payment && h.funding) await h.funding(chapter, crowdedRef('crowded', chapter, payment), intentRef);
+          return;
+        }
+      }
     }
     // Everything else is the institution path. With only the wallet flag on, such an event is kept unprocessed until US banking is.
     if (kind !== 'collect' && kind !== 'other' && !(await this.d.flags.isOn(CROWDED_FLAG))) throw new DomainError('FEATURE_OFF', 'US banking is not available');
