@@ -2,7 +2,7 @@
 // `/hooks/eum-sms-events`, the existing `providerWebhook` route and `WebhookRouter`. The verifier is T-1415's `verifySnsMessage`; what it stores is only the mapped
 // event (T-1425), never the body, so a recipient's address or phone number never reaches `ops.inbound_event`. The processor records it in the delivery status store (T-1414)
 // and confirms the SNS subscription with one GET of the SubscribeURL T-1415 passed.
-import { DomainError } from '@zuz/domain';
+import { DomainError, guarded, stdoutMetrics, type Metrics } from '@zuz/domain';
 import { snsCertificates, verifySnsMessage, type DeliveryEvent, type SnsCertificates } from '@zuz/adapters';
 import type { Delivery } from '@zuz/ports';
 import type { ProviderBinding } from '../webhooks/handler.ts';
@@ -46,6 +46,8 @@ export interface DeliveryEventsBindingOptions {
   fetch?: typeof globalThis.fetch | undefined;
   /** The clock for `updated_at` (the app's clock; tests pin it). */
   now: () => Date;
+  /** Where `notify.delivery_events.cert_unavailable` is counted (T-1427); stdout by default, as the inbound event store's. */
+  metrics?: Metrics | undefined;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -54,6 +56,7 @@ export function deliveryEventsBinding(o: DeliveryEventsBindingOptions): Provider
   const doFetch = o.fetch ?? globalThis.fetch;
   const certificates = o.certificates ?? snsCertificates({ fetch: doFetch, max: CERTIFICATES_KEPT });
   const vendor = VENDOR[o.provider];
+  const metrics = guarded(o.metrics ?? stdoutMetrics);
 
   const verifier: WebhookVerifier = {
     async verify(headers, rawBody, now): Promise<Verified> {
@@ -61,7 +64,11 @@ export function deliveryEventsBinding(o: DeliveryEventsBindingOptions): Provider
       // A rejection stores nothing of the body (D5). The unverified MessageId comes back only when it already has the SNS shape; without one the router
       // refuses the delivery with 422 before anything is recorded, and counts it once (round 1).
       // The certificate could not be fetched just now: the message is not shown to be forged, so nothing is stored and the answer is a retryable 503 (SNS retries only 5xx and 429; a 401 would lose the event).
-      if (!v.ok && v.reason === 'cert_unavailable') throw new DomainError('PROVIDER_UNAVAILABLE', 'Signing certificate unavailable; retry');
+      // It is counted (T-1427, T-1426 review): nothing is stored for it, so an attacker burning the certificate budget would otherwise leave no trace. The label is the vendor name only.
+      if (!v.ok && v.reason === 'cert_unavailable') {
+        metrics.deliveryEventsCertUnavailable(vendor.name);
+        throw new DomainError('PROVIDER_UNAVAILABLE', 'Signing certificate unavailable; retry');
+      }
       if (!v.ok) return { ok: false, eventId: v.messageId ?? '', payload: null, reason: v.reason };
       if (v.type === 'Notification') return { ok: true, eventId: v.messageId, payload: safeParse(o.parse, v.message) satisfies StoredDeliveryEvent };
       if (v.type === 'UnsubscribeConfirmation') return { ok: true, eventId: v.messageId, payload: { kind: 'ignored', reason: 'unsubscribe' } satisfies StoredDeliveryEvent };

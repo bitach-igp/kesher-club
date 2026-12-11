@@ -64,6 +64,9 @@ export const METRIC_DEFS = {
   // A security alert (new device, passkey added) that will never be sent (T-1127): its last try failed, or it left the 7-day window
   // undelivered. No dimensions (a party or device id is never a dimension). Alarmed as a ticket.
   'auth.alert_undelivered': { unit: 'Count', dimensions: [] },
+  // A delivery event (T-1426) answered 503 because the SNS signing certificate could not be fetched (T-1427, from the T-1426 review). Nothing is stored for it, so without
+  // this an attack that burns the certificate budget is invisible. provider: ses | eum-sms (the notify vendor, never an id). The alarm is T-1428's.
+  'notify.delivery_events.cert_unavailable': { unit: 'Count', dimensions: ['provider'] },
 } as const satisfies Record<string, MetricDef>;
 export type MetricName = keyof typeof METRIC_DEFS;
 
@@ -128,6 +131,8 @@ export interface Metrics {
   /** `provider` is the bound vendor's short name (a registry binding name), never an id. */
   providerError(port: string, provider?: string): void;
   webhookRejected(provider: string, reason: WebhookRejectReason): void;
+  /** One delivery-event request answered 503 for want of the signing certificate (T-1427). `provider` is the notify vendor: `ses` or `eum-sms`. */
+  deliveryEventsCertUnavailable(provider: 'ses' | 'eum-sms'): void;
 }
 
 function build(put: Metrics['put']): Metrics {
@@ -142,6 +147,7 @@ function build(put: Metrics['put']): Metrics {
     transferStuck: (state, market, seconds) => put({ 'transfer.stuck': seconds }, { state, market }),
     providerError: (port, provider) => put({ 'provider.error': 1 }, { port, ...(provider ? { provider } : {}) }),
     webhookRejected: (provider, reason) => put({ 'webhook.rejected': 1 }, { provider, reason }),
+    deliveryEventsCertUnavailable: (provider) => put({ 'notify.delivery_events.cert_unavailable': 1 }, { provider }),
   };
 }
 

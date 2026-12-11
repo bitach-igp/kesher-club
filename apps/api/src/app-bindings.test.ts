@@ -4,13 +4,14 @@
 // green on the old code and pin the value passed and the route mounted for every funding choice x mode x market and billing choice x mode x market.
 import { computeCrowdedSignature } from '@zuz/adapters';
 import { Secret } from '@zuz/domain';
-import type { Market, Mode, ProviderRegistry } from '@zuz/ports';
+import type { Market, Mode, NotifyPort, ProviderRegistry } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.ts';
 import { generateSigningKey } from './auth/tokens.ts';
 import { StaticFlags } from './billing/capabilities.ts';
 import type { Database, SqlClient } from './db.ts';
+import { DeliveryStatusStore } from './notify/delivery-status.ts';
 import { createRegistry, overridesFromConfig, systemClock } from './registry.ts';
 import { dispatch } from './server.ts';
 import { createTestDatabase, type TestDatabase } from './test-db.ts';
@@ -171,5 +172,42 @@ describe('createApp with the member-account and member-card bindings (T-1192, TS
         expect((await simHook(await build(registry, market, db), `evt-member-${++n}`)).status, `${binding} ${market}`).toBe(200);
       }
     }
+  });
+});
+
+// T-1427 A5: the registry hands the delivery status store to the SES and End User Messaging adapters only when that provider's events topic is configured.
+describe('notify getDelivery reads the delivery status store when the events topic is configured (T-1427)', () => {
+  const SES_ARN = 'arn:aws:sns:il-central-1:123456789012:zuz-ses-events';
+  const EUM_ARN = 'arn:aws:sns:il-central-1:123456789012:zuz-eum-sms-events';
+  const copy = { 'money.received': { en: { subject: 's', html: '<p>x</p>' }, he: { subject: 's', html: '<p>x</p>' } } };
+  const sms = { 'money.received': { en: 'x', he: 'x' } };
+  const base = { PROVIDER_INSTITUTION_BANKING: 'sim', MARKET: 'IL', PROVIDER_NOTIFY_EMAIL: 'ses', SES_REGION: 'il-central-1', SES_FROM: 'Zuz <club@zuz.example>', SES_TEMPLATES: copy, SES_CONFIGURATION_SET: 'zuz-email',
+    PROVIDER_NOTIFY_SMS: 'eum-sms', EUM_REGION: 'il-central-1', EUM_ORIGINATION_IDENTITY: 'pool-0123456789abcdef', EUM_SMS_TEMPLATES: sms, EUM_CONFIGURATION_SET: 'zuz-sms' };
+  const notifyFor = (extra: Record<string, unknown>) => {
+    const config = { ...base, ...extra } as unknown as Parameters<typeof overridesFromConfig>[0];
+    return createRegistry('sandbox', systemClock(), overridesFromConfig(config, db)).registry.resolve<NotifyPort>('notify', 'IL');
+  };
+  const record = (provider: 'ses' | 'eum-sms', channel: 'email' | 'sms', id: string) =>
+    new DeliveryStatusStore(db, 'IL').record({ provider, vendorMessageId: id, channel, status: 'failed', failureCode: 'INVALID_RECIPIENT', occurredAt: now, now });
+
+  it('with SES_EVENTS_TOPIC_ARN, a row DeliveryStatusStore.record wrote is what the notify port answers; without it the adapter has no store', async () => {
+    await record('ses', 'email', 'ses-a5-1');
+    expect(await notifyFor({ SES_EVENTS_TOPIC_ARN: SES_ARN }).getDelivery('ses-a5-1')).toEqual({ messageId: 'ses-a5-1', channel: 'email', status: 'failed', failureCode: 'INVALID_RECIPIENT' });
+    await expect(notifyFor({}).getDelivery('ses-a5-1')).rejects.toMatchObject({ code: 'UNKNOWN_MESSAGE' });
+    // the other provider's topic does not give SES a store
+    await expect(notifyFor({ EUM_EVENTS_TOPIC_ARN: EUM_ARN }).getDelivery('ses-a5-1')).rejects.toMatchObject({ code: 'UNKNOWN_MESSAGE' });
+  });
+
+  it('with EUM_EVENTS_TOPIC_ARN, the same for End User Messaging SMS', async () => {
+    await record('eum-sms', 'sms', 'eum-a5-1');
+    expect(await notifyFor({ EUM_EVENTS_TOPIC_ARN: EUM_ARN }).getDelivery('eum-a5-1')).toEqual({ messageId: 'eum-a5-1', channel: 'sms', status: 'failed', failureCode: 'INVALID_RECIPIENT' });
+    await expect(notifyFor({}).getDelivery('eum-a5-1')).rejects.toMatchObject({ code: 'UNKNOWN_MESSAGE' });
+  });
+
+  it('a configured topic without MARKET or a Database to read through is refused at boot, naming the key', () => {
+    const config = { ...base, MARKET: undefined, SES_EVENTS_TOPIC_ARN: SES_ARN } as unknown as Parameters<typeof overridesFromConfig>[0];
+    expect(() => overridesFromConfig(config, db)).toThrow(/MARKET/);
+    const noTx = { ...base, SES_EVENTS_TOPIC_ARN: SES_ARN } as unknown as Parameters<typeof overridesFromConfig>[0];
+    expect(() => overridesFromConfig(noTx, { query: db.query.bind(db) })).toThrow(/Database/);
   });
 });

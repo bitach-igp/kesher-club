@@ -16,7 +16,7 @@ import { InboundEventStore } from '../webhooks/store.ts';
 import { WebhookRouter } from '../webhooks/handler.ts';
 import { DeliveryStatusStore } from './delivery-status.ts';
 import { deliveryEventsBinding } from './delivery-events.ts';
-import { parseSesEvent } from '@zuz/adapters';
+import { parseEumSmsEvent, parseSesEvent } from '@zuz/adapters';
 
 const SES_TOPIC = 'arn:aws:sns:il-central-1:123456789012:zuz-ses-events';
 const EUM_TOPIC = 'arn:aws:sns:il-central-1:123456789012:zuz-eum-sms-events';
@@ -143,7 +143,8 @@ describe('T-1426 delivery events reach the store', () => {
     const lines: string[] = [];
     const router = new WebhookRouter(new InboundEventStore(db, 'IL', createMetrics({ write: (l) => lines.push(l) })));
     const down: SnsCertificates = { publicKeyFor: async () => { throw new SnsCertificateUnavailable('boom'); } };
-    router.bind('ses-events', deliveryEventsBinding({ provider: 'ses-events', topicArn: SES_TOPIC, parse: parseSesEvent, store: new DeliveryStatusStore(db, 'IL'), certificates: down, now: () => NOW }));
+    const bindingLines: string[] = [];
+    router.bind('ses-events', deliveryEventsBinding({ provider: 'ses-events', topicArn: SES_TOPIC, parse: parseSesEvent, store: new DeliveryStatusStore(db, 'IL'), certificates: down, now: () => NOW, metrics: createMetrics({ write: (l) => bindingLines.push(l) }) }));
     const eventsBefore = (await events('ses-events')).length;
     const rejectedBefore = (await rejected('ses-events')).length;
     const b = notification(SES_TOPIC, sesBounce('genuine-msg'), { MessageId: 'genuine-sns-1' });
@@ -153,6 +154,29 @@ describe('T-1426 delivery events reach the store', () => {
     expect((await events('ses-events')).length).toBe(eventsBefore);
     expect((await rejected('ses-events')).length).toBe(rejectedBefore);
     expect(lines.filter((l) => l.includes('webhook.rejected'))).toEqual([]);
+    // T-1427: the 503 is counted once, with the provider label and nothing else (no id, no topic, no URL).
+    expect(bindingLines.map((l) => JSON.parse(l))).toMatchObject([{ provider: 'ses', 'notify.delivery_events.cert_unavailable': 1 }]);
+    expect(Object.keys(JSON.parse(bindingLines[0]!)).filter((k) => !['_aws', 'provider', 'notify.delivery_events.cert_unavailable'].includes(k))).toEqual([]);
+    expect(bindingLines.join('')).not.toContain('genuine');
+  });
+
+  it('E3b the End User Messaging route counts its own 503 under eum-sms; a forged or an accepted delivery counts nothing', async () => {
+    const out: string[] = [];
+    const metrics = createMetrics({ write: (l) => out.push(l) });
+    const router = new WebhookRouter(new InboundEventStore(db, 'IL', metrics));
+    const down: SnsCertificates = { publicKeyFor: async () => { throw new SnsCertificateUnavailable('boom'); } };
+    router.bind('eum-sms-events', deliveryEventsBinding({ provider: 'eum-sms-events', topicArn: EUM_TOPIC, parse: parseEumSmsEvent, store: new DeliveryStatusStore(db, 'IL'), certificates: down, now: () => NOW, metrics }));
+    const b = notification(EUM_TOPIC, eumInvalid('eum-genuine'), { MessageId: 'genuine-sns-eum-1' });
+    const res = await router.handler()(makeRequest({ method: 'POST', path: '/hooks/eum-sms-events', params: { provider: 'eum-sms-events' }, headers: headersFor(b), rawBody: JSON.stringify(b), body: b, now: NOW }));
+    expect(res.status).toBe(503);
+    expect(out.filter((l) => l.includes('cert_unavailable')).map((l) => JSON.parse(l))).toMatchObject([{ provider: 'eum-sms', 'notify.delivery_events.cert_unavailable': 1 }]);
+    // a verifier with a working certificate source: a forged delivery is a webhook.rejected, never this counter
+    out.length = 0;
+    const working = new WebhookRouter(new InboundEventStore(db, 'IL', metrics));
+    working.bind('eum-sms-events', deliveryEventsBinding({ provider: 'eum-sms-events', topicArn: EUM_TOPIC, parse: parseEumSmsEvent, store: new DeliveryStatusStore(db, 'IL'), certificates, now: () => NOW, metrics }));
+    const forged = notification(EUM_TOPIC, eumInvalid('eum-forged'), { MessageId: 'forged-sns-eum-1' }, stranger.privateKey);
+    expect((await working.handler()(makeRequest({ method: 'POST', path: '/hooks/eum-sms-events', params: { provider: 'eum-sms-events' }, headers: headersFor(forged), rawBody: JSON.stringify(forged), body: forged, now: NOW }))).status).toBe(401);
+    expect(out.filter((l) => l.includes('cert_unavailable'))).toEqual([]);
   });
 
   it('E3b through the real certificate source: a fetch failure is 503 and stores nothing; an attacker burning the budget gets 503 at worst, never a 401', async () => {

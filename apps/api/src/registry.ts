@@ -68,8 +68,9 @@ import {
 } from '@zuz/ports';
 import { SimulatorHost, type FxSecondProvider } from '@zuz/simulators';
 import { authPasskeyConfig, parseFxProviders, type FxProviderChoice } from './config.ts';
-import type { SqlClient } from './db.ts';
+import type { Database, SqlClient } from './db.ts';
 import { PostgresVendorKeyLedger } from './institutions/crowded-keys.ts';
+import { DeliveryStatusStore } from './notify/delivery-status.ts';
 import { CROWDED_PROVIDER } from './webhooks/crowded.ts';
 
 /** Wall-clock time plus whatever the simulators' control panel has advanced it by. */
@@ -232,6 +233,8 @@ export interface SesEmailOverride {
   configurationSet?: string;
   templates: Readonly<SesTemplates>;
   client?: SesClientLike;
+  /** T-1427: the delivery status store `getDelivery` reads first. Set only where the events topic is configured (T-1426); without it the adapter answers from what `send` returned. */
+  deliveryStatus?: { latest(messageId: string): Promise<Delivery | undefined> };
 }
 
 /** Binds the `sms` channel of `notify` to AWS End User Messaging SMS (T-1152); plain values only, `client` as for SES. */
@@ -243,6 +246,8 @@ export interface EumSmsOverride {
   configurationSet?: string;
   templates: Readonly<Record<string, Record<'en' | 'he', string>>>;
   client?: EumSmsClientLike;
+  /** T-1427: as for SES. */
+  deliveryStatus?: { latest(messageId: string): Promise<Delivery | undefined> };
 }
 
 /** Binds the `push` channel of `notify` to the Expo push service. */
@@ -581,6 +586,7 @@ export function createRegistry(
       originationIdentity: sms.originationIdentity,
       templates: { ...sms.templates },
       ...(sms.configurationSet ? { configurationSet: sms.configurationSet } : {}),
+      ...(sms.deliveryStatus ? { deliveryStatus: sms.deliveryStatus } : {}),
     });
     providers['notify-sms'] = 'eum-sms';
   } else if (sms) {
@@ -600,6 +606,7 @@ export function createRegistry(
       from: email.from,
       templates: { ...email.templates },
       ...(email.configurationSet ? { configurationSet: email.configurationSet } : {}),
+      ...(email.deliveryStatus ? { deliveryStatus: email.deliveryStatus } : {}),
     });
     providers['notify-email'] = 'ses';
   } else if (email) {
@@ -744,6 +751,10 @@ export interface ProviderConfig {
   EUM_REGION?: string | undefined;
   EUM_ORIGINATION_IDENTITY?: string | undefined;
   EUM_CONFIGURATION_SET?: string | undefined;
+  /** T-1426, T-1427: a provider's events topic turns on the delivery status store for its adapter (needs MARKET and a Database). */
+  SES_EVENTS_TOPIC_ARN?: string | undefined;
+  EUM_EVENTS_TOPIC_ARN?: string | undefined;
+  MARKET?: Market | undefined;
   EUM_SMS_TEMPLATES?: Record<string, Record<'en' | 'he', string>> | undefined;
   PROVIDER_NOTIFY_PUSH?: 'sim' | 'expo' | undefined;
   /** T-1212, T-1213: the passkey leg of `auth`; `webauthn` needs AUTH_RP_ID and AUTH_ORIGINS (the config has refused it without them). */
@@ -777,8 +788,18 @@ function stripeOverride(config: ProviderConfig, transport: { fetch?: typeof glob
   return { provider: 'stripe', secretKey, webhookSecrets, planProducts, ...transport };
 }
 
+/**
+ * The delivery status reads for one notify provider (T-1427, T-1154 D9), built only where its events topic is configured. The store maps the vendor
+ * id itself (D2). Fails closed, naming the key and never a value: a topic needs the market the rows belong to and a Database, not a bare SqlClient.
+ */
+function deliveryStatusFor(arnKey: string, config: ProviderConfig, db: SqlClient, provider: 'ses' | 'eum-sms'): { latest(messageId: string): Promise<Delivery | undefined> } {
+  if (!config.MARKET) throw new Error(`${arnKey} needs MARKET`);
+  if (!('transaction' in db)) throw new Error(`${arnKey} needs a Database to read delivery status through`);
+  return new DeliveryStatusStore(db as Database, config.MARKET).forProvider(provider);
+}
+
 /** The overrides for the marketplace and identity ports a config chooses. Fails closed, naming keys and never a value. */
-function marketplaceOverrides(config: ProviderConfig, fetch?: typeof globalThis.fetch): RegistryOverrides {
+function marketplaceOverrides(config: ProviderConfig, db: SqlClient, fetch?: typeof globalThis.fetch): RegistryOverrides {
   const out: RegistryOverrides = {};
   const transport = fetch ? { fetch } : {};
   if (config.PROVIDER_ESIM === 'airalo') {
@@ -840,12 +861,14 @@ function marketplaceOverrides(config: ProviderConfig, fetch?: typeof globalThis.
   if (config.PROVIDER_NOTIFY_SMS === 'eum-sms') {
     const { EUM_REGION: region, EUM_ORIGINATION_IDENTITY: originationIdentity, EUM_SMS_TEMPLATES: templates, EUM_CONFIGURATION_SET: configurationSet } = config;
     if (!region || !originationIdentity || !templates) throw new Error(needs('PROVIDER_NOTIFY_SMS=eum-sms', { EUM_REGION: region, EUM_ORIGINATION_IDENTITY: originationIdentity, EUM_SMS_TEMPLATES: templates }));
-    out.notifySms = { provider: 'eum-sms', region, originationIdentity, templates, ...(configurationSet ? { configurationSet } : {}) };
+    const deliveryStatus = config.EUM_EVENTS_TOPIC_ARN ? deliveryStatusFor('EUM_EVENTS_TOPIC_ARN', config, db, 'eum-sms') : undefined;
+    out.notifySms = { provider: 'eum-sms', region, originationIdentity, templates, ...(configurationSet ? { configurationSet } : {}), ...(deliveryStatus ? { deliveryStatus } : {}) };
   }
   if (config.PROVIDER_NOTIFY_EMAIL === 'ses') {
     const { SES_REGION: region, SES_FROM: from, SES_TEMPLATES: templates, SES_CONFIGURATION_SET: configurationSet } = config;
     if (!region || !from || !templates) throw new Error(needs('PROVIDER_NOTIFY_EMAIL=ses', { SES_REGION: region, SES_FROM: from, SES_TEMPLATES: templates }));
-    out.notifyEmail = { provider: 'ses', region, from, templates, ...(configurationSet ? { configurationSet } : {}) };
+    const deliveryStatus = config.SES_EVENTS_TOPIC_ARN ? deliveryStatusFor('SES_EVENTS_TOPIC_ARN', config, db, 'ses') : undefined;
+    out.notifyEmail = { provider: 'ses', region, from, templates, ...(configurationSet ? { configurationSet } : {}), ...(deliveryStatus ? { deliveryStatus } : {}) };
   }
   if (config.PROVIDER_NOTIFY_PUSH === 'expo') {
     const { EXPO_ACCESS_TOKEN: accessToken, EXPO_TEMPLATES: templates } = config;
@@ -863,7 +886,7 @@ export function overridesFromConfig(config: ProviderConfig, db: SqlClient, warn?
   // `fetch` is the transport for the marketplace and identity adapters (T-0042); tests inject a fake vendor, a process passes none.
   const passkey = authPasskeyConfig(config);
   const marketplace: RegistryOverrides = {
-    ...marketplaceOverrides(config, fetch),
+    ...marketplaceOverrides(config, db, fetch),
     ...(passkey ? { authPasskey: { provider: 'webauthn', rpId: passkey.rpId, origins: passkey.origins } } : {}),
   };
   const institutionBanking = crowdedOverride(config, db, warn);
