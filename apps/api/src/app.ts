@@ -3,7 +3,7 @@
 // nothing here knows about sockets. Secrets arrive through the config loader (T-0004).
 import { validateOrgIdpConfig } from './institutions/org-idp-config.ts';
 import type { Database } from './db.ts';
-import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market, DocumentStorePort } from '@zuz/ports';
+import type { AuthPort, BankPort, BillingPort, CardIssuingPort, EventsPort, FederatedIdPPort, FundingPort, FxPort, InstitutionBankingPort, PayoutPort, KycPort, KybPort, NotifyPort, OrgIdPPort, ProviderRegistry, Market, DocumentStorePort, MemberAccountPort } from '@zuz/ports';
 import { isMemberCardPort } from '@zuz/ports';
 import { ok, requireIdempotencyKey, requirePrincipal, requireRole, route, type Handler, type HttpRequest } from './http.ts';
 import { authHandlers, bearerMiddleware } from './auth/handlers.ts';
@@ -88,6 +88,7 @@ import { requireStepUp, StepUpService } from './auth/step-up.ts';
 import { TokenService, type SigningKey } from './auth/tokens.ts';
 import { AccountService } from './ledger/accounts.ts';
 import { PostgresLedger } from './ledger/post.ts';
+import { perDiemSource, ProjectionService } from './ledger/projection.ts';
 import { PlanService } from './billing/plans.ts';
 import { PlanCatalogue, planCatalogueHandlers } from './billing/plan-catalogue.ts';
 import { FunderInvites, funderInviteHandlers } from './billing/funder-invites.ts';
@@ -136,7 +137,7 @@ import { ApprovalService } from './approvals/service.ts';
 import { AuditService } from './audit/service.ts';
 import { simulatorFlagViolations } from './config.ts';
 import { FlagService } from './flags/service.ts';
-import { CROWDED_PROVIDER, CrowdedWebhook, refuseAllVerifier, subAccountChapters, type CrowdedHandlers, type CrowdedWebhookDeps } from './webhooks/crowded.ts';
+import { CROWDED_PROVIDER, CrowdedWebhook, projectionAccountLookup, projectionHint, refuseAllVerifier, subAccountChapters, type CrowdedHandlers, type CrowdedWebhookDeps } from './webhooks/crowded.ts';
 import { INTENT_STATES, IntentService, type IntentStatus } from './intents/service.ts';
 import { parseEumSmsEvent, parseSesEvent } from '@zuz/adapters';
 import { deliveryEventsBinding, type DeliveryEventsOptions } from './notify/delivery-events.ts';
@@ -308,8 +309,12 @@ function buildServices(o: AppOptions) {
     const refs = subAccountChapters(o.db, o.registry.bindingFor('funding', o.market)?.provider ?? 'simulator');
     return { isMemberChapter: refs.isMemberChapter };
   };
-  const crowdedWebhook = new CrowdedWebhook({ store: inbound, flags, secrets: () => o.crowdedWebhookSecrets ?? [], port: () => o.registry.resolve<InstitutionBankingPort>('institution-banking', o.market), ...(o.crowdedMemberChapterId ? { memberChapterId: o.crowdedMemberChapterId } : {}), ...crowdedChapterLookup(), handlers: {
+  // A transaction event is a hint for the projection (T-1439): wired only where a member-account binding exists.
+  const projectionBinding = o.registry.bindingFor('member-account', o.market);
+  const projectionHandler = projectionBinding ? projectionHint(o.db, new ProjectionService({ db: o.db, flags, sources: { per_diem: perDiemSource(o.registry.resolve<MemberAccountPort>('member-account', o.market), projectionBinding.provider) } })) : undefined;
+  const crowdedWebhook = new CrowdedWebhook({ store: inbound, flags, now: clock.now, ...(projectionBinding ? { projectionAccountOf: projectionAccountLookup(o.db, projectionBinding.provider) } : {}), secrets: () => o.crowdedWebhookSecrets ?? [], port: () => o.registry.resolve<InstitutionBankingPort>('institution-banking', o.market), ...(o.crowdedMemberChapterId ? { memberChapterId: o.crowdedMemberChapterId } : {}), ...crowdedChapterLookup(), handlers: {
       ...o.crowdedHandlers,
+      ...(projectionHandler ? { projection: projectionHandler } : {}),
       // A hosted load's payment: the funding port is re-read and the transfer it belongs to moves (T-0703).
       funding: async (chapter, paymentRef, intentRef) => {
         await loads.applyVendorLoad(intentRef ?? paymentRef, clock.now());

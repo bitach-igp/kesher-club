@@ -17,6 +17,8 @@ import { DomainError } from '@zuz/domain';
 import { subAccountRef, type AchStatus, type ApplicationStatus, type InstitutionBankingPort } from '@zuz/ports';
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
+import { PROJECTION_ACCOUNT_PREFIX, PROJECTION_ACCOUNT_REF, PROJECTION_FLAG, type ProjectionService } from '../ledger/projection.ts';
+import { entityOf } from '../ops/external-ref.ts';
 import { SUBACCOUNT_REF } from '../wallet/sub-accounts.ts';
 import { HttpError, ok, route, type Handler, type HttpRequest } from '../http.ts';
 import type { InboundEvent, InboundEventStore } from './store.ts';
@@ -43,6 +45,11 @@ export interface CrowdedHandlers {
    * through the funding port and moves the transfer; it never takes a status from the event.
    */
   funding?(chapterId: string, paymentRef: string, intentRef?: string): Promise<void>;
+  /**
+   * A `finance.transaction.created` event (T-1439): the projection account it is about (found by chapter and account id, nothing else taken
+   * from the body). The handler re-lists that account's recent window; it never receives an amount, direction or title.
+   */
+  projection?(accountId: string, now: Date): Promise<void>;
 }
 
 export interface CrowdedWebhookDeps {
@@ -60,6 +67,40 @@ export interface CrowdedWebhookDeps {
    * `memberChapterId` is a member chapter. The answer is cached for `CHAPTER_CACHE_MS`, so a burst of events costs one query per chapter.
    */
   isMemberChapter?(chapterId: string): Promise<boolean>;
+  /** The projection account bound to this per-diem account ref (`d:<chapter>:<account>`), if any (T-1439; `projectionAccountLookup`). */
+  projectionAccountOf?(accountRef: string): Promise<string | undefined>;
+  /** The instant handed to the projection handler. Absent: the wall clock. */
+  now?: () => Date;
+}
+
+/** A transaction hint re-lists from this far before the account's cursor: the bank shows a row a few seconds after the move (probe 2026-12-06). A constant, not configuration. */
+export const PROJECTION_OVERLAP_MS = 15 * 60_000;
+/** A cursor older than this means the account is still catching up on its history (or has not listed for a month): T-1440's backfill owns that, a hint does nothing. */
+export const PROJECTION_CATCH_UP_MS = 31 * 24 * 60 * 60_000;
+
+/** The projection account whose `ops.external_ref` names this per-diem account ref, under the member-account provider. */
+export function projectionAccountLookup(db: Database, provider: string): (accountRef: string) => Promise<string | undefined> {
+  return (accountRef) => entityOf(db, PROJECTION_ACCOUNT_REF, provider, `${PROJECTION_ACCOUNT_PREFIX}${accountRef}`);
+}
+
+/**
+ * The `projection` handler: one account's window `[cursor - 15 minutes, now)` through T-1437's `ingestWindow`. No cursor, or a cursor older than
+ * 31 days: nothing (T-1440's backfill lists the history). A throw is the caller's: the row stays unprocessed for the replay job.
+ */
+export function projectionHint(db: Database, service: ProjectionService): NonNullable<CrowdedHandlers['projection']> {
+  return async (accountId, now) => {
+    const r = await db.query<{ listed_through: Date | string }>('select listed_through from ops.projection_cursor where account_id = $1', [accountId]);
+    if (!r.rows[0]) return;
+    const through = new Date(r.rows[0].listed_through).getTime();
+    const from = new Date(through - PROJECTION_OVERLAP_MS);
+    if (through < now.getTime() - PROJECTION_CATCH_UP_MS || from.getTime() >= now.getTime()) return;
+    try {
+      await service.ingestWindow({ accountId, from, to: now, now });
+    } catch (e) {
+      // A flag turned off between the check and the call: the hint is dropped like any other while the projection is off.
+      if (!(e instanceof DomainError && e.code === 'FEATURE_OFF')) throw e;
+    }
+  };
 }
 
 /** How long a chapter's answer is kept: long enough for one replay pass over a batch, short enough that a new sub-account is seen at once. */
@@ -100,6 +141,15 @@ export function classifyCrowdedEvent(type: string): CrowdedEventKind {
   if (type.startsWith('collect.payment.')) return 'payment';
   return /^collect\.(collection|intent|refund)\./.test(type) ? 'collected' : 'collect';
 }
+
+/** `finance.transaction.created` is the projection's hint (T-1439). Kept apart from `classifyCrowdedEvent`, whose table is pinned by crowded.test.ts. */
+export const isCrowdedTransactionEvent = (type: string): boolean => type === 'finance.transaction.created';
+
+/** A Crowded id as it may appear in a ref: the adapter's own shape for a ref part, so a path or a pattern never gets through. */
+const refPart = (v: unknown): string | undefined => {
+  const id = idOf(v);
+  return id !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : undefined;
+};
 
 export class CrowdedWebhook {
   private readonly d: CrowdedWebhookDeps;
@@ -145,12 +195,30 @@ export class CrowdedWebhook {
     return member;
   }
 
+  /**
+   * A transaction event is a HINT (T-1439, owner decision R4): only `context.chapterId` and `data.accountId` are taken, as ids; the amount,
+   * direction, title and summary are never read. Projection off, no handler, an id of another shape, or no projection account for that
+   * chapter and account: stored and done. The window is listed by the handler through the port.
+   */
+  private async onTransaction(ctx: Record<string, unknown>, data: Record<string, unknown>): Promise<void> {
+    const handler = this.d.handlers?.projection;
+    const lookup = this.d.projectionAccountOf;
+    if (!handler || !lookup || !(await this.d.flags.isOn(PROJECTION_FLAG))) return;
+    const chapter = refPart(ctx['chapterId']);
+    const account = refPart(data['accountId']);
+    if (!chapter || !account) return;
+    // `d:<chapter>:<account>` is the per-diem account ref of the Crowded adapter; the chapter in the ref is the event's own, so an account id of another chapter finds nothing.
+    const accountId = await lookup.call(this.d, `d:${chapter}:${account}`);
+    if (accountId) await handler(accountId, (this.d.now ?? (() => new Date()))());
+  }
+
   /** Re-reads the object the event is about and hands the provider's current state to its card. Throws are recorded and retried by replay. */
   async process(event: InboundEvent): Promise<void> {
     const e = isRecord(event.payload) ? event.payload : {};
     const type = typeof e['eventType'] === 'string' ? e['eventType'] : '';
     const ctx = isRecord(e['context']) ? e['context'] : {};
     const data = isRecord(e['data']) ? e['data'] : {};
+    if (isCrowdedTransactionEvent(type)) return this.onTransaction(ctx, data);
     const chapter = idOf(ctx['chapterId']) ?? idOf(data['chapterId']);
     if (!chapter) return; // nothing to re-read: stored, and that is all
     const h = this.d.handlers ?? {};
