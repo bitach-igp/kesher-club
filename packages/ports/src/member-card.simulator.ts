@@ -6,14 +6,40 @@
 // the status (a no-op and a refusal never reach "the vendor"): `outage` (PROVIDER_UNAVAILABLE, nothing changed) and `loseAnswer` (the
 // change is applied, the call still fails PROVIDER_UNAVAILABLE). Other controls: addCard, setStatus (the vendor's side, no key, not counted),
 // applied. Nothing here logs.
+// Authorizations (T-1445): kept per card, listed by `authorizations` (window `[from, to)`, oldest first, ties in the order made). Hooks, the
+// vendor's side: `authorize(cardRef, amount, { mcc, status, recurring, at })` (`at` defaults to the clock; $0 is allowed; `declined` is
+// refused at once), `increase` (the held amount grows), `cancel` and `complete` (only from `authorized`). A misuse is VALIDATION_FAILED.
 import { createHmac, randomBytes } from 'node:crypto';
-import { Sequence } from './base.ts';
-import { cardTransition, MemberCardError, type MemberCardAction, type MemberCardErrorCode, type MemberCardPort, type MemberCardResult, type MemberCardStatus } from './member-card.ts';
+import { money, type Money } from '@zuz/domain';
+import { fixedClock, Sequence, type Clock } from './base.ts';
+import {
+  authorizationWindow,
+  cardTransition,
+  MemberCardError,
+  type MemberCardAction,
+  type MemberCardAuthorization,
+  type MemberCardAuthorizationStatus,
+  type MemberCardAuthorizationWindow,
+  type MemberCardErrorCode,
+  type MemberCardPort,
+  type MemberCardResult,
+  type MemberCardStatus,
+} from './member-card.ts';
 
 interface Card {
   status: MemberCardStatus;
   /** Status changes applied through the port. */
   applied: number;
+}
+
+interface Authorization {
+  ref: string;
+  cardRef: string;
+  status: MemberCardAuthorizationStatus;
+  minor: bigint;
+  mcc?: string;
+  recurring: boolean;
+  at: Date;
 }
 
 const ID = '[A-Za-z0-9_-]{1,64}';
@@ -33,6 +59,14 @@ export class MemberCardSimulator implements MemberCardPort {
   private readonly down = new Set<string>();
   private readonly lose = new Set<string>();
   private readonly ids = new Sequence('card');
+  private readonly authIds = new Sequence('auth');
+  /** In the order made. */
+  private readonly auths: Authorization[] = [];
+  private readonly clock: Clock;
+
+  constructor(opts: { clock?: Clock } = {}) {
+    this.clock = opts.clock ?? fixedClock();
+  }
 
   async freezeCard(cardRef: string, idempotencyKey: string): Promise<MemberCardResult> {
     return this.act('freeze', cardRef, idempotencyKey);
@@ -52,6 +86,22 @@ export class MemberCardSimulator implements MemberCardPort {
 
   async cardStatus(cardRef: string): Promise<MemberCardResult> {
     return { status: this.cardOf(cardRef).status };
+  }
+
+  async *authorizations(input: MemberCardAuthorizationWindow): AsyncGenerator<MemberCardAuthorization> {
+    const ref = (input as Partial<MemberCardAuthorizationWindow> | null | undefined)?.cardRef;
+    this.cardOf(ref);
+    const w = authorizationWindow(input.from, input.to);
+    const rows = this.auths
+      .map((a, i) => ({ a, i }))
+      .filter(({ a }) => a.cardRef === ref && a.at >= w.from && a.at < w.to)
+      .sort((x, y) => x.a.at.getTime() - y.a.at.getTime() || x.i - y.i)
+      .map(({ a }) => this.view(a));
+    yield* rows;
+  }
+
+  private view(a: Authorization): MemberCardAuthorization {
+    return { authorizationRef: a.ref, status: a.status, amount: money(a.minor, 'USD'), ...(a.mcc !== undefined ? { mcc: a.mcc } : {}), recurring: a.recurring, createdAt: a.at.toISOString() };
   }
 
   /** Order: the key's length, the ref's shape, the key's binding, the card, the table, then the vendor. */
@@ -107,6 +157,39 @@ export class MemberCardSimulator implements MemberCardPort {
   /** The number of status changes applied to this card through the port. */
   applied(cardRef: string): number {
     return this.cardOf(cardRef).applied;
+  }
+
+  /** A new authorization on the card. Returns its ref. */
+  authorize(cardRef: string, amount: Money, o: { mcc?: string; status?: 'authorized' | 'declined'; recurring?: boolean; at?: string } = {}): string {
+    this.cardOf(cardRef);
+    if (amount.currency !== 'USD' || amount.minor < 0n) fail('VALIDATION_FAILED', 'The amount must be USD and not negative');
+    if (o.mcc !== undefined && !/^\d{4}$/.test(o.mcc)) fail('VALIDATION_FAILED', 'The mcc must be 4 digits');
+    const at = o.at === undefined ? this.clock.now() : authorizationWindow(o.at, o.at).from;
+    const ref = `a:${cardRef.slice(2)}:${this.authIds.next()}`;
+    this.auths.push({ ref, cardRef, status: o.status ?? 'authorized', minor: amount.minor, ...(o.mcc !== undefined ? { mcc: o.mcc } : {}), recurring: o.recurring ?? false, at });
+    return ref;
+  }
+
+  /** The held amount of an `authorized` authorization grows by `by` (more than zero). */
+  increase(authorizationRef: string, by: Money): void {
+    const a = this.authOf(authorizationRef);
+    if (by.currency !== 'USD' || by.minor <= 0n) fail('VALIDATION_FAILED', 'The increase must be USD and more than zero');
+    a.minor += by.minor;
+  }
+
+  cancel(authorizationRef: string): void {
+    this.authOf(authorizationRef).status = 'canceled';
+  }
+
+  complete(authorizationRef: string): void {
+    this.authOf(authorizationRef).status = 'completed';
+  }
+
+  /** Only an `authorized` authorization can change. */
+  private authOf(ref: string): Authorization {
+    const a = this.auths.find((x) => x.ref === ref);
+    if (!a || a.status !== 'authorized') fail('VALIDATION_FAILED', 'No such authorization that can change');
+    return a;
   }
 
   private cardOf(ref: unknown): Card {

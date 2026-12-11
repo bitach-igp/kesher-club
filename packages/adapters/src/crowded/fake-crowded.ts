@@ -51,6 +51,15 @@
 // and `contactName` on purpose (an adapter must never pass them on). Controls: `addCard`, `setCardStatus` (any status, `Inactive` and `SuspectedFraud` too),
 // `cardApplied`, and one-shot fixtures per card: `cardOutage` (the next action POST answers 503, nothing applied), `loseCardAnswer` (the next action POST is applied
 // and its answer dropped), `cardRaceBefore` (another actor sets a status just before the next action POST is judged).
+// Card authorizations (T-1445; api-inventory lines 167, 168 and 276 to 278): `GET .../cards/{id}/authorizations` (`filter[createdAt][min|max]`, both
+// INCLUSIVE here so an adapter has to cut the window itself; `sort[direction]` asc or desc, default desc; pagination) answers `id`, `accountId`, `cardId`,
+// `amount`, `status`, `declineReason` (declined), `recurring`, `createdAt` and a `merchant` {name, mcc, location} on purpose (an adapter must never pass
+// it on), and the sandbox routes `POST /sandbox/card-authorizations` (a new one, `Authorized` or `Declined`), `.../{id}/increase` (UNCONFIRMED: the fake
+// ADDS `amount` to the held amount) and `.../{id}/cancel`, the last two only from `Authorized` (else 409). Controls: `addAuthorization` (any status text,
+// `at`), `setAuthorizationStatus` (there is no sandbox route to complete one).
+// UNCONFIRMED guesses of this fake, none seen on the live sandbox: (1) `filter[createdAt][min|max]` inclusive on both ends; (2) the default order of the list
+// (newest first here) and (3) whether `sort[direction]` is honoured at all; (4) `increase` ADDS `amount` (the docs say only "post-increase amount"). The adapter
+// relies on none of them: it cuts `[from, to)`, sorts and dedupes itself.
 import { createHash } from 'node:crypto';
 
 type Json = Record<string, unknown>;
@@ -61,6 +70,7 @@ interface Wallet { id: number; chapterId: string; contactId: number; product: 'w
 /** A payment on a hosted-collection intent (T-0700). `amount` is gross: the net plus the fee when the payer covered it. */
 type CardStatus = 'Active' | 'Inactive' | 'Frozen' | 'ClosedByCustomer' | 'Stolen' | 'Lost' | 'SuspectedFraud';
 interface Card { id: string; chapterId: string; product: 'wallet' | 'perdiem' | 'checking'; status: CardStatus; type: 'digital' | 'physical'; applied: number }
+interface CardAuthorization { id: string; chapterId: string; cardId: string; amount: bigint; status: string; mcc: string; recurring: boolean; at: Date }
 interface CardFixture { outage?: boolean; lose?: boolean; race?: CardStatus }
 /** The docs' lifecycle: each action's allowed sources and its result. */
 const CARD_RULES: Record<string, { from: CardStatus[]; to: CardStatus }> = {
@@ -134,6 +144,8 @@ export class FakeCrowded {
   private walletSeq = 0;
   private readonly cards: Card[] = [];
   private readonly cardFixtures = new Map<string, CardFixture>();
+  private readonly cardAuths: CardAuthorization[] = [];
+  private authSeq = 0;
   private cardSeq = 0;
   private readonly keys = new Map<string, { body: string; response: Response }>();
   private readonly funded = new Map<string, Json>();
@@ -355,6 +367,47 @@ export class FakeCrowded {
   cardRaceBefore(cardId: string, status: CardStatus): void {
     this.cardFixture(cardId).race = status;
   }
+  /** An authorization on a card, in any status text (`Completed`, or a word the adapter does not know). `at` defaults to the fake's clock. */
+  addAuthorization(cardId: string, over: { amount: bigint; mcc?: string; status?: string; recurring?: boolean; at?: Date }): string {
+    const card = this.cardOf(cardId);
+    const a: CardAuthorization = { id: String(700_000 + ++this.authSeq), chapterId: card.chapterId, cardId, amount: over.amount, status: over.status ?? 'Authorized', mcc: over.mcc ?? '5411', recurring: over.recurring ?? false, at: over.at ?? this.now() };
+    this.cardAuths.push(a);
+    return a.id;
+  }
+  setAuthorizationStatus(id: string, status: string): void {
+    this.authOf(id).status = status;
+  }
+  increaseAuthorization(id: string, by: bigint): void {
+    this.authOf(id).amount += by;
+  }
+  private authOf(id: string): CardAuthorization {
+    const a = this.cardAuths.find((x) => x.id === id);
+    if (!a) throw new Error('no such authorization');
+    return a;
+  }
+  private authJson(a: CardAuthorization): Json {
+    return { id: a.id, accountId: '1', cardId: a.cardId, amount: wire(a.amount), status: a.status, ...(a.status === 'Declined' ? { declineReason: 'Insufficient funds for Merchant Example' } : {}), recurring: a.recurring, createdAt: a.at.toISOString(), merchant: { name: 'Merchant Example', mcc: a.mcc, location: 'Example City' } };
+  }
+  /** The sandbox routes: they are not chapter-scoped, the card names its chapter. */
+  private sandboxAuthRoute(method: string, path: string, d: Json): Response | undefined {
+    let m: RegExpMatchArray | null;
+    if (method === 'POST' && path === '/sandbox/card-authorizations') {
+      const card = this.cards.find((c) => c.id === String(d['cardId']));
+      if (!card) return err(404, 'Card not found', undefined, 'NotExistError');
+      const status = d['status'] ?? 'Authorized';
+      if (typeof d['amount'] !== 'number' || d['amount'] < 0 || (status !== 'Authorized' && status !== 'Declined')) return err(400, 'Invalid authorization', 'VALIDATION_ERROR');
+      const id = this.addAuthorization(card.id, { amount: cents(d['amount']), mcc: String(d['merchantType'] ?? '5411'), status, recurring: d['recurring'] === true });
+      return ok(this.authJson(this.authOf(id)), 201);
+    }
+    if (method !== 'POST' || !(m = path.match(/^\/sandbox\/card-authorizations\/([^/]+)\/(increase|cancel)$/))) return undefined;
+    const a = this.cardAuths.find((x) => x.id === m![1]);
+    if (!a) return err(404, 'Authorization not found', undefined, 'NotExistError');
+    if (a.status !== 'Authorized') return err(409, 'The authorization cannot change', 'INVALID_AUTHORIZATION_STATE');
+    if (m[2] === 'cancel') a.status = 'Canceled';
+    else if (typeof d['amount'] === 'number' && d['amount'] > 0 && typeof d['recurring'] === 'boolean') a.amount += cents(d['amount']);
+    else return err(400, 'Invalid increase', 'VALIDATION_ERROR');
+    return ok(this.authJson(a));
+  }
   private cardOf(cardId: string): Card {
     const c = this.cards.find((x) => x.id === cardId);
     if (!c) throw new Error('no such card');
@@ -378,6 +431,15 @@ export class FakeCrowded {
     if (!(m = rest.match(/^cards\/([^/]+)(?:\/([a-z-]+))?$/))) return undefined;
     const card = this.cards.find((c) => c.chapterId === ch.id && c.id === m![1]);
     if (method === 'GET' && m[2] === undefined) return card ? ok(this.cardJson(card)) : err(404, 'Card not found', undefined, 'NotExistError');
+    if (method === 'GET' && m[2] === 'authorizations') {
+      if (!card) return err(404, 'Card not found', undefined, 'NotExistError');
+      // UNCONFIRMED: inclusive bounds, default order and `sort[direction]` (see the header).
+      const min = q['filter[createdAt][min]'] ? new Date(q['filter[createdAt][min]']) : undefined;
+      const max = q['filter[createdAt][max]'] ? new Date(q['filter[createdAt][max]']) : undefined;
+      const rows = this.cardAuths.filter((a) => a.cardId === card.id && (!min || a.at >= min) && (!max || a.at <= max)).sort((x, y) => x.at.getTime() - y.at.getTime());
+      if (q['sort[direction]'] !== 'asc') rows.reverse();
+      return this.page(rows.map((a) => this.authJson(a)), q);
+    }
     const rule = m[2] === undefined ? undefined : CARD_RULES[m[2]];
     if (method !== 'POST' || !rule) return undefined;
     if (!card) return err(404, 'Card not found', undefined, 'NotExistError');
@@ -647,6 +709,8 @@ export class FakeCrowded {
     const d = (data ?? {}) as Json;
     let m: RegExpMatchArray | null;
 
+    const sandbox = this.sandboxAuthRoute(method, path, d);
+    if (sandbox) return sandbox;
     if (method === 'POST' && path === '/organizations') {
       if (String(d['name']).startsWith('OUTAGE')) return err(503, 'Unavailable');
       const o = { id: this.id('org'), name: String(d['name']) };

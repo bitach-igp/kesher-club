@@ -3,7 +3,7 @@
 // changed through `controls` (the vendor's side), never through the port, and the table of legal moves is written out here on its
 // own, not read back from `cardTransition`, so a wrong table fails here.
 import { describe, expect, it, vi } from 'vitest';
-import { MemberCardError, type MemberCardAction, type MemberCardPort, type MemberCardResult, type MemberCardStatus } from './member-card.ts';
+import { MemberCardError, type MemberCardAction, type MemberCardAuthorization, type MemberCardPort, type MemberCardResult, type MemberCardStatus } from './member-card.ts';
 
 export interface MemberCardContractOptions {
   controls: {
@@ -17,6 +17,15 @@ export interface MemberCardContractOptions {
     loseAnswer: (port: MemberCardPort, cardRef: string) => void;
     /** How many status changes the vendor applied to this card on this port's behalf: a no-op, a refusal and a replay apply none. */
     applied: (port: MemberCardPort, cardRef: string) => number;
+  };
+  /** The vendor's side of card authorizations (T-1445, TST-CRD-005). Omitted: the authorization cases are skipped. Amounts are USD minor units. */
+  authorizations?: {
+    /** An authorization on the card at `at` (ISO). Returns its `authorizationRef`. `declined` is a refused one. */
+    authorize: (port: MemberCardPort, cardRef: string, minor: bigint, o: { at: string; mcc?: string; status?: 'authorized' | 'declined'; recurring?: boolean }) => string;
+    /** The held amount grows by `by`. */
+    increase: (port: MemberCardPort, authorizationRef: string, by: bigint) => void;
+    cancel: (port: MemberCardPort, authorizationRef: string) => void;
+    complete: (port: MemberCardPort, authorizationRef: string) => void;
   };
 }
 
@@ -256,6 +265,97 @@ export function memberCardContract(name: string, make: () => MemberCardPort, opt
       expect(await port.cardStatus(d)).toEqual(okEnds[0]);
       expect(c.applied(port, d)).toBe(1);
     });
+
+    const az = opts.authorizations;
+    if (az) {
+      const T = (h: number) => new Date(Date.UTC(2026, 11, 1, h)).toISOString();
+      const read = async (port: MemberCardPort, cardRef: string, from: string, to: string): Promise<MemberCardAuthorization[]> => {
+        const out: MemberCardAuthorization[] = [];
+        for await (const a of port.authorizations({ cardRef, from, to })) out.push(a);
+        return out;
+      };
+      const ALLOWED = ['amount', 'authorizationRef', 'createdAt', 'mcc', 'recurring', 'status'];
+
+      it('lists authorizations in the window [from, to), oldest first, though they were made out of order; another card\'s are not listed (A1)', async () => {
+        const port = make();
+        const card = c.addCard(port);
+        const other = c.addCard(port);
+        const refs = new Map<number, string>();
+        for (const h of [3, 1, 4, 0, 2]) refs.set(h, az.authorize(port, card, BigInt(100 + h), { at: T(h) }));
+        az.authorize(port, other, 999n, { at: T(2) });
+        const got = await read(port, card, T(1), T(3));
+        expect(got.map((a) => a.authorizationRef)).toEqual([refs.get(1), refs.get(2)]);
+        expect(got.map((a) => a.createdAt)).toEqual([T(1), T(2)]);
+        expect(got.map((a) => a.amount)).toEqual([{ minor: 101n, currency: 'USD' }, { minor: 102n, currency: 'USD' }]);
+        expect((await read(port, card, T(0), T(5))).map((a) => a.createdAt)).toEqual([T(0), T(1), T(2), T(3), T(4)]);
+        expect(await read(port, card, T(2), T(2))).toEqual([]);
+        expect(await read(port, card, T(5), T(9))).toEqual([]);
+        expect(await read(port, other, T(0), T(1))).toEqual([]);
+      });
+
+      it('reads a long window once each across pages, and a repeat read answers the same list (A2)', async () => {
+        const port = make();
+        const card = c.addCard(port);
+        for (let h = 0; h < 5; h++) az.authorize(port, card, BigInt(h), { at: T(h) });
+        const first = await read(port, card, T(0), T(9));
+        expect(first).toHaveLength(5);
+        expect(new Set(first.map((a) => a.authorizationRef)).size).toBe(5);
+        expect(first.map((a) => a.amount.minor)).toEqual([0n, 1n, 2n, 3n, 4n]);
+        expect(await read(port, card, T(0), T(9))).toEqual(first);
+      });
+
+      it('shows an increased, completed, canceled and declined authorization as one row each, a $0 one included, with its mcc and recurring flag (A3)', async () => {
+        const port = make();
+        const card = c.addCard(port);
+        const a = az.authorize(port, card, 1000n, { at: T(1), mcc: '5411' });
+        const b = az.authorize(port, card, 500n, { at: T(2), recurring: true });
+        const d = az.authorize(port, card, 700n, { at: T(3) });
+        const e = az.authorize(port, card, 300n, { at: T(4), status: 'declined' });
+        const z = az.authorize(port, card, 0n, { at: T(5) });
+        az.increase(port, a, 250n);
+        az.complete(port, b);
+        az.cancel(port, d);
+        const got = await read(port, card, T(0), T(9));
+        expect(got.map((x) => [x.authorizationRef, x.status, x.amount.minor])).toEqual([[a, 'authorized', 1250n], [b, 'completed', 500n], [d, 'canceled', 700n], [e, 'declined', 300n], [z, 'authorized', 0n]]);
+        expect(got.map((x) => x.recurring)).toEqual([false, true, false, false, false]);
+        expect(got[0]!.mcc).toBe('5411');
+        for (const x of got) expect(x.amount.currency).toBe('USD');
+        az.increase(port, a, 1n);
+        expect((await read(port, card, T(0), T(2))).map((x) => x.amount.minor)).toEqual([1251n]);
+      });
+
+      it('answers UNKNOWN_CARD for a malformed, cross-chapter or unknown ref, and VALIDATION_FAILED for a window that is not two ordered instants', async () => {
+        const port = make();
+        const card = c.addCard(port);
+        az.authorize(port, card, 1n, { at: T(1) });
+        for (const ref of ['', 'no-such-card', 'k:', `${card}:extra`, ` ${card}`, swapChapter(card, 'no-such-chapter'), `k:${chapterOf(card)}:no-such-id`, `d:${chapterOf(card)}:x`, undefined, null, 7] as unknown as string[]) {
+          const e = await attempt(read(port, ref, T(0), T(2)));
+          expect(e, String(ref)).toBeInstanceOf(MemberCardError);
+          expect(e, String(ref)).toMatchObject({ code: 'UNKNOWN_CARD' });
+          expect((e as Error).message.length).toBeLessThan(120);
+        }
+        for (const [from, to] of [['yesterday', T(2)], [T(0), 'tomorrow'], [T(2), T(0)], ['', ''], ['2026-12-01', T(2)], [undefined, T(2)], [T(0), 7]] as unknown as [string, string][]) {
+          const e = await attempt(read(port, card, from, to));
+          expect(e, `${String(from)} ${String(to)}`).toBeInstanceOf(MemberCardError);
+          expect(e, `${String(from)} ${String(to)}`).toMatchObject({ code: 'VALIDATION_FAILED' });
+        }
+        expect(await read(port, card, T(0), T(2))).toHaveLength(1);
+      });
+
+      it('returns no merchant name, location or decline reason: a row holds only its own fields', async () => {
+        const port = make();
+        const card = c.addCard(port);
+        az.authorize(port, card, 10n, { at: T(1), mcc: '5812' });
+        az.authorize(port, card, 20n, { at: T(2), status: 'declined' });
+        const got = await read(port, card, T(0), T(9));
+        expect(got).toHaveLength(2);
+        for (const x of got) {
+          expect(Object.keys(x).sort().filter((k) => !ALLOWED.includes(k))).toEqual([]);
+          expect(JSON.stringify(x, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))).not.toMatch(/merchant|location|declineReason|example/i);
+          if (x.mcc !== undefined) expect(x.mcc).toMatch(/^\d{4}$/);
+        }
+      });
+    }
 
     it('keeps cards apart, and never returns or logs a card number, expiry, CVC or last four digits', async () => {
       const port = make();
