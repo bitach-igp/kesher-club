@@ -19,6 +19,14 @@ import { PER_DIEM_FLAG } from '../wallet/member-accounts.ts';
 export const PROJECTION_FLAG = 'ledger.projection';
 export const PROJECTION_ENTRY_REF = 'projection_entry';
 export const PROJECTION_ACCOUNT_REF = 'projection_account';
+/**
+ * ops.external_ref is unique on (provider, external_id) ALONE, and the wallet already binds the same account ref as `perdiem_account`. So the
+ * projection account's id lives in its own namespace, `pa|<accountRef>`, under the same provider. It cannot collide with an entry key
+ * `<accountRef>|<transactionRef>` because `ensureAccount` refuses an accountRef that contains `|` or is exactly `pa` (the first segment of an
+ * entry key is an accountRef, so it is never `pa`), and no other entity type's id has that shape (Crowded refs are `h:`, `o:`, `d:`, `p:`, `t:`).
+ */
+export const PROJECTION_ACCOUNT_PREFIX = 'pa|';
+const accountKey = (accountRef: string): string => `${PROJECTION_ACCOUNT_PREFIX}${accountRef}`;
 /** Opened here when a posted key is listed again with another direction, amount or time. */
 export const PROJECTION_ROW_CHANGED_CASE = 'projection_row_changed';
 /** Opened by T-1442 (reconciliation); exported here so api, admin and worker share one name. */
@@ -84,6 +92,8 @@ export interface EnsureAccountInput {
  * `accountRef` already bound to another subject (or a subject already bound to another ref) is IDEMPOTENCY_CONFLICT and writes nothing.
  */
 export async function ensureAccount(db: Database, i: EnsureAccountInput): Promise<string> {
+  if (i.accountRef === '' || i.accountRef === 'pa' || i.accountRef.includes('|')) throw new DomainError('VALIDATION_FAILED', 'The account ref has a shape the projection cannot key');
+  const key = accountKey(i.accountRef);
   return db.transaction(async (tx) => {
     const made = await tx.query<{ id: string }>(
       `insert into ledger.projection_account (id, kind, subject_id, currency, market, opened_at) values ($1, $2, $3, $4, $5, $6)
@@ -91,11 +101,11 @@ export async function ensureAccount(db: Database, i: EnsureAccountInput): Promis
       [uuidv7(i.now), i.kind, i.subjectId, i.currency, i.market, i.now],
     );
     const id = made.rows[0]?.id ?? (await tx.query<{ id: string }>('select id from ledger.projection_account where kind = $1 and subject_id = $2 and currency = $3', [i.kind, i.subjectId, i.currency])).rows[0]!.id;
-    await linkRef(tx, { entityType: PROJECTION_ACCOUNT_REF, entityId: id, provider: i.provider, externalId: i.accountRef });
-    const bound = await entityOf(tx, PROJECTION_ACCOUNT_REF, i.provider, i.accountRef);
+    await linkRef(tx, { entityType: PROJECTION_ACCOUNT_REF, entityId: id, provider: i.provider, externalId: key });
+    const bound = await entityOf(tx, PROJECTION_ACCOUNT_REF, i.provider, key);
     const mine = await refOf(tx, PROJECTION_ACCOUNT_REF, id, i.provider);
     // Throwing rolls back the account made above: a refused call writes nothing.
-    if (bound !== id || mine !== i.accountRef) throw new DomainError('IDEMPOTENCY_CONFLICT', 'The account is already bound to another subject');
+    if (bound !== id || mine !== key) throw new DomainError('IDEMPOTENCY_CONFLICT', 'The account is already bound to another subject');
     return id;
   });
 }
@@ -114,6 +124,8 @@ export interface IngestResult {
   seen: number;
   /** Rows already posted that the listing now shows differently (each opens one case, once). */
   changed: number;
+  /** False when the window left a gap after the cursor: the rows are posted and the snapshot written, the cursor stays. */
+  cursorAdvanced: boolean;
 }
 
 export interface ProjectionServiceDeps {
@@ -131,6 +143,8 @@ function mapSourceError(e: unknown): unknown {
   if (e.code === 'PROVIDER_UNAVAILABLE') return new DomainError('PROVIDER_UNAVAILABLE', SOURCE_FAILED);
   if (e.code === 'UNKNOWN_ACCOUNT') return new DomainError('NOT_FOUND', 'The bank account is not known');
   if (e.code === 'VALIDATION_FAILED') return new DomainError('VALIDATION_FAILED', SOURCE_FAILED);
+  // The port's own mapping: a duplicate mobile and a key conflict are both state conflicts.
+  if (e.code === 'IDEMPOTENCY_CONFLICT' || e.code === 'DUPLICATE_MOBILE') return new DomainError('IDEMPOTENCY_CONFLICT', 'The bank refused the request as a conflict');
   return e;
 }
 
@@ -145,15 +159,18 @@ export class ProjectionService {
     if (!(await this.d.flags.isOn(PROJECTION_FLAG)) || !(await this.d.flags.isOn(PER_DIEM_FLAG))) throw new DomainError('FEATURE_OFF', 'The projection is not enabled');
     const account = (await this.d.db.query<{ kind: ProjectionKind; currency: string }>('select kind, currency::text as currency from ledger.projection_account where id = $1', [i.accountId])).rows[0];
     const source = account ? this.d.sources[account.kind] : undefined;
-    const accountRef = account && source ? await refOf(this.d.db, PROJECTION_ACCOUNT_REF, i.accountId, source.provider) : undefined;
+    const bound = account && source ? await refOf(this.d.db, PROJECTION_ACCOUNT_REF, i.accountId, source.provider) : undefined;
+    const accountRef = bound?.startsWith(PROJECTION_ACCOUNT_PREFIX) ? bound.slice(PROJECTION_ACCOUNT_PREFIX.length) : undefined;
     if (!account || !source || accountRef === undefined) throw new DomainError('NOT_FOUND', 'The projection account is not known');
     if (account.currency !== 'USD') throw new DomainError('VALIDATION_FAILED', 'Only USD accounts are projected');
     // A cursor past `now` would claim a listing of rows the bank has not posted yet.
     if (!(i.from.getTime() < i.to.getTime()) || i.to.getTime() > i.now.getTime()) throw new DomainError('VALIDATION_FAILED', 'The window is empty or ends in the future');
 
-    const out: IngestResult = { posted: 0, seen: 0, changed: 0 };
+    const out: IngestResult = { posted: 0, seen: 0, changed: 0, cursorAdvanced: false };
     try {
       for await (const row of source.rows(accountRef, i.from, i.to)) {
+        // A row outside [from, to) is refused, not posted: the window is what the cursor will claim was listed, and a source that strays has broken its contract.
+        if (row.postedAt.getTime() < i.from.getTime() || row.postedAt.getTime() >= i.to.getTime()) throw new DomainError('VALIDATION_FAILED', 'A listed row is outside the window');
         const r = await this.postRow(i.accountId, source.provider, accountRef, row, i.now);
         out.seen += 1;
         if (r === 'posted') out.posted += 1;
@@ -166,7 +183,7 @@ export class ProjectionService {
           `insert into ledger.projection_balance (id, account_id, balance_minor, available_minor, currency, read_at) values ($1, $2, $3, $4, 'USD', $5)`,
           [uuidv7(i.now), i.accountId, f.balance.minor, f.available?.minor ?? null, i.now],
         );
-        await advanceCursor(tx, i.accountId, i.to, i.now);
+        out.cursorAdvanced = await advanceCursor(tx, i.accountId, i.from, i.to, i.now);
       });
     } catch (e) {
       throw mapSourceError(e);
@@ -210,12 +227,17 @@ export class ProjectionService {
   }
 }
 
-/** Moves `listed_through` forward only: an older or equal window leaves it where it is (an equal one refreshes `updated_at`). */
-async function advanceCursor(db: SqlClient, accountId: string, through: Date, now: Date): Promise<void> {
-  await db.query(
+/**
+ * Moves `listed_through` forward only, and only over a window that touches or overlaps what is already listed (`from <= listed_through`), so it
+ * never jumps a gap; with no cursor yet any window starts one. An equal `to` refreshes `updated_at`. True iff the row was written.
+ */
+async function advanceCursor(db: SqlClient, accountId: string, from: Date, through: Date, now: Date): Promise<boolean> {
+  const r = await db.query(
     `insert into ops.projection_cursor (account_id, listed_through, updated_at) values ($1, $2, $3)
      on conflict (account_id) do update set listed_through = excluded.listed_through, updated_at = excluded.updated_at
-     where ops.projection_cursor.listed_through <= excluded.listed_through`,
-    [accountId, through, now],
+     where ops.projection_cursor.listed_through <= excluded.listed_through and ops.projection_cursor.listed_through >= $4
+     returning account_id`,
+    [accountId, through, now, from],
   );
+  return r.rows.length > 0;
 }

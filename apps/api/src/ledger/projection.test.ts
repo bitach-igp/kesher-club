@@ -6,6 +6,8 @@ import { DomainError, money, uuidv7 } from '@zuz/domain';
 import { fixedClock, MemberAccountError, MemberAccountSimulator, type MemberAccountPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { StaticFlags } from '../billing/capabilities.ts';
+import { linkRef } from '../ops/external-ref.ts';
+import { PERDIEM_ACCOUNT_REF } from '../wallet/member-accounts.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { ensureAccount, perDiemSource, ProjectionService, PROJECTION_ENTRY_REF, PROJECTION_ROW_CHANGED_CASE, type ProjectionRow, type ProjectionSource } from './projection.ts';
 
@@ -53,7 +55,10 @@ async function world(): Promise<World> {
     moveStatus: (r) => sim.moveStatus(r),
     transactions: (i) => (calls.push('transactions'), sim.transactions(i)),
   };
-  const accountId = await ensureAccount(db, { kind: 'per_diem', subjectId: uuidv7(), accountRef: opened.accountRef, provider: PROVIDER, currency: 'USD', market: 'US', now: day(1) });
+  // The wallet path binds the same (provider, accountRef) as `perdiem_account` (member-accounts.ts); the projection must work beside it.
+  const subjectId = uuidv7();
+  await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: subjectId, provider: PROVIDER, externalId: opened.accountRef });
+  const accountId = await ensureAccount(db, { kind: 'per_diem', subjectId, accountRef: opened.accountRef, provider: PROVIDER, currency: 'USD', market: 'US', now: day(1) });
   let n = 0;
   const w0 = uuidv7();
   return {
@@ -113,8 +118,8 @@ describe('ProjectionService.ingestWindow', () => {
     w.at(day(3));
     const first = await w.svc().ingestWindow({ accountId: w.accountId, from: day(1), to: day(4), now: day(4) });
     const second = await w.svc().ingestWindow({ accountId: w.accountId, from: day(1), to: day(4), now: day(4) });
-    expect(first).toEqual({ posted: 2, seen: 2, changed: 0 });
-    expect(second).toEqual({ posted: 0, seen: 2, changed: 0 });
+    expect(first).toMatchObject({ posted: 2, seen: 2, changed: 0 });
+    expect(second).toMatchObject({ posted: 0, seen: 2, changed: 0 });
     expect(await entries(w.accountId)).toBe(2n);
     const keys = await db.query<{ external_id: string }>(`select external_id from ops.external_ref where entity_type = $1 and provider = $2 and external_id like $3`, [PROJECTION_ENTRY_REF, PROVIDER, `${w.accountRef}|%`]);
     expect(keys.rows).toHaveLength(2);
@@ -147,7 +152,7 @@ describe('ProjectionService.ingestWindow', () => {
     lagging = false;
     const second = await w.svc(source).ingestWindow({ accountId: w.accountId, from: day(1), to: day(4), now: day(4) });
     expect(first.posted).toBe(1);
-    expect(second).toEqual({ posted: 1, seen: 2, changed: 0 });
+    expect(second).toMatchObject({ posted: 1, seen: 2, changed: 0 });
     expect(await entries(w.accountId)).toBe(2n);
   });
 
@@ -164,7 +169,7 @@ describe('ProjectionService.ingestWindow', () => {
     expect(await snapshots(w.accountId)).toBe(0n);
     expect(await cursor(w.accountId)).toBeUndefined();
     const retry = await w.svc().ingestWindow({ accountId: w.accountId, from: day(1), to: day(2), now: day(2) });
-    expect(retry).toEqual({ posted: 2, seen: 4, changed: 0 });
+    expect(retry).toMatchObject({ posted: 2, seen: 4, changed: 0 });
     expect(await entries(w.accountId)).toBe(4n);
     expect(await snapshots(w.accountId)).toBe(1n);
     expect(await cursor(w.accountId)).toBe(day(2).getTime());
@@ -188,7 +193,7 @@ describe('ProjectionService.ingestWindow', () => {
     const tampered = wrap(perDiemSource(w.port, PROVIDER), { map: (r) => ({ ...r, amount: usd(r.amount.minor + 1n) }) });
     const one = await w.svc(tampered).ingestWindow(window);
     const two = await w.svc(tampered).ingestWindow(window);
-    expect(one).toEqual({ posted: 0, seen: 1, changed: 1 });
+    expect(one).toMatchObject({ posted: 0, seen: 1, changed: 1 });
     expect(two.changed).toBe(1);
     expect(await entries(w.accountId)).toBe(1n);
     expect(await cases(w.accountId)).toBe(1n);
@@ -273,6 +278,64 @@ describe('ProjectionService.ingestWindow', () => {
     expect(w.calls).toEqual([]);
   });
 
+  it('G2 a window after a gap posts its rows but leaves the cursor: [5,7) never listed, [7,9) ingested', async () => {
+    const w = await world();
+    await w.move('account', 100n);
+    w.at(day(2));
+    await w.move('account', 200n);
+    w.at(day(8));
+    await w.move('account', 300n);
+    await w.svc().ingestWindow({ accountId: w.accountId, from: day(1), to: day(5), now: day(10) });
+    expect(await cursor(w.accountId)).toBe(day(5).getTime());
+    const gap = await w.svc().ingestWindow({ accountId: w.accountId, from: day(7), to: day(9), now: day(10) });
+    expect(gap).toMatchObject({ posted: 1, cursorAdvanced: false });
+    expect(await entries(w.accountId)).toBe(3n);
+    expect(await snapshots(w.accountId)).toBe(2n);
+    expect(await cursor(w.accountId)).toBe(day(5).getTime());
+    // Listing the gap lets the next window through.
+    await w.svc().ingestWindow({ accountId: w.accountId, from: day(5), to: day(7), now: day(10) });
+    expect(await cursor(w.accountId)).toBe(day(7).getTime());
+    const after = await w.svc().ingestWindow({ accountId: w.accountId, from: day(7), to: day(9), now: day(10) });
+    expect(after.cursorAdvanced).toBe(true);
+    expect(await cursor(w.accountId)).toBe(day(9).getTime());
+  });
+
+  it('a first window starts the cursor wherever it begins', async () => {
+    const w = await world();
+    const r = await w.svc().ingestWindow({ accountId: w.accountId, from: day(3), to: day(4), now: day(5) });
+    expect(r.cursorAdvanced).toBe(true);
+    expect(await cursor(w.accountId)).toBe(day(4).getTime());
+  });
+
+  it('a row outside [from, to) is refused: earlier rows stay, no snapshot, the cursor is unchanged; from is inclusive, to is exclusive', async () => {
+    const w = await world();
+    await w.move('account', 100n);
+    w.at(day(2));
+    await w.move('account', 200n);
+    w.at(day(3));
+    await w.move('account', 300n);
+    // A source that ignores the bounds it is given and lists days 1 to 3 inclusive.
+    const inner = perDiemSource(w.port, PROVIDER);
+    const leaky: ProjectionSource = { ...inner, rows: (ref) => inner.rows(ref, day(1), day(4)) };
+    await fails(w.svc(leaky).ingestWindow({ accountId: w.accountId, from: day(1), to: day(3), now: day(4) }), 'VALIDATION_FAILED');
+    // Day 1 (exactly `from`) and day 2 are inside and stay; day 3 (exactly `to`) is refused.
+    expect(await entries(w.accountId)).toBe(2n);
+    expect(await snapshots(w.accountId)).toBe(0n);
+    expect(await cursor(w.accountId)).toBeUndefined();
+    // A row before `from` is refused too.
+    await fails(w.svc(leaky).ingestWindow({ accountId: w.accountId, from: day(2), to: day(4), now: day(4) }), 'VALIDATION_FAILED');
+    expect(await entries(w.accountId)).toBe(2n);
+  });
+
+  it('maps a source conflict or duplicate mobile to IDEMPOTENCY_CONFLICT and an unknown account to NOT_FOUND, with fixed text', async () => {
+    const w = await world();
+    for (const [code, mapped] of [['IDEMPOTENCY_CONFLICT', 'IDEMPOTENCY_CONFLICT'], ['DUPLICATE_MOBILE', 'IDEMPOTENCY_CONFLICT'], ['UNKNOWN_ACCOUNT', 'NOT_FOUND']] as const) {
+      const src: ProjectionSource = { ...perDiemSource(w.port, PROVIDER), rows: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new MemberAccountError(code, `secret ${w.accountRef}`)) }) }) };
+      const e = await fails(w.svc(src).ingestWindow({ accountId: w.accountId, from: day(1), to: day(2), now: day(2) }), mapped);
+      expect(e.message).not.toContain(w.accountRef);
+    }
+  });
+
   it('G1 the cursor never moves backwards: an older window leaves it, an equal one refreshes updated_at, a newer one advances it', async () => {
     const w = await world();
     await w.move('account', 100n);
@@ -293,6 +356,19 @@ describe('ProjectionService.ingestWindow', () => {
 });
 
 describe('ensureAccount', () => {
+  it('works for a ref the wallet already bound as perdiem_account, and refuses a ref the key scheme cannot hold', async () => {
+    const ref = `d:wal:${uuidv7()}`;
+    const enrolment = uuidv7();
+    await linkRef(db, { entityType: PERDIEM_ACCOUNT_REF, entityId: enrolment, provider: PROVIDER, externalId: ref });
+    const id = await ensureAccount(db, { kind: 'per_diem', subjectId: enrolment, accountRef: ref, provider: PROVIDER, currency: 'USD', market: 'US', now: day(1) });
+    const both = await db.query<{ entity_type: string; external_id: string }>(`select entity_type, external_id from ops.external_ref where provider = $1 and external_id in ($2, $3) order by entity_type`, [PROVIDER, ref, `pa|${ref}`]);
+    expect(both.rows.map((r) => r.entity_type)).toEqual(['perdiem_account', 'projection_account']);
+    expect(id).toBeTruthy();
+    for (const bad of ['pa', '', 'd:x|y', 'pa|d:x']) {
+      await fails(ensureAccount(db, { kind: 'per_diem', subjectId: uuidv7(), accountRef: bad, provider: PROVIDER, currency: 'USD', market: 'US', now: day(1) }), 'VALIDATION_FAILED');
+    }
+  });
+
   it('P9 twice answers one id; the same accountRef for another subject is IDEMPOTENCY_CONFLICT and writes nothing', async () => {
     const subject = uuidv7();
     const input = { kind: 'per_diem' as const, subjectId: subject, accountRef: `d:ens:${uuidv7()}`, provider: PROVIDER, currency: 'USD' as const, market: 'US' as const, now: day(1) };
@@ -307,6 +383,6 @@ describe('ensureAccount', () => {
     // The subject already bound to one ref cannot be bound to a second.
     await fails(ensureAccount(db, { ...input, accountRef: `d:ens:${uuidv7()}` }), 'IDEMPOTENCY_CONFLICT');
     expect(await accounts()).toBe(before);
-    expect((await db.query<{ external_id: string }>(`select external_id from ops.external_ref where entity_type = 'projection_account' and entity_id = $1`, [id])).rows).toEqual([{ external_id: input.accountRef }]);
+    expect((await db.query<{ external_id: string }>(`select external_id from ops.external_ref where entity_type = 'projection_account' and entity_id = $1`, [id])).rows).toEqual([{ external_id: `pa|${input.accountRef}` }]);
   });
 });
