@@ -46,10 +46,15 @@ output "eum_event_destination_command" {
   value = local.eum_arn == null ? null : join(" ", [
     "aws pinpoint-sms-voice-v2 create-event-destination --region ${local.region}",
     "--configuration-set-name ${element(split("/", local.eum_arn), 1)}",
-    "--event-destination-name ${var.name}-events --enabled",
+    "--event-destination-name ${var.name}-events",
     "--matching-event-types ${join(" ", local.eum_types)}",
     "--sns-destination TopicArn=${local.topic_arn["eum-sms"]}",
   ])
+}
+
+output "eum_configuration_set_arn" {
+  description = "The End User Messaging configuration set as an ARN (a name given to delivery_events.eum_configuration_set is built into one). Null without one."
+  value       = local.eum_arn
 }
 
 output "delivery_retry_worst_case_s" {

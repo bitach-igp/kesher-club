@@ -561,15 +561,6 @@ resource "terraform_data" "ses_region_required" {
   }
 }
 
-# T-1428 (T-1154 slice 6): delivery events, off unless var.delivery_events is set. EUM_CONFIGURATION_SET is a name or an ARN, but aws:SourceArn on
-# the SMS topic's policy needs an ARN, so a name becomes one here (null stays null; no SMS topic without the eum-sms adapter, which T-1426
-# refuses an ARN without). The module checks the region, the account and the zuz- name of whatever comes out.
-locals {
-  eum_events_configuration_set_arn = var.provider_notify_sms != "eum-sms" || var.eum_configuration_set == null ? null : (
-    startswith(var.eum_configuration_set, "arn:") ? var.eum_configuration_set : "arn:${data.aws_partition.current.partition}:sms-voice:${var.eum_region}:${var.account_id}:configuration-set/${var.eum_configuration_set}"
-  )
-}
-
 module "ses" {
   source            = "../../modules/ses"
   count             = var.ses_enabled ? 1 : 0
@@ -579,10 +570,12 @@ module "ses" {
   sms_resource_arns = var.eum_send_resource_arns
   # T-1428: the event destination, topics and (second apply) subscriptions; the alarms notify the tickets topic.
   delivery_events = var.delivery_events == null ? null : {
-    endpoint_base_url         = var.delivery_events.endpoint_base_url
-    eum_configuration_set_arn = local.eum_events_configuration_set_arn
-    kms_key_arn               = var.delivery_events.kms_key_arn
-    subscribe                 = var.delivery_events.subscribe
+    endpoint_base_url = var.delivery_events.endpoint_base_url
+    # A name or an ARN: the module builds the ARN aws:SourceArn needs (in eum_region). No SMS topic without the eum-sms adapter, which T-1426 refuses an ARN without.
+    eum_configuration_set = var.provider_notify_sms == "eum-sms" ? var.eum_configuration_set : null
+    eum_region            = var.eum_region
+    kms_key_arn           = var.delivery_events.kms_key_arn
+    subscribe             = var.delivery_events.subscribe
   }
   alarm_topic_arn = module.alarms.tickets_topic_arn
 }

@@ -50,12 +50,13 @@ variable "sms_resource_arns" {
 # T-1428 (T-1154 slice 6): delivery events. Null (the default) plans none of it. Apply 1 sets `subscribe = false` (key, topics, policies, SES event
 # destination, ARNs for the task env); the api is redeployed with the ARNs; apply 2 sets `subscribe = true` (subscriptions, dead-letter queues, alarms).
 variable "delivery_events" {
-  description = "Delivery events (T-1428). endpoint_base_url: the https origin of the api (no path, query or userinfo). eum_configuration_set_arn: the End User Messaging configuration set, in this module's region and account and named zuz-*; null plans no SMS topic. kms_key_arn: an operator-created key (prod, see delivery_events_key_policy); null makes the module create one. subscribe: add the HTTPS subscriptions, dead-letter queues and alarms (second apply, after the api serves the routes). retry_policy: the HTTP/S healthyRetryPolicy, capped by a precondition at 3,000 s worst case."
+  description = "Delivery events (T-1428). endpoint_base_url: the https origin of the api (no path, query or userinfo); checked here, used by the subscriptions. eum_configuration_set: the End User Messaging configuration set, a name or an ARN (a name is built into an ARN in eum_region, default this module's region), in this module's region and account and named zuz-*; null plans no SMS topic. subscribe: add the HTTPS subscriptions, dead-letter queues and alarms (second apply, after the api serves the routes). retry_policy: the HTTP/S healthyRetryPolicy, capped by a precondition at 3,000 s worst case. eum_region: the region of a configuration set given by name. kms_key_arn: an operator-created key (prod, see delivery_events_key_policy); null makes the module create one."
   type = object({
-    endpoint_base_url         = string
-    eum_configuration_set_arn = optional(string)
-    kms_key_arn               = optional(string)
-    subscribe                 = optional(bool, false)
+    endpoint_base_url     = string
+    eum_configuration_set = optional(string)
+    eum_region            = optional(string)
+    kms_key_arn           = optional(string)
+    subscribe             = optional(bool, false)
     retry_policy = optional(object({
       num_retries           = optional(number, 12)
       num_no_delay_retries  = optional(number, 2)

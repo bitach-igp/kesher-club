@@ -14,6 +14,24 @@ mock_provider "aws" {
   }
 }
 
+# T-1428 review (card T2): the topics and the key take Project = zuz at create from the provider's default_tags, which is what prod's
+# TagRequiredOnCreate judges. A mocked provider has no default_tags, so this one run uses the real provider offline (fake keys, no credential,
+# account or metadata calls; the three data sources are overridden) and reads tags_all from the plan. Prod's own `aws.ses` provider carrying
+# `default_tags { tags = local.tags }` is pinned by prod-legacy-fence.tftest.hcl.
+provider "aws" {
+  alias                       = "tagged"
+  region                      = "il-central-1"
+  access_key                  = "mock"
+  secret_key                  = "mock"
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = true
+  skip_region_validation      = true
+  default_tags {
+    tags = { Project = "zuz" }
+  }
+}
+
 variables {
   name   = "zuz-test"
   domain = "staging.zuzime.com"
@@ -283,7 +301,44 @@ run "ses_topic_is_encrypted_policy_bound_to_the_configuration_set_and_destinatio
   }
 }
 
-run "the_key_policy_lets_only_ses_and_end_user_messaging_use_the_key_for_this_account" {
+run "the_key_policy_lets_ses_and_end_user_messaging_use_the_key_for_this_account_and_their_own_set_only" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", eum_configuration_set = "zuz-test-sms" }
+  }
+
+  assert {
+    condition     = toset([for s in jsondecode(output.delivery_events_key_policy).Statement : s.Sid]) == toset(["AccountAdministration", "SesUse", "EndUserMessagingUse"])
+    error_message = "the key policy has the account root and the two service statements, nothing else"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "AccountAdministration"][0].Principal == { AWS = "arn:aws:iam::111111111111:root" }
+    error_message = "administration is the account root"
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(output.delivery_events_key_policy).Statement : toset(s.Action) == toset(["kms:GenerateDataKey*", "kms:Decrypt"]) if s.Sid != "AccountAdministration"])
+    error_message = "each service may only GenerateDataKey and Decrypt"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "SesUse"][0].Condition == { StringEquals = { "aws:SourceAccount" = "111111111111", "aws:SourceArn" = "arn:aws:ses:il-central-1:111111111111:configuration-set/zuz-test" } } && [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "SesUse"][0].Principal == { Service = "ses.amazonaws.com" }
+    error_message = "SES: aws:SourceAccount this account and aws:SourceArn the module's configuration set"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "EndUserMessagingUse"][0].Condition == { StringEquals = { "aws:SourceAccount" = "111111111111", "aws:SourceArn" = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms" } } && [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "EndUserMessagingUse"][0].Principal == { Service = "sms-voice.amazonaws.com" }
+    error_message = "End User Messaging: aws:SourceAccount this account and aws:SourceArn its configuration set"
+  }
+}
+
+run "without_an_eum_set_the_key_policy_has_no_sms_statement" {
   command = plan
 
   module {
@@ -295,18 +350,73 @@ run "the_key_policy_lets_only_ses_and_end_user_messaging_use_the_key_for_this_ac
   }
 
   assert {
-    condition     = toset([for s in jsondecode(output.delivery_events_key_policy).Statement : s.Sid]) == toset(["AccountAdministration", "SesUse", "EndUserMessagingUse"])
-    error_message = "the key policy has the account root and the two service statements, nothing else"
+    condition     = toset([for s in jsondecode(output.delivery_events_key_policy).Statement : s.Sid]) == toset(["AccountAdministration", "SesUse"])
+    error_message = "no End User Messaging statement without a configuration set to bind it to"
+  }
+}
+
+run "an_eum_name_is_built_into_an_arn_in_the_module_region_and_an_arn_passes_through_and_null_stays_null" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", eum_configuration_set = "zuz-test-sms" }
   }
 
   assert {
-    condition     = alltrue([for s in slice(jsondecode(output.delivery_events_key_policy).Statement, 1, 3) : toset(s.Action) == toset(["kms:GenerateDataKey*", "kms:Decrypt"]) && s.Condition == { StringEquals = { "aws:SourceAccount" = "111111111111" } }])
-    error_message = "each service may only GenerateDataKey and Decrypt, and only with aws:SourceAccount this account"
+    condition     = output.eum_configuration_set_arn == "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms" && output.eum_sms_events_topic_arn != null
+    error_message = "a name becomes arn:<partition>:sms-voice:<region>:<account>:configuration-set/<name> and the SMS topic exists"
+  }
+}
+
+run "an_eum_name_with_another_eum_region_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", eum_configuration_set = "zuz-test-sms", eum_region = "eu-west-1" }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
+run "an_eum_arn_passes_through_unchanged" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", eum_configuration_set = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-other" }
   }
 
   assert {
-    condition     = jsondecode(output.delivery_events_key_policy).Statement[0].Principal == { AWS = "arn:aws:iam::111111111111:root" }
-    error_message = "administration is the account root"
+    condition     = output.eum_configuration_set_arn == "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-other"
+    error_message = "an ARN is used as given"
+  }
+}
+
+run "an_unset_eum_set_stays_null_and_plans_no_sms_topic" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com" }
+  }
+
+  assert {
+    condition     = output.eum_configuration_set_arn == null && output.eum_sms_events_topic_arn == null && length(aws_sns_topic.this) == 1
+    error_message = "null stays null: one topic, no SMS topic"
   }
 }
 
@@ -319,8 +429,8 @@ run "an_eum_configuration_set_adds_its_topic_bound_to_its_arn_and_the_operator_c
 
   variables {
     delivery_events = {
-      endpoint_base_url         = "https://api.staging.zuzime.com"
-      eum_configuration_set_arn = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms"
+      endpoint_base_url     = "https://api.staging.zuzime.com"
+      eum_configuration_set = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms"
     }
   }
 
@@ -360,8 +470,8 @@ run "an_eum_arn_in_another_region_is_refused" {
 
   variables {
     delivery_events = {
-      endpoint_base_url         = "https://api.staging.zuzime.com"
-      eum_configuration_set_arn = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-test-sms"
+      endpoint_base_url     = "https://api.staging.zuzime.com"
+      eum_configuration_set = "arn:aws:sms-voice:eu-west-1:111111111111:configuration-set/zuz-test-sms"
     }
   }
 
@@ -377,8 +487,8 @@ run "an_eum_arn_in_another_account_is_refused" {
 
   variables {
     delivery_events = {
-      endpoint_base_url         = "https://api.staging.zuzime.com"
-      eum_configuration_set_arn = "arn:aws:sms-voice:il-central-1:222222222222:configuration-set/zuz-test-sms"
+      endpoint_base_url     = "https://api.staging.zuzime.com"
+      eum_configuration_set = "arn:aws:sms-voice:il-central-1:222222222222:configuration-set/zuz-test-sms"
     }
   }
 
@@ -394,8 +504,8 @@ run "an_eum_configuration_set_without_a_zuz_name_is_refused" {
 
   variables {
     delivery_events = {
-      endpoint_base_url         = "https://api.staging.zuzime.com"
-      eum_configuration_set_arn = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/legacy-sms"
+      endpoint_base_url     = "https://api.staging.zuzime.com"
+      eum_configuration_set = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/legacy-sms"
     }
   }
 
@@ -412,9 +522,9 @@ run "subscribe_adds_https_subscriptions_with_a_pinned_retry_policy_and_a_dead_le
   variables {
     alarm_topic_arn = "arn:aws:sns:il-central-1:111111111111:zuz-test-tickets"
     delivery_events = {
-      endpoint_base_url         = "https://api.staging.zuzime.com"
-      eum_configuration_set_arn = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms"
-      subscribe                 = true
+      endpoint_base_url     = "https://api.staging.zuzime.com"
+      eum_configuration_set = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms"
+      subscribe             = true
     }
   }
 
@@ -453,6 +563,11 @@ run "subscribe_adds_https_subscriptions_with_a_pinned_retry_policy_and_a_dead_le
   assert {
     condition     = jsondecode(aws_sqs_queue_policy.dlq["ses"].policy) == { Version = "2012-10-17", Statement = [{ Sid = "OnlyTheTopicsSubscriptionSends", Effect = "Allow", Principal = { Service = "sns.amazonaws.com" }, Action = "sqs:SendMessage", Resource = "arn:aws:sqs:il-central-1:111111111111:zuz-test-ses-events-dlq", Condition = { ArnEquals = { "aws:SourceArn" = "arn:aws:sns:il-central-1:111111111111:zuz-test-ses-events" } } }] }
     error_message = "the queue policy lets sns.amazonaws.com send, from that one topic only"
+  }
+
+  assert {
+    condition     = jsondecode(aws_sqs_queue_policy.dlq["eum-sms"].policy) == { Version = "2012-10-17", Statement = [{ Sid = "OnlyTheTopicsSubscriptionSends", Effect = "Allow", Principal = { Service = "sns.amazonaws.com" }, Action = "sqs:SendMessage", Resource = "arn:aws:sqs:il-central-1:111111111111:zuz-test-eum-sms-events-dlq", Condition = { ArnEquals = { "aws:SourceArn" = "arn:aws:sns:il-central-1:111111111111:zuz-test-eum-sms-events" } } }] }
+    error_message = "the SMS queue policy lets sns.amazonaws.com send, from that one topic only"
   }
 
   assert {
@@ -582,6 +697,49 @@ run "a_900_second_max_delay_exceeds_the_cap" {
   expect_failures = [terraform_data.delivery_events_checks]
 }
 
+run "min_delay_target_above_max_delay_target_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", retry_policy = { min_delay_target = 20, max_delay_target = 10 } }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
+run "a_negative_retry_count_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", retry_policy = { num_retries = 6, num_no_delay_retries = -1 } }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
+run "an_alarm_topic_that_is_not_an_sns_arn_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  variables {
+    alarm_topic_arn = "arn:aws:sqs:il-central-1:111111111111:zuz-test-tickets"
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", subscribe = true }
+  }
+
+  expect_failures = [terraform_data.delivery_events_checks]
+}
+
 run "a_supplied_key_is_used_and_no_key_is_created_and_prod_names_fit_the_fence" {
   command = plan
 
@@ -592,9 +750,9 @@ run "a_supplied_key_is_used_and_no_key_is_created_and_prod_names_fit_the_fence" 
   variables {
     name = "zuz-prod"
     delivery_events = {
-      endpoint_base_url         = "https://api.zuzime.com"
-      eum_configuration_set_arn = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-prod"
-      kms_key_arn               = "arn:aws:kms:il-central-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+      endpoint_base_url     = "https://api.zuzime.com"
+      eum_configuration_set = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-prod"
+      kms_key_arn           = "arn:aws:kms:il-central-1:111111111111:key/00000000-0000-0000-0000-000000000000"
     }
   }
 
@@ -634,8 +792,8 @@ run "a_name_without_the_zuz_prefix_is_refused" {
   expect_failures = [terraform_data.delivery_events_checks]
 }
 
-# The env roots pass the ARNs to the task env next to the configuration set, and build the EUM ARN the same way (a name or an ARN).
-run "both_env_roots_wire_the_topic_arns_the_eum_expression_and_the_alarm_topic" {
+# The env roots pass the ARNs to the task env next to the configuration set, and the tickets topic as the alarm topic.
+run "both_env_roots_wire_the_topic_arns_into_the_task_env_and_the_alarm_topic" {
   command = plan
 
   module {
@@ -647,10 +805,50 @@ run "both_env_roots_wire_the_topic_arns_the_eum_expression_and_the_alarm_topic" 
       for e in ["staging", "prod"] : [
         strcontains(file("${path.module}/../../envs/${e}/main.tf"), "SES_EVENTS_TOPIC_ARN = one(module.ses[*].ses_events_topic_arn)"),
         strcontains(file("${path.module}/../../envs/${e}/main.tf"), "EUM_EVENTS_TOPIC_ARN = one(module.ses[*].eum_sms_events_topic_arn)"),
-        strcontains(file("${path.module}/../../envs/${e}/main.tf"), "startswith(var.eum_configuration_set, \"arn:\") ? var.eum_configuration_set : \"arn:$${data.aws_partition.current.partition}:sms-voice:$${var.eum_region}:$${var.account_id}:configuration-set/$${var.eum_configuration_set}\""),
         can(regex("alarm_topic_arn\\s+= module\\.alarms\\.tickets_topic_arn", file("${path.module}/../../envs/${e}/main.tf"))),
       ]
     ]))
-    error_message = "staging and prod pass SES_EVENTS_TOPIC_ARN and EUM_EVENTS_TOPIC_ARN, build the EUM ARN from a name or an ARN, and pass the tickets topic"
+    error_message = "staging and prod pass SES_EVENTS_TOPIC_ARN and EUM_EVENTS_TOPIC_ARN to the task env, and the tickets topic is the alarm topic"
+  }
+}
+
+run "the_topics_and_the_key_carry_project_zuz_at_create" {
+  command = plan
+
+  module {
+    source = "./modules/ses"
+  }
+
+  providers = {
+    aws = aws.tagged
+  }
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws", dns_suffix = "amazonaws.com" }
+  }
+
+  override_data {
+    target = data.aws_region.current
+    values = { name = "il-central-1" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  variables {
+    delivery_events = { endpoint_base_url = "https://api.staging.zuzime.com", eum_configuration_set = "zuz-test-sms" }
+  }
+
+  assert {
+    condition     = aws_sns_topic.this["ses"].tags_all["Project"] == "zuz" && aws_sns_topic.this["eum-sms"].tags_all["Project"] == "zuz" && aws_kms_key.events[0].tags_all["Project"] == "zuz"
+    error_message = "both topics and the key are tagged Project = zuz at create (tags_all), as TagRequiredOnCreate needs"
+  }
+
+  assert {
+    condition     = aws_sns_topic.this["ses"].tags == null && aws_kms_key.events[0].tags == null
+    error_message = "the module sets no tag of its own: the provider's default_tags are the only source"
   }
 }

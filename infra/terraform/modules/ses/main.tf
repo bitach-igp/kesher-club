@@ -108,7 +108,12 @@ locals {
   subscribe = local.events && try(var.delivery_events.subscribe, false)
   region    = data.aws_region.current.name
   account   = data.aws_caller_identity.current.account_id
-  eum_arn   = try(var.delivery_events.eum_configuration_set_arn, null)
+  # T-1428 review: EUM_CONFIGURATION_SET is a name or an ARN, but aws:SourceArn needs an ARN, so a name becomes one here (null stays null), in
+  # eum_region (null: this module's region). The checks below refuse whatever comes out unless it is in this region and account and named zuz-*.
+  eum_set = try(var.delivery_events.eum_configuration_set, null)
+  eum_arn = local.eum_set == null ? null : (
+    startswith(local.eum_set, "arn:") ? local.eum_set : "arn:${data.aws_partition.current.partition}:sms-voice:${coalesce(try(var.delivery_events.eum_region, null), data.aws_region.current.name)}:${data.aws_caller_identity.current.account_id}:configuration-set/${local.eum_set}"
+  )
 
   # The one place the API's origin is split: https, a host and an optional port, nothing else.
   base_url_ok = local.events && can(regex("^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$", var.delivery_events.endpoint_base_url))
@@ -143,7 +148,7 @@ locals {
 
   eum_types = ["TEXT_DELIVERED", "TEXT_SUCCESSFUL", "TEXT_QUEUED", "TEXT_PENDING", "TEXT_BLOCKED", "TEXT_TTL_EXPIRED", "TEXT_CARRIER_UNREACHABLE", "TEXT_INVALID", "TEXT_INVALID_MESSAGE", "TEXT_CARRIER_BLOCKED", "TEXT_UNREACHABLE", "TEXT_SPAM", "TEXT_UNKNOWN", "TEXT_PROTECT_BLOCKED"]
 
-  # SES and End User Messaging may use the key for this account only, and only to write the topic's messages (D10).
+  # SES and End User Messaging may use the key for this account and their own configuration set only, and only to write the topic's messages (D10).
   key_policy = !local.events ? null : jsonencode({
     Version = "2012-10-17"
     Statement = concat(
@@ -154,13 +159,16 @@ locals {
         Action    = "kms:*"
         Resource  = "*"
       }],
-      [for s in [{ sid = "SesUse", p = "ses.amazonaws.com" }, { sid = "EndUserMessagingUse", p = "sms-voice.amazonaws.com" }] : {
+      [for s in concat(
+        [{ sid = "SesUse", p = "ses.amazonaws.com", arn = local.configuration_set_arn }],
+        local.eum_arn == null ? [] : [{ sid = "EndUserMessagingUse", p = "sms-voice.amazonaws.com", arn = local.eum_arn }],
+        ) : {
         Sid       = s.sid
         Effect    = "Allow"
         Principal = { Service = s.p }
         Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
         Resource  = "*"
-        Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
+        Condition = { StringEquals = { "aws:SourceAccount" = local.account, "aws:SourceArn" = s.arn } }
       }],
     )
   })
@@ -182,15 +190,19 @@ resource "terraform_data" "delivery_events_checks" {
     }
     precondition {
       condition     = local.eum_arn == null || can(regex("^arn:aws[a-z-]*:sms-voice:${local.region}:${local.account}:configuration-set/zuz-[A-Za-z0-9_-]+$", local.eum_arn))
-      error_message = "eum_configuration_set_arn must be a zuz-* End User Messaging configuration set in this module's region and account: the destination must publish to a topic in its own region, and prod's legacy fence allows sms-voice writes only on configuration-set/zuz-*."
+      error_message = "eum_configuration_set (as an ARN: a name is built into one in eum_region) must be a zuz-* End User Messaging configuration set in this module's region and account: the destination must publish to a topic in its own region, and prod's legacy fence allows sms-voice writes only on configuration-set/zuz-*."
     }
     precondition {
       condition     = local.backoff_steps >= 0 && local.retry_worst_s <= 3000
       error_message = "The HTTP/S retry policy must keep a message's worst-case delivery time at 3,000 s or less (AWS's limit is 3,600 s, and the verifier accepts a message for one hour from its SNS Timestamp), and num_retries must cover the other retry counts."
     }
     precondition {
-      condition     = !local.subscribe || (var.alarm_topic_arn != null && try(split(":", var.alarm_topic_arn)[3] == local.region && split(":", var.alarm_topic_arn)[4] == local.account, false))
-      error_message = "subscribe = true needs alarm_topic_arn, an SNS topic of this account in this module's region: a CloudWatch alarm can only notify a topic in its own region, and the queues, which must be in the subscription's region, are here."
+      condition     = local.retry.min_delay_target <= local.retry.max_delay_target && alltrue([for n in [local.retry.num_retries, local.retry.num_no_delay_retries, local.retry.num_min_delay_retries, local.retry.num_max_delay_retries, local.retry.min_delay_target, local.retry.max_delay_target] : n >= 0])
+      error_message = "The HTTP/S retry policy needs non-negative counts and delay targets, and min_delay_target no greater than max_delay_target."
+    }
+    precondition {
+      condition     = !local.subscribe || (var.alarm_topic_arn != null && try(split(":", var.alarm_topic_arn)[2] == "sns" && split(":", var.alarm_topic_arn)[3] == local.region && split(":", var.alarm_topic_arn)[4] == local.account, false))
+      error_message = "subscribe = true needs alarm_topic_arn, an SNS topic ARN (service sns) of this account in this module's region: a CloudWatch alarm can only notify a topic in its own region, and the queues, which must be in the subscription's region, are here."
     }
   }
 }
