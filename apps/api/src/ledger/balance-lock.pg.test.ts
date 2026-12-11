@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { uuidv7, type Currency, type Posting } from '@zuz/domain';
 import { PostgresLedger } from './post.ts';
 import { createPgDatabase, type PgDatabase } from '../pg.ts';
+import { p99Of, postP99BudgetMs } from './latency-budget.ts';
 
 const url = process.env['TEST_PG_URL'];
 const run = url ? describe : describe.skip;
@@ -84,18 +85,26 @@ run('postNoOverdraft on real Postgres (two or more connections)', () => {
     expect(await ledger.balance(y, 'USD')).toBe(-100_000n);
   });
 
-  it('a card-authorisation-sized debit posts quickly (serial, not under load: p99 of 200 posts under 100 ms; the 300 ms JIT p99 under concurrent load is still to measure)', async () => {
+  // T-1449: each post is timed on its own, after a warm-up (the first posts open the pool connection and plan the statements, which a
+  // card authorisation never pays). The budget is PG_POST_P99_BUDGET_MS (strict 100 ms when unset; ci.yml sets the hosted-runner value
+  // and says why; latency-budget.ts caps it at the 300 ms JIT target). The ci.yml step also runs the *.pg.test.ts files one at a time,
+  // so "serial, not under load" is true there too. The 300 ms JIT p99 under concurrent load is still to measure.
+  it('a card-authorisation-sized debit posts quickly (serial, not under load, after a warm-up: p99 of 200 posts within the budget, 100 ms by default)', async () => {
+    const budget = postP99BudgetMs(process.env);
     const partner = await mk('partner_settlement');
     const wallet = await mk('wallet');
     const other = await mk('wallet');
     await fund(wallet, partner, 1_000_000n, `lat-${wallet}`);
+    const authorise = (tag: string) => ledger.postNoOverdraft({ idempotencyKey: `pg-lat-${tag}-${wallet}`, kind: 'auth_hold', postings: [p(wallet, 100n), p(other, -100n)] });
+    for (let i = 0; i < 30; i += 1) await authorise(`warm-${i}`);
     const times: number[] = [];
     for (let i = 0; i < 200; i += 1) {
       const t0 = performance.now();
-      await ledger.postNoOverdraft({ idempotencyKey: `pg-lat-${i}-${wallet}`, kind: 'auth_hold', postings: [p(wallet, 100n), p(other, -100n)] });
+      await authorise(String(i));
       times.push(performance.now() - t0);
     }
-    times.sort((a, b) => a - b);
-    expect(times[Math.floor(times.length * 0.99)]!).toBeLessThan(100);
-  });
+    const p99 = p99Of(times);
+    const p50 = [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)]!;
+    expect(p99, `p99 ${p99.toFixed(1)} ms (p50 ${p50.toFixed(1)}, max ${Math.max(...times).toFixed(1)}) of ${times.length} posts, budget ${budget} ms`).toBeLessThan(budget);
+  }, 30_000); // 230 posts: a slow runner must reach the p99 message, not vitest's 5 s default timeout (T-1449 review)
 });
