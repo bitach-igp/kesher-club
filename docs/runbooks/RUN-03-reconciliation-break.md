@@ -46,6 +46,8 @@ Related: REQ-LED-004; flags `ledger.projection`, `wallet.perDiem`; ports `Member
 - Member message: "none" by default. A break is internal and the balance the member sees is the bank's · Channel: none. Any member-facing notice waits for the owner's answer on OTP and notifications (open question).
 - Verify it is over: the next recon for the account is ok (no new `projection_break` or `projection_stale`), and the case is resolved with the disposition. Post-incident note within 2 business days only if a member's balance changed.
 
+- Card authorization listing refused (`projection_authorization_rejected`, T-1446): a listing of a per-diem card's authorizations was refused as invalid (a currency that is not USD, or a row outside the window asked for), so that window's authorizations were not recorded; nothing was edited and no money moved. The payload holds the account id and the window (`from`, `to`). Check the card listing for that account through the person-run tooling and raise it with the bank in writing with the case id as the reference; the next hint or sweep records the authorizations once the listing is valid. Resolve the case with the disposition. The projection's card authorizations stay off (`ledger.projection.cardAuthorizations`) until the owner decides, so this case should not appear before then.
+
 ## Member message
 None unless a member's balance changed. If it did: "We corrected a {amount} entry on your account on {date}. Nothing is needed from you." · Channel: email
 

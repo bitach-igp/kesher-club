@@ -12,6 +12,8 @@ export const KINDS: readonly OpsCaseKind[] = ['suspense', 'deposit_not_on_statem
   'per_diem_open_unconfirmed', 'per_diem_closure_blocked',
   // T-1444: the projection's cases, after the money paths' own.
   'projection_break', 'projection_stale', 'projection_row_changed',
+  // T-1446: a card-authorization listing the projection refused.
+  'projection_authorization_rejected',
 ];
 export const STATUSES: readonly OpsCaseStatus[] = ['open', 'investigating', 'resolved', 'dismissed'];
 
@@ -38,6 +40,7 @@ export const KIND_WORDS: Record<OpsCaseKind, { label: string; hint: string }> = 
   projection_break: { label: 'Projection break', hint: "The bank's balance for an account differs from the sum of the rows the bank has listed to us: a movement the listing never gave us, or a listing that disagrees with the balance. The bank is right. Re-run the backfill for the account and read RUN-03. Nothing in the projection is edited, and the member sees the bank's balance." },
   projection_stale: { label: 'Projection listing behind', hint: "The bank's listing for an account is more than a day behind, so it was not compared with the balance. Check the account's listing and re-run the backfill; read RUN-03. No member action is needed." },
   projection_row_changed: { label: 'Bank row changed', hint: 'The bank now lists a row we already recorded with another direction, amount or time. The recorded row is kept; the listed figures are in the payload. Raise it with the bank in writing, then resolve; read RUN-03.' },
+  projection_authorization_rejected: { label: 'Card authorization listing refused', hint: 'A listing of a per-diem card\'s authorizations was refused as invalid (a currency that is not USD, or a row outside the window asked for), so the authorizations of that window were not recorded. Nothing was edited and no money moved. The window is in the payload; check the card listing for that account and raise it with the bank in writing; read RUN-03.' },
   subaccount_owner_failed: { label: 'Member owner refused', hint: 'The vendor refused a member sub-account owner, so loads to it wait uncredited. Fix or re-invite the owner at the vendor, then resolve this case: that lets the loads be credited. Dismissing keeps them blocked and the case reopens when the next load is blocked.' },
 };
 

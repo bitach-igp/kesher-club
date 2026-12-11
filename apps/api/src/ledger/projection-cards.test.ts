@@ -257,4 +257,17 @@ describe('finance.authorization.* hints', () => {
     expect(cases).toHaveLength(1);
     expect(Object.keys(cases[0]!.payload).sort()).toEqual(['accountId', 'from', 'to']);
   });
+
+  it('C10 a hint replayed 32 days later does nothing and is processed: no port call, no row (T-1439\'s 31-day rule, skip not clamp)', async () => {
+    const w = await world();
+    w.sim.authorize(w.cardRef, usd(900), { at: iso(-5) });
+    const app = await w.app();
+    const id = `evt-auth-c10-${w.chapter}`;
+    expect((await post(app, eventOf(w, 'finance.authorization.created', id))).status).toBe(200);
+    clk.t = new Date(T0.getTime() + 32 * 24 * 60 * MIN);
+    await replay(app);
+    expect(await processed(id)).toBe(true);
+    expect(w.calls).toEqual([]);
+    expect(await count(w.accountId)).toBe(0);
+  });
 });

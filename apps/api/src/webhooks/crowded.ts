@@ -235,6 +235,8 @@ export class CrowdedWebhook {
     if (!chapter || !card) return;
     const now = (this.d.now ?? (() => new Date()))();
     const received = new Date(receivedAt);
+    // T-1439's rule: an event older than 31 days is done, not clamped (the listing's history is T-1459's sweep and T-1440's backfill, not a hint's).
+    if (received.getTime() < now.getTime() - PROJECTION_CATCH_UP_MS) return;
     await handler(`k:${chapter}:${card}`, now, Number.isNaN(received.getTime()) || received.getTime() > now.getTime() ? now : received);
   }
 

@@ -21,6 +21,7 @@ import { PAYMENT_CONFLICT_CASE, LATE_LEG_CASE } from '../institutions/allowance/
 import { OWNER_REJECTED_CASE, OPEN_SETTLE_MS, openAttemptCreatedAt, PERDIEM_ACCOUNT_REF, PERDIEM_OPEN_BANK_ANSWERED, PERDIEM_OPEN_OUTCOME, PERDIEM_OPEN_REPLAY, PERDIEM_OPEN_UNCONFIRMED_CASE } from '../wallet/member-accounts.ts';
 import { PER_DIEM_CLOSURE_CASE } from '../wallet/closure.ts';
 import { PROJECTION_BREAK_CASE, PROJECTION_ROW_CHANGED_CASE, PROJECTION_STALE_CASE } from '../ledger/projection.ts';
+import { PROJECTION_AUTHORIZATION_REJECTED_CASE } from '../ledger/projection-cards.ts';
 
 const inTx = (tx: SqlClient): Database => ({ query: tx.query, transaction: async (fn) => fn(tx) });
 
@@ -32,6 +33,8 @@ export const OPS_CASE_KINDS = [
   PERDIEM_OPEN_UNCONFIRMED_CASE, PER_DIEM_CLOSURE_CASE,
   // T-1444: the projection's cases (T-1437 names them; T-1442 opens break and stale), shown only; staff decide them like any case.
   PROJECTION_BREAK_CASE, PROJECTION_STALE_CASE, PROJECTION_ROW_CHANGED_CASE,
+  // T-1446: a card-authorization listing refused as invalid (ids and instants only).
+  PROJECTION_AUTHORIZATION_REJECTED_CASE,
 ] as const;
 export type OpsCaseKind = (typeof OPS_CASE_KINDS)[number];
 export type CaseStatus = 'open' | 'investigating' | 'resolved' | 'dismissed';
@@ -93,6 +96,8 @@ const projectionKind = (v: unknown): string => (v === 'per_diem' || v === 'home'
 const minorText = (v: unknown): string => (typeof v === 'string' && /^-?\d{1,20}$/.test(v) ? v : '');
 /** The Israel calendar day of an ISO instant, or '' when the value is not one. */
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+/** An ISO instant as the job wrote it, or '' when the value is not one. */
+const isoText = (v: unknown): string => (typeof v === 'string' && ISO_INSTANT.test(v) && !Number.isNaN(Date.parse(v)) ? v : '');
 const ilDay = (v: unknown): string => {
   const t = typeof v === 'string' && ISO_INSTANT.test(v) ? Date.parse(v) : NaN;
   return Number.isNaN(t) ? '' : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
@@ -136,6 +141,8 @@ function summaryOf(r: Row): string {
         return [ilDay(p['listedThrough']) ? `stale since ${ilDay(p['listedThrough'])}` : 'stale', uuidText(p['accountId'])];
       case PROJECTION_ROW_CHANGED_CASE:
         return ['row changed', uuidText(p['entryId'])];
+      case PROJECTION_AUTHORIZATION_REJECTED_CASE:
+        return ['authorization listing refused', uuidText(p['accountId']), isoText(p['from']) && isoText(p['to']) ? `${isoText(p['from'])} to ${isoText(p['to'])}` : ''];
       default:
         return [str(p['summary']) || str(p['reason']).replace(/_/g, ' ')];
     }
