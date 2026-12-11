@@ -28,12 +28,12 @@ describe('projection tables', () => {
     );
     return id;
   }
-  async function entry(accountId: string, amount: bigint | number = 100n, direction = 'credit'): Promise<string> {
+  async function entry(accountId: string, amount: bigint | number = 100n, direction = 'credit', currency = 'ILS'): Promise<string> {
     const id = uuidv7();
     await app((c) =>
       c.query(
-        `insert into ledger.projection_entry (id, account_id, direction, amount_minor, currency, posted_at, recorded_at) values ($1, $2, $3, $4, 'ILS', $5, $5)`,
-        [id, accountId, direction, amount, at],
+        `insert into ledger.projection_entry (id, account_id, direction, amount_minor, currency, posted_at, recorded_at) values ($1, $2, $3, $4, $6, $5, $5)`,
+        [id, accountId, direction, amount, at, currency],
       ),
     );
     return id;
@@ -93,11 +93,11 @@ describe('projection tables', () => {
     const a = await account('per_diem', 'ILS');
     const b = await account('per_diem', 'USD');
     const ea = await entry(a);
-    const eb = await entry(b);
+    const eb = await entry(b, 100n, 'credit', 'USD');
     const refA = `acct-a|t:c:1`;
     const refB = `acct-b|t:c:1`;
     const ins = (entityId: string, externalId: string) =>
-      db.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ('projection_entry', $1, 'crowded', $2)`, [entityId, externalId]);
+      app((c) => c.query(`insert into ops.external_ref (entity_type, entity_id, provider, external_id) values ('projection_entry', $1, 'crowded', $2)`, [entityId, externalId]));
     await ins(ea, refA);
     await ins(eb, refB);
     await expect(ins(uuidv7(), refA)).rejects.toThrow(/duplicate key|unique/);
@@ -119,6 +119,17 @@ describe('projection tables', () => {
     const e = await entry(a, big);
     const r = await db.query<{ amount_minor: string }>(`select amount_minor::text as amount_minor from ledger.projection_entry where id = $1`, [e]);
     expect(BigInt(r.rows[0]!.amount_minor)).toBe(big);
+  });
+
+  it('refuses an entry or a balance row whose currency differs from its account', async () => {
+    const a = await account('per_diem', 'ILS');
+    await expect(
+      app((c) => c.query(`insert into ledger.projection_entry (id, account_id, direction, amount_minor, currency, posted_at, recorded_at) values ($1, $2, 'credit', 5, 'USD', $3, $3)`, [uuidv7(), a, at])),
+    ).rejects.toThrow(/foreign key|violates/);
+    await expect(
+      app((c) => c.query(`insert into ledger.projection_balance (id, account_id, balance_minor, available_minor, currency, read_at) values ($1, $2, 5, null, 'USD', $3)`, [uuidv7(), a, at])),
+    ).rejects.toThrow(/foreign key|violates/);
+    await entry(a, 5n);
   });
 
   // S2
