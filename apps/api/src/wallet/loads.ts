@@ -40,6 +40,7 @@ import type { InboundEvent } from '../webhooks/store.ts';
 import type { WebhookVerifier } from '../webhooks/verify.ts';
 import { anyClosed, MEMBER_CLOSED } from './member-closed.ts';
 import { ClosedRaceLost, closedGuard, closedKey, closedRefundKey, countedRefund, failGuard, isClosedLoad, MemberClosedError, openClosedLateReturnCase, openClosedReturnedCase, refuseClosed, returnGuard, type ClosedVendor } from './load-closed.ts';
+import type { HostedPayer } from './load-payer.ts';
 import { contactRef, ensureFundingAccount, fundingAccountKey, type FundingDetails } from './load-accounts.ts';
 import { openReturnedCase, openUnknownLoadCase, unknownLoadOpen } from './load-cases.ts';
 import { creditAttemptState, creditKey, creditMayHaveMoved, creditStep, recordCreditBegan, recordCreditOutcome, type CreditOutcome } from './load-credit.ts';
@@ -64,6 +65,8 @@ export { fundingAccountKey };
 export type { FundingDetails };
 
 const FAMILY_MARKER = 'load_method_family';
+/** The enrolment a hosted load was admitted through, pinned to its transfer (T-1450). Write-once; holds our enrolment uuid, never a vendor id. */
+const ENROLMENT_MARKER = 'load_hosted_enrolment';
 const KEY_REUSED = () => new DomainError('IDEMPOTENCY_CONFLICT', 'This Idempotency-Key already names another load');
 /** card, Apple Pay and Google Pay are one family, ACH and RTP another, and hosted (the payer picks on the vendor's page) its own. */
 const methodFamily = (m: LoadInput['method']): 'card' | 'bank' | 'hosted' => {
@@ -107,6 +110,10 @@ interface Deps {
   details?: { read(partyId: string): Promise<FundingDetails | undefined> };
   /** The funding binding's credit capability (T-0705, found by `isFundingCreditPort`). Without it a load posts the journals it always posted. */
   credit?: FundingCreditPort;
+  /** The per-diem payer source (T-1450). With it a hosted load is admitted through the payer's enrolment and `fundingAccounts`/`details` are not used. */
+  hostedPayer?: HostedPayer;
+  /** The funding binding takes hosted loads only (Crowded): any other method is refused in `begin`, before a transfer exists (T-1450). */
+  hostedOnly?: boolean;
 }
 
 export class LoadService implements LoadActivities {
@@ -150,7 +157,15 @@ export class LoadService implements LoadActivities {
     // A closed member or payer (T-1349): the unfunded-member answer, before the account gate so a hosted load makes no vendor call either.
     if (await this.closedParty(input)) throw new DomainError('FORBIDDEN', CLOSED_ANSWER);
     // The account gate runs before the transfer begins: a refused member leaves nothing behind.
-    if (input.method === 'hosted') await this.ensureFundingAccount(input.payerPartyId, now);
+    if (input.method === 'hosted') {
+      const payer = this.d.hostedPayer;
+      if (!payer) await this.ensureFundingAccount(input.payerPartyId, now);
+      else {
+        // A load that has begun carries its pinned enrolment and is never re-admitted: a later enrolment or KYB change cannot refuse it (T-1450).
+        const begun = await this.d.transfers.byKey(key);
+        if (!begun || (await getMarker(this.d.db, ENROLMENT_MARKER, begun.id)) === undefined) input = { ...input, hostedEnrolment: await payer.admit(input.payerPartyId) };
+      }
+    }
     const run = await runLoad(this, input, key, now);
     return this.view(run);
   }
@@ -160,6 +175,8 @@ export class LoadService implements LoadActivities {
   /** A replay finds its transfer and keeps its price; a first run prices the conversion before anything exists. */
   async begin(input: LoadInput, workflowId: string, now: Date): Promise<Transfer> {
     const found = await this.d.transfers.byKey(workflowId);
+    // A hosted-only binding refuses every other method before a transfer exists, whoever asks (request, auto-reload, the institution ACH pull); a replay of one begun earlier is not refused.
+    if (!found && this.d.hostedOnly && input.method !== 'hosted') throw new DomainError('VALIDATION_FAILED', 'This funding method is not supported');
     // No new load for a closed member or payer, whoever creates it (auto-reload included); a replay of an existing load is settlement's to refuse (T-1351).
     if (!found && (await this.closedParty(input))) throw new DomainError('FORBIDDEN', CLOSED_ANSWER);
     const conversion = found ? undefined : await this.price(input, now);
@@ -172,6 +189,8 @@ export class LoadService implements LoadActivities {
     // First writer wins; a transfer with no marker (made before T-1421, or whose run stopped after the create) takes the next request's family.
     const family = methodFamily(input.method);
     if (!(await putMarker(this.d.db, { kind: FAMILY_MARKER, subjectId: t.id, value: family })) && (await getMarker(this.d.db, FAMILY_MARKER, t.id)) !== family) throw KEY_REUSED();
+    // Last, after every check above, so a refused request pins nothing; first writer wins and a later value is ignored. Before `submit`: no pull without the pin.
+    if (input.hostedEnrolment) await putMarker(this.d.db, { kind: ENROLMENT_MARKER, subjectId: t.id, value: input.hostedEnrolment });
     return t;
   }
 
@@ -204,13 +223,24 @@ export class LoadService implements LoadActivities {
 
   async pull(input: LoadInput, workflowId: string): Promise<VendorLoad> {
     // A hosted load is paid by the payer's contact at the vendor (`c:<id>`), not by our party id; every other method keeps the party id.
-    const customerId = input.method === 'hosted' ? await this.contactRef(input.payerPartyId) : input.payerPartyId;
+    const customerId = input.method === 'hosted' ? await this.hostedCustomer(input, workflowId) : input.payerPartyId;
     try {
       return await this.d.port.createLoad({ customerId, method: input.method, amount: input.amount, ...(input.paymentMethodId ? { paymentMethodId: input.paymentMethodId } : {}), ...(input.method === 'hosted' && input.hosted ? { hosted: input.hosted } : {}) }, workflowId);
     } catch (e) {
       if (e instanceof FundingError && e.code === 'DECLINED') throw e;
       throw mapFundingError(e);
     }
+  }
+
+  /** The payer's id at the vendor: the pinned enrolment's owner ref with a per-diem payer source (no status, count or KYB check), else the payer's contact. */
+  private async hostedCustomer(input: LoadInput, workflowId: string): Promise<string> {
+    const payer = this.d.hostedPayer;
+    if (!payer) return this.contactRef(input.payerPartyId);
+    const t = await this.d.transfers.byKey(workflowId);
+    const enrolment = t ? await getMarker(this.d.db, ENROLMENT_MARKER, t.id) : undefined;
+    const owner = enrolment ? await payer.ownerRef(enrolment) : undefined;
+    if (!owner) throw new Error('A hosted load has no pinned payer');
+    return owner;
   }
 
   private async contactRef(partyId: string): Promise<string> {
