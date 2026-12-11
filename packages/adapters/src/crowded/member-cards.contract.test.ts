@@ -24,7 +24,7 @@ import { CrowdedMemberCards } from './member-cards.ts';
 import { CrowdedMemberSubAccounts } from './member-sub-accounts.ts';
 import { CrowdedMirror } from './mirror.ts';
 import { CrowdedPerDiemAccounts } from './per-diem-accounts.ts';
-import { parsePerDiemRef } from './map.ts';
+import { parsePerDiemRef, toCents } from './map.ts';
 
 const TOKEN = 'crowded_test_token_not_a_secret';
 const BASE = 'https://sandbox.fake.invalid/api/v1';
@@ -75,6 +75,15 @@ memberCardContract('crowded member cards (fake)', make, {
     outage: (p, ref) => w(p).fake.cardOutage(idOf(ref)),
     loseAnswer: (p, ref) => w(p).fake.loseCardAnswer(idOf(ref)),
     applied: (p, ref) => w(p).fake.cardApplied(idOf(ref)),
+  },
+  authorizations: {
+    authorize: (p, ref, minor, o) => {
+      const id = w(p).fake.addAuthorization(idOf(ref), { amount: minor, at: new Date(o.at), ...(o.mcc ? { mcc: o.mcc } : {}), ...(o.status === 'declined' ? { status: 'Declined' } : {}), ...(o.recurring ? { recurring: true } : {}) });
+      return `a:${ref.split(':')[1]}:${idOf(ref)}:${id}`;
+    },
+    increase: (p, ref, by) => w(p).fake.increaseAuthorization(ref.split(':')[3]!, by),
+    cancel: (p, ref) => w(p).fake.setAuthorizationStatus(ref.split(':')[3]!, 'Canceled'),
+    complete: (p, ref) => w(p).fake.setAuthorizationStatus(ref.split(':')[3]!, 'Completed'),
   },
 });
 
@@ -393,5 +402,43 @@ describe('FakeCrowded cards (T-1169): the routes, the lifecycle and the per-diem
     expect((await call(h, 'POST', '/cards/999999/freeze')).status).toBe(404);
     expect((await call(h, 'GET', `/cards/${h.card('Active', 'perdiem', h.elsewhere).id}`)).status).toBe(404);
     expect((await call(h, 'POST', `/cards/${c.id}/replace`)).status).toBe(404);
+  });
+});
+
+describe('CrowdedMemberCards authorizations (T-1445, TST-CRD-005)', () => {
+  const FROM = '2026-12-01T00:00:00.000Z';
+  const TO = '2026-12-02T00:00:00.000Z';
+  const at = (min: number) => new Date(Date.UTC(2026, 11, 1, 0, min));
+  const read = async (a: MemberCardPort, cardRef: string, from = FROM, to = TO) => {
+    const out = [];
+    for await (const x of a.authorizations({ cardRef, from, to })) out.push(x);
+    return out;
+  };
+  const listCalls = (h: Harness) => h.fake.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/authorizations'));
+
+  it('A1: sends the window and sort to the list route, and cuts the vendor\'s inclusive bounds to [from, to)', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    for (const m of [0, 30, 60 * 24]) h.fake.addAuthorization(id, { amount: 5n, at: at(m) });
+    expect((await read(h.adapter, ref)).map((x) => x.createdAt)).toEqual([at(0).toISOString(), at(30).toISOString()]);
+    expect(listCalls(h)[0]!.query).toMatchObject({ 'filter[createdAt][min]': FROM, 'filter[createdAt][max]': TO, 'sort[direction]': 'asc' });
+  });
+
+  it('A2: reads three pages and returns each authorization once', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    for (let m = 0; m < 5; m++) h.fake.addAuthorization(id, { amount: BigInt(m), at: at(m) });
+    const got = await read(h.adapter, ref);
+    expect(got.map((x) => x.amount.minor)).toEqual([0n, 1n, 2n, 3n, 4n]);
+    expect(listCalls(h).map((c) => c.query['pagination[offset]'])).toEqual(['0', '2', '4']);
+  });
+
+  it('A3: an increase shows the new amount in USD bigint cents, and the row keeps its createdAt', async () => {
+    const h = harness();
+    const { id, ref } = h.card();
+    const a = h.fake.addAuthorization(id, { amount: 1000n, at: at(5), mcc: '5812', recurring: true });
+    const res = await h.client.post('/sandbox/card-authorizations/' + a + '/increase', { amount: toCents({ minor: 250n, currency: 'USD' }), recurring: true });
+    expect(res.status).toBe(200);
+    expect(await read(h.adapter, ref)).toEqual([{ authorizationRef: `a:${h.chapter}:${id}:${a}`, status: 'authorized', amount: { minor: 1250n, currency: 'USD' }, mcc: '5812', recurring: true, createdAt: at(5).toISOString() }]);
   });
 });
