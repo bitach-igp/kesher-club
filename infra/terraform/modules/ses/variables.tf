@@ -47,15 +47,30 @@ variable "sms_resource_arns" {
   }
 }
 
-# T-1428 (T-1154 slice 6a, apply 1): delivery events. Null (the default) plans none of it: the key, topics, policies, the SES event destination and the
-# ARNs for the task env. The subscriptions, dead-letter queues and alarms are slice 6b (second apply, after the api is redeployed).
+# T-1428 (T-1154 slice 6): delivery events. Null (the default) plans none of it. Apply 1 sets `subscribe = false` (key, topics, policies, SES event
+# destination, ARNs for the task env); the api is redeployed with the ARNs; apply 2 sets `subscribe = true` (subscriptions, dead-letter queues, alarms).
 variable "delivery_events" {
-  description = "Delivery events (T-1428). endpoint_base_url: the https origin of the api (no path, query or userinfo); checked here, used by the subscriptions of the next slice. eum_configuration_set: the End User Messaging configuration set, a name or an ARN (a name is built into an ARN in eum_region, default this module's region), in this module's region and account and named zuz-*; null plans no SMS topic. eum_region: the region of a configuration set given by name. kms_key_arn: an operator-created key (prod, see delivery_events_key_policy); null makes the module create one."
+  description = "Delivery events (T-1428). endpoint_base_url: the https origin of the api (no path, query or userinfo); checked here, used by the subscriptions. eum_configuration_set: the End User Messaging configuration set, a name or an ARN (a name is built into an ARN in eum_region, default this module's region), in this module's region and account and named zuz-*; null plans no SMS topic. subscribe: add the HTTPS subscriptions, dead-letter queues and alarms (second apply, after the api serves the routes). retry_policy: the HTTP/S healthyRetryPolicy, capped by a precondition at 3,000 s worst case. eum_region: the region of a configuration set given by name. kms_key_arn: an operator-created key (prod, see delivery_events_key_policy); null makes the module create one."
   type = object({
     endpoint_base_url     = string
     eum_configuration_set = optional(string)
     eum_region            = optional(string)
     kms_key_arn           = optional(string)
+    subscribe             = optional(bool, false)
+    retry_policy = optional(object({
+      num_retries           = optional(number, 12)
+      num_no_delay_retries  = optional(number, 2)
+      num_min_delay_retries = optional(number, 2)
+      min_delay_target      = optional(number, 10)
+      max_delay_target      = optional(number, 300)
+      num_max_delay_retries = optional(number, 5)
+    }), {})
   })
   default = null
+}
+
+variable "alarm_topic_arn" {
+  description = "T-1428: the SNS topic the dead-letter queue and certificate alarms notify (modules/alarms' tickets_topic_arn). Required when delivery_events.subscribe is true, and in this module's region (an alarm can only notify a topic in its own region). A separate variable, not a field of delivery_events, so the topics do not depend on the alarms module, which depends on the api, which reads the topic ARNs."
+  type        = string
+  default     = null
 }

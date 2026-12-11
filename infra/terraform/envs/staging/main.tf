@@ -568,14 +568,16 @@ module "ses" {
   name              = local.name
   domain            = var.domain
   sms_resource_arns = var.eum_send_resource_arns
-  # T-1428: the key, topics, policies and the SES event destination (apply 1; the subscriptions are the next slice).
+  # T-1428: the event destination, topics and (second apply) subscriptions; the alarms notify the tickets topic.
   delivery_events = var.delivery_events == null ? null : {
     endpoint_base_url = var.delivery_events.endpoint_base_url
     # A name or an ARN: the module builds the ARN aws:SourceArn needs (in eum_region). No SMS topic without the eum-sms adapter, which T-1426 refuses an ARN without.
     eum_configuration_set = var.provider_notify_sms == "eum-sms" ? var.eum_configuration_set : null
     eum_region            = var.eum_region
     kms_key_arn           = var.delivery_events.kms_key_arn
+    subscribe             = var.delivery_events.subscribe
   }
+  alarm_topic_arn = module.alarms.tickets_topic_arn
 }
 
 output "ses_identity" {
@@ -1868,13 +1870,14 @@ variable "eum_configuration_set" {
   default     = null
 }
 
-# T-1428: delivery events for SES and End User Messaging, apply 1: the key, topics, policies, the SES event destination and the topic ARNs in the api task
-# env. The api is redeployed with them before the subscriptions (a later slice) are applied.
+# T-1428: delivery events for SES and End User Messaging. Two applies around a redeploy (docs/setup/notify-aws.md): subscribe = false first (key, topics,
+# policies, the SES event destination, and the topic ARNs in the api task env), then the api is redeployed, then subscribe = true.
 variable "delivery_events" {
-  description = "Null (the default) plans no delivery-event resource. endpoint_base_url: the api's https origin (no path). kms_key_arn: an operator-created key, when zuz-deploy may not create a tagged one. Needs ses_enabled, provider_notify_email = ses and ses_configuration_set equal to this environment's name."
+  description = "Null (the default) plans no delivery-event resource. endpoint_base_url: the api's https origin (no path). kms_key_arn: an operator-created key, when zuz-deploy may not create a tagged one. subscribe: the HTTPS subscriptions, dead-letter queues and alarms (second apply). Needs ses_enabled, provider_notify_email = ses and ses_configuration_set equal to this environment's name."
   type = object({
     endpoint_base_url = string
     kms_key_arn       = optional(string)
+    subscribe         = optional(bool, false)
   })
   default = null
 }

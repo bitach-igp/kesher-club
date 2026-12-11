@@ -100,13 +100,14 @@ resource "aws_sesv2_email_identity_mail_from_attributes" "this" {
 # ---- T-1428: delivery events (T-1154 D4, D6, D10) -----------------------------------------------------------------------------------
 # One encrypted SNS topic per provider, so the TopicArn the API pins names the provider. SES publishes through a configuration set event
 # destination; End User Messaging through its own (the pinned provider has no resource for it: output eum_event_destination_command). The
-# HTTPS subscriptions, dead-letter queues and alarms are the next slice (a second apply, after the api serves the routes). Everything is built
-# from names, so every policy is known at plan time and the tests can read it. Nothing here sets a tag: the provider's default_tags carry Project = zuz (prod's fence needs
+# HTTPS subscriptions come in a second apply (subscribe), after the api serves the routes. Everything is built from names, so every policy is
+# known at plan time and the tests can read it. Nothing here sets a tag: the provider's default_tags carry Project = zuz (prod's fence needs
 # it on the request at create).
 locals {
-  events  = var.delivery_events != null
-  region  = data.aws_region.current.name
-  account = data.aws_caller_identity.current.account_id
+  events    = var.delivery_events != null
+  subscribe = local.events && try(var.delivery_events.subscribe, false)
+  region    = data.aws_region.current.name
+  account   = data.aws_caller_identity.current.account_id
   # T-1428 review: EUM_CONFIGURATION_SET is a name or an ARN, but aws:SourceArn needs an ARN, so a name becomes one here (null stays null), in
   # eum_region (null: this module's region). The checks below refuse whatever comes out unless it is in this region and account and named zuz-*.
   eum_set = try(var.delivery_events.eum_configuration_set, null)
@@ -122,8 +123,28 @@ locals {
     local.eum_arn == null ? {} : { "eum-sms" = { suffix = "eum-sms-events", path = "/hooks/eum-sms-events", principal = "sms-voice.amazonaws.com", source_arn = local.eum_arn } },
   )
   topic_arn = { for k, t in local.topics : k => "arn:${data.aws_partition.current.partition}:sns:${local.region}:${local.account}:${var.name}-${t.suffix}" }
+  dlq_arn   = { for k, t in local.topics : k => "arn:${data.aws_partition.current.partition}:sqs:${local.region}:${local.account}:${var.name}-${t.suffix}-dlq" }
+  dlqs      = local.subscribe ? local.topics : {}
 
   key_arn = !local.events ? null : coalesce(try(var.delivery_events.kms_key_arn, null), try(aws_kms_key.events[0].arn, null))
+
+  # HTTP/S delivery policy, pinned on the subscription (SNS's default is 3 retries 20 s apart). The worst case: the no-delay retries cost nothing,
+  # the min-delay ones their target, the backoff ones (what is left of numRetries) at most the cap, the max-delay ones the cap, and every
+  # attempt (retries plus the first) at SNS's 15 s HTTP timeout (the AWS "Amazon SNS message delivery retries" page; not re-read here).
+  retry         = local.events ? var.delivery_events.retry_policy : null
+  backoff_steps = local.events ? local.retry.num_retries - local.retry.num_no_delay_retries - local.retry.num_min_delay_retries - local.retry.num_max_delay_retries : 0
+  retry_worst_s = local.events ? local.retry.num_min_delay_retries * local.retry.min_delay_target + (local.backoff_steps + local.retry.num_max_delay_retries) * local.retry.max_delay_target + (local.retry.num_retries + 1) * 15 : 0
+  delivery_policy = !local.events ? null : jsonencode({
+    healthyRetryPolicy = {
+      numRetries         = local.retry.num_retries
+      numNoDelayRetries  = local.retry.num_no_delay_retries
+      numMinDelayRetries = local.retry.num_min_delay_retries
+      minDelayTarget     = local.retry.min_delay_target
+      maxDelayTarget     = local.retry.max_delay_target
+      numMaxDelayRetries = local.retry.num_max_delay_retries
+      backoffFunction    = "exponential"
+    }
+  })
 
   eum_types = ["TEXT_DELIVERED", "TEXT_SUCCESSFUL", "TEXT_QUEUED", "TEXT_PENDING", "TEXT_BLOCKED", "TEXT_TTL_EXPIRED", "TEXT_CARRIER_UNREACHABLE", "TEXT_INVALID", "TEXT_INVALID_MESSAGE", "TEXT_CARRIER_BLOCKED", "TEXT_UNREACHABLE", "TEXT_SPAM", "TEXT_UNKNOWN", "TEXT_PROTECT_BLOCKED"]
 
@@ -158,10 +179,10 @@ resource "terraform_data" "delivery_events_checks" {
   count = local.events ? 1 : 0
 
   lifecycle {
-    # Prod's tag and name fences (T-1313) judge SNS by a zuz-prod* name.
+    # Prod's tag and name fences (T-1313) judge SNS, SQS-adjacent alarms and the rest by a zuz-prod* name.
     precondition {
       condition     = startswith(var.name, "zuz-")
-      error_message = "delivery_events needs a name that starts with zuz- (prod's fences allow SNS writes only on zuz-prod* names)."
+      error_message = "delivery_events needs a name that starts with zuz- (prod's fences allow SNS and CloudWatch writes only on zuz-prod* names)."
     }
     precondition {
       condition     = local.base_url_ok
@@ -170,6 +191,18 @@ resource "terraform_data" "delivery_events_checks" {
     precondition {
       condition     = local.eum_arn == null || can(regex("^arn:aws[a-z-]*:sms-voice:${local.region}:${local.account}:configuration-set/zuz-[A-Za-z0-9_-]+$", local.eum_arn))
       error_message = "eum_configuration_set (as an ARN: a name is built into one in eum_region) must be a zuz-* End User Messaging configuration set in this module's region and account: the destination must publish to a topic in its own region, and prod's legacy fence allows sms-voice writes only on configuration-set/zuz-*."
+    }
+    precondition {
+      condition     = local.backoff_steps >= 0 && local.retry_worst_s <= 3000
+      error_message = "The HTTP/S retry policy must keep a message's worst-case delivery time at 3,000 s or less (AWS's limit is 3,600 s, and the verifier accepts a message for one hour from its SNS Timestamp), and num_retries must cover the other retry counts."
+    }
+    precondition {
+      condition     = local.retry.min_delay_target <= local.retry.max_delay_target && alltrue([for n in [local.retry.num_retries, local.retry.num_no_delay_retries, local.retry.num_min_delay_retries, local.retry.num_max_delay_retries, local.retry.min_delay_target, local.retry.max_delay_target] : n >= 0])
+      error_message = "The HTTP/S retry policy needs non-negative counts and delay targets, and min_delay_target no greater than max_delay_target."
+    }
+    precondition {
+      condition     = !local.subscribe || (var.alarm_topic_arn != null && try(split(":", var.alarm_topic_arn)[2] == "sns" && split(":", var.alarm_topic_arn)[3] == local.region && split(":", var.alarm_topic_arn)[4] == local.account, false))
+      error_message = "subscribe = true needs alarm_topic_arn, an SNS topic ARN (service sns) of this account in this module's region: a CloudWatch alarm can only notify a topic in its own region, and the queues, which must be in the subscription's region, are here."
     }
   }
 }
@@ -231,4 +264,91 @@ resource "aws_sesv2_configuration_set_event_destination" "this" {
 
   # SES checks that it may publish when the destination is created.
   depends_on = [aws_sns_topic_policy.this]
+}
+
+# Dead-letter queue per subscription (SQS-managed encryption: SNS needs no grant on a key). SNS delivers a message here after the last retry.
+resource "aws_sqs_queue" "dlq" {
+  for_each = local.dlqs
+
+  name                      = "${var.name}-${each.value.suffix}-dlq"
+  sqs_managed_sse_enabled   = true
+  message_retention_seconds = 1209600
+}
+
+resource "aws_sqs_queue_policy" "dlq" {
+  for_each = local.dlqs
+
+  queue_url = aws_sqs_queue.dlq[each.key].url
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OnlyTheTopicsSubscriptionSends"
+      Effect    = "Allow"
+      Principal = { Service = "sns.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = local.dlq_arn[each.key]
+      Condition = { ArnEquals = { "aws:SourceArn" = local.topic_arn[each.key] } }
+    }]
+  })
+}
+
+resource "aws_sns_topic_subscription" "this" {
+  for_each = local.dlqs
+
+  topic_arn                       = aws_sns_topic.this[each.key].arn
+  protocol                        = "https"
+  endpoint                        = "${var.delivery_events.endpoint_base_url}${each.value.path}"
+  endpoint_auto_confirms          = true
+  confirmation_timeout_in_minutes = 5
+  raw_message_delivery            = false
+  delivery_policy                 = local.delivery_policy
+  redrive_policy                  = jsonencode({ deadLetterTargetArn = local.dlq_arn[each.key] })
+
+  depends_on = [aws_sqs_queue_policy.dlq, terraform_data.delivery_events_checks]
+}
+
+resource "aws_cloudwatch_metric_alarm" "dlq_depth" {
+  for_each = local.dlqs
+
+  alarm_name          = "${var.name}-${each.value.suffix}-dlq-depth"
+  alarm_description   = "Delivery events (ticket): the ${each.key} dead-letter queue holds a message SNS could not deliver to the api; its status never reached the store. Redrive or read the queue."
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  statistic           = "Maximum"
+  period              = 300
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.alarm_topic_arn]
+  ok_actions          = [var.alarm_topic_arn]
+
+  dimensions = {
+    QueueName = aws_sqs_queue.dlq[each.key].name
+  }
+}
+
+# The api's own series (namespace Zuz, dimension provider: modules/alarms' convention and METRIC_DEFS' closed dimension set): the signing
+# certificate could not be fetched, so the route answered 503 and SNS retried. Missing data is quiet: until the api emits it, nothing fires.
+resource "aws_cloudwatch_metric_alarm" "cert_unavailable" {
+  for_each = local.dlqs
+
+  alarm_name          = "${var.name}-${each.value.suffix}-cert-unavailable"
+  alarm_description   = "Delivery events (ticket): the api could not fetch SNS's signing certificate for ${each.key} at least 5 times in each of 15 minutes; events are being retried and may expire."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  namespace           = "Zuz"
+  metric_name         = "notify.delivery_events.cert_unavailable"
+  statistic           = "Sum"
+  period              = 300
+  threshold           = 5
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.alarm_topic_arn]
+  ok_actions          = [var.alarm_topic_arn]
+
+  dimensions = {
+    provider = each.key
+  }
 }

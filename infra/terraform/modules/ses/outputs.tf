@@ -56,3 +56,8 @@ output "eum_configuration_set_arn" {
   description = "The End User Messaging configuration set as an ARN (a name given to delivery_events.eum_configuration_set is built into one). Null without one."
   value       = local.eum_arn
 }
+
+output "delivery_retry_worst_case_s" {
+  description = "The worst-case seconds SNS keeps retrying one message (checked at 3,000 s or less). Null when off."
+  value       = local.events ? local.retry_worst_s : null
+}
