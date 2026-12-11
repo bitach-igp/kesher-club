@@ -296,7 +296,7 @@ run "ses_topic_is_encrypted_policy_bound_to_the_configuration_set_and_destinatio
   }
 }
 
-run "the_key_policy_lets_ses_and_end_user_messaging_use_the_key_for_this_account_and_their_own_set_only" {
+run "the_key_policy_lets_ses_and_end_user_messaging_use_the_key_for_this_account_only" {
   command = plan
 
   module {
@@ -323,13 +323,13 @@ run "the_key_policy_lets_ses_and_end_user_messaging_use_the_key_for_this_account
   }
 
   assert {
-    condition     = [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "SesUse"][0].Condition == { StringEquals = { "aws:SourceAccount" = "111111111111", "aws:SourceArn" = "arn:aws:ses:il-central-1:111111111111:configuration-set/zuz-test" } } && [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "SesUse"][0].Principal == { Service = "ses.amazonaws.com" }
-    error_message = "SES: aws:SourceAccount this account and aws:SourceArn the module's configuration set"
+    condition     = [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "SesUse"][0].Condition == { StringEquals = { "aws:SourceAccount" = "111111111111" } } && [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "SesUse"][0].Principal == { Service = "ses.amazonaws.com" }
+    error_message = "SES: only aws:SourceAccount this account (the topic policy carries the source ARN)"
   }
 
   assert {
-    condition     = [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "EndUserMessagingUse"][0].Condition == { StringEquals = { "aws:SourceAccount" = "111111111111", "aws:SourceArn" = "arn:aws:sms-voice:il-central-1:111111111111:configuration-set/zuz-test-sms" } } && [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "EndUserMessagingUse"][0].Principal == { Service = "sms-voice.amazonaws.com" }
-    error_message = "End User Messaging: aws:SourceAccount this account and aws:SourceArn its configuration set"
+    condition     = [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "EndUserMessagingUse"][0].Condition == { StringEquals = { "aws:SourceAccount" = "111111111111" } } && [for s in jsondecode(output.delivery_events_key_policy).Statement : s if s.Sid == "EndUserMessagingUse"][0].Principal == { Service = "sms-voice.amazonaws.com" }
+    error_message = "End User Messaging: only aws:SourceAccount this account (the topic policy carries the source ARN)"
   }
 }
 

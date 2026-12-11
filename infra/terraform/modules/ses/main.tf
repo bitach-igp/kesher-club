@@ -127,7 +127,7 @@ locals {
 
   eum_types = ["TEXT_DELIVERED", "TEXT_SUCCESSFUL", "TEXT_QUEUED", "TEXT_PENDING", "TEXT_BLOCKED", "TEXT_TTL_EXPIRED", "TEXT_CARRIER_UNREACHABLE", "TEXT_INVALID", "TEXT_INVALID_MESSAGE", "TEXT_CARRIER_BLOCKED", "TEXT_UNREACHABLE", "TEXT_SPAM", "TEXT_UNKNOWN", "TEXT_PROTECT_BLOCKED"]
 
-  # SES and End User Messaging may use the key for this account and their own configuration set only, and only to write the topic's messages (D10).
+  # SES and End User Messaging may use the key for this account only, and only to write the topic's messages (D10).
   key_policy = !local.events ? null : jsonencode({
     Version = "2012-10-17"
     Statement = concat(
@@ -139,15 +139,15 @@ locals {
         Resource  = "*"
       }],
       [for s in concat(
-        [{ sid = "SesUse", p = "ses.amazonaws.com", arn = local.configuration_set_arn }],
-        local.eum_arn == null ? [] : [{ sid = "EndUserMessagingUse", p = "sms-voice.amazonaws.com", arn = local.eum_arn }],
+        [{ sid = "SesUse", p = "ses.amazonaws.com" }],
+        local.eum_arn == null ? [] : [{ sid = "EndUserMessagingUse", p = "sms-voice.amazonaws.com" }],
         ) : {
         Sid       = s.sid
         Effect    = "Allow"
         Principal = { Service = s.p }
         Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
         Resource  = "*"
-        Condition = { StringEquals = { "aws:SourceAccount" = local.account, "aws:SourceArn" = s.arn } }
+        Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
       }],
     )
   })
