@@ -24,3 +24,15 @@ Steps (from repo root, PowerShell on Windows unless stated):
 21. docker rm -f t1436-pg
 Expected: step 4 applies ledger 0050 with `ok` and Atlas accepts `atlas.sum`; step 5 applies nothing; steps 6 to 12 succeed (INSERT 0 1, UPDATE 1); step 13 (update) and step 14 (delete) on ledger.projection_entry fail with `permission denied for table projection_entry`; step 15 fails on the check amount_minor > 0; step 16 (a USD entry on an ILS account) fails on the composite foreign key (account_id, currency); step 17 (delete on ops.projection_cursor) fails with `permission denied for table projection_cursor`; step 18 succeeds (INSERT 0 1); step 19 fails on the primary key (provider, external_id); step 20 lists select and insert for club_app on the four ledger.projection_* tables, and select, insert and update on ops.projection_cursor, with no delete and no update on any ledger table.
 Report back: the output of steps 4 to 20 (trimmed), the date, and any difference from the expected. Then step 21.
+
+## Result
+PASS, 2026-12-11 (Asia/Jerusalem ~10:10), runner at e80e40a6, Docker 29.10.1, postgres:16 (container t1436-pg removed).
+- Step 4: `ok` on all 9 schemas (ledger 0050 applied, atlas.sum accepted). Step 5: "No migration files to execute".
+- Steps 6-12: INSERT 0 1 (x6 incl. transfer in step 9), step 12 UPDATE 1.
+- Step 13/14: `permission denied for table projection_entry`.
+- Step 15: violates check constraint `projection_entry_amount_minor_check`.
+- Step 16: violates foreign key `projection_entry_account_id_currency_fkey`.
+- Step 17: `permission denied for table projection_cursor`.
+- Step 18: INSERT 0 1. Step 19: duplicate key `external_ref_pkey` (provider, external_id).
+- Step 20: club_app has SELECT+INSERT on the four ledger.projection_* tables; SELECT+INSERT+UPDATE on ops.projection_cursor; no UPDATE/DELETE on any ledger table.
+No difference from expected.
