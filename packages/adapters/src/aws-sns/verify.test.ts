@@ -4,7 +4,7 @@
 import { createSign, generateKeyPairSync, X509Certificate, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { snsCertificates, verifySnsMessage, type SnsCertificates } from './verify.ts';
+import { SnsCertificateUnavailable, snsCertificates, verifySnsMessage, type SnsCertificates } from './verify.ts';
 
 const TOPIC = 'arn:aws:sns:us-east-1:123456789012:zuz-ses-events';
 const REGION_HOST = 'sns.us-east-1.amazonaws.com';
@@ -323,23 +323,170 @@ describe('V8 snsCertificates', () => {
     }
     expect(f).not.toHaveBeenCalled();
   });
-  it('a fetch failure, a non-200, garbage or an oversized body is cert_invalid, not a throw', async () => {
-    for (const f of [
-      vi.fn(async () => { throw new Error('boom'); }),
-      vi.fn(async () => new Response('nope', { status: 500 })),
-      vi.fn(async () => new Response('not a certificate')),
-      vi.fn(async () => new Response('A'.repeat(200_000))),
-    ]) {
+  it('a fetch failure or a non-200 is cert_unavailable (retryable, not a forgery); garbage or an oversized body is cert_invalid; none is a throw', async () => {
+    const expected: [() => Promise<Response>, string][] = [
+      [vi.fn(async () => { throw new Error('boom'); }), 'cert_unavailable'],
+      [vi.fn(async () => new Response('nope', { status: 500 })), 'cert_unavailable'],
+      [vi.fn(async () => new Response('not a certificate')), 'cert_invalid'],
+      [vi.fn(async () => new Response('A'.repeat(200_000))), 'cert_invalid'],
+    ];
+    for (const [f, reason] of expected) {
       const r = await run(notification(), undefined, snsCertificates({ fetch: asFetch(f), max: 16 }), new Date(from.getTime() + 86_400_000));
-      expect(r).toMatchObject({ ok: false, reason: 'cert_invalid' });
+      expect(r, reason).toMatchObject({ ok: false, reason });
     }
   });
-  it('a failed fetch is not cached', async () => {
+  it('a non-2xx answer has its body cancelled', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ pull(c) { c.enqueue(new Uint8Array(4)); }, cancel() { cancelled = true; } }, { highWaterMark: 0 });
+    const f = vi.fn(async () => new Response(body, { status: 503 }));
+    await expect(snsCertificates({ fetch: asFetch(f), max: 16 }).publicKeyFor(CERT_URL, new Date(from.getTime() + 86_400_000))).rejects.toThrow();
+    expect(cancelled).toBe(true);
+  });
+  it('a failed fetch is never kept as a certificate: once the short negative window passes, the next call fetches again', async () => {
     const f = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(ok());
     const c = snsCertificates({ fetch: asFetch(f), max: 16 });
     const t = new Date(from.getTime() + 86_400_000);
     await expect(c.publicKeyFor(CERT_URL, t)).rejects.toThrow();
-    await expect(c.publicKeyFor(CERT_URL, t)).resolves.toBeDefined();
+    await expect(c.publicKeyFor(CERT_URL, new Date(t.getTime() + 61_000))).resolves.toBeDefined();
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+});
+
+// T-1426 follow-up (round 1 review): anyone who knows a topic ARN could make the verifier fetch the signing certificate once per request.
+describe('V10 failed certificate fetches are throttled', () => {
+  const t0 = new Date(new Date(new X509Certificate(FIXTURE).validFrom).getTime() + 86_400_000);
+  const asFetch = (f: unknown) => f as typeof globalThis.fetch;
+  const url = (n: number) => `https://${REGION_HOST}/SimpleNotificationService-${n.toString(16)}.pem`;
+
+  it('a failed URL is not fetched again inside the negative window, whatever the verifier is asked', async () => {
+    const f = vi.fn(async () => new Response('nope', { status: 500 }));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    for (let i = 0; i < 5; i += 1) await expect(c.publicKeyFor(url(1), new Date(t0.getTime() + i * 1000))).rejects.toThrow();
+    expect(f).toHaveBeenCalledTimes(1);
+    await expect(c.publicKeyFor(url(1), new Date(t0.getTime() + 61_000))).rejects.toThrow();
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+  it('varying the URL does not get around it: at most 10 FAILED fetches a minute across all URLs, then it refuses without fetching until the window passes', async () => {
+    const f = vi.fn(async () => new Response('nope', { status: 500 }));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    for (let i = 0; i < 40; i += 1) await expect(c.publicKeyFor(url(i), t0)).rejects.toThrow();
+    expect(f).toHaveBeenCalledTimes(10);
+    await expect(c.publicKeyFor(url(99), new Date(t0.getTime() + 61_000))).rejects.toThrow();
+    expect(f).toHaveBeenCalledTimes(11);
+  });
+  it('successful fetches cost nothing against the budget', async () => {
+    const f = vi.fn(async () => new Response(FIXTURE));
+    const c = snsCertificates({ fetch: asFetch(f), max: 64 });
+    for (let i = 0; i < 30; i += 1) await expect(c.publicKeyFor(url(i), t0)).resolves.toBeDefined();
+    expect(f).toHaveBeenCalledTimes(30);
+  });
+  it('an attacker burning the budget with varied paths leaves the real certificate fetchable: 503-class at worst while the window is spent, cached after', async () => {
+    const REAL = url(0xabc);
+    const f = vi.fn(async (u: string) => (u === REAL ? new Response(FIXTURE) : new Response('nope', { status: 404 })));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    for (let i = 1; i < 25; i += 1) await expect(c.publicKeyFor(url(i), t0)).rejects.toThrow();
+    const burned = await c.publicKeyFor(REAL, t0).catch((e: unknown) => e);
+    expect(burned).toBeInstanceOf(SnsCertificateUnavailable);
+    await expect(c.publicKeyFor(REAL, new Date(t0.getTime() + 61_000))).resolves.toBeDefined();
+    await expect(c.publicKeyFor(REAL, t0)).resolves.toBeDefined(); // cached: needs no fetch
+  });
+  it('a transient failure on the real URL blocks it for 10 s only', async () => {
+    const f = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(new Response(FIXTURE));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    await expect(c.publicKeyFor(CERT_URL, t0)).rejects.toBeInstanceOf(SnsCertificateUnavailable);
+    await expect(c.publicKeyFor(CERT_URL, new Date(t0.getTime() + 5_000))).rejects.toBeInstanceOf(SnsCertificateUnavailable);
+    expect(f).toHaveBeenCalledTimes(1);
+    await expect(c.publicKeyFor(CERT_URL, new Date(t0.getTime() + 11_000))).resolves.toBeDefined();
+  });
+  it('concurrent calls for one cold URL make one fetch; a rejection is shared too', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const f = vi.fn(async () => { await gate; return new Response(FIXTURE); });
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    const all = Promise.all(Array.from({ length: 8 }, () => c.publicKeyFor(CERT_URL, t0)));
+    release();
+    await all;
+    expect(f).toHaveBeenCalledTimes(1);
+    const bad = vi.fn(async () => { await gate; return new Response('x', { status: 500 }); });
+    const c2 = snsCertificates({ fetch: asFetch(bad), max: 16 });
+    const settled = await Promise.allSettled(Array.from({ length: 5 }, () => c2.publicKeyFor(url(7), t0)));
+    expect(settled.every((r) => r.status === 'rejected')).toBe(true);
+    expect(bad).toHaveBeenCalledTimes(1);
+  });
+  it('through the verifier, concurrent genuine deliveries on a cold cache make one fetch, and a transient failure is cert_unavailable', async () => {
+    const f = vi.fn(async () => new Response(FIXTURE));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    const rs = await Promise.all(Array.from({ length: 6 }, () => run(notification(), undefined, c, t0)));
+    expect(f).toHaveBeenCalledTimes(1);
+    for (const r of rs) expect(r.ok).toBe(false); // the fixture's key did not sign them: bad_signature, after the one fetch
+    const flaky = snsCertificates({ fetch: asFetch(vi.fn(async () => { throw new Error('boom'); })), max: 16 });
+    expect(await run(notification(), undefined, flaky, t0)).toMatchObject({ ok: false, reason: 'cert_unavailable', messageId: UUID });
+  });
+  it('at most 4 different URLs are fetched at once', async () => {
+    const gate = new Promise<void>(() => undefined);
+    const f = vi.fn(async () => { await gate; return new Response(FIXTURE); });
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    const calls = Array.from({ length: 8 }, (_, i) => c.publicKeyFor(url(i), t0).catch((e: unknown) => e));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(f).toHaveBeenCalledTimes(4);
+    void calls;
+  });
+  it('a cached good certificate is served even while the fetch budget is spent', async () => {
+    const good = vi.fn(async () => new Response(FIXTURE));
+    const bad = vi.fn(async () => new Response('nope', { status: 500 }));
+    const f = vi.fn(async (u: string) => (u === url(1) ? good() : bad()));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    await c.publicKeyFor(url(1), t0);
+    for (let i = 2; i < 30; i += 1) await expect(c.publicKeyFor(url(i), t0)).rejects.toThrow();
+    await expect(c.publicKeyFor(url(1), t0)).resolves.toBeDefined();
+  });
+  it('through the verifier it is cert_unavailable (not a rejection of the message), and the repeats stop costing a fetch', async () => {
+    const f = vi.fn(async () => new Response('nope', { status: 500 }));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    for (let i = 0; i < 20; i += 1) expect(await run(notification(), undefined, c, t0)).toMatchObject({ ok: false, reason: 'cert_unavailable' });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+});
+
+// T-1426 follow-up: the 16 KiB cap is on bytes, checked on Content-Length and then on the stream, never after reading the whole body.
+describe('V11 the certificate body cap counts bytes and stops reading', () => {
+  const t0 = new Date(new Date(new X509Certificate(FIXTURE).validFrom).getTime() + 86_400_000);
+  const asFetch = (f: unknown) => f as typeof globalThis.fetch;
+  const CAP = 16 * 1024;
+
+  it('a Content-Length over the cap is refused without reading the body', async () => {
+    let pulled = false;
+    const body = new ReadableStream<Uint8Array>({ pull(ctl) { pulled = true; ctl.enqueue(new Uint8Array(10)); } }, { highWaterMark: 0 });
+    const f = vi.fn(async () => new Response(body, { headers: { 'content-length': String(CAP + 1) } }));
+    const c = snsCertificates({ fetch: asFetch(f), max: 16 });
+    await expect(c.publicKeyFor(CERT_URL, t0)).rejects.toThrow(/too large/);
+    expect(pulled).toBe(false);
+  });
+  it('a body with no Content-Length is cut off once it passes the cap, and the stream is cancelled', async () => {
+    let chunks = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(ctl) { chunks += 1; ctl.enqueue(new Uint8Array(4096).fill(65)); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const c = snsCertificates({ fetch: asFetch(vi.fn(async () => new Response(body))), max: 16 });
+    await expect(c.publicKeyFor(CERT_URL, t0)).rejects.toThrow(/too large/);
+    expect(chunks).toBeLessThanOrEqual(6);
+    expect(cancelled).toBe(true);
+  });
+  it('a lying Content-Length (small) does not lift the cap', async () => {
+    const f = vi.fn(async () => new Response('A'.repeat(CAP + 10), { headers: { 'content-length': '10' } }));
+    await expect(snsCertificates({ fetch: asFetch(f), max: 16 }).publicKeyFor(CERT_URL, t0)).rejects.toThrow(/too large/);
+  });
+  it('counts bytes, not characters: 9,000 two-byte characters (18,000 bytes, 9,000 characters) are over the cap', async () => {
+    const f = vi.fn(async () => new Response('é'.repeat(9_000)));
+    await expect(snsCertificates({ fetch: asFetch(f), max: 16 }).publicKeyFor(CERT_URL, t0)).rejects.toThrow(/too large/);
+  });
+  it('a malformed Content-Length is refused; a certificate under the cap still loads', async () => {
+    const bad = vi.fn(async () => new Response(FIXTURE, { headers: { 'content-length': 'abc' } }));
+    await expect(snsCertificates({ fetch: asFetch(bad), max: 16 }).publicKeyFor(CERT_URL, t0)).rejects.toThrow();
+    const good = vi.fn(async () => new Response(FIXTURE));
+    await expect(snsCertificates({ fetch: asFetch(good), max: 16 }).publicKeyFor(CERT_URL, t0)).resolves.toBeDefined();
   });
 });
 

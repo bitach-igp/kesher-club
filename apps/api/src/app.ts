@@ -137,6 +137,9 @@ import { simulatorFlagViolations } from './config.ts';
 import { FlagService } from './flags/service.ts';
 import { CROWDED_PROVIDER, CrowdedWebhook, refuseAllVerifier, subAccountChapters, type CrowdedHandlers, type CrowdedWebhookDeps } from './webhooks/crowded.ts';
 import { INTENT_STATES, IntentService, type IntentStatus } from './intents/service.ts';
+import { parseEumSmsEvent, parseSesEvent } from '@zuz/adapters';
+import { deliveryEventsBinding, type DeliveryEventsOptions } from './notify/delivery-events.ts';
+import { DeliveryStatusStore } from './notify/delivery-status.ts';
 import { WebhookRouter } from './webhooks/handler.ts';
 import { InboundEventStore } from './webhooks/store.ts';
 import { simulatorVerifier } from './webhooks/verify.ts';
@@ -177,6 +180,10 @@ export interface AppOptions {
   flags?: FeatureFlags;
   /** The Crowded webhook secret and, during a rotation, the previous one (T-0649). None configured: every Crowded delivery is refused. */
   crowdedWebhookSecrets?: readonly string[];
+  /** T-1426: the SNS topic that carries SES events. Set, `/hooks/ses-events` is bound; unset, it answers 404 as before. */
+  sesEvents?: DeliveryEventsOptions;
+  /** T-1426: the same for End User Messaging SMS events and `/hooks/eum-sms-events`. */
+  eumSmsEvents?: DeliveryEventsOptions;
   /** Production: a flag may not be flipped on while a port it gates runs on its simulator (T-0043). */
   refuseFlagsOnSimulators?: boolean;
   /** What the US-banking cards do with the provider's current state after a Crowded event (T-0650, T-0652, T-0653). */
@@ -321,6 +328,11 @@ function buildServices(o: AppOptions) {
         await o.crowdedHandlers?.collected?.(ref);
       },
     } });
+  // Delivery events (T-1426, T-1154 D7): bound by config alone, no flag. Each provider only when its topic ARN is set.
+  const deliveryStatus = new DeliveryStatusStore(o.db, o.market);
+  for (const [provider, events, parse] of [['ses-events', o.sesEvents, parseSesEvent], ['eum-sms-events', o.eumSmsEvents, parseEumSmsEvent]] as const) {
+    if (events) webhooks.bind(provider, deliveryEventsBinding({ provider, topicArn: events.topicArn, parse, store: deliveryStatus, certificates: events.certificates, fetch: events.fetch, now: clock.now }));
+  }
   webhooks.bind(CROWDED_PROVIDER, { verifier: refuseAllVerifier, process: (e) => crowdedWebhook.process(e) });
   // WorkOS Directory Sync (T-0790): bound where an org-idp binding exists; the verifier answers 404 and stores nothing while auth.orgSso
   // is off, and the processor checks the flag again. A removal in the institution's IdP deprovisions the linked staff member.

@@ -71,6 +71,9 @@ export async function main(env: Record<string, string | undefined>): Promise<Run
         : {}),
       ...(config.SEND_WIZARD_ORGANIZATIONS ? { sendWizardOrganizations: config.SEND_WIZARD_ORGANIZATIONS } : {}),
       ...(config.INVITES_PER_PHONE !== undefined ? { invitesPerPhone: config.INVITES_PER_PHONE } : {}),
+      // T-1426: delivery events bind only where their topic ARN is configured.
+      ...(config.SES_EVENTS_TOPIC_ARN ? { sesEvents: { topicArn: config.SES_EVENTS_TOPIC_ARN } } : {}),
+      ...(config.EUM_EVENTS_TOPIC_ARN ? { eumSmsEvents: { topicArn: config.EUM_EVENTS_TOPIC_ARN } } : {}),
       authCeremonyRatePerMinute: config.AUTH_CEREMONY_RATE_PER_MINUTE,
       ...(config.REQUEST_LINK_WEB_ORIGIN ? { requestLinkWebOrigin: config.REQUEST_LINK_WEB_ORIGIN } : {}),
       ...(config.IMAGE_TAG ? { imageTag: config.IMAGE_TAG } : {}),

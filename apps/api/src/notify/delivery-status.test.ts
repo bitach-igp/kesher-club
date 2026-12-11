@@ -89,6 +89,18 @@ describe('T-1414 DeliveryStatusStore', () => {
     expect(await refs('ses-v', 'm')).toHaveLength(0);
   });
 
+  it('S8 (T-1426 review) the table holds email and sms only: push and whatsapp answer VALIDATION_FAILED, not a raw check violation, and write no ref and no row', async () => {
+    for (const channel of ['push', 'whatsapp'] as const) {
+      await expect(store.record({ provider: 'ses-s8', vendorMessageId: `m-${channel}`, channel, status: 'sent', occurredAt: NOW, now: NOW })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+      expect(await refs('ses-s8', `m-${channel}`)).toHaveLength(0);
+    }
+    expect(await rows('ses-s8')).toHaveLength(0);
+    // an unlisted value that slips past the types (a parsed event) is refused the same way
+    await expect(store.record({ provider: 'ses-s8', vendorMessageId: 'm-x', channel: 'fax' as never, status: 'sent', occurredAt: NOW, now: NOW })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await store.record({ provider: 'ses-s8', vendorMessageId: 'm-sms', channel: 'sms', status: 'sent', occurredAt: NOW, now: NOW });
+    expect((await store.latest('ses-s8', 'm-sms'))?.channel).toBe('sms');
+  });
+
   it('S7 source pin: the migration has no column named like to, recipient, email, phone, external_id or payload, and no delete grant', () => {
     const dir = new URL('../../../../db/migrations/ledger/', import.meta.url);
     const files = readdirSync(dir).filter((f) => /^\d{4}_notify_delivery\.sql$/.test(f));

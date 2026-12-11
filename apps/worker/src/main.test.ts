@@ -339,3 +339,65 @@ describe('simulators in production (T-0043)', () => {
     expect(String(err)).toMatch(/Production refuses to start: port auth \(\w+\) is a simulator/);
   }, 60_000);
 });
+
+// T-1426 (review round 1): the worker replays webhook events through the SAME bindings as the API, so a delivery-events subscription confirmation that failed once is retried
+// there. Without the two ARNs in the worker's createApp the replay job finds no binding and skips the event for ever.
+describe('delivery events wiring (T-1426)', () => {
+  const SES_ARN = 'arn:aws:sns:il-central-1:123456789012:zuz-ses-events';
+  const EUM_ARN = 'arn:aws:sns:il-central-1:123456789012:zuz-eum-sms-events';
+  const awsEnv = (extra: Record<string, string> = {}) => ({
+    ...env,
+    PROVIDER_NOTIFY_EMAIL: 'ses', SES_REGION: 'il-central-1', SES_FROM: 'Zuz <club@zuz.example>', SES_CONFIGURATION_SET: 'zuz-email',
+    SES_TEMPLATES: '{"auth.otp":{"en":{"subject":"Code","html":"<p>{{code}}</p>"},"he":{"subject":"קוד","html":"<p>{{code}}</p>"}}}',
+    PROVIDER_NOTIFY_SMS: 'eum-sms', EUM_REGION: 'us-east-1', EUM_ORIGINATION_IDENTITY: 'pool-0123456789abcdef', EUM_CONFIGURATION_SET: 'zuz-sms',
+    EUM_SMS_TEMPLATES: '{"auth.otp":{"en":"Code {{code}}","he":"קוד {{code}}"}}',
+    ...extra,
+  });
+  const bootApp = async (e: Record<string, string>) => {
+    let app: JobDeps['app'] | undefined;
+    const worker = await main(e, { log: () => undefined, buildJobs: (deps) => ((app = deps.app), []) });
+    return { app: app!, stop: () => worker.shutdown() };
+  };
+  const pending = (db: JobDeps['db'], provider: string, eventId: string, subscribeUrl: string) =>
+    db.query(`insert into ops.inbound_event (provider, event_id, received_at, signature_ok, payload, market) values ($1, $2, now(), true, $3, 'IL')`, [provider, eventId, JSON.stringify({ kind: 'subscription', subscribeUrl })]);
+
+  it('with the ARNs set the worker binds both providers: a pending subscription is replayed and confirmed through the worker app', async () => {
+    const answers = [503, 200];
+    const fetchSpy = vi.fn(async () => new Response('', { status: answers.shift() ?? 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const { app, stop } = await bootApp(awsEnv({ SES_EVENTS_TOPIC_ARN: SES_ARN, EUM_EVENTS_TOPIC_ARN: EUM_ARN }));
+    try {
+      const db = createPgDatabase(env['DATABASE_URL']!, { max: 1 });
+      const url = `https://sns.il-central-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=${SES_ARN}&Token=t1`;
+      await pending(db, 'ses-events', 'worker-sub-1', url);
+      const first = await app.services.webhooks.replay({ provider: 'ses-events', now: new Date('2026-12-10T12:00:00Z') });
+      expect(first).toEqual({ attempted: 1, succeeded: 0 }); // the GET answered 503: still pending, retried next cycle
+      const second = await app.services.webhooks.replay({ provider: 'ses-events', now: new Date('2026-12-10T12:01:00Z') });
+      expect(second).toEqual({ attempted: 1, succeeded: 1 });
+      expect(fetchSpy.mock.calls.map((c) => (c as unknown as [string])[0])).toEqual([url, url]);
+      await pending(db, 'eum-sms-events', 'worker-sub-2', `https://sns.il-central-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=${EUM_ARN}&Token=t2`);
+      expect(await app.services.webhooks.replay({ provider: 'eum-sms-events', now: new Date('2026-12-10T12:02:00Z') })).toEqual({ attempted: 1, succeeded: 1 });
+      await db.close();
+    } finally {
+      vi.unstubAllGlobals();
+      await stop();
+    }
+  }, 60_000);
+
+  it('with no ARN the worker binds neither: the replay finds no binding and attempts the pending event without processing it', async () => {
+    const fetchSpy = vi.fn(async () => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const { app, stop } = await bootApp(awsEnv());
+    try {
+      const db = createPgDatabase(env['DATABASE_URL']!, { max: 1 });
+      await pending(db, 'ses-events', 'worker-sub-3', `https://sns.il-central-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=${SES_ARN}&Token=t3`);
+      const r = await app.services.webhooks.replay({ provider: 'ses-events', now: new Date('2026-12-10T12:03:00Z') });
+      expect(r.succeeded).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      await db.close();
+    } finally {
+      vi.unstubAllGlobals();
+      await stop();
+    }
+  }, 60_000);
+});
