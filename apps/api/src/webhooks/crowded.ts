@@ -53,9 +53,10 @@ export interface CrowdedHandlers {
   projection?(accountId: string, now: Date): Promise<void>;
   /**
    * A `finance.authorization.*` event (T-1446): the card it is about, as the card ref `k:<chapter>:<card>` built from the event's own chapter and
-   * `data.cardId`. The handler re-lists that card's last 15 minutes; it never receives an amount, merchant or decline reason.
+   * `data.cardId`. The handler re-lists `[receivedAt - 15 minutes, now)`, so a hint replayed late still covers its own authorization; it never
+   * receives an amount, merchant or decline reason.
    */
-  authorization?(cardRef: string, now: Date): Promise<void>;
+  authorization?(cardRef: string, now: Date, receivedAt: Date): Promise<void>;
 }
 
 export interface CrowdedWebhookDeps {
@@ -226,12 +227,15 @@ export class CrowdedWebhook {
    * reason are never read. Either flag off, no handler, or an id of another shape: stored and done. `k:<chapter>:<card>` is the card ref of the
    * Crowded adapter, built from the event's own chapter, so a card id of another chapter finds nothing.
    */
-  private async onAuthorization(ctx: Record<string, unknown>, data: Record<string, unknown>): Promise<void> {
+  private async onAuthorization(ctx: Record<string, unknown>, data: Record<string, unknown>, receivedAt: string): Promise<void> {
     const handler = this.d.handlers?.authorization;
     if (!handler || !(await this.d.flags.isOn(PROJECTION_FLAG)) || !(await this.d.flags.isOn(PROJECTION_CARD_FLAG))) return;
     const chapter = refPart(ctx['chapterId']);
     const card = refPart(data['cardId']);
-    if (chapter && card) await handler(`k:${chapter}:${card}`, (this.d.now ?? (() => new Date()))());
+    if (!chapter || !card) return;
+    const now = (this.d.now ?? (() => new Date()))();
+    const received = new Date(receivedAt);
+    await handler(`k:${chapter}:${card}`, now, Number.isNaN(received.getTime()) || received.getTime() > now.getTime() ? now : received);
   }
 
   /** Re-reads the object the event is about and hands the provider's current state to its card. Throws are recorded and retried by replay. */
@@ -241,7 +245,7 @@ export class CrowdedWebhook {
     const ctx = isRecord(e['context']) ? e['context'] : {};
     const data = isRecord(e['data']) ? e['data'] : {};
     if (isCrowdedTransactionEvent(type)) return this.onTransaction(ctx, data);
-    if (isCrowdedAuthorizationEvent(type)) return this.onAuthorization(ctx, data);
+    if (isCrowdedAuthorizationEvent(type)) return this.onAuthorization(ctx, data, event.receivedAt);
     const chapter = idOf(ctx['chapterId']) ?? idOf(data['chapterId']);
     if (!chapter) return; // nothing to re-read: stored, and that is all
     const h = this.d.handlers ?? {};

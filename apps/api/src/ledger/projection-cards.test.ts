@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { computeCrowdedSignature } from '@zuz/adapters';
 import { DomainError, money, uuidv7 } from '@zuz/domain';
-import { MemberCardSimulator, type MemberCardPort } from '@zuz/ports';
+import { MemberCardError, MemberCardSimulator, type MemberCardAuthorization, type MemberCardPort } from '@zuz/ports';
 import { SimulatorHost } from '@zuz/simulators';
 import { generateSigningKey } from '../auth/tokens.ts';
 import { createApp, type App } from '../app.ts';
@@ -14,7 +14,7 @@ import { linkRef } from '../ops/external-ref.ts';
 import { dispatch } from '../server.ts';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { ensureAccount } from './projection.ts';
-import { PROJECTION_CARD_FLAG, ProjectionCardService } from './projection-cards.ts';
+import { PROJECTION_AUTHORIZATION_REJECTED_CASE, PROJECTION_CARD_FLAG, ProjectionCardService } from './projection-cards.ts';
 
 const PROVIDER = 'sim';
 const SECRET = 'crowded_endpoint_secret_0123456789abcdef';
@@ -29,6 +29,7 @@ const flagsOf = (o: { projection?: boolean; cards?: boolean } = {}) =>
 
 let db: TestDatabase;
 let n = 0;
+const clk = { t: T0 };
 beforeAll(async () => {
   db = await createTestDatabase();
 }, 60_000);
@@ -40,6 +41,8 @@ interface World {
   cardRef: string;
   accountId: string;
   calls: string[];
+  /** What the port's next reads do: answer, fail like a 503, or answer an authorization in euros. */
+  mode: { is: 'ok' | 'down' | 'euro' };
   svc: (flags?: StaticFlags) => ProjectionCardService;
   app: (flags?: StaticFlags) => Promise<App>;
 }
@@ -50,6 +53,12 @@ async function world(): Promise<World> {
   const chapter = `ch-auth-${++n}`;
   const cardRef = sim.addCard(chapter);
   const calls: string[] = [];
+  const mode: World['mode'] = { is: 'ok' };
+  clk.t = T0;
+  async function* read(i: Parameters<MemberCardPort['authorizations']>[0]): AsyncGenerator<MemberCardAuthorization> {
+    if (mode.is === 'down') throw new MemberCardError('PROVIDER_UNAVAILABLE', 'The card provider is not available');
+    for await (const a of sim.authorizations(i)) yield mode.is === 'euro' ? { ...a, amount: money(a.amount.minor, 'EUR' as 'USD') } : a;
+  }
   const port: MemberCardPort = {
     freezeCard: (r, k) => sim.freezeCard(r, k),
     unfreezeCard: (r, k) => sim.unfreezeCard(r, k),
@@ -57,7 +66,7 @@ async function world(): Promise<World> {
     reportLost: (r, k) => sim.reportLost(r, k),
     reportStolen: (r, k) => sim.reportStolen(r, k),
     cardStatus: (r) => sim.cardStatus(r),
-    authorizations: (i) => (calls.push('authorizations'), sim.authorizations(i)),
+    authorizations: (i) => (calls.push('authorizations'), read(i)),
   };
   const subjectId = uuidv7(T0);
   await linkRef(db, { entityType: PERDIEM_CARD_REF, entityId: subjectId, provider: PROVIDER, externalId: cardRef });
@@ -71,9 +80,10 @@ async function world(): Promise<World> {
     cardRef,
     accountId,
     calls,
+    mode,
     svc: (flags = flagsOf()) => new ProjectionCardService({ db, flags, port, provider: PROVIDER }),
     app: async (flags = flagsOf()) =>
-      createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => T0, crowdedWebhookSecrets: [SECRET], flags }),
+      createApp({ db, registry: host.registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', clock: () => clk.t, crowdedWebhookSecrets: [SECRET], flags }),
   };
 }
 
@@ -87,8 +97,8 @@ const fails = async (p: Promise<unknown>, code: string) => {
   expect((e as DomainError).code).toBe(code);
 };
 const eventOf = (w: World, type: string, id: string) => JSON.stringify({ events: [{ eventId: id, eventType: type, context: { chapterId: w.chapter }, data: { cardId: w.cardRef.split(':')[2], amount: '999999', merchantName: MERCHANT, declineReason: MERCHANT } }] });
-const post = (app: App, rawBody: string) => dispatch(app, { method: 'POST', url: '/v1/webhooks/crowded', headers: { 'x-webhook-signature': computeCrowdedSignature(SECRET, rawBody) }, rawBody, now: T0 });
-const replay = (app: App) => app.services.webhooks.replay({ provider: 'crowded', now: T0 });
+const post = (app: App, rawBody: string) => dispatch(app, { method: 'POST', url: '/v1/webhooks/crowded', headers: { 'x-webhook-signature': computeCrowdedSignature(SECRET, rawBody) }, rawBody, now: clk.t });
+const replay = (app: App) => app.services.webhooks.replay({ provider: 'crowded', now: clk.t });
 const processed = async (eventId: string) => (await db.query<{ processed_at: Date | null }>(`select processed_at from ops.inbound_event where provider = 'crowded' and event_id = $1`, [eventId])).rows[0]?.processed_at != null;
 
 describe('ProjectionCardService.ingestCardWindow', () => {
@@ -213,5 +223,38 @@ describe('finance.authorization.* hints', () => {
     expect(await processed(`evt-auth-c3-other-${w.chapter}`)).toBe(true);
     expect(w.calls).toEqual([]);
     expect(await count(w.accountId)).toBe(0);
+  });
+
+  it('C8 a hint that failed (503) and is replayed more than 15 minutes later still records its authorization', async () => {
+    const w = await world();
+    w.sim.authorize(w.cardRef, usd(900), { mcc: '5812', at: iso(-5) });
+    const app = await w.app();
+    const id = `evt-auth-c8-${w.chapter}`;
+    w.mode.is = 'down';
+    expect((await post(app, eventOf(w, 'finance.authorization.created', id))).status).toBe(200);
+    await replay(app);
+    expect(await processed(id)).toBe(false);
+    expect(await count(w.accountId)).toBe(0);
+    w.mode.is = 'ok';
+    clk.t = at(45);
+    await replay(app);
+    expect(await processed(id)).toBe(true);
+    expect(await rows(w.accountId)).toEqual([{ status: 'authorized', minor: 900n, mcc: '5812' }]);
+  });
+
+  it('C9 a listing refused as invalid does not replay for ever: the event is processed, one case with ids only, no row', async () => {
+    const w = await world();
+    w.sim.authorize(w.cardRef, usd(900), { at: iso(-5) });
+    w.mode.is = 'euro';
+    const app = await w.app();
+    const id = `evt-auth-c9-${w.chapter}`;
+    await post(app, eventOf(w, 'finance.authorization.created', id));
+    await replay(app);
+    await replay(app);
+    expect(await processed(id)).toBe(true);
+    expect(await count(w.accountId)).toBe(0);
+    const cases = (await db.query<{ payload: Record<string, unknown> }>(`select payload from ops.case where kind = $1 and payload->>'accountId' = $2`, [PROJECTION_AUTHORIZATION_REJECTED_CASE, w.accountId])).rows;
+    expect(cases).toHaveLength(1);
+    expect(Object.keys(cases[0]!.payload).sort()).toEqual(['accountId', 'from', 'to']);
   });
 });

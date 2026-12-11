@@ -13,6 +13,7 @@ import { isMemberCardPort, MEMBER_CARD_DOMAIN_CODE, MemberCardError, type Member
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { PERDIEM_CARD_REF } from '../cards/per-diem-card.ts';
+import { openCase } from '../ops/cases.ts';
 import { entityOf, linkRef, refOf } from '../ops/external-ref.ts';
 import { PROJECTION_FLAG } from './projection.ts';
 
@@ -93,22 +94,39 @@ export class ProjectionCardService {
   }
 }
 
+/** Opened by the hint when the listing is refused as invalid (a bad currency, a row outside the window): ids and instants only. */
+export const PROJECTION_AUTHORIZATION_REJECTED_CASE = 'projection_authorization_rejected';
+
 /**
  * The `authorization` handler of the Crowded webhook: the per-diem account that holds this card ref (`perdiem_card` under the card provider,
- * then the projection account of that enrolment), and its last 15 minutes re-listed. No stored card ref or no projection account: nothing.
- * A throw is the caller's: the row stays unprocessed for the replay job.
+ * then the projection account of that enrolment), and `[receivedAt - 15 minutes, now)` re-listed. The window starts at the event's own arrival, not at
+ * the processing time, so a hint that failed (a 503) and is replayed an hour later still lists the authorization it was about. No stored card ref or no
+ * projection account: nothing. A provider or database throw is the caller's: the row stays unprocessed for the replay job. A VALIDATION_FAILED is
+ * the listing's own fault and would fail the same way on every replay, so it is bounded: one case per account and window (ids and instants only)
+ * and the event is done.
  */
-export function authorizationHint(db: Database, service: ProjectionCardService, provider: string): (cardRef: string, now: Date) => Promise<void> {
-  return async (cardRef, now) => {
+export function authorizationHint(db: Database, service: ProjectionCardService, provider: string): (cardRef: string, now: Date, receivedAt: Date) => Promise<void> {
+  return async (cardRef, now, receivedAt) => {
     const enrolment = await entityOf(db, PERDIEM_CARD_REF, provider, cardRef);
     if (enrolment === undefined) return;
     const account = (await db.query<{ id: string }>(`select id from ledger.projection_account where kind = 'per_diem' and subject_id = $1 and currency = 'USD'`, [enrolment])).rows[0];
     if (!account) return;
+    const from = new Date(receivedAt.getTime() - AUTHORIZATION_HINT_MS);
+    if (from.getTime() >= now.getTime()) return;
     try {
-      await service.ingestCardWindow({ accountId: account.id, cardRef, from: new Date(now.getTime() - AUTHORIZATION_HINT_MS), to: now, now });
+      await service.ingestCardWindow({ accountId: account.id, cardRef, from, to: now, now });
     } catch (e) {
+      if (!(e instanceof DomainError)) throw e;
       // A flag turned off between the check and the call: dropped like any other hint while the projection is off.
-      if (!(e instanceof DomainError && e.code === 'FEATURE_OFF')) throw e;
+      if (e.code === 'FEATURE_OFF') return;
+      if (e.code !== 'VALIDATION_FAILED') throw e;
+      await openCase(db, {
+        kind: PROJECTION_AUTHORIZATION_REJECTED_CASE,
+        dedupeKey: `projection-authorization:${account.id}:${from.toISOString()}`,
+        severity: 'medium',
+        payload: { accountId: account.id, from: from.toISOString(), to: now.toISOString() },
+        now,
+      });
     }
   };
 }
