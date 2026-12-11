@@ -50,6 +50,7 @@ describe('the EMF line', () => {
     metrics.put({ 'staff.sso_link_written': 1 });
     metrics.put({ 'staff.sso_invite_accepted': 1 });
     metrics.put({ 'auth.alert_undelivered': 1 });
+    metrics.deliveryEventsCertUnavailable('ses');
     const emitted = lines.flatMap((l) => (JSON.parse(l) as { _aws: { CloudWatchMetrics: { Metrics: { Name: string }[] }[] } })._aws.CloudWatchMetrics[0]!.Metrics.map((m) => m.Name));
     expect(emitted.sort()).toEqual(Object.keys(METRIC_DEFS).sort());
     expect(JSON.parse(lines[6]!)).toMatchObject({ state: 'pending', market: 'US', 'transfer.stuck': 600 });
@@ -113,7 +114,7 @@ describe('a broken emitter changes nothing', () => {
     const boom = new Proxy({}, { get: () => () => { throw new Error('boom'); } }) as unknown as Metrics;
     const m = guarded(createMetrics({ write: () => undefined }));
     expect(() => m.put({ 'jit.error': 1 })).not.toThrow();
-    const g = guarded({ ...(Object.fromEntries(['put', 'jitDecision', 'webhookLag', 'jobFailure', 'jobAge', 'reconBreakOpenUsd', 'reconBreakOldestHours', 'transferStuck', 'providerError', 'webhookRejected'].map((k) => [k, () => { throw new Error(k); }])) as unknown as Metrics) });
+    const g = guarded({ ...(Object.fromEntries(['put', 'jitDecision', 'webhookLag', 'jobFailure', 'jobAge', 'reconBreakOpenUsd', 'reconBreakOldestHours', 'transferStuck', 'providerError', 'webhookRejected', 'deliveryEventsCertUnavailable'].map((k) => [k, () => { throw new Error(k); }])) as unknown as Metrics) });
     expect(() => { g.jitDecision(1, false); g.jobFailure('x'); g.providerError('p'); }).not.toThrow();
     expect(boom).toBeDefined();
   });
@@ -152,5 +153,25 @@ describe('provider.error and webhook.rejected (T-0689)', () => {
     expect(webhookRejectReason('MISMATCH')).toBe('bad_signature');
     expect(webhookRejectReason('timestamp outside tolerance')).toBe('stale');
     expect(webhookRejectReason(undefined)).toBe('other');
+  });
+});
+
+describe('notify.delivery_events.cert_unavailable (T-1427, from the T-1426 review)', () => {
+  it('counts one per 503 with a provider label from the closed pair ses | eum-sms, and no other dimension', () => {
+    const { metrics, lines } = capture();
+    metrics.deliveryEventsCertUnavailable('ses');
+    metrics.deliveryEventsCertUnavailable('eum-sms');
+    expect(lines.map((l) => JSON.parse(l))).toMatchObject([
+      { provider: 'ses', 'notify.delivery_events.cert_unavailable': 1, _aws: { CloudWatchMetrics: [{ Dimensions: [['provider']], Metrics: [{ Name: 'notify.delivery_events.cert_unavailable', Unit: 'Count' }] }] } },
+      { provider: 'eum-sms', 'notify.delivery_events.cert_unavailable': 1 },
+    ]);
+    expect(METRIC_DEFS['notify.delivery_events.cert_unavailable'].dimensions).toEqual(['provider']);
+  });
+
+  it('refuses an id or a free-text label as the provider (the line is dropped)', () => {
+    const { metrics, lines } = capture();
+    metrics.put({ 'notify.delivery_events.cert_unavailable': 1 }, { provider: '0191a7c2-6b1e-7c3a-9d0e-2f4b5a6c7d8e' });
+    metrics.put({ 'notify.delivery_events.cert_unavailable': 1 }, { provider: 'Some Free Text' });
+    expect(lines).toEqual([]);
   });
 });
