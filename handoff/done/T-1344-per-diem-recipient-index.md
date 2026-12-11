@@ -17,3 +17,12 @@ Steps (from repo root, PowerShell on Windows unless stated):
 11. docker rm -f kesher-pg
 Expected: step 4 applies the new ledger version with `ok` for every schema and Atlas accepts `atlas.sum` (it would refuse a CONCURRENTLY statement inside its transaction, so success also proves the txmode directive took effect); step 5 applies nothing; step 6 shows one valid (indisvalid = t) partial btree on `split_part(note, ':'::text, 3)` with the predicate `WHERE ((kind = 'p2p'::text) AND (to_party_id IS NULL) AND (from_party_id IS NOT NULL) AND (note ~~ 'pdm1:%'::text))` and no state; step 9 names `transfer_per_diem_recipient_idx` for the recipient arm (an Index Scan, or a Bitmap Index Scan, on `o`) with an `Index Cond` on `split_part`, and shows no `Seq Scan on transfer o` for that arm (the sender and credit arms use the (from_party_id, created_at) and (to_party_id, created_at) indexes, the sibling lookups the unique key index: expected); step 10 is unchanged by this migration (select, insert, update, as 0003 granted). If step 9 picks a sequential scan for the recipient arm, rerun it with `set enable_seqscan = off;` prefixed in the same -c, report both plans, and the card's builder decides.
 Report back: the output of steps 4 to 10 (trimmed), the date, and any difference from the expected. Then step 11.
+
+## Result
+2026-12-09 (desktop checker, Windows, Docker 29.10.1, postgres:16) on claude/t-1344 @ 0ee3ac77: PASS, no differences from expected.
+- Step 4: `-- 2 migrations -- 16 sql statements`, `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent (Atlas accepted atlas.sum; txmode none worked). Step 5: `No migration files to execute`, all `ok`.
+- Step 6: `ops.transfer_per_diem_recipient_idx | indisvalid t | CREATE INDEX ... USING btree (split_part(note, ':'::text, 3)) WHERE ((kind = 'p2p'::text) AND (to_party_id IS NULL) AND (from_party_id IS NOT NULL) AND (note ~~ 'pdm1:%'::text))`.
+- Step 7: `INSERT 0 50000`; step 8 `ANALYZE`.
+- Step 9: recipient arm = `Bitmap Heap Scan on transfer o_1` over `Bitmap Index Scan on transfer_per_diem_recipient_idx` (Index Cond on split_part(note, ':', 3) = ANY(...)), 50 rows, no Seq Scan on transfer; sender arm `Index Scan using transfer_from_party_id_created_at_idx`, credit arm `transfer_to_party_id_created_at_idx`, sibling lookups `transfer_idempotency_key_key`. Execution Time 0.977 ms. No `enable_seqscan` rerun needed.
+- Step 10: club_app has INSERT, SELECT, UPDATE on ops.transfer (unchanged).
+- Step 11: container removed.

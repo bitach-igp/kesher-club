@@ -1,7 +1,7 @@
 // T-0659 (REQ-INS-022): the Crowded adapter's idempotency ledger in Postgres (ops.vendor_idempotency). A restart must not
 // lose a key, or a retry creates a second organization or payment; the same key with another body is refused; the table is
 // insert-only for the app role.
-import { CrowdedClient, CrowdedInstitutionBankingAdapter, FakeCrowded } from '@zuz/adapters';
+import { CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberCards, FakeCrowded, type KeyLedger } from '@zuz/adapters';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../test-db.ts';
 import { PostgresVendorKeyLedger } from './crowded-keys.ts';
@@ -170,5 +170,73 @@ describe('ops.vendor_idempotency (club-ddl, migration 0026)', () => {
     await expect(db.asRole('club_readonly', (c) => c.query('select provider, key, body_hash from ops.vendor_idempotency'))).rejects.toThrow(/permission denied/);
     await expect(db.asRole('club_readonly', (c) => c.query(`insert into ops.vendor_idempotency (provider, key, body_hash, result, created_at) values ('crowded', 'entity:ro-1', 'h', null, now())`))).rejects.toThrow(/permission denied/);
     expect(await count('crowded', 'entity:ro-1')).toBe(0);
+  });
+});
+
+// T-1453 (B2): the Postgres ledger claims atomically, which also changes what a process that loses a race on CrowdedMemberCards answers.
+describe('PostgresVendorKeyLedger.putIfAbsent (T-1453)', () => {
+  const body = async (key: string) => (await db.query<{ body_hash: string }>(`select body_hash from ops.vendor_idempotency where provider = 'crowded' and key = $1`, [key])).rows.map((r) => r.body_hash);
+
+  it('the first call stores the entry and is true; another body is false, leaves the row as it was and does not throw', async () => {
+    const l = ledger();
+    expect(await l.putIfAbsent('claim:first-1', { body: HASH_A, result: { n: 1n } })).toBe(true);
+    expect(await l.get('claim:first-1')).toEqual({ body: HASH_A, result: { n: 1n } });
+    expect(await l.putIfAbsent('claim:first-1', { body: HASH_B, result: 'other' })).toBe(false);
+    expect(await l.putIfAbsent('claim:first-1', { body: HASH_A, result: 'same body' })).toBe(false);
+    expect(await l.get('claim:first-1')).toEqual({ body: HASH_A, result: { n: 1n } });
+    expect(await count('crowded', 'claim:first-1')).toBe(1);
+  });
+
+  it('of two concurrent calls exactly one is true, and one row stays', async () => {
+    const won = await Promise.all([ledger().putIfAbsent('claim:race-1', { body: HASH_A, result: 'a' }), ledger().putIfAbsent('claim:race-1', { body: HASH_B, result: 'b' })]);
+    expect(won.filter(Boolean)).toHaveLength(1);
+    expect(await count('crowded', 'claim:race-1')).toBe(1);
+    expect(await body('claim:race-1')).toEqual([won[0] ? HASH_A : HASH_B]);
+  });
+
+  describe('two CrowdedMemberCards (two processes) racing for one key over one ledger', () => {
+    const MAC_KEY = 'test-only-mac-key-not-a-secret-0123456789';
+    /** The second process's first read of the slot misses, as if the winner had not written yet; everything else passes through. */
+    const losing = (inner: PostgresVendorKeyLedger, slot: string): KeyLedger => {
+      let missed = false;
+      const claim = inner.putIfAbsent?.bind(inner);
+      return {
+        get: async (k) => (k === slot && !missed ? ((missed = true), undefined) : inner.get(k)),
+        put: (k, e) => inner.put(k, e),
+        ...(claim ? { putIfAbsent: claim } : {}),
+      };
+    };
+    const rig = (key: string) => {
+      const fake = new FakeCrowded({ token: 'cards-token' });
+      const chapter = fake.seedChapter('Home');
+      const id = fake.addCard(chapter, { status: 'Active', product: 'perdiem' });
+      const client = new CrowdedClient({ baseUrl: 'https://crowded.test/api/v1', token: 'cards-token', fetch: fake.fetch });
+      const shared = ledger();
+      const second = losing(shared, `card:key:${key}`);
+      expect(typeof second.putIfAbsent, 'the wrapped ledger passes putIfAbsent through, or the case runs main\'s put path').toBe('function');
+      return { fake, id, ref: `k:${chapter}:${id}`, first: new CrowdedMemberCards({ client, hmacKey: MAC_KEY, ledger: shared }), second: new CrowdedMemberCards({ client, hmacKey: MAC_KEY, ledger: second }) };
+    };
+
+    it('the same freeze under one key on both: both answer frozen, and the ledger holds one entry', async () => {
+      const key = 'race-card-same-0001';
+      const r = rig(key);
+      expect(await r.first.freezeCard(r.ref, key)).toEqual({ status: 'frozen' });
+      expect(await r.second.freezeCard(r.ref, key)).toEqual({ status: 'frozen' });
+      expect(await count('crowded', `card:key:${key}`)).toBe(1);
+      expect(r.fake.cardStatusOf(r.id)).toBe('Frozen');
+    });
+
+    it('one key with different input (freeze, then unfreeze): the loser answers IDEMPOTENCY_CONFLICT, after its unfreeze reached the vendor', async () => {
+      const key = 'race-card-diff-0001';
+      const r = rig(key);
+      expect(await r.first.freezeCard(r.ref, key)).toEqual({ status: 'frozen' });
+      const before = await body(`card:key:${key}`);
+      // On main this answered PROVIDER_UNAVAILABLE (put threw, guardLedger hid it): the asserted change.
+      await expect(r.second.unfreezeCard(r.ref, key)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT', message: 'The idempotency key was used with different input' });
+      // The key is recorded after the vendor call (member-cards.ts), so the loser's unfreeze was already applied: the conflict is not "nothing changed".
+      expect(r.fake.cardStatusOf(r.id)).toBe('Active');
+      expect(await body(`card:key:${key}`)).toEqual(before);
+      expect(await count('crowded', `card:key:${key}`)).toBe(1);
+    });
   });
 });
