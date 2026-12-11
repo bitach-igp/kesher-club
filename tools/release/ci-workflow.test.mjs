@@ -290,6 +290,16 @@ test('after the second migrate the job installs, runs `pnpm db:it` with DB_IT_RE
   assert.ok(pgSteps.some((s) => /^pnpm\/action-setup@v4$/.test(s.name)), 'pnpm is set up before the install');
 });
 
+test('the *.pg.test.ts step runs files one at a time and sets the hosted post-latency budget, never above the 300 ms JIT target (T-1449)', () => {
+  const step = pgSteps.find((s) => /vitest run \.pg\.test\.ts/.test(s.run));
+  assert.match(step.run, /--no-file-parallelism/, 'the timed posts must not share the runner with other suites');
+  const budget = /PG_POST_P99_BUDGET_MS:\s*'?(\d+)'?/.exec(step.text);
+  assert.ok(budget, 'the step sets PG_POST_P99_BUDGET_MS');
+  assert.ok(Number(budget[1]) > 100 && Number(budget[1]) <= 300, `budget ${budget[1]} ms is above the strict 100 ms default and within the 300 ms JIT target`);
+  // Pinned exactly (T-1449 review): any change to the hosted budget must show up in a test diff and a review.
+  assert.equal(budget[1], '200', 'the hosted budget is 200 ms; change it here deliberately');
+});
+
 /** Runs a step's script in `dir` the way GitHub runs `bash -e`, with the given environment; returns { status, out }. */
 function runStep(step, dir, env = {}) {
   const r = spawnSync('bash', ['-e', '-c', step.run], { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8' });
