@@ -312,7 +312,8 @@ export class CrowdedFunding implements FundingPort {
       }
       if (await ledger.get(`${slotK}:free`)) continue; // the attempt failed and released itself: it does not count
       const at = Date.parse((slot.result as { at?: string } | undefined)?.at ?? '');
-      // A live attempt in another process (or a slot with no readable time): this call makes no vendor request.
+      // A live attempt in another process, or a slot with no readable time: this call makes no vendor request. An unreadable time is
+      // treated as live on purpose, so a corrupted row blocks its key with a retryable 503 until someone fixes the row.
       if (!(this.now().getTime() - at >= MAKE_LEASE_MS)) return fail('PROVIDER_UNAVAILABLE', 'The funding provider is not available');
       if (++taken >= MAX_MAKE_ATTEMPTS) return fail('PROVIDER_UNAVAILABLE', 'The funding provider is not available');
     }

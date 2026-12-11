@@ -1132,7 +1132,7 @@ describe('CrowdedFunding refund of a failed load (T-1411, TST-WAL-005)', () => {
 });
 
 // T-1458 (REQ-WAL-002, REQ-WAL-003): one key makes one Crowded intent across processes. A second `CrowdedFunding` on one ledger stands for a
-// second process (it shares no `inFlight`). `hold` parks one request before it reaches the fake, so each overlap is exact, never timed.
+// second process (it shares no `inFlight`). `hold` parks one request before it reaches the fake, so each overlap is set by the test and not by timing.
 describe('CrowdedFunding attempt claims (T-1458, TST-WAL-002, TST-WAL-003)', () => {
   const KEY = 'attempt-key-0001';
   const DIFFERENT = 'The idempotency key was used with different input';
@@ -1192,6 +1192,8 @@ describe('CrowdedFunding attempt claims (T-1458, TST-WAL-002, TST-WAL-003)', () 
     };
     const b = sibling(a, { ledger, wrap: bc.wrap });
     const bP = attempt(start(b, KEY));
+    // The winner is released from inside the loser's slot read; on code without slots that read never happens, so the sleep is only the
+    // fallback that lets the case fail instead of hang.
     await Promise.race([bP, sleep(300)]);
     gate.release();
     const [la, lb] = (await Promise.all([aP, bP])) as [Load, Load];
@@ -1322,5 +1324,23 @@ describe('CrowdedFunding attempt claims (T-1458, TST-WAL-002, TST-WAL-003)', () 
     // The slower attempt made a collection of its own and an intent in it: unlinked at Crowded, and its url is never answered.
     expect(a.fake.count('intents')).toBe(2);
     expect(intentPosts(a)).toBe(2);
+  });
+
+  it('a ledger with no putIfAbsent still makes a load and writes no load:make: slot', async () => {
+    const inner = new InMemoryKeyLedger();
+    const ledger: KeyLedger = { get: (k) => inner.get(k), put: (k, e) => inner.put(k, e) };
+    const h = harness({ ledger });
+    const l = await start(h, KEY);
+    expect(l.status).toBe('requires_action');
+    expect(h.fake.count('intents')).toBe(1);
+    expect(await inner.get(`load:make:${KEY}:0`)).toBeUndefined();
+    expect(await inner.get(`load:key:${KEY}`)).toBeDefined();
+  });
+
+  it('a contactOf that throws frees the slot', async () => {
+    const h = harness({ opts: { contactOf: async () => Promise.reject(new Error('contact lookup down')) } });
+    expect(await attempt(start(h, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await h.ledger.get(`load:make:${KEY}:0:free`)).toBeDefined();
+    expect(h.fake.calls.length).toBe(0);
   });
 });
