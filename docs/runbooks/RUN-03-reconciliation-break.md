@@ -26,6 +26,16 @@ Related: REQ-LED-001, REQ-LED-004; flags `payouts.nium`, `wallet.enabled`; ports
 - No fill: leave the case open while the transfer is `submitted`. Dismissing it then would not help: the dedupe key means no new case would ever open, and the reserve stays held. Dismiss it, with a note, only once the transfer has settled or failed.
 - The case is never closed automatically; close it with the disposition.
 
+## Projection break (`projection_break`, `projection_stale`, `projection_row_changed`, T-1442)
+- Meaning: `ledger.projection_*` is what the bank told us, row by row. A `projection_break` is a movement the bank shows that the listing never gave us, or a listing that disagrees with the bank's balance (payload `deltaMinor` = bank minus projected, `kind` = `per_diem` or `home`). A `projection_stale` case means the account's listing is more than 24 hours behind, so no comparison was made. A `projection_row_changed` case means the bank now lists a row we already posted with another direction, amount or time; the posted row is kept and the listed figures are in the payload. They show in `/admin/cases` (filter by kind) and are only opened while `ledger.projection` is on.
+- First five minutes:
+  1. Open the case in `/admin/cases` and assign it to yourself.
+  2. Re-run the backfill for the account (the listing backfill job, T-1440, for the account id in the case).
+  3. Pull the account's Crowded listing for the day through the person-run tooling, never from an agent session, and put what you find on the case.
+- Reading a break: it is a difference the confirming pass did not absorb. One transient difference after a late-listed row clears on the next listing. The same `deltaMinor` every night means rows older than `PROJECTION_HISTORY_FROM`, or a movement the listing never shows (T-1442 Notes): the dedupe key keeps that to one open case.
+- Resolution: the bank is right. A missing row comes from the listing (backfill again). A row that changed at the bank is raised with Crowded in writing, with the case id as the reference. Nothing in `ledger.projection_*` is edited: the role cannot, and a correction to the ledger itself is still a reversing journal through the approvals service. Close the case with the disposition.
+- Member message: none by default. A break is internal and the balance the member sees is the bank's. Any member-facing notice waits for the owner's answer on OTP and notifications (open question).
+
 ## Member message
 None unless a member's balance changed. If it did: "We corrected a {amount} entry on your account on {date}. Nothing is needed from you." · Channel: email
 
