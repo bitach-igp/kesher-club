@@ -264,8 +264,17 @@ jobs:
           grep -Eq '^# fail 0$' db-it.log || { echo "::error::db/it has failures"; exit 1; }
           suites="$(grep -Ec '^# Subtest: .*\(real Postgres\)' db-it.log || true)"
           [ "$suites" -ge 3 ] || { echo "::error::db/it ran ${suites} real-Postgres suites, expected grants, constraints and races"; exit 1; }
+      # T-1449: balance-lock.pg.test.ts times 200 card-authorisation-sized posts "serial, not under load" (strict 100 ms p99 by default,
+      # kept for the desktop real-Postgres run). Two things made it fail here at 140 ms (run 48723440760): vitest ran all the
+      # *.pg.test.ts files at once, so the timed posts shared a 2-vCPU hosted runner with the other suites and the Postgres container; and
+      # a hosted runner has noisy neighbours that a dedicated desktop does not. So (1) files run one at a time (--no-file-parallelism),
+      # which makes "not under load" true; (2) PG_POST_P99_BUDGET_MS is 200 here: about twice what a loaded runner measured, so it does
+      # not flake, and still well under the 300 ms JIT p99 target (the helper refuses anything above 300), so a held lock or a missing
+      # index (order of magnitude slower) still fails. The JIT p99 under concurrent load is measured elsewhere, not by this check.
       - name: API suites that need a real Postgres (*.pg.test.ts)
-        run: pnpm --filter @zuz/api exec vitest run .pg.test.ts --reporter=default --reporter=json --outputFile.json="$GITHUB_WORKSPACE/vitest-pg.json"
+        env:
+          PG_POST_P99_BUDGET_MS: '200'
+        run: pnpm --filter @zuz/api exec vitest run .pg.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile.json="$GITHUB_WORKSPACE/vitest-pg.json"
       - name: The *.pg.test.ts suites ran and none was skipped
         run: |
           expected="$(find apps/api/src -name '*.pg.test.ts' | wc -l)"
