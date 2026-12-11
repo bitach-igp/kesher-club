@@ -4,13 +4,22 @@
 // on, and says the money is held until a date. One Idempotency-Key per attempt, kept through the passkey
 // step-up and a retry after a network error, so a double tap or a flaky link is one load.
 import { format, fromWire, money, toWire, type Currency, type Money } from '@zuz/domain';
-import { errorIs, type FundApi, type FundMember, type FxApi, type Load } from '../../src/api.ts';
+import { errorIs, problemOf, type FundApi, type FundMember, type FxApi, type Load } from '../../src/api.ts';
+import type { Opener } from '../../src/linking.ts';
 import { intlLocale, type CopyKey, type Locale } from '../../src/i18n.ts';
 import { createStore, type Store } from '../../src/model.ts';
 import { hold, secondsLeft, type HeldQuote } from '../../src/quote-lock.ts';
 
-export type Method = 'card' | 'apple_pay' | 'google_pay' | 'ach';
-export const METHODS: readonly Method[] = ['card', 'apple_pay', 'google_pay', 'ach'];
+export type Method = 'card' | 'apple_pay' | 'google_pay' | 'ach' | 'hosted';
+export const METHODS: readonly Method[] = ['card', 'apple_pay', 'google_pay', 'ach', 'hosted'];
+
+/** The server details a hosted refusal is told apart by (T-1451 Rule 6); pinned against the API source by a test. */
+export const HOSTED_DETAILS = {
+  address: 'Your network address could not be read; try again',
+  off: ['Payment-page loads are not enabled', 'Hosted loads are not enabled'],
+  accountPrefix: 'Your funding account is ',
+  pageUnusable: 'The funding provider sent an unusable payment page',
+} as const;
 
 export interface Problem {
   key: CopyKey;
@@ -41,6 +50,10 @@ export interface AddMoneyState {
   /** The purse credited. */
   purse: Currency;
   method: Method;
+  /** The payer agrees to pay on the payment page; only ever sent with a hosted load. */
+  consent: boolean;
+  /** The payment page opened for the attempt in flight; the form is replaced by Check payment while set. */
+  pending?: { url: string } | undefined;
   achEnabled: boolean;
   quote?: HeldQuote | undefined;
   secondsLeft: number;
@@ -58,6 +71,7 @@ export interface AddMoneyDeps {
   fx: Pick<FxApi, 'quote'>;
   capabilities: () => Promise<{ features: Readonly<Record<string, boolean>> }>;
   paymentSheet: PaymentSheet;
+  opener: Pick<Opener, 'openURL'>;
   newKey: () => string;
   now: () => Date;
 }
@@ -73,9 +87,29 @@ export function parseAmount(text: string, currency: Currency): { amount: Money }
 
 export const crossCurrency = (s: Pick<AddMoneyState, 'currency' | 'purse'>): boolean => s.currency !== s.purse;
 export const fmt = (m: Money, locale: Locale): string => format(m, intlLocale(locale));
-export const methodsFor = (achEnabled: boolean): readonly Method[] => METHODS.filter((m) => m !== 'ach' || achEnabled);
+export const methodsFor = (achEnabled: boolean, payerIsMember: boolean): readonly Method[] => METHODS.filter((m) => (m !== 'ach' || achEnabled) && (m !== 'hosted' || (achEnabled && payerIsMember)));
 
-export function problemFor(e: unknown): Problem | 'stepUp' | 'expired' {
+const isHttps = (url: string): boolean => {
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+export function problemFor(e: unknown, method?: Method): Problem | 'stepUp' | 'expired' {
+  const p = problemOf(e);
+  if (p?.['detailsRequired'] === true) return { key: 'fund.hosted.details' };
+  if (errorIs(e, { code: 'VALIDATION_FAILED' }) && p?.['field'] === 'consent') return { key: 'fund.hosted.consent.needed' };
+  if (method === 'hosted') {
+    const detail = p?.detail;
+    const code = typeof e === 'object' && e !== null ? (e as { code?: unknown }).code : undefined;
+    if (code === 'VALIDATION_FAILED' && detail === HOSTED_DETAILS.address) return { key: 'fund.hosted.address' };
+    if (code === 'FEATURE_OFF' && (HOSTED_DETAILS.off as readonly (string | undefined)[]).includes(detail)) return { key: 'fund.hosted.off' };
+    if (code === 'FEATURE_OFF' && detail?.startsWith(HOSTED_DETAILS.accountPrefix)) return { key: 'fund.hosted.account' };
+    if (code === 'PROVIDER_UNAVAILABLE' && detail === HOSTED_DETAILS.pageUnusable) return { key: 'fund.hosted.pageUnavailable' };
+    if (code === 'VALIDATION_FAILED') return { key: 'common.error.generic' };
+  }
   if (errorIs(e, { code: 'STEP_UP_REQUIRED' })) return 'stepUp';
   if (errorIs(e, { code: 'QUOTE_EXPIRED' })) return 'expired';
   if (errorIs(e, { code: 'LIMIT_EXCEEDED' })) return { key: 'fund.limit' };
@@ -93,6 +127,10 @@ export interface AddMoneyModel {
   setCurrency(c: Currency): Promise<void>;
   setPurse(c: Currency): Promise<void>;
   setMethod(m: Method): void;
+  setConsent(on: boolean): void;
+  /** Re-posts the pending load under its own key; the bank's answer settles it or keeps it pending. */
+  checkPending(): Promise<void>;
+  reopen(): Promise<void>;
   /** Fetches the club-rate quote when the purse differs from the amount's currency. */
   requote(): Promise<void>;
   /** Advances the quote countdown; at zero the quote is dropped and the next confirm asks again. */
@@ -103,9 +141,9 @@ export interface AddMoneyModel {
 }
 
 export function createAddMoneyModel(deps: AddMoneyDeps): AddMoneyModel {
-  const store = createStore<AddMoneyState>({ mode: 'loading', members: [], amountText: '', currency: 'USD', purse: 'USD', method: 'card', achEnabled: false, secondsLeft: 0, busy: false, needsStepUp: false });
+  const store = createStore<AddMoneyState>({ mode: 'loading', members: [], amountText: '', currency: 'USD', purse: 'USD', method: 'card', consent: false, achEnabled: false, secondsLeft: 0, busy: false, needsStepUp: false });
   /** Any input change is a new attempt: a new key, and no quote or receipt from before. */
-  const changed = (patch: Partial<AddMoneyState>) => store.patch({ ...patch, attemptKey: undefined, quote: undefined, secondsLeft: 0, receipt: undefined, error: undefined, notice: undefined, needsStepUp: false });
+  const changed = (patch: Partial<AddMoneyState>) => store.patch({ ...patch, attemptKey: undefined, quote: undefined, secondsLeft: 0, receipt: undefined, error: undefined, notice: undefined, needsStepUp: false, consent: false });
 
   const requote = async (): Promise<boolean> => {
     const s = store.get();
@@ -128,17 +166,35 @@ export function createAddMoneyModel(deps: AddMoneyDeps): AddMoneyModel {
     }
   };
 
-  const settle = async (load: Load, paid: Money, method: Method): Promise<void> => {
+  const body = (s: AddMoneyState, amount: Money) => ({ memberPartyId: s.memberPartyId!, amount: toWire(amount), method: s.method, purseCurrency: s.purse, ...(s.method === 'hosted' && s.consent ? { consent: true } : {}) });
+
+  /** Opens the payment page of a hosted load; only an https url is ever used or kept. */
+  const showPage = async (url: string, checking: boolean): Promise<void> => {
+    if (!isHttps(url)) return store.patch({ busy: false, error: { key: 'fund.hosted.pageUnavailable' } });
+    store.patch({ busy: false, pending: { url } });
+    if (checking) return store.patch({ notice: { key: 'fund.hosted.stillPending' } });
+    await open(url);
+  };
+  const open = async (url: string): Promise<void> => {
+    try {
+      await deps.opener.openURL(url);
+    } catch {
+      store.patch({ notice: { key: 'fund.hosted.pageUnavailable' } });
+    }
+  };
+
+  const settle = async (load: Load, paid: Money, method: Method, checking = false): Promise<void> => {
     const credited = load.credited ? fromWire(load.credited) : paid;
     const receipt: Receipt = { state: load.state, method, paid, credited, rateVersion: load.rateVersion, holdUntil: load.holdUntil };
-    if (load.state === 'failed') return store.patch({ busy: false, attemptKey: undefined, error: { key: 'fund.declined' } });
+    if (load.state === 'failed') return store.patch({ busy: false, attemptKey: undefined, pending: undefined, error: { key: method === 'hosted' ? 'fund.hosted.failed' : 'fund.declined' } });
     if (load.state === 'requires_action') {
+      if (load.action) return showPage(load.action.url, checking);
       if (!load.clientSecret) return store.patch({ busy: false, error: { key: 'common.error.generic' } });
       const outcome = await deps.paymentSheet.present(load.clientSecret);
       if (outcome === 'cancelled') return store.patch({ busy: false, notice: { key: 'fund.sheet.cancelled' } });
       return store.patch({ busy: false, attemptKey: undefined, receipt: { ...receipt, state: 'processing' } });
     }
-    store.patch({ busy: false, attemptKey: undefined, receipt });
+    store.patch({ busy: false, attemptKey: undefined, pending: undefined, receipt });
   };
 
   return {
@@ -149,7 +205,7 @@ export function createAddMoneyModel(deps: AddMoneyDeps): AddMoneyModel {
       try {
         const [members, caps] = await Promise.all([deps.fund.members(), deps.capabilities()]);
         const s = store.get();
-        store.patch({ mode: 'ready', members: [...members], memberPartyId: s.memberPartyId ?? members[0]?.partyId, achEnabled: caps.features['funding.ach'] === true, method: s.method === 'ach' && caps.features['funding.ach'] !== true ? 'card' : s.method });
+        store.patch({ mode: 'ready', members: [...members], memberPartyId: s.memberPartyId ?? members[0]?.partyId, achEnabled: caps.features['funding.ach'] === true, method: (s.method === 'ach' || s.method === 'hosted') && caps.features['funding.ach'] !== true ? 'card' : s.method });
       } catch (e) {
         const p = problemFor(e);
         store.patch({ mode: 'error', error: typeof p === 'string' ? { key: 'common.error.generic' } : p });
@@ -157,7 +213,8 @@ export function createAddMoneyModel(deps: AddMoneyDeps): AddMoneyModel {
     },
 
     setMember(partyId) {
-      changed({ memberPartyId: partyId });
+      const s = store.get();
+      changed({ memberPartyId: partyId, ...(s.method === 'hosted' && !s.members.find((m) => m.partyId === partyId)?.self ? { method: 'card' as const } : {}) });
     },
 
     setAmount(text) {
@@ -175,8 +232,33 @@ export function createAddMoneyModel(deps: AddMoneyDeps): AddMoneyModel {
     },
 
     setMethod(m) {
-      if (m === 'ach' && !store.get().achEnabled) return;
+      const s = store.get();
+      if (m === 'ach' && !s.achEnabled) return;
+      if (m === 'hosted' && !methodsFor(s.achEnabled, s.members.find((x) => x.partyId === s.memberPartyId)?.self === true).includes('hosted')) return;
       changed({ method: m });
+    },
+
+    setConsent(on) {
+      store.patch({ consent: on, error: undefined });
+    },
+
+    async reopen() {
+      const url = store.get().pending?.url;
+      if (url) await open(url);
+    },
+
+    async checkPending() {
+      const s = store.get();
+      const parsed = parseAmount(s.amountText, s.currency);
+      if (s.busy || !s.pending || !s.attemptKey || !s.memberPartyId || 'problem' in parsed) return;
+      store.patch({ busy: true, error: undefined, notice: undefined });
+      try {
+        await settle(await deps.fund.createLoad(body(s, parsed.amount), s.attemptKey), parsed.amount, s.method, true);
+      } catch (e) {
+        const p = problemFor(e, s.method);
+        if (p === 'stepUp') return store.patch({ busy: false, needsStepUp: true });
+        store.patch({ busy: false, error: typeof p === 'string' ? { key: 'common.error.generic' } : p });
+      }
     },
 
     async requote() {
@@ -202,14 +284,15 @@ export function createAddMoneyModel(deps: AddMoneyDeps): AddMoneyModel {
         await requote();
         return;
       }
+      if (s.method === 'hosted' && !s.consent) return store.patch({ error: { key: 'fund.hosted.consent.needed' } });
       const key = s.attemptKey ?? deps.newKey();
       store.patch({ busy: true, attemptKey: key, error: undefined, notice: undefined });
       try {
-        const load = await deps.fund.createLoad({ memberPartyId: s.memberPartyId, amount: toWire(parsed.amount), method: s.method, purseCurrency: s.purse }, key);
+        const load = await deps.fund.createLoad(body(s, parsed.amount), key);
         store.patch({ needsStepUp: false });
         await settle(load, parsed.amount, s.method);
       } catch (e) {
-        const p = problemFor(e);
+        const p = problemFor(e, s.method);
         if (p === 'stepUp') return store.patch({ busy: false, needsStepUp: true });
         if (p === 'expired') {
           store.patch({ busy: false, notice: { key: 'fund.quote.expired' } });
@@ -217,7 +300,7 @@ export function createAddMoneyModel(deps: AddMoneyDeps): AddMoneyModel {
           return;
         }
         // The key stays: retrying this attempt after a network error replays it rather than paying twice.
-        store.patch({ busy: false, error: p });
+        store.patch({ busy: false, error: p, ...(p.key === 'fund.hosted.consent.needed' ? { consent: false } : {}) });
       }
     },
 

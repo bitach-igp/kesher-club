@@ -6,9 +6,10 @@ import { uuidv7, type Currency } from '@zuz/domain';
 import { useApi } from '../../src/api.ts';
 import { useParams, useRouter } from '../../src/navigation.ts';
 import { useNow } from '../../src/clock.ts';
-import { Banner, Button, Card, Screen, Skeleton, TextField, Txt } from '../../src/components/index.ts';
+import { Banner, Button, Card, Screen, Skeleton, TextField, Toggle, Txt } from '../../src/components/index.ts';
 import { t, useLocale, type Locale } from '../../src/i18n.ts';
 import { useStore } from '../../src/model.ts';
+import { useOpener } from '../../src/linking.ts';
 import { useTheme } from '../../src/theme.ts';
 import { createAddMoneyModel, crossCurrency, fmt, methodsFor, parseAmount, type AddMoneyModel, type PaymentSheet } from './add-money.model.ts';
 
@@ -20,7 +21,8 @@ export const noPaymentSheet: PaymentSheet = { present: async () => 'cancelled' }
 export function useAddMoneyModel(): AddMoneyModel {
   const api = useApi();
   const now = useNow();
-  return useMemo(() => createAddMoneyModel({ fund: api.fund, fx: api.fx, capabilities: () => api.club.getCapabilities(), paymentSheet: noPaymentSheet, newKey: uuidv7, now }), [api, now]);
+  const opener = useOpener();
+  return useMemo(() => createAddMoneyModel({ fund: api.fund, fx: api.fx, capabilities: () => api.club.getCapabilities(), paymentSheet: noPaymentSheet, opener, newKey: uuidv7, now }), [api, now, opener]);
 }
 
 export default function AddMoneyScreen() {
@@ -76,12 +78,14 @@ export function AddMoneyView({ model }: { model: AddMoneyModel }) {
   const parsed = parseAmount(s.amountText, s.currency);
   const amount = 'amount' in parsed ? fmt(parsed.amount, locale) : '';
   const needsQuote = crossCurrency(s) && !s.quote;
-  const footer = s.receipt ? (
+  const footer = s.pending ? (
+    <Button label={t('fund.hosted.check', locale)} onPress={() => void model.checkPending()} loading={s.busy} testID="fund-hosted-check" />
+  ) : s.receipt ? (
     <Button label={t('fund.again', locale)} variant="secondary" onPress={model.startOver} testID="fund-again" />
   ) : needsQuote ? (
     <Button label={t('fund.quote.get', locale)} onPress={() => void model.requote()} loading={s.busy} disabled={!s.amountText.trim()} testID="fund-quote" />
   ) : (
-    <Button label={t('fund.confirm', locale, { amount })} onPress={() => void model.confirm()} loading={s.busy} disabled={!amount || !s.memberPartyId} testID="fund-confirm" />
+    <Button label={t('fund.confirm', locale, { amount })} onPress={() => void model.confirm()} loading={s.busy} disabled={!amount || !s.memberPartyId || (s.method === 'hosted' && !s.consent)} testID="fund-confirm" />
   );
 
   return (
@@ -90,7 +94,13 @@ export function AddMoneyView({ model }: { model: AddMoneyModel }) {
       {s.error ? <Banner tone="danger" body={t(s.error.key, locale, s.error.vars)} testID="fund-error" /> : null}
       {s.notice ? <Banner tone="warning" body={t(s.notice.key, locale, s.notice.vars)} testID="fund-notice" /> : null}
 
-      {s.receipt ? (
+      {s.pending ? (
+        <Card testID="fund-hosted-pending">
+          <Txt variant="title2">{t('fund.hosted.pending.title', locale)}</Txt>
+          <Txt>{t('fund.hosted.pending.body', locale)}</Txt>
+          <Button label={t('fund.hosted.reopen', locale)} variant="secondary" onPress={() => void model.reopen()} testID="fund-hosted-reopen" />
+        </Card>
+      ) : s.receipt ? (
         <Card testID="fund-receipt">
           <Txt variant="title2">{t('fund.receipt.title', locale)}</Txt>
           <Txt testID="fund-receipt-paid">{t('fund.receipt.paid', locale, { paid: fmt(s.receipt.paid, locale) })}</Txt>
@@ -125,8 +135,14 @@ export function AddMoneyView({ model }: { model: AddMoneyModel }) {
           ) : null}
           <Card>
             <Txt variant="caption" tone="secondary">{t('fund.method.label', locale)}</Txt>
-            <Choice options={methodsFor(s.achEnabled)} value={s.method} label={(m) => t(`fund.method.${m}`, locale)} onChoose={model.setMethod} testID="fund-method" />
+            <Choice options={methodsFor(s.achEnabled, s.members.find((m) => m.partyId === s.memberPartyId)?.self === true)} value={s.method} label={(m) => t(`fund.method.${m}`, locale)} onChoose={model.setMethod} testID="fund-method" />
             {s.method === 'ach' ? <Banner tone="warning" body={t('fund.ach.notice', locale)} testID="fund-ach-notice" /> : null}
+            {s.method === 'hosted' ? (
+              <>
+                <Banner tone="info" body={t('fund.hosted.notice', locale)} testID="fund-hosted-notice" />
+                <Toggle label={t('fund.hosted.consent', locale)} hint={t('fund.hosted.consent.hint', locale)} value={s.consent} onChange={model.setConsent} testID="fund-hosted-consent" />
+              </>
+            ) : null}
           </Card>
           <Button label={t('fund.autoReload.link', locale)} variant="tertiary" onPress={() => router.push('/fund/auto-reload')} testID="fund-auto-reload" />
         </>
