@@ -22,3 +22,14 @@ Steps (from repo root, PowerShell on Windows unless stated):
 19. docker rm -f t1446-pg
 Expected: step 4 applies ledger 0051 with `ok` (0050 and earlier already in place on a fresh database, applied in the same run) and Atlas accepts `atlas.sum`; step 5 applies nothing; steps 6 to 9 succeed (INSERT 0 1), including the $0 authorization of step 8; step 10 (update) and step 11 (delete) fail with `permission denied for table projection_authorization`; step 12 (amount -1) fails on the check `projection_authorization_amount_minor_check`; step 13 (mcc `58a2`) fails on the check `projection_authorization_mcc_check`; step 14 (status `pending`) fails on the check `projection_authorization_status_check`; step 15 (an ILS row on a USD account) fails on the composite foreign key `projection_authorization_account_id_currency_fkey`; step 16 succeeds (INSERT 0 1); step 17 fails on the primary key `external_ref_pkey` (provider, external_id), so the same observation twice is one key; step 18 lists exactly INSERT and SELECT for club_app on ledger.projection_authorization.
 Report back: the output of steps 4 to 18 (trimmed), the date, and any difference from the expected. Then step 19.
+
+## Result
+PASS, 2026-12-11 (runner worktree at eb42dc3a, Docker 29.10.1, postgres:16, container t1446-pg removed). Matches Expected on every step.
+- Step 4: migrations applied, `ok` for ledger, identity, org, billing, legal, addons, notify, audit, agent (ledger 0051 applied, atlas.sum accepted). Step 5: "No migration files to execute".
+- Steps 6, 7, 8, 9: INSERT 0 1 each (including the $0 authorization of step 8).
+- Step 10 (update) and 11 (delete): `ERROR: permission denied for table projection_authorization`.
+- Step 12: violates check `projection_authorization_amount_minor_check`. Step 13: `projection_authorization_mcc_check`. Step 14: `projection_authorization_status_check`.
+- Step 15: foreign key `projection_authorization_account_id_currency_fkey` (key (account_id, ILS) not present in projection_account).
+- Step 16: INSERT 0 1. Step 17: duplicate key violates unique constraint `external_ref_pkey`.
+- Step 18: club_app has exactly INSERT and SELECT on ledger.projection_authorization.
+- Step 19: container removed.
