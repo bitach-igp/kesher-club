@@ -312,7 +312,7 @@ function buildServices(o: AppOptions) {
   // A transaction event is a hint for the projection (T-1439): wired only where a member-account binding exists.
   const projectionBinding = o.registry.bindingFor('member-account', o.market);
   const projectionHandler = projectionBinding ? projectionHint(o.db, new ProjectionService({ db: o.db, flags, sources: { per_diem: perDiemSource(o.registry.resolve<MemberAccountPort>('member-account', o.market), projectionBinding.provider) } })) : undefined;
-  const crowdedWebhook = new CrowdedWebhook({ store: inbound, flags, now: clock.now, ...(projectionBinding ? { projectionAccountOf: projectionAccountLookup(o.db, projectionBinding.provider) } : {}), secrets: () => o.crowdedWebhookSecrets ?? [], port: () => o.registry.resolve<InstitutionBankingPort>('institution-banking', o.market), ...(o.crowdedMemberChapterId ? { memberChapterId: o.crowdedMemberChapterId } : {}), ...crowdedChapterLookup(), handlers: {
+  const crowdedWebhook = new CrowdedWebhook({ store: inbound, flags, now: clock.now, ...(projectionBinding ? { projectionAccountOf: projectionAccountLookup(o.db, projectionBinding.provider) } : {}), isLinkedLoad: async (ref) => (await loads.byVendorLoad(ref)) !== undefined, secrets: () => o.crowdedWebhookSecrets ?? [], port: () => o.registry.resolve<InstitutionBankingPort>('institution-banking', o.market), ...(o.crowdedMemberChapterId ? { memberChapterId: o.crowdedMemberChapterId } : {}), ...crowdedChapterLookup(), handlers: {
       ...o.crowdedHandlers,
       ...(projectionHandler ? { projection: projectionHandler } : {}),
       // A hosted load's payment: the funding port is re-read and the transfer it belongs to moves (T-0703).
