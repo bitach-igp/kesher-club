@@ -1,7 +1,9 @@
 // Amazon SES adapter (T-1150): NotifyPort for the `email` channel through SESv2 `SendEmail`.
 // SES has no idempotency key, no message GET and no template rendering we use, so this adapter
 // renders the template (`{{var}}`), dedupes by key and remembers what it sent, as the Twilio adapter
-// does. Not bound anywhere until T-1152. Error handling keys off the SDK error `name` only: a
+// does. `getDelivery` reads the delivery status store first when one is given (T-1427, events arrive
+// through T-1426), then what `send` returned in this process; a store read that fails is
+// PROVIDER_UNAVAILABLE, never a fallback. `send` never writes the store. Bound by T-1152. Error handling keys off the SDK error `name` only: a
 // vendor message can carry the recipient, so it is never copied into ours. The key dedupe is
 // per process and per instance, in memory only: a send SES accepted whose response was lost maps to
 // PROVIDER_UNAVAILABLE and the key is dropped, so a retry, a second ECS task or a restart can send a
@@ -23,6 +25,11 @@ export interface SesTemplate {
 /** Our template name to one template per locale. */
 export type SesTemplates = Record<string, Record<'en' | 'he', SesTemplate>>;
 
+/** What `getDelivery` reads: structural, so the adapter imports no store (T-1154 D9). The store maps the vendor message id itself (D2). */
+export interface SesDeliveryStatusRead {
+  latest(messageId: string): Promise<Delivery | undefined>;
+}
+
 export interface SesOptions {
   client: SesClientLike;
   /** Verified sender, e.g. `Zuz <club@example.org>`. */
@@ -30,6 +37,8 @@ export interface SesOptions {
   /** Optional: without it the send carries none and no event destination is attached (T-1154 needs it). */
   configurationSet?: string;
   templates: SesTemplates;
+  /** T-1427: the delivery status store (T-1154 D9). `getDelivery` asks it first, then falls back to what `send` returned in this process. Without it, only the latter. */
+  deliveryStatus?: SesDeliveryStatusRead;
 }
 
 /**
@@ -94,9 +103,20 @@ export class SesNotifyAdapter implements NotifyPort {
   }
 
   async getDelivery(messageId: string): Promise<Delivery> {
+    const store = this.opts.deliveryStatus;
+    if (store) {
+      let row: Delivery | undefined;
+      try {
+        row = await store.latest(messageId);
+      } catch {
+        // The store's error text is never copied: it can carry the id or the driver's detail. A failed read is not read as "nothing recorded".
+        throw new NotifyError('PROVIDER_UNAVAILABLE', 'SES delivery status is unavailable');
+      }
+      if (row && row.channel === 'email') return row;
+    }
     const d = this.known.get(messageId);
     if (!d) throw new NotifyError('UNKNOWN_MESSAGE', 'Unknown message id');
-    return d; // delivery events arrive with T-1154; until then this is what send returned
+    return d;
   }
 
   private async deliver(n: Notification, tpl: SesTemplate): Promise<Delivery> {
