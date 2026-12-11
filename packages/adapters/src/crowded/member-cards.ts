@@ -22,10 +22,22 @@
 //   is a state change the read sees. Calls with one key, and calls on one card, run one at a time in this process (key first, then card), so two calls
 //   with one key make one POST; across processes a ledger with `putIfAbsent` settles who bound a key first (as the other Crowded adapters note).
 // - Nothing is retried inside a call; retries belong to the workflow.
+// - `authorizations` (T-1445) reads `GET /chapters/{c}/cards/{id}/authorizations` (documented in the inventory, seen only in the sandbox: UNCONFIRMED for
+//   per-diem cards in production). The ref and the window are checked before any request; the card is read first and must be a per-diem card (a status the
+//   port does not model does not matter here); the list is paged with `filter[createdAt][min|max]` and `sort[direction]=asc`, and the adapter cuts
+//   `from <= createdAt < to`, drops a repeated id and sorts oldest first itself (the vendor's bounds and order are not relied on). The WHOLE window is read
+//   before the first row is yielded: a status we do not know, an amount that is not whole non-negative cents, an id that is not `[A-Za-z0-9_-]{1,64}`, a row
+//   of another card or a timestamp that is not a date fails the read whole (`PROVIDER_UNAVAILABLE`, fixed text). Only `id`, `cardId`, `amount`, `status`,
+//   `recurring`, `createdAt` and `merchant.mcc` are read; the merchant's name and location and the decline reason are never read. The ref is `a:<chapter>:<card>:<id>`.
 import {
+  authorizationWindow,
   cardTransition,
+  isIsoInstant,
   MemberCardError,
   type MemberCardAction,
+  type MemberCardAuthorization,
+  type MemberCardAuthorizationStatus,
+  type MemberCardAuthorizationWindow,
   type MemberCardErrorCode,
   type MemberCardPort,
   type MemberCardResult,
@@ -33,7 +45,7 @@ import {
 } from '@zuz/ports';
 import { CrowdedApiError, type CrowdedClient } from './client.ts';
 import { guardLedger, InMemoryKeyLedger, type KeyLedger } from './institution-banking.ts';
-import { isRecord, low, macOf, parsePerDiemRef } from './map.ts';
+import { fromCents, isRecord, low, macOf, parsePerDiemRef } from './map.ts';
 
 export interface CrowdedMemberCardsOptions {
   client: CrowdedClient;
@@ -54,6 +66,8 @@ function fail(code: MemberCardErrorCode, message: string): never {
 const STATUS: Record<string, MemberCardStatus> = { active: 'active', frozen: 'frozen', closedbycustomer: 'closed', lost: 'lost', stolen: 'stolen' };
 const PATH: Record<MemberCardAction, string> = { freeze: 'freeze', unfreeze: 'unfreeze', close: 'close', lost: 'report-lost', stolen: 'report-stolen' };
 const STATUSES = new Set<string>(Object.values(STATUS));
+const AUTH_STATUS: Record<string, MemberCardAuthorizationStatus> = { authorized: 'authorized', completed: 'completed', canceled: 'canceled', declined: 'declined' };
+const VENDOR_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 interface Target {
   chapterId: string;
@@ -91,6 +105,12 @@ export class CrowdedMemberCards implements MemberCardPort {
 
   async cardStatus(cardRef: string): Promise<MemberCardResult> {
     return { status: await this.read(this.target(cardRef)) };
+  }
+
+  async *authorizations(input: MemberCardAuthorizationWindow): AsyncGenerator<MemberCardAuthorization> {
+    const t = this.target((input as Partial<MemberCardAuthorizationWindow> | null | undefined)?.cardRef);
+    const w = authorizationWindow(input.from, input.to);
+    yield* await this.collect(t, w.from, w.to);
   }
 
   // ---- plumbing -----------------------------------------------------------------------------------------------
@@ -157,6 +177,49 @@ export class CrowdedMemberCards implements MemberCardPort {
     } catch (e) {
       throw this.failure(e);
     }
+  }
+
+  /** Every authorization of the window, read whole, cut to `[from, to)`, once each, oldest first. */
+  private async collect(t: Target, from: Date, to: Date): Promise<MemberCardAuthorization[]> {
+    const rows = new Map<string, { at: number; row: MemberCardAuthorization }>();
+    try {
+      const card = (await this.c.get(`/chapters/${t.chapterId}/cards/${t.id}`)).data;
+      if (!isRecord(card) || String(card['cardId']) !== t.id) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+      if (low(card['depositProduct']) !== 'perdiem') return fail('UNKNOWN_CARD', 'Unknown card');
+      const query = { 'filter[createdAt][min]': from.toISOString(), 'filter[createdAt][max]': to.toISOString(), 'sort[field]': 'createdAt', 'sort[direction]': 'asc' };
+      for await (const raw of this.c.list(`/chapters/${t.chapterId}/cards/${t.id}/authorizations`, query)) {
+        const row = this.authorization(raw, t);
+        const at = Date.parse(row.createdAt);
+        const seen = rows.get(row.authorizationRef);
+        // A repeated id (a list that shifted between pages) must be the same row; a copy that differs fails the read, we do not pick one.
+        if (seen && JSON.stringify(seen.row, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)) !== JSON.stringify(row, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+        if (at >= from.getTime() && at < to.getTime()) rows.set(row.authorizationRef, { at, row });
+      }
+    } catch (e) {
+      throw this.failure(e);
+    }
+    return [...rows.values()].sort((a, b) => a.at - b.at || (a.row.authorizationRef < b.row.authorizationRef ? -1 : 1)).map((x) => x.row);
+  }
+
+  private authorization(raw: unknown, t: Target): MemberCardAuthorization {
+    if (!isRecord(raw) || String(raw['cardId']) !== t.id) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    const rawId = raw['id'];
+    // Only a non-empty string or a safe integer is an id: a missing, null, boolean, fractional or object id must not turn into text that passes.
+    const id = typeof rawId === 'string' ? rawId : typeof rawId === 'number' && Number.isSafeInteger(rawId) ? String(rawId) : '';
+    const status = AUTH_STATUS[low(raw['status'])];
+    const amount = fromCents(raw['amount']);
+    if (!VENDOR_ID.test(id) || status === undefined || amount.minor < 0n) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    const created = raw['createdAt'];
+    if (!isIsoInstant(created)) return fail('PROVIDER_UNAVAILABLE', UNAVAILABLE);
+    const mcc = isRecord(raw['merchant']) ? raw['merchant']['mcc'] : undefined;
+    return {
+      authorizationRef: `a:${t.chapterId}:${t.id}:${id}`,
+      status,
+      amount,
+      ...(typeof mcc === 'string' && /^\d{4}$/.test(mcc) ? { mcc } : {}),
+      recurring: raw['recurring'] === true,
+      createdAt: new Date(created).toISOString(),
+    };
   }
 
   /** One POST with no body. Its answer must be the card, in the status the table says. */
