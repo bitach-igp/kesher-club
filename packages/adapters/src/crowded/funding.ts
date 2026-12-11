@@ -118,6 +118,15 @@ interface PaymentView {
 /** Laps of search, create and claim a key makes for its collection before it gives up. */
 const COLLECTION_LAPS = 3;
 
+/**
+ * T-1458: how long an attempt's slot (`load:make:<key>:<g>`) holds the key against other processes. One attempt takes about 105 s at
+ * worst (15 s per request, `COLLECTION_LAPS` laps of list and create, then the intent), so this is about three times that. A process that
+ * dies without freeing its slot blocks the key for this long and not longer.
+ */
+export const MAKE_LEASE_MS = 5 * 60_000;
+/** Slots one call may find taken by another process (live or dead) before it gives up. A freed slot (a failed attempt) is not counted. */
+const MAX_MAKE_ATTEMPTS = 32;
+
 /** The decoded name of one `name=value` query segment (an undecodable name is kept as it is). */
 function paramName(segment: string): string {
   const raw = segment.split('=')[0]!.replace(/\+/g, ' ');
@@ -263,6 +272,12 @@ export class CrowdedFunding implements FundingPort {
     return { customerId: i.customerId, amount: a.minor, payerIp: h['payerIp'], ...(successUrl ? { successUrl } : {}), ...(failureUrl ? { failureUrl } : {}) };
   }
 
+  /**
+   * T-1458: one key makes one intent across processes. Before its first vendor call an attempt claims a slot, `load:make:<key>:<g>`, with
+   * the ledger's insert-if-absent; the loser replays the winner's load, is refused for other input, or answers a retryable
+   * PROVIDER_UNAVAILABLE while the winner runs. A failed attempt frees its slot (`:free`) so the key retries at once; a dead one expires
+   * after `MAKE_LEASE_MS`. The mac is checked before `:free`: once a key has claimed a slot with input X, input Y is refused for good.
+   */
   private async make(v: { customerId: string; amount: bigint; payerIp: string; successUrl?: string; failureUrl?: string }, mac: string, key: string): Promise<CrowdedLoad> {
     const keyK = `load:key:${key}`;
     const bound = await this.ledger.get(keyK);
@@ -270,6 +285,42 @@ export class CrowdedFunding implements FundingPort {
       if (bound.body !== mac) return fail('VALIDATION_FAILED', 'The idempotency key was used with different input');
       return this.getLoad(bound.result as string);
     }
+    const slot = this.ledger.putIfAbsent ? await this.claimAttempt(key, mac) : undefined;
+    if (slot?.replay !== undefined) return this.getLoad(slot.replay);
+    try {
+      return await this.makeLoad(v, mac, key);
+    } catch (e) {
+      // Free the slot so the same key retries at once in any process; the original error is what the caller sees.
+      if (slot?.g !== undefined) await this.ledger.put(`load:make:${key}:${slot.g}:free`, { body: mac, result: { at: this.now().toISOString() } }).catch(() => undefined);
+      throw e;
+    }
+  }
+
+  /** Wins the first slot of the key that is free to take (`g`), or answers what the slot's owner made (`replay`, a load id), or refuses. */
+  private async claimAttempt(key: string, mac: string): Promise<{ g: number; replay?: undefined } | { replay: string; g?: undefined }> {
+    const ledger = this.ledger;
+    let taken = 0;
+    for (let g = 0; ; g++) {
+      const slotK = `load:make:${key}:${g}`;
+      if (await ledger.putIfAbsent!(slotK, { body: mac, result: { at: this.now().toISOString() } })) return { g };
+      const slot = await ledger.get(slotK);
+      if (!slot || slot.body !== mac) return fail('VALIDATION_FAILED', 'The idempotency key was used with different input');
+      const made = await ledger.get(`load:key:${key}`);
+      if (made) {
+        if (made.body !== mac) return fail('VALIDATION_FAILED', 'The idempotency key was used with different input');
+        return { replay: made.result as string };
+      }
+      if (await ledger.get(`${slotK}:free`)) continue; // the attempt failed and released itself: it does not count
+      const at = Date.parse((slot.result as { at?: string } | undefined)?.at ?? '');
+      // A live attempt in another process, or a slot with no readable time: this call makes no vendor request. An unreadable time is
+      // treated as live on purpose, so a corrupted row blocks its key with a retryable 503 until someone fixes the row.
+      if (!(this.now().getTime() - at >= MAKE_LEASE_MS)) return fail('PROVIDER_UNAVAILABLE', 'The funding provider is not available');
+      if (++taken >= MAX_MAKE_ATTEMPTS) return fail('PROVIDER_UNAVAILABLE', 'The funding provider is not available');
+    }
+  }
+
+  private async makeLoad(v: { customerId: string; amount: bigint; payerIp: string; successUrl?: string; failureUrl?: string }, mac: string, key: string): Promise<CrowdedLoad> {
+    const keyK = `load:key:${key}`;
     const contactId = parseFundingRef('c', await this.call(() => this.contactOf(v.customerId)));
     if (!contactId) return fail('VALIDATION_FAILED', 'customerId must name a contact');
 
@@ -297,7 +348,17 @@ export class CrowdedFunding implements FundingPort {
     const record: LoadRecord = { ...made, ...(this.ttl === undefined ? {} : { expiresAt: new Date(this.now().getTime() + this.ttl).toISOString() }) };
     // The record first, then the key: a crash between them leaves a load a retry finds by its claimed collection and intent upsert.
     await this.ledger.put(`load:intent:${loadId}`, { body: '', result: record });
-    await this.ledger.put(keyK, { body: mac, result: loadId });
+    if (!this.ledger.putIfAbsent) {
+      await this.ledger.put(keyK, { body: mac, result: loadId });
+      return this.getLoad(loadId);
+    }
+    // The key is a claim: only the first load id written is ever answered. An overlapping attempt (a lease that ran out mid-attempt)
+    // that loses leaves its own intent unlinked at Crowded and answers the winner's.
+    if (!(await this.ledger.putIfAbsent(keyK, { body: mac, result: loadId }))) {
+      const winner = await this.ledger.get(keyK);
+      if (!winner || winner.body !== mac) return fail('VALIDATION_FAILED', 'The idempotency key was used with different input');
+      return this.getLoad(winner.result as string);
+    }
     return this.getLoad(loadId);
   }
 

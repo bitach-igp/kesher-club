@@ -1130,3 +1130,217 @@ describe('CrowdedFunding refund of a failed load (T-1411, TST-WAL-005)', () => {
     expect(refundCalls(h2)).toBe(0);
   });
 });
+
+// T-1458 (REQ-WAL-002, REQ-WAL-003): one key makes one Crowded intent across processes. A second `CrowdedFunding` on one ledger stands for a
+// second process (it shares no `inFlight`). `hold` parks one request before it reaches the fake, so each overlap is set by the test and not by timing.
+describe('CrowdedFunding attempt claims (T-1458, TST-WAL-002, TST-WAL-003)', () => {
+  const KEY = 'attempt-key-0001';
+  const DIFFERENT = 'The idempotency key was used with different input';
+  const FIVE_MIN = 5 * 60_000;
+  const MIN = 60_000;
+  const hold = (re: RegExp) => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const arrived = new Promise<void>((r) => (reached = r));
+    let seen = false;
+    const wrap = (f: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (!seen && (init?.method ?? 'GET') === 'POST' && re.test(url)) {
+        seen = true;
+        reached();
+        await gate;
+      }
+      return f(input, init);
+    };
+    return { wrap, arrived, release };
+  };
+  /** Counts the requests one instance sends to the fake. */
+  const counting = () => {
+    const n = { calls: 0, posts: 0 };
+    const wrap = (f: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+      n.calls++;
+      if ((init?.method ?? 'GET') === 'POST') n.posts++;
+      return f(input, init);
+    };
+    return { n, wrap };
+  };
+  /** A second process: the same fake, chapter, ledger and clock, and the same contact (the contact is not under test). */
+  const sibling = (h: Harness, over: Parameters<typeof harness>[0] = {}) =>
+    harness({ fake: h.fake, chapterId: h.chapterId, ledger: h.ledger, clock: h.clock, ...over, opts: { contactOf: h.contactOf, ...over.opts } });
+  const intentPosts = (h: Harness) => h.fake.calls.filter((c) => c.method === 'POST' && /\/intents$/.test(c.path)).length;
+  const posts = (h: Harness) => h.fake.calls.filter((c) => c.method === 'POST').length;
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+  it('R2: the winner finishes while the loser looks: the loser answers the winner\'s load with no vendor call', async () => {
+    const gate = hold(/\/collections$/);
+    const a = harness({ wrap: gate.wrap });
+    const bc = counting();
+    const aP = attempt(start(a, KEY));
+    await gate.arrived;
+    // The loser's read of the slot is the moment the winner completes.
+    const ledger: KeyLedger = {
+      get: async (k) => {
+        if (k === `load:make:${KEY}:0`) {
+          gate.release();
+          await aP;
+        }
+        return a.ledger.get(k);
+      },
+      put: (k, e) => a.ledger.put(k, e),
+      putIfAbsent: (k, e) => a.ledger.putIfAbsent!(k, e),
+    };
+    const b = sibling(a, { ledger, wrap: bc.wrap });
+    const bP = attempt(start(b, KEY));
+    // The winner is released from inside the loser's slot read; on code without slots that read never happens, so the sleep is only the
+    // fallback that lets the case fail instead of hang.
+    await Promise.race([bP, sleep(300)]);
+    gate.release();
+    const [la, lb] = (await Promise.all([aP, bP])) as [Load, Load];
+    expect(la.status).toBe('requires_action');
+    expect(lb).toEqual(la);
+    expect(bc.n.posts).toBe(0); // it only read the winner's load back
+    expect(a.fake.count('collections')).toBe(1);
+    expect(a.fake.count('intents')).toBe(1);
+  });
+
+  it('R3: other input under one key while the first attempt is in flight is refused, with no vendor call', async () => {
+    const gate = hold(/\/intents$/);
+    const a = harness({ wrap: gate.wrap });
+    const bc = counting();
+    const b = sibling(a, { wrap: bc.wrap });
+    const aP = attempt(start(a, KEY));
+    await gate.arrived;
+    const other = await attempt(b.adapter.createLoad({ customerId: 'c1', method: 'hosted', amount: money(5_000n, 'USD'), hosted }, KEY));
+    gate.release();
+    const la = await aP;
+    expect(other).toMatchObject({ code: 'VALIDATION_FAILED', message: DIFFERENT });
+    expect(bc.n.calls).toBe(0);
+    expect(la).toMatchObject({ status: 'requires_action' });
+    expect(a.fake.count('collections')).toBe(1);
+    expect(a.fake.count('intents')).toBe(1);
+    expect((await a.ledger.get(`load:key:${KEY}`))?.result).toBe((la as Load).loadId);
+  });
+
+  it('R3b: the same input while the first attempt is in flight is a retryable PROVIDER_UNAVAILABLE with no vendor call', async () => {
+    const gate = hold(/\/intents$/);
+    const a = harness({ wrap: gate.wrap });
+    const bc = counting();
+    const b = sibling(a, { wrap: bc.wrap });
+    const aP = attempt(start(a, KEY));
+    await gate.arrived;
+    expect(await attempt(start(b, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(bc.n.calls).toBe(0);
+    gate.release();
+    const la = (await aP) as Load;
+    expect(await start(b, KEY)).toEqual(la);
+    expect(a.fake.count('intents')).toBe(1);
+  });
+
+  it('R4: a failed attempt frees its slot and the same key retries at once, through another instance', async () => {
+    const a = harness();
+    const b = sibling(a);
+    a.fake.failIntents = 1;
+    expect(await attempt(start(a, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await a.ledger.get(`load:make:${KEY}:0`)).toBeDefined();
+    expect(await a.ledger.get(`load:make:${KEY}:0:free`)).toBeDefined();
+    const l = await start(b, KEY);
+    expect(l.status).toBe('requires_action');
+    expect(a.fake.count('collections')).toBe(1);
+    expect(a.fake.count('intents')).toBe(1);
+    expect(await a.ledger.get(`load:make:${KEY}:1`)).toBeDefined();
+  });
+
+  it('R4b: failures never use up a key: 33 failed attempts, then a success, then a replay', async () => {
+    const a = harness();
+    const b = sibling(a);
+    a.fake.failIntents = 33;
+    for (let i = 0; i < 33; i++) expect(await attempt(start(i % 2 ? b : a, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    for (let g = 0; g <= 32; g++) {
+      expect(await a.ledger.get(`load:make:${KEY}:${g}`), `slot ${g}`).toBeDefined();
+      expect(await a.ledger.get(`load:make:${KEY}:${g}:free`), `free ${g}`).toBeDefined();
+    }
+    const l = await start(a, KEY);
+    expect(l.status).toBe('requires_action');
+    expect(a.fake.count('collections')).toBe(1);
+    expect(a.fake.count('intents')).toBe(1);
+    const mark = posts(a);
+    expect(await start(b, KEY)).toEqual(l);
+    expect(posts(a)).toBe(mark);
+  });
+
+  it('R4c: one key, one input, even after a failure: other input is refused, the same input succeeds', async () => {
+    const h = harness();
+    h.fake.failIntents = 1;
+    expect(await attempt(start(h, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    const mark = h.fake.calls.length;
+    const other = await attempt(h.adapter.createLoad({ customerId: 'c1', method: 'hosted', amount: money(5_000n, 'USD'), hosted }, KEY));
+    expect(other).toMatchObject({ code: 'VALIDATION_FAILED', message: DIFFERENT });
+    expect(h.fake.calls.length).toBe(mark);
+    expect((await start(h, KEY)).status).toBe('requires_action');
+    expect(h.fake.count('collections')).toBe(1);
+    expect(h.fake.count('intents')).toBe(1);
+  });
+
+  it('R5: a process that died holding a slot blocks the key for the lease and not after it; a slot of other input refuses at any time', async () => {
+    const h0 = harness();
+    h0.fake.failIntents = 1;
+    expect(await attempt(start(h0, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' }); // the collection is made and claimed; no intent
+    const T = h0.clock.t.getTime();
+    const slot = (await h0.ledger.get(`load:make:${KEY}:0`))!;
+    expect(slot.result).toEqual({ at: new Date(T).toISOString() });
+    // The ledger as a dead process leaves it: the slot, and no `:free` marker.
+    const ledger: KeyLedger = {
+      get: async (k) => (k.endsWith(':free') ? undefined : h0.ledger.get(k)),
+      put: (k, e) => h0.ledger.put(k, e),
+      putIfAbsent: (k, e) => h0.ledger.putIfAbsent!(k, e),
+    };
+    const h = harness({ fake: h0.fake, chapterId: h0.chapterId, ledger, clock: h0.clock, opts: { contactOf: h0.contactOf } });
+    h.clock.t = new Date(T + FIVE_MIN - 1_000);
+    const mark = h.fake.calls.length;
+    expect(await attempt(start(h, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await attempt(h.adapter.createLoad({ customerId: 'c1', method: 'hosted', amount: money(5_000n, 'USD'), hosted }, KEY))).toMatchObject({ code: 'VALIDATION_FAILED', message: DIFFERENT });
+    expect(h.fake.calls.length).toBe(mark);
+    h.clock.t = new Date(T + FIVE_MIN);
+    expect((await start(h, KEY)).status).toBe('requires_action');
+    expect(h.fake.count('collections')).toBe(1);
+    expect(h.fake.count('intents')).toBe(1);
+    expect(await h.ledger.get(`load:make:${KEY}:1`)).toBeDefined();
+  });
+
+  it('R6: two attempts forced to overlap past the lease answer one load id, the first writer\'s of load:key', async () => {
+    const gate = hold(/\/collections$/);
+    const a = harness({ wrap: gate.wrap });
+    const b = sibling(a);
+    const aP = attempt(start(a, KEY));
+    await gate.arrived;
+    a.clock.t = new Date(a.clock.t.getTime() + FIVE_MIN + MIN);
+    const lb = await start(b, KEY); // takes slot 1, makes its own collection and intent, writes load:key
+    gate.release();
+    const la = (await aP) as Load;
+    expect(la.status).toBe('requires_action');
+    expect(la.loadId).toBe(lb.loadId);
+    expect((await a.ledger.get(`load:key:${KEY}`))?.result).toBe(lb.loadId);
+    // The slower attempt made a collection of its own and an intent in it: unlinked at Crowded, and its url is never answered.
+    expect(a.fake.count('intents')).toBe(2);
+    expect(intentPosts(a)).toBe(2);
+  });
+
+  it('a ledger with no putIfAbsent still makes a load and writes no load:make: slot', async () => {
+    const inner = new InMemoryKeyLedger();
+    const ledger: KeyLedger = { get: (k) => inner.get(k), put: (k, e) => inner.put(k, e) };
+    const h = harness({ ledger });
+    const l = await start(h, KEY);
+    expect(l.status).toBe('requires_action');
+    expect(h.fake.count('intents')).toBe(1);
+    expect(await inner.get(`load:make:${KEY}:0`)).toBeUndefined();
+    expect(await inner.get(`load:key:${KEY}`)).toBeDefined();
+  });
+
+  it('a contactOf that throws frees the slot', async () => {
+    const h = harness({ opts: { contactOf: async () => Promise.reject(new Error('contact lookup down')) } });
+    expect(await attempt(start(h, KEY))).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(await h.ledger.get(`load:make:${KEY}:0:free`)).toBeDefined();
+    expect(h.fake.calls.length).toBe(0);
+  });
+});
