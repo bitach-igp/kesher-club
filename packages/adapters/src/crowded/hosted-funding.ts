@@ -26,6 +26,8 @@ export class CrowdedHostedFunding implements FundingPort {
   private readonly base: CrowdedHostedFundingOptions;
   private readonly ledger: KeyLedger;
   private readonly chapters = new Map<string, CrowdedFunding>();
+  /** Instances with a create in flight, by chapter, so concurrent creates share one `CrowdedFunding` (and its in-flight map). Never read as a cache. */
+  private readonly creating = new Map<string, { f: CrowdedFunding; n: number }>();
 
   constructor(opts: CrowdedHostedFundingOptions) {
     const { client, hmacKey, achHoldDays, redirectHosts, pageTtlMs, now } = opts;
@@ -69,17 +71,24 @@ export class CrowdedHostedFunding implements FundingPort {
     if (input.method !== 'hosted') return fail('UNSUPPORTED_METHOD', 'Crowded loads are hosted only');
     const owner = parsePerDiemRef('o', (input as { customerId?: unknown }).customerId);
     if (!owner) return fail('VALIDATION_FAILED', 'customerId must name a per-diem owner');
-    const f = this.instance(owner.chapterId);
-    // A key `CrowdedFunding` would refuse is not claimed: it answers the refusal itself.
-    if (typeof idempotencyKey === 'string' && idempotencyKey.length >= 1 && idempotencyKey.length <= 128) {
-      const k = `hosted:key:${idempotencyKey}`;
-      if (!(await this.ledger.putIfAbsent!(k, { body: owner.chapterId, result: owner.chapterId })) && (await this.ledger.get(k))?.result !== owner.chapterId) {
-        return fail('VALIDATION_FAILED', 'The idempotency key was used with different input');
+    // A create in flight shares its instance with a concurrent one, so one key makes one load in this process (`CrowdedFunding` joins them).
+    const slot = this.creating.get(owner.chapterId) ?? { f: this.instance(owner.chapterId), n: 0 };
+    this.creating.set(owner.chapterId, slot);
+    slot.n++;
+    try {
+      // A key `CrowdedFunding` would refuse is not claimed: it answers the refusal itself.
+      if (typeof idempotencyKey === 'string' && idempotencyKey.length >= 1 && idempotencyKey.length <= 128) {
+        const k = `hosted:key:${idempotencyKey}`;
+        if (!(await this.ledger.putIfAbsent!(k, { body: owner.chapterId, result: owner.chapterId })) && (await this.ledger.get(k))?.result !== owner.chapterId) {
+          return fail('VALIDATION_FAILED', 'The idempotency key was used with different input');
+        }
       }
+      const load = await slot.f.createLoad({ ...input, customerId: `c:${owner.id}` }, idempotencyKey);
+      this.remember(owner.chapterId, slot.f);
+      return load;
+    } finally {
+      if (--slot.n === 0 && this.creating.get(owner.chapterId) === slot) this.creating.delete(owner.chapterId);
     }
-    const load = await f.createLoad({ ...input, customerId: `c:${owner.id}` }, idempotencyKey);
-    this.remember(owner.chapterId, f);
-    return load;
   }
 
   async getLoad(loadId: string): Promise<CrowdedLoad> {

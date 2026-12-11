@@ -140,7 +140,7 @@ describe('CrowdedHostedFunding (T-1452, TST-WAL-002, TST-WAL-003)', () => {
     const mark = w.fake.calls.length;
     for (const id of [`crowded:${w.A}`, `stripe:${w.A}:x`, `crowded:${w.A}:x:y`, 'crowded:a b:x', '']) {
       await expect(w.r.getLoad(id)).rejects.toMatchObject({ code: 'UNKNOWN_LOAD', message: 'Unknown load' });
-      await expect(w.r.refund({ loadId: id, amount }, 'refund-key-0001')).rejects.toMatchObject({ code: 'UNKNOWN_LOAD' });
+      await expect(w.r.refund({ loadId: id, amount }, 'refund-key-0001')).rejects.toMatchObject({ code: 'UNKNOWN_LOAD', message: 'Unknown load' });
     }
     for (let i = 0; i < 100; i++) await expect(w.r.getLoad(`crowded:chapter${i}:int${i}`)).rejects.toMatchObject({ code: 'UNKNOWN_LOAD', message: 'Unknown load' });
     await expect(w.r.refund({ loadId: `crowded:${w.B}:int1`, amount }, 'refund-key-0002')).rejects.toMatchObject({ code: 'UNKNOWN_LOAD' });
@@ -207,6 +207,16 @@ describe('CrowdedHostedFunding (T-1452, TST-WAL-002, TST-WAL-003)', () => {
       expect(await start(r2, oa, 'replay-key-0001')).toEqual(first);
       expect(await start(r1, oa, 'replay-key-0001')).toEqual(first);
       expect([w.fake.count('collections'), w.fake.count('intents')]).toEqual([1, 1]);
+    });
+
+    it('joins two concurrent calls with one key and owner on a fresh router: one intent, one load id', async () => {
+      const w = world();
+      const oa = await w.owner(w.A);
+      const fresh = w.router();
+      const [a, b] = await Promise.all([start(fresh, oa, 'double-tap-key-1'), start(fresh, oa, 'double-tap-key-1')]);
+      expect(b.loadId).toBe(a.loadId);
+      expect([w.fake.count('collections'), w.fake.count('intents')]).toEqual([1, 1]);
+      expect(fresh.chapterCount).toBe(1);
     });
 
     it('refuses a ledger without putIfAbsent at construction', () => {
