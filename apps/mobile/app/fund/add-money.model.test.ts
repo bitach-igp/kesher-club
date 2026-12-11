@@ -391,6 +391,7 @@ describe('payment page (T-1451)', () => {
     await t.model.confirm();
     await t.model.checkPending();
     expect(t.model.store.get().pending).toEqual({ url: PAGE });
+    expect(t.model.store.get()).toMatchObject({ error: { key: 'fund.hosted.pageUnavailable' }, attemptKey: 'key-1' });
     expect(t.opener.opened).toEqual([PAGE]);
   });
 

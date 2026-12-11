@@ -102,7 +102,8 @@ describe('P07 add money screen (T-0524)', () => {
     await screen.findByTestId('fund-amount');
     expect(screen.queryByTestId('fund-method-hosted')).toBeNull();
     cleanup();
-    const m = mount(() => next, { ach: true });
+    let calls = 0;
+    const m = mount(() => (calls++, next), { ach: true });
     await screen.findByTestId('fund-method-hosted');
     await act(async () => void fireEvent.click(screen.getByTestId('fund-method-hosted')));
     expect(screen.getByTestId('fund-hosted-consent')).toBeTruthy();
@@ -110,6 +111,7 @@ describe('P07 add money screen (T-0524)', () => {
     await act(async () => m.setAmount('100'));
     await act(async () => void fireEvent.click(screen.getByTestId('fund-confirm')));
     expect(m.store.get().pending).toBeUndefined();
+    expect(calls).toBe(0);
     await act(async () => void fireEvent.click(screen.getByTestId('fund-hosted-consent')));
     await act(async () => void fireEvent.click(screen.getByTestId('fund-confirm')));
     expect(screen.getByTestId('fund-hosted-pending')).toBeTruthy();
