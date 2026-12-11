@@ -24,3 +24,30 @@ output "task_policy_json" {
   description = "Inline policy for the api and worker task roles (the ecs-service module's task_policy_json). Never for jit."
   value       = jsonencode({ Version = "2012-10-17", Statement = local.statements })
 }
+
+# T-1428. Built from names, so they are known at plan time and the env roots can filter them into the task env on the first apply.
+output "ses_events_topic_arn" {
+  description = "SES_EVENTS_TOPIC_ARN for the api task env. Null when delivery_events is null."
+  value       = try(local.topic_arn["ses"], null)
+}
+
+output "eum_sms_events_topic_arn" {
+  description = "EUM_EVENTS_TOPIC_ARN for the api task env. Null without an End User Messaging configuration set."
+  value       = try(local.topic_arn["eum-sms"], null)
+}
+
+output "delivery_events_key_policy" {
+  description = "The key policy the module renders: an operator creating the key by hand (prod, if zuz-deploy may not create a tagged key) gives it this policy, the tag Project = zuz and the alias, then passes its ARN as delivery_events.kms_key_arn."
+  value       = local.key_policy
+}
+
+output "eum_event_destination_command" {
+  description = "The pinned AWS provider has no End User Messaging event-destination resource, so an operator runs this once the SMS topic exists (and always in prod when the configuration set is on the send fence's list). Null without an End User Messaging configuration set."
+  value = local.eum_arn == null ? null : join(" ", [
+    "aws pinpoint-sms-voice-v2 create-event-destination --region ${local.region}",
+    "--configuration-set-name ${element(split("/", local.eum_arn), 1)}",
+    "--event-destination-name ${var.name}-events --enabled",
+    "--matching-event-types ${join(" ", local.eum_types)}",
+    "--sns-destination TopicArn=${local.topic_arn["eum-sms"]}",
+  ])
+}
