@@ -587,6 +587,8 @@ export function createRegistry(
     const bindingMode = fundingOverride.binding ?? 'sandbox';
     const client = new CrowdedClient({ baseUrl: fundingOverride.baseUrl, token: fundingOverride.token.reveal(), ...(fundingOverride.fetch ? { fetch: fundingOverride.fetch } : {}) });
     const ledger = fundingOverride.keys?.(() => clock.now());
+    // A hosted load's key claim must survive a restart, so production refuses the in-memory fallback.
+    if (!ledger && overrides.appEnv === 'prod') throw new Error('Crowded funding needs a durable key ledger in prod');
     const hosted = new CrowdedHostedFunding({ client, hmacKey: fundingOverride.hmacKey.reveal(), achHoldDays: fundingOverride.achHoldDays, redirectHosts: fundingOverride.redirectHosts, now: () => clock.now(), ...(ledger ? { ledger } : {}) });
     if (bindingMode === 'live') fundingOverride.warn?.(LIVE_BINDING_WARNING);
     simulators.registry.register('funding', CROWDED_PROVIDER, () => hosted);

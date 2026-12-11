@@ -624,7 +624,7 @@ describe('Stripe and notification provider choices (T-0041)', () => {
     });
 
     it('refuses hold days 0, 11 and 2.5', () => {
-      for (const bad of ['0', '11', '2.5']) expect(thrown(() => loadApiConfig({ ...env, ...set, CROWDED_ACH_HOLD_DAYS: bad })).invalid.join(), bad).toMatch(/CROWDED_ACH_HOLD_DAYS/);
+      for (const bad of ['0', '11', '2.5', '0x3', '1e1', ' 3']) expect(thrown(() => loadApiConfig({ ...env, ...set, CROWDED_ACH_HOLD_DAYS: bad })).invalid.join(), bad).toMatch(/CROWDED_ACH_HOLD_DAYS/);
       for (const good of ['1', '10']) expect(loadApiConfig({ ...env, ...set, CROWDED_ACH_HOLD_DAYS: good }).CROWDED_ACH_HOLD_DAYS).toBe(Number(good));
     });
 

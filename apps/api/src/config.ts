@@ -497,7 +497,7 @@ const shared = {
   PROVIDER_FUNDING: z.enum(['sim', 'stripe', 'crowded']).default('sim'),
   /** T-1453: the hosted-funding set `PROVIDER_FUNDING=crowded` needs besides CROWDED_BASE_URL and CROWDED_API_TOKEN. No defaults; set outside PROVIDER_PORTS (see FUNDING_CROWDED_KEYS). */
   CROWDED_FUNDING_HMAC_KEY: secret().refine((k) => k.reveal().length >= 32, 'must be at least 32 characters').optional(),
-  CROWDED_ACH_HOLD_DAYS: z.coerce.number().int('must be a whole number').min(1, 'must be from 1 to 10').max(10, 'must be from 1 to 10').optional(),
+  CROWDED_ACH_HOLD_DAYS: z.string().regex(/^[0-9]+$/, 'must be a whole number').transform(Number).pipe(z.number().int('must be a whole number').min(1, 'must be from 1 to 10').max(10, 'must be from 1 to 10')).optional(),
   CROWDED_REDIRECT_HOSTS: z
     .string()
     .transform((raw, ctx): string[] => {

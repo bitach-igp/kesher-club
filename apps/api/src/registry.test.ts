@@ -1660,7 +1660,7 @@ describe('Crowded funding binding and the production boot check (T-1453)', () =>
     expect(RETIRED_BINDINGS.filter((e) => e.matches(us))).toEqual([]);
   });
 
-  it('B3: the override carries the set and a Postgres ledger with putIfAbsent; live is only CROWDED_BINDING=live, with the warning said', () => {
+  it('B3: the override carries the set and a Postgres ledger with putIfAbsent; live is only CROWDED_BINDING=live, and the live warning is said once (by the member binding, which config always requires)', () => {
     const { overrides } = world();
     expect(overrides.funding).toMatchObject({ provider: 'crowded', baseUrl: BASE, achHoldDays: 3, redirectHosts: ['app.example'], binding: 'sandbox' });
     const keys = (overrides.funding as { keys: (now: () => Date) => KeyLedger }).keys(() => NOW);
@@ -1701,6 +1701,9 @@ describe('Crowded funding binding and the production boot check (T-1453)', () =>
     const prod = config({ APP_ENV: 'prod', PROVIDER_INSTITUTION_BANKING: 'crowded', CROWDED_WEBHOOK_SECRETS: [new Secret(CURRENT)] });
     const overrides = overridesFromConfig(prod, db, undefined, fake.fetch);
     expect(overrides).toMatchObject({ appEnv: 'prod', funding: { provider: 'crowded' }, memberAccount: { provider: 'crowded' }, institutionBanking: { provider: 'crowded' } });
+    if (overrides.funding?.provider !== 'crowded') throw new Error('expected the Crowded funding override');
+    const { keys: _keys, ...noKeys } = overrides.funding;
+    expect(() => createRegistry('sim', systemClock(), { ...overrides, funding: noKeys })).toThrow(/durable key ledger in prod/);
     const { registry, providers } = createRegistry('sim', systemClock(), overrides);
     expect(providers).toMatchObject({ funding: 'crowded', 'member-account': 'crowded', 'institution-banking': 'crowded' });
     expect(() => assertNoRetiredBindings('prod', registry)).not.toThrow();
