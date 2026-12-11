@@ -2,6 +2,7 @@
 // `/hooks/eum-sms-events`, the existing `providerWebhook` route and `WebhookRouter`. The verifier is T-1415's `verifySnsMessage`; what it stores is only the mapped
 // event (T-1425), never the body, so a recipient's address or phone number never reaches `ops.inbound_event`. The processor records it in the delivery status store (T-1414)
 // and confirms the SNS subscription with one GET of the SubscribeURL T-1415 passed.
+import { DomainError } from '@zuz/domain';
 import { snsCertificates, verifySnsMessage, type DeliveryEvent, type SnsCertificates } from '@zuz/adapters';
 import type { Delivery } from '@zuz/ports';
 import type { ProviderBinding } from '../webhooks/handler.ts';
@@ -59,6 +60,8 @@ export function deliveryEventsBinding(o: DeliveryEventsBindingOptions): Provider
       const v = await verifySnsMessage(rawBody, headers, now, { topicArn: o.topicArn, certificates });
       // A rejection stores nothing of the body (D5). The unverified MessageId comes back only when it already has the SNS shape; without one the router
       // refuses the delivery with 422 before anything is recorded, and counts it once (round 1).
+      // The certificate could not be fetched just now: the message is not shown to be forged, so nothing is stored and the answer is a retryable 503 (SNS retries only 5xx and 429; a 401 would lose the event).
+      if (!v.ok && v.reason === 'cert_unavailable') throw new DomainError('PROVIDER_UNAVAILABLE', 'Signing certificate unavailable; retry');
       if (!v.ok) return { ok: false, eventId: v.messageId ?? '', payload: null, reason: v.reason };
       if (v.type === 'Notification') return { ok: true, eventId: v.messageId, payload: safeParse(o.parse, v.message) satisfies StoredDeliveryEvent };
       if (v.type === 'UnsubscribeConfirmation') return { ok: true, eventId: v.messageId, payload: { kind: 'ignored', reason: 'unsubscribe' } satisfies StoredDeliveryEvent };
@@ -91,6 +94,8 @@ export function deliveryEventsBinding(o: DeliveryEventsBindingOptions): Provider
       case 'subscription': {
         const url = p['subscribeUrl'];
         if (typeof url !== 'string') throw new Error('stored subscription has no URL');
+        // Defence in depth: the verifier already checked the URL before it was stored; check it again before a request leaves (https, this topic's region host, ConfirmSubscription, this topic).
+        if (!confirmable(url, o.topicArn)) return;
         // One GET. The error text is fixed: the URL carries the subscription token and must not reach the event row or a log line.
         let status: number;
         try {
@@ -115,4 +120,13 @@ function safeParse(parse: (message: string) => DeliveryEvent, message: string): 
   } catch {
     return { kind: 'ignored', reason: 'malformed' };
   }
+}
+
+/** The SubscribeURL is ours to GET only on the topic's own SNS host, over https, for ConfirmSubscription of this very topic. */
+function confirmable(raw: string, topicArn: string): boolean {
+  const region = /^arn:aws:sns:([a-z0-9-]+):\d{12}:/.exec(topicArn)?.[1];
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  return region !== undefined && u.protocol === 'https:' && u.username === '' && u.password === '' && u.port === '' && u.hash === '' &&
+    u.hostname === `sns.${region}.amazonaws.com` && u.searchParams.get('Action') === 'ConfirmSubscription' && u.searchParams.get('TopicArn') === topicArn;
 }

@@ -2,7 +2,7 @@
 // an injected signing key pair (no private key is committed) and a fake `fetch`. E1 to E7 follow the card.
 import { createSign, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { SnsCertificates } from '@zuz/adapters';
+import { SnsCertificateUnavailable, snsCertificates, type SnsCertificates } from '@zuz/adapters';
 import { createMetrics } from '@zuz/domain';
 import { SimulatorHost } from '@zuz/simulators';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -137,6 +137,46 @@ describe('T-1426 delivery events reach the store', () => {
     const signed = notification(SES_TOPIC, sesBounce('forged-msg-4'), { MessageId: 'not valid!' });
     expect((await post(app, 'ses-events', signed)).status).toBe(422);
     expect((await events('ses-events')).map((e) => e.event_id)).not.toContain('not valid!');
+  });
+
+  it('E3b a certificate that could not be fetched answers 503 PROVIDER_UNAVAILABLE and stores nothing (SNS retries 5xx only; a 401 would lose a genuine event), counted nowhere', async () => {
+    const lines: string[] = [];
+    const router = new WebhookRouter(new InboundEventStore(db, 'IL', createMetrics({ write: (l) => lines.push(l) })));
+    const down: SnsCertificates = { publicKeyFor: async () => { throw new SnsCertificateUnavailable('boom'); } };
+    router.bind('ses-events', deliveryEventsBinding({ provider: 'ses-events', topicArn: SES_TOPIC, parse: parseSesEvent, store: new DeliveryStatusStore(db, 'IL'), certificates: down, now: () => NOW }));
+    const eventsBefore = (await events('ses-events')).length;
+    const rejectedBefore = (await rejected('ses-events')).length;
+    const b = notification(SES_TOPIC, sesBounce('genuine-msg'), { MessageId: 'genuine-sns-1' });
+    const res = await router.handler()(makeRequest({ method: 'POST', path: '/hooks/ses-events', params: { provider: 'ses-events' }, headers: headersFor(b), rawBody: JSON.stringify(b), body: b, now: NOW }));
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect((await events('ses-events')).length).toBe(eventsBefore);
+    expect((await rejected('ses-events')).length).toBe(rejectedBefore);
+    expect(lines.filter((l) => l.includes('webhook.rejected'))).toEqual([]);
+  });
+
+  it('E3b through the real certificate source: a fetch failure is 503 and stores nothing; an attacker burning the budget gets 503 at worst, never a 401', async () => {
+    const fetchStub = vi.fn(async () => { throw new Error('network down'); });
+    const source = snsCertificates({ fetch: fetchStub as unknown as typeof fetch, max: 4 });
+    const own = createApp({ db, registry: new SimulatorHost().registry, market: 'IL', signingKey: await generateSigningKey(), issuer: 'https://api.zuz.example', flags: new StaticFlags(), clock: () => NOW, sesEvents: { topicArn: SES_TOPIC, certificates: source } });
+    const before = { events: (await events('ses-events')).length, rejected: (await rejected('ses-events')).length };
+    const b = notification(SES_TOPIC, sesBounce('transient-msg'), { MessageId: 'transient-sns-1' });
+    for (let i = 0; i < 20; i += 1) {
+      const burn = notification(SES_TOPIC, sesBounce('burn'), { MessageId: `burn-${i}`, SigningCertURL: `https://${HOST}/SimpleNotificationService-${(i + 1).toString(16)}.pem` });
+      expect((await post(own, 'ses-events', burn)).status).toBe(503);
+    }
+    expect((await post(own, 'ses-events', b)).status).toBe(503);
+    expect({ events: (await events('ses-events')).length, rejected: (await rejected('ses-events')).length }).toEqual(before);
+    expect(fetchStub.mock.calls.length).toBeLessThanOrEqual(10);
+  });
+
+  it('a stored subscription whose URL fails the host and topic check is not fetched (defence in depth)', async () => {
+    confirmFetch.mockClear();
+    for (const [id, url] of [['stored-evil-1', `https://evil.example/?Action=ConfirmSubscription&TopicArn=${SES_TOPIC}&Token=t`], ['stored-evil-2', `https://${HOST}/?Action=ConfirmSubscription&TopicArn=${OTHER_TOPIC}&Token=t`], ['stored-evil-3', `http://${HOST}/?Action=ConfirmSubscription&TopicArn=${SES_TOPIC}&Token=t`]] as const) {
+      await db.query(`insert into ops.inbound_event (provider, event_id, received_at, signature_ok, payload, market) values ('ses-events', $1, $2, true, $3, 'IL')`, [id, NOW, JSON.stringify({ kind: 'subscription', subscribeUrl: url })]);
+    }
+    await app.services.webhooks.replay({ provider: 'ses-events', now: NOW });
+    expect(confirmFetch).not.toHaveBeenCalled();
   });
 
   it('E4 an SMS TEXT_INVALID to /hooks/eum-sms-events ends failed INVALID_RECIPIENT, with no phone number stored', async () => {

@@ -12,11 +12,21 @@ import { createVerify, X509Certificate, type KeyObject } from 'node:crypto';
 
 export type SnsType = 'Notification' | 'SubscriptionConfirmation' | 'UnsubscribeConfirmation';
 export type SnsRejectReason =
-  | 'malformed' | 'wrong_type_header' | 'wrong_topic' | 'signature_version' | 'cert_url' | 'cert_invalid' | 'bad_signature' | 'stale';
+  | 'malformed' | 'wrong_type_header' | 'wrong_topic' | 'signature_version' | 'cert_url' | 'cert_invalid' | 'cert_unavailable' | 'bad_signature' | 'stale';
+// `cert_unavailable` (T-1426 review): the signing certificate could not be fetched just now (network, non-2xx, throttled, recently failed). The message is NOT shown
+// to be forged, so a caller must answer a retryable 5xx, not a rejection: SNS retries only 5xx and 429.
 
 export type SnsVerified =
   | { ok: true; type: SnsType; messageId: string; topicArn: string; timestamp: string; message: string; subscribeUrl?: string }
   | { ok: false; messageId?: string; reason: SnsRejectReason };
+
+/** Thrown by a certificate source when the certificate could not be obtained for a reason that says nothing about the message (the verifier maps it to `cert_unavailable`). */
+export class SnsCertificateUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SnsCertificateUnavailable';
+  }
+}
 
 export interface SnsCertificates {
   /** The signing certificate's public key for a URL already checked (and rebuilt) by the verifier. Throws when it cannot. */
@@ -107,7 +117,7 @@ export async function verifySnsMessage(
   if (Number.isNaN(ts)) return reject('malformed');
 
   let key: KeyObject;
-  try { key = await opts.certificates.publicKeyFor(certUrl, now); } catch { return reject('cert_invalid'); }
+  try { key = await opts.certificates.publicKeyFor(certUrl, now); } catch (e) { return reject(e instanceof SnsCertificateUnavailable ? 'cert_unavailable' : 'cert_invalid'); }
 
   const stringToSign = signed.filter((n) => n !== 'Subject' || b['Subject'] !== undefined).map((n) => `${n}\n${field(n)}\n`).join('');
   let good: boolean;
@@ -133,9 +143,15 @@ export interface SnsCertificatesOptions {
 const MAX_PEM_BYTES = 16 * 1024;
 const FETCH_TIMEOUT_MS = 5_000;
 const HOST_RE = /^sns\.[a-z]{2}(?:-[a-z]+)+-\d{1,2}\.amazonaws\.com$/;
-/** A URL whose fetch failed is not fetched again for this long, and the source makes at most this many network fetches a minute in all (T-1426 review). */
-const NEGATIVE_TTL_MS = 60_000;
-const MAX_FETCHES_PER_MINUTE = 10;
+/**
+ * T-1426 review: a URL whose fetch failed is not fetched again for 10 s (one transient failure on the real URL must not block it for long); at most 10 FAILED fetches a
+ * minute across all URLs are allowed, after which an uncached fetch is refused (answered 503 so SNS retries) until the window passes; successful fetches populate the cache and cost
+ * nothing; concurrent calls for one URL share one fetch; and at most 4 different URLs are in flight at once.
+ */
+const NEGATIVE_TTL_MS = 10_000;
+const FAILURE_WINDOW_MS = 60_000;
+const MAX_FAILURES_PER_WINDOW = 10;
+const MAX_INFLIGHT = 4;
 const MAX_NEGATIVE_ENTRIES = 256;
 
 /** The response body as text, never more than `max` bytes: Content-Length first, then the stream with a running byte count (a stream past the cap is cancelled). */
@@ -165,13 +181,36 @@ async function readCapped(res: Response, max: number): Promise<string> {
   return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts));
 }
 
-/** The default certificate source: https and the SNS host of some commercial region only, the pinned path, bounded cache, failed fetches remembered briefly and fetches budgeted. */
+/** The default certificate source: https and the SNS host of some commercial region only, the pinned path, bounded cache, failed fetches remembered briefly and budgeted, single-flight. */
 export function snsCertificates(o: SnsCertificatesOptions): SnsCertificates {
   if (!Number.isInteger(o.max) || o.max < 1) throw new Error('snsCertificates max must be a positive integer');
   const cache = new Map<string, X509Certificate>();
   const failedUntil = new Map<string, number>();
+  const inflight = new Map<string, Promise<X509Certificate>>();
   let windowStart = 0;
-  let fetches = 0;
+  let failures = 0;
+
+  async function load(certUrl: string): Promise<X509Certificate> {
+    let res: Response;
+    try {
+      res = await o.fetch(certUrl, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    } catch {
+      throw new SnsCertificateUnavailable('certificate fetch failed');
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new SnsCertificateUnavailable(`certificate fetch answered ${res.status}`);
+    }
+    let text: string;
+    try {
+      text = await readCapped(res, MAX_PEM_BYTES);
+    } catch (e) {
+      if (e instanceof Error && /too large|length unusable/.test(e.message)) throw e;
+      throw new SnsCertificateUnavailable('certificate body could not be read');
+    }
+    return new X509Certificate(text);
+  }
+
   return {
     async publicKeyFor(certUrl, now) {
       let cert = cache.get(certUrl);
@@ -181,22 +220,29 @@ export function snsCertificates(o: SnsCertificatesOptions): SnsCertificates {
         if (u.protocol !== 'https:' || !HOST_RE.test(u.hostname) || u.username || u.password || u.port || u.search || u.hash ||
           !CERT_PATH.test(u.pathname) || certUrl !== `https://${u.hostname}${u.pathname}`) throw new Error('certificate URL refused');
         const at = now.getTime();
-        if ((failedUntil.get(certUrl) ?? 0) > at) throw new Error('certificate fetch failed recently');
-        if (at - windowStart >= NEGATIVE_TTL_MS || at < windowStart) { windowStart = at; fetches = 0; }
-        if (fetches >= MAX_FETCHES_PER_MINUTE) throw new Error('certificate fetches throttled');
-        fetches += 1;
-        try {
-          const res = await o.fetch(certUrl, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-          if (!res.ok) throw new Error(`certificate fetch answered ${res.status}`);
-          cert = new X509Certificate(await readCapped(res, MAX_PEM_BYTES));
-        } catch (e) {
-          failedUntil.set(certUrl, at + NEGATIVE_TTL_MS);
-          while (failedUntil.size > MAX_NEGATIVE_ENTRIES) failedUntil.delete(failedUntil.keys().next().value as string);
-          throw e;
+        let pending = inflight.get(certUrl);
+        if (!pending) {
+          if ((failedUntil.get(certUrl) ?? 0) > at) throw new SnsCertificateUnavailable('certificate fetch failed recently');
+          if (at - windowStart >= FAILURE_WINDOW_MS || at < windowStart) { windowStart = at; failures = 0; }
+          if (failures >= MAX_FAILURES_PER_WINDOW) throw new SnsCertificateUnavailable('certificate fetches throttled');
+          if (inflight.size >= MAX_INFLIGHT) throw new SnsCertificateUnavailable('too many certificate fetches in flight');
+          pending = load(certUrl).then(
+            (c) => {
+              failedUntil.delete(certUrl);
+              cache.set(certUrl, c);
+              while (cache.size > o.max) cache.delete(cache.keys().next().value as string);
+              return c;
+            },
+            (e: unknown) => {
+              failures += 1;
+              failedUntil.set(certUrl, at + NEGATIVE_TTL_MS);
+              while (failedUntil.size > MAX_NEGATIVE_ENTRIES) failedUntil.delete(failedUntil.keys().next().value as string);
+              throw e;
+            },
+          ).finally(() => inflight.delete(certUrl));
+          inflight.set(certUrl, pending);
         }
-        failedUntil.delete(certUrl);
-        cache.set(certUrl, cert);
-        while (cache.size > o.max) cache.delete(cache.keys().next().value as string);
+        cert = await pending;
       }
       if (now.getTime() < new Date(cert.validFrom).getTime() || now.getTime() > new Date(cert.validTo).getTime()) throw new Error('certificate outside its validity window');
       const key = cert.publicKey;

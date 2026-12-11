@@ -1983,7 +1983,7 @@ export interface paths {
         readonly put?: never;
         /**
          * Inbound provider webhook; verified, stored, deduped by event id
-         * @description REQ-LED-003. Authenticated by the provider's signature header; no bearer. Always 200 once stored. T-1426 (T-1154 D4), `ses-events` and `eum-sms-events` take Amazon SNS deliveries, which SNS posts as `Content-Type text/plain` with a JSON body and which are authenticated by the SNS signature and the pinned topic ARN; each is bound only where its topic ARN is configured, otherwise 404. A forged delivery answers 401, and one with no usable SNS MessageId answers 422.
+         * @description REQ-LED-003. Authenticated by the provider's signature header; no bearer. Always 200 once stored. T-1426 (T-1154 D4), `ses-events` and `eum-sms-events` take Amazon SNS deliveries, which SNS posts as `Content-Type text/plain` with a JSON body and which are authenticated by the SNS signature and the pinned topic ARN; each is bound only where its topic ARN is configured, otherwise 404. A forged delivery answers 401, one with no usable SNS MessageId answers 422, and one whose signing certificate could not be fetched answers 503 and stores nothing, so SNS retries it.
          */
         readonly post: operations["providerWebhook"];
         readonly delete?: never;
