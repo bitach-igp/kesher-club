@@ -10,6 +10,8 @@ import type { AdminActor, DepositRail, OpsCase, OpsCaseFilter, OpsCaseKind, OpsC
 export const KINDS: readonly OpsCaseKind[] = ['suspense', 'deposit_not_on_statement', 'payout_account_mismatch', 'balance_break', 'system_total_break', 'unbalanced_journal', 'kyb_application', 'subaccount_owner_failed', 'card_dispute', 'fx_conversion_unclear',
   'per_diem_move_stuck', 'per_diem_move_resume_blocked', 'per_diem_credit_stuck', 'allowance_rail_conflict', 'allowance_resume_blocked', 'allowance_payment_conflict', 'allowance_late_leg', 'perdiem_owner_rejected',
   'per_diem_open_unconfirmed', 'per_diem_closure_blocked',
+  // T-1444: the projection's cases, after the money paths' own.
+  'projection_break', 'projection_stale', 'projection_row_changed',
 ];
 export const STATUSES: readonly OpsCaseStatus[] = ['open', 'investigating', 'resolved', 'dismissed'];
 
@@ -33,6 +35,9 @@ export const KIND_WORDS: Record<OpsCaseKind, { label: string; hint: string }> = 
   perdiem_owner_rejected: { label: 'Per-diem owner details refused', hint: 'The bank refused the account owner details a student gave, so no per-diem account was opened for them. There is no way yet to send corrected details. Tell the student their per-diem is not available for now, then resolve this case. Resolving opens nothing.' },
   per_diem_open_unconfirmed: { label: 'Per-diem open unconfirmed', hint: "Zuz asked the bank to open a student's per-diem account and never got the answer, so the student cannot close their Zuz account. First ask finance to retry the open: that settles it if the bank answers. Ask the bank only once this case shows: Zuz refuses an absent decision until the last bank call for the attempt has had time to settle. Resolve this case only after the bank confirms no account exists for this student; that records it and lets the closure go ahead. Otherwise dismiss it: the closure stays blocked." },
   per_diem_closure_blocked: { label: 'Closure waiting on a per-diem', hint: "A member asked to close their account while a per-diem account of theirs is open at the bank or money to or from it is unresolved. Close the per-diem at the bank or finish the money; the member's next try then closes. Resolving this case changes nothing by itself." },
+  projection_break: { label: 'Projection break', hint: "The bank's balance for an account differs from the sum of the rows the bank has listed to us: a movement the listing never gave us, or a listing that disagrees with the balance. The bank is right. Re-run the backfill for the account and read RUN-03. Nothing in the projection is edited, and the member sees the bank's balance." },
+  projection_stale: { label: 'Projection listing behind', hint: "The bank's listing for an account is more than a day behind, so it was not compared with the balance. Check the account's listing and re-run the backfill; read RUN-03. No member action is needed." },
+  projection_row_changed: { label: 'Bank row changed', hint: 'The bank now lists a row we already recorded with another direction, amount or time. The recorded row is kept; the listed figures are in the payload. Raise it with the bank in writing, then resolve; read RUN-03.' },
   subaccount_owner_failed: { label: 'Member owner refused', hint: 'The vendor refused a member sub-account owner, so loads to it wait uncredited. Fix or re-invite the owner at the vendor, then resolve this case: that lets the loads be credited. Dismissing keeps them blocked and the case reopens when the next load is blocked.' },
 };
 

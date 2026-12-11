@@ -26,6 +26,26 @@ Related: REQ-LED-001, REQ-LED-004; flags `payouts.nium`, `wallet.enabled`; ports
 - No fill: leave the case open while the transfer is `submitted`. Dismissing it then would not help: the dedupe key means no new case would ever open, and the reserve stays held. Dismiss it, with a note, only once the transfer has settled or failed.
 - The case is never closed automatically; close it with the disposition.
 
+## Projection break (`projection_break`, `projection_stale`, `projection_row_changed`, T-1442)
+Owner: same as RUN-03 above (finance on-call, with the on-call engineer); the flag owner is Zvi · Severity: SEV3 (internal; the member's balance shown is the bank's) · Last tested: never
+Alert: none of its own yet (a new alert metric is out of scope for T-1444); the cases appear in `/admin/cases`, where the console lists and filters them by kind
+Related: REQ-LED-004; flags `ledger.projection`, `wallet.perDiem`; ports `MemberAccountPort`
+
+- Meaning: `ledger.projection_*` is what the bank told us, row by row. A `projection_break` is a movement the bank shows that the listing never gave us, or a listing that disagrees with the bank's balance (payload `deltaMinor` is bank minus projected, `kind` is `per_diem` or `home`). A `projection_stale` case means the account's listing is more than 24 hours behind, so no comparison was made. A `projection_row_changed` case means the bank now lists a row we already posted with another direction, amount or time; the posted row is kept and both sets of figures are in the payload. Cases are opened only while `ledger.projection` is on.
+- First five minutes:
+  1. Open the case in `/admin/cases` (filter by kind) and assign it to yourself.
+  2. Re-run the backfill for the account: the T-1440 backfill sweep (pending T-1440; there is no command to run until it is built).
+  3. Pull the account's Crowded listing for the day through the person-run tooling, never from an agent session, and put what you find on the case.
+- Reading a break: it is a difference the confirming pass did not absorb. One transient difference after a late-listed row clears on the next listing. The same `deltaMinor` every night means rows older than `PROJECTION_HISTORY_FROM`, or a movement the listing never shows (T-1442 Notes): the dedupe key keeps that to one open case.
+- Resolution path:
+  - The bank is right. A missing row comes from the listing: backfill again (step 2).
+  - A row that changed at the bank is raised with Crowded in writing, with the case id as the reference.
+  - Stale (`projection_stale`): the listing stopped moving. Check whether the nightly job and the account's backfill ran (the account's `listed_through` is in the payload); if the bank's listing is unavailable, raise it with Crowded in writing and leave the case open; once a backfill moves `listed_through` forward the next recon compares again. Do not dismiss a stale case while the listing is still behind: the same day's case would not open again.
+  - Nothing in `ledger.projection_*` is edited: the role cannot. A correction to the ledger itself is a reversing journal through the approvals service (two approvers), never automatic.
+  - Close the case with the disposition.
+- Member message: "none" by default. A break is internal and the balance the member sees is the bank's · Channel: none. Any member-facing notice waits for the owner's answer on OTP and notifications (open question).
+- Verify it is over: the next recon for the account is ok (no new `projection_break` or `projection_stale`), and the case is resolved with the disposition. Post-incident note within 2 business days only if a member's balance changed.
+
 ## Member message
 None unless a member's balance changed. If it did: "We corrected a {amount} entry on your account on {date}. Nothing is needed from you." · Channel: email
 

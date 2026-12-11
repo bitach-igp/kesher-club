@@ -54,7 +54,7 @@ describe('T-0931 ops queue model', () => {
   });
 
   it('T-1338: the two per-diem closure kinds follow T-1340\'s, each with words, no provider named, and the open-unconfirmed hint says when to resolve', () => {
-    expect(KINDS.slice(KINDS.indexOf('perdiem_owner_rejected') + 1)).toEqual(['per_diem_open_unconfirmed', 'per_diem_closure_blocked']);
+    expect(KINDS.slice(KINDS.indexOf('perdiem_owner_rejected') + 1, KINDS.indexOf('per_diem_closure_blocked') + 1)).toEqual(['per_diem_open_unconfirmed', 'per_diem_closure_blocked']);
     for (const k of KINDS) {
       expect(KIND_WORDS[k].label.length, k).toBeGreaterThan(0);
       expect(KIND_WORDS[k].hint.length, k).toBeGreaterThan(0);
@@ -131,5 +131,20 @@ describe('T-0931 ops queue model', () => {
     expect((await data.assignOpsCase('01932e5a-0000-7000-8000-0000000c5002', OPS, now)).assignedTo).toBe('ops-1');
     expect((await data.listOpsCases({ mine: true }, OPS)).map((x) => x.kind)).toEqual(['balance_break']);
     await expect(data.assignOpsCase('01932e5a-0000-7000-8000-0000000c5002', SUPPORT, now)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('T-1444: the three projection kinds close the queue, each with words that name no provider, and are groupable and filterable', () => {
+    const three = ['projection_break', 'projection_stale', 'projection_row_changed'] as const;
+    expect(KINDS.slice(KINDS.indexOf('per_diem_closure_blocked') + 1)).toEqual(three);
+    for (const k of three) {
+      expect(KIND_WORDS[k].label, k).toMatch(/^[A-Z][A-Za-z ,-]+$/);
+      expect(`${KIND_WORDS[k].label} ${KIND_WORDS[k].hint}`, k).not.toMatch(/crowded|stripe/i);
+      expect(KIND_WORDS[k].hint, k).toContain('RUN-03');
+      expect(filterFrom({ kind: k }), k).toEqual({ kind: k });
+      expect(groupByKind([suspense({ id: k, kind: k, payload: {} })]).map((g) => g.kind), k).toEqual([k]);
+    }
+    const c = suspense({ id: 'p', kind: 'projection_break', payload: {} });
+    expect(actionsFor(c, OPS)).toEqual({ assign: true, resolve: true, dismiss: true, record: false });
+    expect(actionsFor(c, SUPPORT)).toEqual({ assign: false, resolve: false, dismiss: false, record: false });
   });
 });
