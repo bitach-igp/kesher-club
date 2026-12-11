@@ -96,7 +96,7 @@ environment's name). Staging first, after T-1426 and T-1427 are deployed. A pers
    also in `eum_send_resource_arns`, `SendFenceManage` denies `zuz-deploy` everything on it but the sends, so the command is the operator's anyway.
 3. **Prod, the key**: the fence's creation of a tagged KMS key from the pipeline is UNVERIFIED. If apply 1 is denied `kms:CreateKey` or its tagging, an
    operator creates a key in the SES region with tag `Project = zuz`, the policy in the module output `delivery_events_key_policy` and the alias,
-   and passes its ARN as `delivery_events.kms_key_arn`.
+   and passes its ARN as `delivery_events.kms_key_arn`. The rendered key policy has the End User Messaging statement only when an EUM configuration set is configured, so if the key was created by hand and SMS is turned on later, update that key policy by hand to add it.
 4. **Redeploy** the api (staging: the apply's own service update; prod: the release pipeline) and check that `POST <base>/hooks/ses-events` with a
    `text/plain` body `{}` answers anything but 404 (a 422 means the route is bound and the verifier refused the body). 404 means the old task still serves: stop.
 5. **Apply 2 (T-1435)**: the same `delivery_events` with `subscribe = true`, plus the alarm topic (`alarm_topic_arn`, wired to the environment's tickets topic, which must
