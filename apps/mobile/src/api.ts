@@ -210,7 +210,7 @@ export interface FundMember {
 /** P07 add money (T-0524): a one-time load into a member's purse. */
 export interface FundApi {
   members(): Promise<readonly FundMember[]>;
-  createLoad(input: { memberPartyId: string; amount: MoneyWire; method: 'card' | 'apple_pay' | 'google_pay' | 'ach'; purseCurrency: 'USD' | 'ILS' }, idempotencyKey: string): Promise<Load>;
+  createLoad(input: { memberPartyId: string; amount: MoneyWire; method: 'card' | 'apple_pay' | 'google_pay' | 'ach' | 'hosted'; purseCurrency: 'USD' | 'ILS'; consent?: boolean }, idempotencyKey: string): Promise<Load>;
 }
 
 /** M35 (T-1012): what an assistant proposed, read, approved under a passkey, or declined (T-1011's API). */
