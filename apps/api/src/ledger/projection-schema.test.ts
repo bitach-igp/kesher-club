@@ -152,7 +152,8 @@ describe('projection tables', () => {
     const r = await db.query<{ column_name: string }>(
       `select column_name from information_schema.columns where table_schema = 'ledger' and table_name like 'projection\\_%' and data_type = 'text' order by 1`,
     );
-    expect(r.rows.map((x) => x.column_name)).toEqual(['direction', 'kind', 'market']);
+    // T-1446 adds projection_authorization: `mcc` (four digits) and `status` (one of four words) are both check-constrained, so neither can hold free text.
+    expect(r.rows.map((x) => x.column_name)).toEqual(['direction', 'kind', 'market', 'mcc', 'status']);
   });
 
   // S3

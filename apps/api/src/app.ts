@@ -89,6 +89,7 @@ import { TokenService, type SigningKey } from './auth/tokens.ts';
 import { AccountService } from './ledger/accounts.ts';
 import { PostgresLedger } from './ledger/post.ts';
 import { perDiemSource, ProjectionService } from './ledger/projection.ts';
+import { authorizationHint, ProjectionCardService } from './ledger/projection-cards.ts';
 import { PlanService } from './billing/plans.ts';
 import { PlanCatalogue, planCatalogueHandlers } from './billing/plan-catalogue.ts';
 import { FunderInvites, funderInviteHandlers } from './billing/funder-invites.ts';
@@ -312,9 +313,13 @@ function buildServices(o: AppOptions) {
   // A transaction event is a hint for the projection (T-1439): wired only where a member-account binding exists.
   const projectionBinding = o.registry.bindingFor('member-account', o.market);
   const projectionHandler = projectionBinding ? projectionHint(o.db, new ProjectionService({ db: o.db, flags, sources: { per_diem: perDiemSource(o.registry.resolve<MemberAccountPort>('member-account', o.market), projectionBinding.provider) } })) : undefined;
+  // An authorization event is a hint for the card projection (T-1446): wired only where a member-card binding exists (the service itself checks the port has `authorizations`).
+  const authorizationBinding = o.registry.bindingFor('member-card', o.market);
+  const authorizationHandler = authorizationBinding ? authorizationHint(o.db, new ProjectionCardService({ db: o.db, flags, port: o.registry.resolve<unknown>('member-card', o.market), provider: authorizationBinding.provider }), authorizationBinding.provider) : undefined;
   const crowdedWebhook = new CrowdedWebhook({ store: inbound, flags, now: clock.now, ...(projectionBinding ? { projectionAccountOf: projectionAccountLookup(o.db, projectionBinding.provider) } : {}), isLinkedLoad: async (ref) => (await loads.byVendorLoad(ref)) !== undefined, secrets: () => o.crowdedWebhookSecrets ?? [], port: () => o.registry.resolve<InstitutionBankingPort>('institution-banking', o.market), ...(o.crowdedMemberChapterId ? { memberChapterId: o.crowdedMemberChapterId } : {}), ...crowdedChapterLookup(), handlers: {
       ...o.crowdedHandlers,
       ...(projectionHandler ? { projection: projectionHandler } : {}),
+      ...(authorizationHandler ? { authorization: authorizationHandler } : {}),
       // A hosted load's payment: the funding port is re-read and the transfer it belongs to moves (T-0703).
       funding: async (chapter, paymentRef, intentRef) => {
         await loads.applyVendorLoad(intentRef ?? paymentRef, clock.now());

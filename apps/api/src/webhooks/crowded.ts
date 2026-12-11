@@ -18,6 +18,7 @@ import { subAccountRef, type AchStatus, type ApplicationStatus, type Institution
 import type { FeatureFlags } from '../billing/capabilities.ts';
 import type { Database } from '../db.ts';
 import { PROJECTION_ACCOUNT_PREFIX, PROJECTION_ACCOUNT_REF, PROJECTION_FLAG, type ProjectionService } from '../ledger/projection.ts';
+import { PROJECTION_CARD_FLAG } from '../ledger/projection-cards.ts';
 import { entityOf } from '../ops/external-ref.ts';
 import { SUBACCOUNT_REF } from '../wallet/sub-accounts.ts';
 import { HttpError, ok, route, type Handler, type HttpRequest } from '../http.ts';
@@ -50,6 +51,12 @@ export interface CrowdedHandlers {
    * from the body). The handler re-lists that account's recent window; it never receives an amount, direction or title.
    */
   projection?(accountId: string, now: Date): Promise<void>;
+  /**
+   * A `finance.authorization.*` event (T-1446): the card it is about, as the card ref `k:<chapter>:<card>` built from the event's own chapter and
+   * `data.cardId`. The handler re-lists `[receivedAt - 15 minutes, now)`, so a hint replayed late still covers its own authorization; it never
+   * receives an amount, merchant or decline reason.
+   */
+  authorization?(cardRef: string, now: Date, receivedAt: Date): Promise<void>;
 }
 
 export interface CrowdedWebhookDeps {
@@ -150,6 +157,9 @@ export function classifyCrowdedEvent(type: string): CrowdedEventKind {
 /** `finance.transaction.created` is the projection's hint (T-1439). Kept apart from `classifyCrowdedEvent`, whose table is pinned by crowded.test.ts. */
 export const isCrowdedTransactionEvent = (type: string): boolean => type === 'finance.transaction.created';
 
+/** `finance.authorization.*` (created, amount_changed, canceled, declined) is the card projection's hint (T-1446). Kept apart from `classifyCrowdedEvent` for the same reason as the transaction event. */
+export const isCrowdedAuthorizationEvent = (type: string): boolean => type.startsWith('finance.authorization.');
+
 /** A Crowded id as it may appear in a ref: the adapter's own shape for a ref part, so a path or a pattern never gets through. */
 const refPart = (v: unknown): string | undefined => {
   const id = idOf(v);
@@ -217,6 +227,24 @@ export class CrowdedWebhook {
     if (accountId) await handler(accountId, (this.d.now ?? (() => new Date()))());
   }
 
+  /**
+   * An authorization event is a HINT (T-1446): only `context.chapterId` and `data.cardId` are taken, as ids; the amount, merchant and decline
+   * reason are never read. Either flag off, no handler, or an id of another shape: stored and done. `k:<chapter>:<card>` is the card ref of the
+   * Crowded adapter, built from the event's own chapter, so a card id of another chapter finds nothing.
+   */
+  private async onAuthorization(ctx: Record<string, unknown>, data: Record<string, unknown>, receivedAt: string): Promise<void> {
+    const handler = this.d.handlers?.authorization;
+    if (!handler || !(await this.d.flags.isOn(PROJECTION_FLAG)) || !(await this.d.flags.isOn(PROJECTION_CARD_FLAG))) return;
+    const chapter = refPart(ctx['chapterId']);
+    const card = refPart(data['cardId']);
+    if (!chapter || !card) return;
+    const now = (this.d.now ?? (() => new Date()))();
+    const received = new Date(receivedAt);
+    // T-1439's rule: an event older than 31 days is done, not clamped (the listing's history is T-1459's sweep and T-1440's backfill, not a hint's).
+    if (received.getTime() < now.getTime() - PROJECTION_CATCH_UP_MS) return;
+    await handler(`k:${chapter}:${card}`, now, Number.isNaN(received.getTime()) || received.getTime() > now.getTime() ? now : received);
+  }
+
   /** Re-reads the object the event is about and hands the provider's current state to its card. Throws are recorded and retried by replay. */
   async process(event: InboundEvent): Promise<void> {
     const e = isRecord(event.payload) ? event.payload : {};
@@ -224,6 +252,7 @@ export class CrowdedWebhook {
     const ctx = isRecord(e['context']) ? e['context'] : {};
     const data = isRecord(e['data']) ? e['data'] : {};
     if (isCrowdedTransactionEvent(type)) return this.onTransaction(ctx, data);
+    if (isCrowdedAuthorizationEvent(type)) return this.onAuthorization(ctx, data, event.receivedAt);
     const chapter = idOf(ctx['chapterId']) ?? idOf(data['chapterId']);
     if (!chapter) return; // nothing to re-read: stored, and that is all
     const h = this.d.handlers ?? {};
