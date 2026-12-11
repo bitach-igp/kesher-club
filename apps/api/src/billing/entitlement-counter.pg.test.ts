@@ -56,7 +56,7 @@ run('the entitlement counter on real Postgres', () => {
   }
   const start = (m: MembershipRef) => periodStart('month', NOW, new Date(m.createdAt));
   const usedOf = async (m: MembershipRef) => (await owner.query<{ used: string }>('select used::text as used from billing.entitlement_usage where membership_id = $1 and key = $2', [m.id, KEY])).rows[0]?.used;
-  const consumptionKeys = async (m: MembershipRef) => (await owner.query<{ k: string }>('select idempotency_key as k from billing.entitlement_consumption where membership_id = $1 order by 1', [m.id])).rows.map((r) => r.k);
+  const consumptionKeys = async (m: MembershipRef) => (await owner.query<{ k: string }>('select idempotency_key as k from billing.entitlement_consumption where membership_id = $1 order by 1 collate "C"', [m.id])).rows.map((r) => r.k);
 
   /** Holds `select ... for update` on the member's usage row (seeded at 40) in an open owner transaction until `release()`. */
   async function holdRow(m: MembershipRef): Promise<{ release: () => void; done: Promise<void> }> {
