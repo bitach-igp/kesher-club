@@ -15,6 +15,7 @@ import {
   type WorkOsOrganisation,
   CROWDED_SIGNATURE_HEADER,
   CrowdedClient,
+  CrowdedHostedFunding,
   CrowdedInstitutionBankingAdapter,
   CrowdedMemberAccounts,
   CrowdedMemberCards,
@@ -188,6 +189,28 @@ export interface OidcFederatedIdpOverride {
   fetch?: typeof globalThis.fetch;
 }
 
+/**
+ * Binds `funding` in both markets to ONE `CrowdedHostedFunding` (T-1453, T-1452) with its own client; each hosted load pays into its owner's chapter.
+ * Everything is the config's: no default and no fallback secret. `billing` stays on the simulator.
+ */
+export interface CrowdedFundingOverride {
+  provider: 'crowded';
+  baseUrl: string;
+  token: Secret;
+  /** Keys every hash the funding adapter stores (32+ characters; apart from the member key). */
+  hmacKey: Secret;
+  /** Business days a bank transfer is held (1 to 10 from the config). */
+  achHoldDays: number;
+  /** Our own hosts a payer may be sent back to: bare lower-case host names. */
+  redirectHosts: readonly string[];
+  /** The key ledger on the registry's clock. It must offer `putIfAbsent` (the router refuses one that does not): production passes the Postgres one. */
+  keys?: (now: () => Date) => KeyLedger;
+  binding?: 'sandbox' | 'live';
+  warn?: (message: string) => void;
+  /** The HTTP transport; tests inject a fake Crowded. */
+  fetch?: typeof globalThis.fetch;
+}
+
 /** Binds `funding` and `billing` together to the Stripe adapters (T-0041). Every value is the config's; nothing has a default. */
 export interface StripeOverride {
   provider: 'stripe';
@@ -277,7 +300,7 @@ const AUTH_RP_NAME = 'Zuz';
 export interface RegistryOverrides {
   /** The process's `APP_ENV` (`overridesFromConfig` copies it). In `prod`, `createRegistry` refuses a retired binding (T-1149). */
   appEnv?: string;
-  funding?: StripeOverride;
+  funding?: StripeOverride | CrowdedFundingOverride;
   notifySms?: TwilioSmsOverride | EumSmsOverride;
   notifyEmail?: PostmarkEmailOverride | SesEmailOverride;
   notifyPush?: ExpoPushOverride;
@@ -303,8 +326,8 @@ export type ProviderSummary = {
   insurance: 'sim' | 'cover-genius';
   'org-idp': 'sim' | 'workos';
   'federated-idp': 'sim' | 'oidc';
-  /** `stripe` backs both `funding` and `billing`. */
-  funding: 'sim' | 'stripe';
+  /** `stripe` backs both `funding` and `billing`; `crowded` backs `funding` only (T-1453). */
+  funding: 'sim' | 'stripe' | 'crowded';
   'notify-sms': 'sim' | 'twilio' | 'eum-sms';
   'notify-email': 'sim' | 'postmark' | 'ses';
   'notify-push': 'sim' | 'expo';
@@ -558,8 +581,20 @@ export function createRegistry(
     bindBoth('federated-idp', 'oidc', new FederatedIdPRouter({ apple, google }));
     providers['federated-idp'] = 'oidc';
   }
+  // Crowded backs `funding` alone (T-1453); billing stays on the simulator.
+  const fundingOverride = overrides.funding;
+  if (fundingOverride?.provider === 'crowded') {
+    const bindingMode = fundingOverride.binding ?? 'sandbox';
+    const client = new CrowdedClient({ baseUrl: fundingOverride.baseUrl, token: fundingOverride.token.reveal(), ...(fundingOverride.fetch ? { fetch: fundingOverride.fetch } : {}) });
+    const ledger = fundingOverride.keys?.(() => clock.now());
+    const hosted = new CrowdedHostedFunding({ client, hmacKey: fundingOverride.hmacKey.reveal(), achHoldDays: fundingOverride.achHoldDays, redirectHosts: fundingOverride.redirectHosts, now: () => clock.now(), ...(ledger ? { ledger } : {}) });
+    if (bindingMode === 'live') fundingOverride.warn?.(LIVE_BINDING_WARNING);
+    simulators.registry.register('funding', CROWDED_PROVIDER, () => hosted);
+    for (const market of ['US', 'IL'] as const) simulators.registry.bind({ capability: 'funding', market, provider: CROWDED_PROVIDER, mode: bindingMode });
+    providers.funding = 'crowded';
+  }
   // Stripe backs funding and billing together (T-0041), in sandbox mode like the rest.
-  const stripe = overrides.funding;
+  const stripe = fundingOverride?.provider === 'stripe' ? fundingOverride : undefined;
   if (stripe) {
     const secrets: readonly string[] = Object.freeze(stripe.webhookSecrets.map((s) => s.reveal())); // frozen, shared by both markets (T-1025)
     const [webhookSecret] = secrets;
@@ -711,6 +746,10 @@ export interface ProviderConfig {
   /** T-1192: `sim` by default; `crowded` binds the per-diem and card adapters and needs CROWDED_BASE_URL, CROWDED_API_TOKEN and CROWDED_MEMBER_HMAC_KEY. */
   PROVIDER_MEMBER_ACCOUNT?: 'sim' | 'crowded' | undefined;
   CROWDED_MEMBER_HMAC_KEY?: Secret | undefined;
+  /** T-1453: `PROVIDER_FUNDING=crowded` (below) also needs these three besides the URL and token, and PROVIDER_MEMBER_ACCOUNT=crowded. */
+  CROWDED_FUNDING_HMAC_KEY?: Secret | undefined;
+  CROWDED_ACH_HOLD_DAYS?: number | undefined;
+  CROWDED_REDIRECT_HOSTS?: readonly string[] | undefined;
   /** T-0042: each defaults to `sim`; the config has refused a named adapter without its whole credential set. */
   PROVIDER_ESIM?: 'sim' | 'airalo' | undefined;
   AIRALO_BASE_URL?: string | undefined;
@@ -730,7 +769,7 @@ export interface ProviderConfig {
   WORKOS_WEBHOOK_SECRET?: Secret | undefined;
   PROVIDER_FEDERATED_IDP?: 'sim' | 'oidc' | undefined;
   /** T-0041: each defaults to `sim`; the config has refused a named adapter without its whole credential set. */
-  PROVIDER_FUNDING?: 'sim' | 'stripe' | undefined;
+  PROVIDER_FUNDING?: 'sim' | 'stripe' | 'crowded' | undefined;
   STRIPE_API_KEY?: Secret | undefined;
   STRIPE_WEBHOOK_SECRET?: readonly Secret[] | undefined;
   STRIPE_PLAN_PRODUCTS?: Record<string, string> | undefined;
@@ -891,18 +930,19 @@ export function overridesFromConfig(config: ProviderConfig, db: SqlClient, warn?
   };
   const institutionBanking = crowdedOverride(config, db, warn);
   const memberAccount = memberOverride(config, db, institutionBanking !== undefined ? undefined : warn, fetch);
+  const crowdedFunding = fundingOverride(config, db, institutionBanking !== undefined || memberAccount !== undefined ? undefined : warn, fetch);
   const appEnv = config.APP_ENV ? { appEnv: config.APP_ENV } : {};
-  const member = memberAccount ? { memberAccount } : {};
+  const crowded = { ...(memberAccount ? { memberAccount } : {}), ...(crowdedFunding ? { funding: crowdedFunding } : {}) };
   const fxChoice = parseFxProviders(config.FX_PROVIDERS, config.FX_PROVIDER_MODE);
   const fx = fxChoice ? { fxProviders: fxChoice } : {};
 
   if (!institutionBanking) {
     // T-0771 slice 2: the warning reads whether a Crowded binding was declared, not the provider's name. A live setting for a
     // vendor that is not bound binds nothing; say so rather than accept it silently. Binding the per-diem adapters is a declaration too (T-1192).
-    if (config.CROWDED_BINDING === 'live' && !memberAccount) warn?.(IGNORED_LIVE_BINDING_WARNING);
-    return { ...marketplace, ...member, ...fx, ...appEnv };
+    if (config.CROWDED_BINDING === 'live' && !memberAccount && !crowdedFunding) warn?.(IGNORED_LIVE_BINDING_WARNING);
+    return { ...marketplace, ...crowded, ...fx, ...appEnv };
   }
-  return { ...marketplace, institutionBanking, ...member, ...fx, ...appEnv };
+  return { ...marketplace, institutionBanking, ...crowded, ...fx, ...appEnv };
 }
 
 /** The Crowded banking override, or `undefined` when the config does not bind Crowded (the one place the choice is read). */
@@ -919,6 +959,14 @@ function memberOverride(config: ProviderConfig, db: SqlClient, warn?: (message: 
   const { CROWDED_BASE_URL: baseUrl, CROWDED_API_TOKEN: token, CROWDED_MEMBER_HMAC_KEY: hmacKey } = config;
   if (!baseUrl || !token || !hmacKey) throw new Error(needs('PROVIDER_MEMBER_ACCOUNT=crowded', { CROWDED_BASE_URL: baseUrl, CROWDED_API_TOKEN: token, CROWDED_MEMBER_HMAC_KEY: hmacKey }));
   return { provider: 'crowded', baseUrl, token, hmacKey, binding: config.CROWDED_BINDING === 'live' ? 'live' : 'sandbox', ...(warn ? { warn } : {}), ...(fetch ? { fetch } : {}), keys: (now) => new PostgresVendorKeyLedger(db, CROWDED_PROVIDER, now) };
+}
+
+/** The Crowded hosted-funding override (T-1453), or `undefined` when the config does not bind it. Fails closed on a missing key, naming it and never a value. */
+function fundingOverride(config: ProviderConfig, db: SqlClient, warn?: (message: string) => void, fetch?: typeof globalThis.fetch): CrowdedFundingOverride | undefined {
+  if (config.PROVIDER_FUNDING !== 'crowded') return undefined;
+  const { CROWDED_BASE_URL: baseUrl, CROWDED_API_TOKEN: token, CROWDED_FUNDING_HMAC_KEY: hmacKey, CROWDED_ACH_HOLD_DAYS: achHoldDays, CROWDED_REDIRECT_HOSTS: redirectHosts } = config;
+  if (!baseUrl || !token || !hmacKey || achHoldDays === undefined || !redirectHosts) throw new Error(needs('PROVIDER_FUNDING=crowded', { CROWDED_BASE_URL: baseUrl, CROWDED_API_TOKEN: token, CROWDED_FUNDING_HMAC_KEY: hmacKey, CROWDED_ACH_HOLD_DAYS: achHoldDays, CROWDED_REDIRECT_HOSTS: redirectHosts }));
+  return { provider: 'crowded', baseUrl, token, hmacKey, achHoldDays, redirectHosts, binding: config.CROWDED_BINDING === 'live' ? 'live' : 'sandbox', ...(warn ? { warn } : {}), ...(fetch ? { fetch } : {}), keys: (now) => new PostgresVendorKeyLedger(db, CROWDED_PROVIDER, now) };
 }
 
 /** The Crowded webhook secrets the receiver verifies with: what the institution-banking binding carries, none when it carries none (every delivery is refused, as before). */

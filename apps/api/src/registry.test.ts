@@ -1,15 +1,19 @@
 // T-0659 (REQ-INS-022, REQ-INS-025): the provider registry a process runs on. `sim` binds every port to the
 // simulators; a per-port override binds `institution-banking` to the Crowded adapter and nothing else.
-import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberCards, CrowdedMemberSubAccounts, CrowdedPerDiemAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@zuz/adapters';
+import { AiraloEsimAdapter, FakeStripe, StripeBillingAdapter, StripeFundingAdapter, FederatedIdPRouter, AppleFederatedIdPAdapter, CoverGeniusInsuranceAdapter, GoogleFederatedIdPAdapter, WorkOsOrgIdPAdapter, computeCrowdedSignature, CrowdedClient, CrowdedInstitutionBankingAdapter, CrowdedMemberAccounts, CrowdedMemberCards, CrowdedHostedFunding, CrowdedMemberSubAccounts, CrowdedPerDiemAccounts, CrowdedMirror, EumSmsNotifyAdapter, SesNotifyAdapter, type EumSmsClientLike, type SesClientLike, FakeCrowded, InMemoryKeyLedger, SANDBOX_BASE_URL, type KeyLedger } from '@zuz/adapters';
 import { generateKeyPairSync } from 'node:crypto';
 import { createMetrics, money, Secret } from '@zuz/domain';
-import { AuthSimulator, CompositeAuthPort, FxError, FxRouter, fixedClock, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type AuthPort, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type MemberAccountPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
+import { AuthSimulator, CompositeAuthPort, FxError, FxRouter, fixedClock, isFundingCreditPort, MemberAccountSimulator, NotifyError, ProviderRegistry, type AdvanceableClock, type AuthPort, type BillingPort, type EsimPort, type FederatedIdPPort, type FundingPort, type InstitutionBankingPort, type MemberAccountPort, type InsurancePort, type NotifyPort, type OrgIdPPort } from '@zuz/ports';
 import { PORTS } from '@zuz/ports';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { handle } from '@zuz/simulators';
 import { simulatorFlagViolations } from './config.ts';
 import type { SqlClient } from './db.ts';
-import { assertNoRetiredBindings, createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, RETIRED_BINDINGS, systemClock, type CrowdedBankingOverride, type CrowdedMemberOverride, type RegistryOverrides } from './registry.ts';
+import { loadRegistry } from './billing/capabilities.ts';
+import { assertProdSimulatorsSafe } from './flags/service.ts';
+import { PostgresVendorKeyLedger } from './institutions/crowded-keys.ts';
+import { createTestDatabase, type TestDatabase } from './test-db.ts';
+import { assertNoRetiredBindings, createRegistry, crowdedWebhookSecrets, IGNORED_LIVE_BINDING_WARNING, LIVE_BINDING_WARNING, overridesFromConfig, RETIRED_BINDINGS, systemClock, type CrowdedBankingOverride, type CrowdedMemberOverride, type RegistryOverrides, type StripeOverride } from './registry.ts';
 
 const BASE = 'https://crowded.test/api/v1';
 const TOKEN = 'crowded-token-do-not-print';
@@ -953,7 +957,7 @@ describe('Stripe override and webhook secrets (T-0771 slice 3)', () => {
           if (choice === 'stripe' && missing.length > 0) {
             expect(run, label).toThrow(new Error(`PROVIDER_FUNDING=stripe needs ${missing.join(', ')}`));
           } else if (choice === 'stripe') {
-            const f = run().funding;
+            const f = run().funding as StripeOverride | undefined;
             expect(f, label).toEqual({ provider: 'stripe', secretKey: config.STRIPE_API_KEY, webhookSecrets: config.STRIPE_WEBHOOK_SECRET, planProducts: PLANS, ...(withFetch ? { fetch: nothingToFetch } : {}) });
             expect(f?.secretKey, label).toBe(config.STRIPE_API_KEY);
             expect(f?.webhookSecrets, label).toBe(config.STRIPE_WEBHOOK_SECRET);
@@ -972,7 +976,7 @@ describe('Stripe override and webhook secrets (T-0771 slice 3)', () => {
 
   it('characterization: an empty secret list passes the override and is refused where the adapter is built, naming no secret', () => {
     const o = overridesFromConfig(cfg('stripe', 'emptySecrets'), nodb);
-    expect(o.funding?.webhookSecrets).toEqual([]);
+    expect((o.funding as StripeOverride).webhookSecrets).toEqual([]);
     const err = thrownBy(() => createRegistry('sandbox', systemClock(), o));
     expect(err.message).toBe('Stripe needs a webhook secret');
   });
@@ -1608,5 +1612,116 @@ describe('FX provider selection by config (T-1195)', () => {
     expect(overridesFromConfig({ ...base }, {} as SqlClient)).not.toHaveProperty('fxProviders');
     expect(overridesFromConfig({ ...base, FX_PROVIDERS: 'crowded-ils,currencycloud', FX_PROVIDER_MODE: 'primary_fallback' }, {} as SqlClient).fxProviders).toEqual(two);
     expect(() => overridesFromConfig({ ...base, FX_PROVIDERS: 'nope', FX_PROVIDER_MODE: 'exclusive' }, {} as SqlClient)).toThrow();
+  });
+});
+
+// T-1453 (B3, B4): PROVIDER_FUNDING=crowded binds ONE CrowdedHostedFunding over the Postgres key ledger, and production boots with it.
+describe('Crowded funding binding and the production boot check (T-1453)', () => {
+  const FUNDING_HMAC = 'funding-hmac-key-do-not-print-0123456789';
+  const MEMBER_HMAC = 'member-hmac-key-do-not-print-0123456789';
+  const NOW = new Date('2026-12-11T09:00:00Z');
+  let db: TestDatabase;
+  beforeAll(async () => {
+    db = await createTestDatabase();
+  }, 60_000);
+  afterAll(async () => db.close());
+
+  const config = (extra: Record<string, unknown> = {}) => ({
+    PROVIDER_INSTITUTION_BANKING: 'sim' as const,
+    PROVIDER_FUNDING: 'crowded' as const,
+    PROVIDER_MEMBER_ACCOUNT: 'crowded' as const,
+    CROWDED_BASE_URL: BASE,
+    CROWDED_API_TOKEN: new Secret(TOKEN),
+    CROWDED_MEMBER_HMAC_KEY: new Secret(MEMBER_HMAC),
+    CROWDED_FUNDING_HMAC_KEY: new Secret(FUNDING_HMAC),
+    CROWDED_ACH_HOLD_DAYS: 3,
+    CROWDED_REDIRECT_HOSTS: ['app.example'],
+    ...extra,
+  });
+  const world = (extra: Record<string, unknown> = {}, warn?: (m: string) => void) => {
+    const fake = new FakeCrowded({ token: TOKEN, now: () => NOW });
+    const overrides = overridesFromConfig(config(extra), db, warn, fake.fetch);
+    return { fake, overrides, ...createRegistry('sim', systemClock(), overrides) };
+  };
+
+  it('B3: funding in US and IL is ONE CrowdedHostedFunding named crowded in sandbox, billing stays the simulator, member-account is the per-diem adapter', () => {
+    const { registry, simulators, providers } = world();
+    const us = registry.resolve<FundingPort>('funding', 'US');
+    expect(us).toBeInstanceOf(CrowdedHostedFunding);
+    expect(registry.resolve('funding', 'IL')).toBe(us);
+    for (const market of MARKETS) expect(registry.bindingFor('funding', market)).toMatchObject({ provider: 'crowded', mode: 'sandbox' });
+    expect(providers.funding).toBe('crowded');
+    expect(providers['member-account']).toBe('crowded');
+    for (const market of MARKETS) {
+      expect(registry.resolve('billing', market)).toBe(simulators.simulators['billing']);
+      expect(registry.resolve('member-account', market)).toBeInstanceOf(CrowdedPerDiemAccounts);
+    }
+    expect(isFundingCreditPort(us)).toBe(false);
+    expect(RETIRED_BINDINGS.filter((e) => e.matches(us))).toEqual([]);
+  });
+
+  it('B3: the override carries the set and a Postgres ledger with putIfAbsent; live is only CROWDED_BINDING=live, with the warning said', () => {
+    const { overrides } = world();
+    expect(overrides.funding).toMatchObject({ provider: 'crowded', baseUrl: BASE, achHoldDays: 3, redirectHosts: ['app.example'], binding: 'sandbox' });
+    const keys = (overrides.funding as { keys: (now: () => Date) => KeyLedger }).keys(() => NOW);
+    expect(keys).toBeInstanceOf(PostgresVendorKeyLedger);
+    expect(typeof keys.putIfAbsent).toBe('function');
+    const warnings: string[] = [];
+    const live = world({ CROWDED_BINDING: 'live' }, (m) => warnings.push(m));
+    expect(live.registry.bindingFor('funding', 'US')).toMatchObject({ provider: 'crowded', mode: 'live' });
+    expect(warnings).toContain(LIVE_BINDING_WARNING);
+  });
+
+  it('B3: a hosted load through the binding keeps its keys in ops.vendor_idempotency, claimed by putIfAbsent', async () => {
+    const { fake, registry } = world();
+    const chapter = fake.seedChapter('Home');
+    const opened = await registry.resolve<MemberAccountPort>('member-account', 'US').openAccount({ subjectId: 'enrol-b3', homeRef: `h:${chapter}`, owner: { firstName: 'Dovid', lastName: 'Levi', email: 'b3@example.test', mobile: '+14155551301' } }, 'open-key-b3-0001');
+    const load = await registry.resolve<FundingPort>('funding', 'US').createLoad({ customerId: opened.ownerRef, method: 'hosted', amount: money(10_000n, 'USD'), hosted: { payerIp: '203.0.113.7', userConsented: true } } as never, 'load-key-b3-0001');
+    expect(load.loadId).toMatch(new RegExp(`^crowded:${chapter}:`));
+    const rows = await db.query<{ key: string }>(`select key from ops.vendor_idempotency where provider = 'crowded' and key = 'hosted:key:load-key-b3-0001'`);
+    expect(rows.rows).toHaveLength(1);
+  });
+
+  it('B3 pin: PROVIDER_FUNDING=stripe still binds both Stripe adapters, and no Crowded funding override exists', () => {
+    const cfg = { PROVIDER_INSTITUTION_BANKING: 'sim' as const, PROVIDER_FUNDING: 'stripe' as const, STRIPE_API_KEY: new Secret('sk_test_pin'), STRIPE_WEBHOOK_SECRET: [new Secret('whsec_pin_0123456789')], STRIPE_PLAN_PRODUCTS: { monthly: 'prod_pin' } };
+    const overrides = overridesFromConfig(cfg, db);
+    expect(overrides.funding).toMatchObject({ provider: 'stripe' });
+    const { registry, providers } = createRegistry('sim', systemClock(), overrides);
+    expect(registry.resolve('funding', 'US')).toBeInstanceOf(StripeFundingAdapter);
+    expect(registry.resolve('billing', 'US')).toBeInstanceOf(StripeBillingAdapter);
+    expect(providers.funding).toBe('stripe');
+  });
+
+  const auth = (registry: ReturnType<typeof createRegistry>['registry']) => ({ bindingFor: (cap: string, m: 'US' | 'IL') => (cap === 'auth' ? { ...registry.bindingFor(cap, m)!, mode: 'sandbox' as const } : registry.bindingFor(cap, m)) }) as unknown as typeof registry;
+  const defaults = new Map(loadRegistry().map((r) => [r.key, r.defaultProd]));
+  const atDefaults = { isOn: async (key: string) => defaults.get(key) ?? false, keys: () => [...defaults.keys()] };
+
+  it('B4: production with Crowded funding, member account and institution banking boots, binds nothing retired, and passes the simulator guard once auth is real', async () => {
+    const fake = new FakeCrowded({ token: TOKEN, now: () => NOW });
+    const prod = config({ APP_ENV: 'prod', PROVIDER_INSTITUTION_BANKING: 'crowded', CROWDED_WEBHOOK_SECRETS: [new Secret(CURRENT)] });
+    const overrides = overridesFromConfig(prod, db, undefined, fake.fetch);
+    expect(overrides).toMatchObject({ appEnv: 'prod', funding: { provider: 'crowded' }, memberAccount: { provider: 'crowded' }, institutionBanking: { provider: 'crowded' } });
+    const { registry, providers } = createRegistry('sim', systemClock(), overrides);
+    expect(providers).toMatchObject({ funding: 'crowded', 'member-account': 'crowded', 'institution-banking': 'crowded' });
+    expect(() => assertNoRetiredBindings('prod', registry)).not.toThrow();
+    for (const market of MARKETS) for (const capability of ['funding', 'billing', 'institution-banking', 'member-account', 'member-card', ...PORTS.map((p) => p.capability)]) {
+      const bound = (() => { try { return registry.resolve(capability, market); } catch { return undefined; } })();
+      if (bound !== undefined) expect(RETIRED_BINDINGS.every((e) => !e.matches(bound)), `${capability} (${market})`).toBe(true);
+    }
+    for (const market of MARKETS) {
+      await expect(assertProdSimulatorsSafe('prod', auth(registry), market, atDefaults)).resolves.toBeUndefined();
+      await expect(assertProdSimulatorsSafe('prod', registry, market, atDefaults)).rejects.toThrow(/port auth/);
+    }
+  });
+
+  it('B4 pins: a CrowdedMemberAccounts or any funding-account object under funding still refuses in production', () => {
+    const fake = new FakeCrowded({ token: TOKEN });
+    const retired = new CrowdedMemberAccounts({ client: new CrowdedClient({ baseUrl: BASE, token: TOKEN, fetch: fake.fetch }), chapterId: fake.seedChapter('Home'), hmacKey: MEMBER_HMAC });
+    for (const bound of [retired, { ensureAccount: () => undefined, account: () => undefined, chapter: () => undefined, transactions: () => undefined }]) {
+      const { registry } = createRegistry('sim');
+      registry.register('funding', 'retired-b4', () => bound);
+      for (const market of MARKETS) registry.bind({ capability: 'funding', market, provider: 'retired-b4', mode: 'sandbox' });
+      expect(() => assertNoRetiredBindings('prod', registry)).toThrow(/capability funding \(US\) is bound to/);
+    }
   });
 });

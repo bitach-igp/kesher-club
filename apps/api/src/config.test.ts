@@ -580,9 +580,69 @@ describe('Stripe and notification provider choices (T-0041)', () => {
     }
   });
 
-  it('PROVIDER_FUNDING=crowded is refused today (T-1149): the card that adds it (T-0709, rescoped) must change this test on purpose', () => {
-    expect(thrown(() => loadApiConfig({ ...env, PROVIDER_FUNDING: 'crowded' })).invalid.join()).toMatch(/PROVIDER_FUNDING/);
-    expect(thrown(() => loadWorkerConfig({ ...env, PROVIDER_FUNDING: 'crowded' })).invalid.join()).toMatch(/PROVIDER_FUNDING/);
+  // T-1453 (B1): replaces the T-1149 pin that refused `crowded` until this card.
+  describe('PROVIDER_FUNDING=crowded (T-1453, B1)', () => {
+    const FUNDING = 'funding-hmac-key-do-not-print-0123456789';
+    const set = { PROVIDER_FUNDING: 'crowded', PROVIDER_MEMBER_ACCOUNT: 'crowded', CROWDED_BASE_URL: 'https://sandbox-api.crowdedfinance.com/api/v1', CROWDED_API_TOKEN: 'crowded-token-do-not-print', CROWDED_WEBHOOK_SECRETS: 'whsec-current-0123456789', CROWDED_MEMBER_HMAC_KEY: 'member-hmac-key-do-not-print-0123456789', CROWDED_FUNDING_HMAC_KEY: FUNDING, CROWDED_ACH_HOLD_DAYS: '3', CROWDED_REDIRECT_HOSTS: 'app.example,pay.example' };
+    const without = (key: string): Record<string, string> => Object.fromEntries(Object.entries(set).filter(([k]) => k !== key));
+
+    it('accepts the full set with PROVIDER_MEMBER_ACCOUNT=crowded, in the API and the worker, and reads it typed', () => {
+      for (const load of [loadApiConfig, loadWorkerConfig]) {
+        const c = load({ ...env, ...set });
+        expect(c).toMatchObject({ PROVIDER_FUNDING: 'crowded', CROWDED_ACH_HOLD_DAYS: 3, CROWDED_REDIRECT_HOSTS: ['app.example', 'pay.example'] });
+        expect(c.CROWDED_FUNDING_HMAC_KEY?.reveal()).toBe(FUNDING);
+        expect(String(c.CROWDED_FUNDING_HMAC_KEY)).toBe('[redacted]');
+      }
+    });
+
+    it('still defaults to sim, and a funding-only key under sim is refused naming the key', () => {
+      expect(loadApiConfig(env).PROVIDER_FUNDING).toBe('sim');
+      for (const key of ['CROWDED_FUNDING_HMAC_KEY', 'CROWDED_ACH_HOLD_DAYS', 'CROWDED_REDIRECT_HOSTS']) {
+        const e = thrown(() => loadApiConfig({ ...env, [key]: set[key as keyof typeof set] }));
+        expect(e.invalid.join(), key).toMatch(new RegExp(`${key}: .*PROVIDER_FUNDING=crowded`));
+        expect(JSON.stringify(e.invalid)).not.toContain(set[key as keyof typeof set]);
+      }
+    });
+
+    it('names each missing key, never a value, also next to an unrelated bad key', () => {
+      for (const key of ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_FUNDING_HMAC_KEY', 'CROWDED_ACH_HOLD_DAYS', 'CROWDED_REDIRECT_HOSTS', 'CROWDED_MEMBER_HMAC_KEY']) {
+        expect(thrown(() => loadApiConfig({ ...env, ...without(key) })).missing, key).toEqual([key]);
+        expect(thrown(() => loadWorkerConfig({ ...env, ...without(key) })).missing, key).toEqual([key]);
+        const e = thrown(() => loadApiConfig({ ...env, ...without(key), MARKET: 'XX' }));
+        expect(e.missing, key).toContain(key);
+        expect(e.invalid.join()).toMatch(/MARKET/);
+      }
+      const bare = thrown(() => loadApiConfig({ ...env, PROVIDER_FUNDING: 'crowded', MARKET: 'XX' }));
+      expect(bare.missing).toEqual(expect.arrayContaining(['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_FUNDING_HMAC_KEY', 'CROWDED_ACH_HOLD_DAYS', 'CROWDED_REDIRECT_HOSTS']));
+      expect(bare.message).not.toContain(FUNDING);
+    });
+
+    it('refuses a member account that is not crowded, naming PROVIDER_MEMBER_ACCOUNT', () => {
+      const e = thrown(() => loadApiConfig({ ...env, ...set, PROVIDER_MEMBER_ACCOUNT: 'sim' }));
+      expect(e.invalid.join()).toMatch(/PROVIDER_MEMBER_ACCOUNT/);
+      expect(e.message).not.toContain(FUNDING);
+    });
+
+    it('refuses hold days 0, 11 and 2.5', () => {
+      for (const bad of ['0', '11', '2.5']) expect(thrown(() => loadApiConfig({ ...env, ...set, CROWDED_ACH_HOLD_DAYS: bad })).invalid.join(), bad).toMatch(/CROWDED_ACH_HOLD_DAYS/);
+      for (const good of ['1', '10']) expect(loadApiConfig({ ...env, ...set, CROWDED_ACH_HOLD_DAYS: good }).CROWDED_ACH_HOLD_DAYS).toBe(Number(good));
+    });
+
+    it('refuses a 31-character funding key, a key shared with the member or PII keys, naming the key only', () => {
+      const short = 'f'.repeat(31);
+      const e = thrown(() => loadApiConfig({ ...env, ...set, CROWDED_FUNDING_HMAC_KEY: short }));
+      expect(e.invalid.join()).toMatch(/CROWDED_FUNDING_HMAC_KEY/);
+      expect(JSON.stringify(e.invalid) + e.message).not.toContain(short);
+      expect(loadApiConfig({ ...env, ...set, CROWDED_FUNDING_HMAC_KEY: 'f'.repeat(32) }).CROWDED_FUNDING_HMAC_KEY?.reveal()).toBe('f'.repeat(32));
+      expect(thrown(() => loadApiConfig({ ...env, ...set, CROWDED_FUNDING_HMAC_KEY: set.CROWDED_MEMBER_HMAC_KEY })).invalid.join()).toMatch(/CROWDED_FUNDING_HMAC_KEY/);
+      expect(thrown(() => loadApiConfig({ ...env, ...set, CROWDED_FUNDING_HMAC_KEY: DATA_KEY })).invalid.join()).toMatch(/CROWDED_FUNDING_HMAC_KEY/);
+    });
+
+    it('refuses redirect hosts with a scheme, a path, a wildcard or an empty entry', () => {
+      for (const bad of ['https://a.example', 'a.example/x', '*.example', 'a.example,', ',a.example', 'a.example,,b.example', 'A.example']) {
+        expect(thrown(() => loadApiConfig({ ...env, ...set, CROWDED_REDIRECT_HOSTS: bad })).invalid.join(), bad).toMatch(/CROWDED_REDIRECT_HOSTS/);
+      }
+    });
   });
 
   it('takes one or two Stripe webhook secrets, as Secrets, and refuses none, three, a repeat or an empty entry', () => {

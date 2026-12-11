@@ -61,6 +61,9 @@ const sendWizardOrganizations = z.string().transform((raw, ctx): { id: string; n
   return out;
 });
 
+/** A bare lower-case host name (T-1453): no scheme, path, port, wildcard or credentials. */
+const REDIRECT_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+
 /** A 32-byte key, standard base64. Decoding is strict: Node's base64 decoder skips junk, so re-encode and compare. */
 const key32 = () =>
   secret().refine((k) => {
@@ -491,7 +494,19 @@ const shared = {
    * Which provider backs funding and billing (T-0041): `sim` by default; `stripe` binds both ports to the Stripe adapters and needs
    * the whole set. Only a test-mode key is accepted: going live is a provider_binding approval (T-0043), not an env switch.
    */
-  PROVIDER_FUNDING: z.enum(['sim', 'stripe']).default('sim'),
+  PROVIDER_FUNDING: z.enum(['sim', 'stripe', 'crowded']).default('sim'),
+  /** T-1453: the hosted-funding set `PROVIDER_FUNDING=crowded` needs besides CROWDED_BASE_URL and CROWDED_API_TOKEN. No defaults; set outside PROVIDER_PORTS (see FUNDING_CROWDED_KEYS). */
+  CROWDED_FUNDING_HMAC_KEY: secret().refine((k) => k.reveal().length >= 32, 'must be at least 32 characters').optional(),
+  CROWDED_ACH_HOLD_DAYS: z.coerce.number().int('must be a whole number').min(1, 'must be from 1 to 10').max(10, 'must be from 1 to 10').optional(),
+  CROWDED_REDIRECT_HOSTS: z
+    .string()
+    .transform((raw, ctx): string[] => {
+      const hosts = raw.split(',');
+      if (hosts.every((h) => REDIRECT_HOST.test(h))) return hosts;
+      ctx.addIssue({ code: 'custom', message: 'must be a comma list of bare lower-case hosts: no scheme, path or wildcard, and no empty entry' });
+      return z.NEVER;
+    })
+    .optional(),
   STRIPE_API_KEY: secret().refine((k) => /^(sk|rk)_test_\S+$/.test(k.reveal()), 'must be a Stripe test-mode key (sk_test_ or rk_test_); live keys wait for the production guard (T-0043)').optional(),
   /** The endpoint signing secret and, during a rotation, the previous one, comma-separated. Both Stripe ports verify with it. */
   STRIPE_WEBHOOK_SECRET: secretPair().optional(),
@@ -628,6 +643,14 @@ const shared = {
  */
 const MEMBER_ACCOUNT_KEYS = ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_MEMBER_HMAC_KEY'] as const;
 
+/**
+ * T-1453: `PROVIDER_FUNDING=crowded` binds the hosted funding adapter over the same URL and token. Outside PROVIDER_PORTS like the member set (a
+ * Crowded URL and token set for banking alone must not demand it, and the infra contract maps every PROVIDER_PORTS credential in Terraform: go-live gate 4).
+ * The last three are funding-only: set while funding is not crowded, they are a mistake.
+ */
+const FUNDING_CROWDED_KEYS = ['CROWDED_BASE_URL', 'CROWDED_API_TOKEN', 'CROWDED_FUNDING_HMAC_KEY', 'CROWDED_ACH_HOLD_DAYS', 'CROWDED_REDIRECT_HOSTS'] as const;
+const FUNDING_ONLY_KEYS = FUNDING_CROWDED_KEYS.slice(2);
+
 const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
   const c = cfg as {
     PROVIDER_MODE_DEFAULT: string;
@@ -662,6 +685,19 @@ const processRules = (cfg: unknown, ctx: z.RefinementCtx) => {
     // The Crowded set rule above already names a URL or token left out once any Crowded key is set; do not name it twice.
     const bankingNamed = (PROVIDER_PORTS['institution-banking'].adapters.crowded as readonly string[]).some((k) => c[k] !== undefined);
     for (const k of MEMBER_ACCOUNT_KEYS) if (c[k] === undefined && !(bankingNamed && k !== 'CROWDED_MEMBER_HMAC_KEY')) ctx.addIssue({ code: 'custom', path: [k], message: 'required when PROVIDER_MEMBER_ACCOUNT=crowded' });
+  }
+  if (c['PROVIDER_FUNDING'] === 'crowded') {
+    // The URL and token are already named by the banking rule (once any of its keys is set) or the member rule, not twice.
+    const bankingNamed = (PROVIDER_PORTS['institution-banking'].adapters.crowded as readonly string[]).some((k) => c[k] !== undefined);
+    const taken = (k: string) => (k === 'CROWDED_BASE_URL' || k === 'CROWDED_API_TOKEN') && (bankingNamed || c['PROVIDER_MEMBER_ACCOUNT'] === 'crowded');
+    for (const k of FUNDING_CROWDED_KEYS) if (c[k] === undefined && !taken(k)) ctx.addIssue({ code: 'custom', path: [k], message: 'required when PROVIDER_FUNDING=crowded' });
+    if (c['PROVIDER_MEMBER_ACCOUNT'] !== 'crowded') ctx.addIssue({ code: 'custom', path: ['PROVIDER_MEMBER_ACCOUNT'], message: 'must be crowded when PROVIDER_FUNDING=crowded (the payer\'s contact lives there)' });
+    const hmac = (c['CROWDED_FUNDING_HMAC_KEY'] as Secret | undefined)?.reveal();
+    if (hmac !== undefined && [c['CROWDED_MEMBER_HMAC_KEY'], c.PII_DATA_KEY, c.PII_INDEX_KEY].some((o) => (o as Secret | undefined)?.reveal() === hmac)) {
+      ctx.addIssue({ code: 'custom', path: ['CROWDED_FUNDING_HMAC_KEY'], message: 'must differ from CROWDED_MEMBER_HMAC_KEY, PII_DATA_KEY and PII_INDEX_KEY' });
+    }
+  } else {
+    for (const k of FUNDING_ONLY_KEYS) if (c[k] !== undefined) ctx.addIssue({ code: 'custom', path: [k], message: 'must not be set unless PROVIDER_FUNDING=crowded' });
   }
   // auth.social.enabled is both or neither (REQ-AUTH-004). The issue sits on a key that IS present, because loadConfig reports an absent
   // key by name only and drops its message.
@@ -754,6 +790,7 @@ const missingProviderKeys = (env: Record<string, string | undefined>): string[] 
     }
   }
   if (env['PROVIDER_MEMBER_ACCOUNT'] === 'crowded') missing.push(...MEMBER_ACCOUNT_KEYS.filter((k) => !set(k) && !missing.includes(k)));
+  if (env['PROVIDER_FUNDING'] === 'crowded' || FUNDING_ONLY_KEYS.some(set)) missing.push(...FUNDING_CROWDED_KEYS.filter((k) => !set(k) && !missing.includes(k)));
   if (env[AUTH_PASSKEY_PORT.env] === 'webauthn') missing.push(...AUTH_PASSKEY_PORT.adapters.webauthn.filter((k) => !set(k)));
   return missing;
 };
