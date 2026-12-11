@@ -369,14 +369,63 @@ describe('payment page (T-1451)', () => {
     expect(none.model.store.get().error).toEqual({ key: 'common.error.generic' });
   });
 
-  it('A9 the copy says payment page, sixteen keys, no top-up or wallet', () => {
+  it('A9 the copy says payment page, seventeen keys, no top-up or wallet', () => {
     const keys = Object.keys(COPY.en).filter((k) => k.startsWith('fund.hosted.') || k === 'fund.method.hosted');
-    expect(keys).toHaveLength(16);
+    expect(keys).toHaveLength(17);
     for (const k of keys) {
       expect(COPY.en[k as keyof typeof COPY.en]).not.toMatch(/top[- ]?up|wallet/i);
     }
     expect(COPY.en['fund.method.hosted']).toBe('Payment page');
     expect(COPY.en['fund.hosted.failed']).not.toContain('Nothing was charged');
+  });
+
+  const ENROL = 'Choose the institution to pay into';
+
+  it('E1 the enrolmentRequired refusal reads as its copy, and only the exact shape matches', async () => {
+    const t = await hosted({ loads: [refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: true })] });
+    await t.model.confirm();
+    expect(t.model.store.get().error).toEqual({ key: 'fund.hosted.enrolment' });
+    expect(t.model.store.get().attemptKey).toBe('key-1');
+    expect(t.model.store.get().consent).toBe(true);
+    expect(t.loads).toHaveLength(1);
+
+    const chk = await hosted({ loads: [pageLoad(), refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: true })] });
+    await chk.model.confirm();
+    await chk.model.checkPending();
+    expect(chk.model.store.get()).toMatchObject({ error: { key: 'fund.hosted.enrolment' }, pending: { url: PAGE }, attemptKey: 'key-1' });
+
+    const cases: [Error, string][] = [
+      [refuse(422, 'VALIDATION_FAILED', undefined, { enrolmentRequired: true }), 'fund.hosted.enrolment'],
+      [refuse(422, 'VALIDATION_FAILED', 'Some other text', { enrolmentRequired: true }), 'fund.hosted.enrolment'],
+      [refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: 'true' }), 'common.error.generic'],
+      [refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: 1 }), 'common.error.generic'],
+      [refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: false }), 'common.error.generic'],
+      [refuse(404, 'FEATURE_OFF', 'Your per-diem account is not set up', { enrolmentRequired: true }), 'fund.off'],
+      [refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: true, detailsRequired: true }), 'fund.hosted.details'],
+      [refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: true, field: 'consent' }), 'fund.hosted.consent.needed'],
+    ];
+    for (const [err, key] of cases) {
+      const x = await hosted({ loads: [err] });
+      await x.model.confirm();
+      expect(x.model.store.get().error).toEqual({ key });
+      expect(x.model.store.get().attemptKey).toBe('key-1');
+    }
+    const card = setup({ loads: [refuse(422, 'VALIDATION_FAILED', ENROL, { enrolmentRequired: true })] });
+    await card.model.load();
+    card.model.setAmount('100');
+    await card.model.confirm();
+    expect(card.model.store.get().error).toEqual({ key: 'fund.amount.invalid' });
+  });
+
+  it('E2 the enrolment copy, English and Hebrew', () => {
+    expect(COPY.en['fund.hosted.enrolment']).toBe('You are enrolled at more than one institution, so we cannot tell which one this payment is for. Contact support and we will help.');
+    expect(COPY.he['fund.hosted.enrolment']).toBe('אתם רשומים ביותר ממוסד אחד, ולכן אנחנו לא יודעים לאיזה מוסד מיועד התשלום. פנו לתמיכה ונעזור.');
+    expect(COPY.en['fund.hosted.enrolment']).not.toMatch(/top[- ]?up|wallet|soon|choose/i);
+  });
+
+  it('E3 the server still sends the flag on a VALIDATION_FAILED throw', () => {
+    const src = readFileSync(new URL('../../../api/src/wallet/load-payer.ts', import.meta.url), 'utf8');
+    expect(src).toMatch(/DomainError\('VALIDATION_FAILED',[^)]*\{ enrolmentRequired: true \}\)/);
   });
 
   it('A10 only https is opened', async () => {
