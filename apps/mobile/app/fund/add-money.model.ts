@@ -104,6 +104,7 @@ export function problemFor(e: unknown, method?: Method): Problem | 'stepUp' | 'e
   if (method === 'hosted') {
     const detail = p?.detail;
     const code = typeof e === 'object' && e !== null ? (e as { code?: unknown }).code : undefined;
+    if (code === 'VALIDATION_FAILED' && p?.['enrolmentRequired'] === true) return { key: 'fund.hosted.enrolment' };
     if (code === 'VALIDATION_FAILED' && detail === HOSTED_DETAILS.address) return { key: 'fund.hosted.address' };
     if (code === 'FEATURE_OFF' && (HOSTED_DETAILS.off as readonly (string | undefined)[]).includes(detail)) return { key: 'fund.hosted.off' };
     if (code === 'FEATURE_OFF' && detail?.startsWith(HOSTED_DETAILS.accountPrefix)) return { key: 'fund.hosted.account' };
