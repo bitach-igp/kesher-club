@@ -106,5 +106,5 @@ run('postNoOverdraft on real Postgres (two or more connections)', () => {
     const p99 = p99Of(times);
     const p50 = [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)]!;
     expect(p99, `p99 ${p99.toFixed(1)} ms (p50 ${p50.toFixed(1)}, max ${Math.max(...times).toFixed(1)}) of ${times.length} posts, budget ${budget} ms`).toBeLessThan(budget);
-  });
+  }, 30_000); // 230 posts: a slow runner must reach the p99 message, not vitest's 5 s default timeout (T-1449 review)
 });
